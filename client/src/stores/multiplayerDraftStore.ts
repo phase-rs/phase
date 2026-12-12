@@ -26,7 +26,7 @@ import type {
   StandingEntry,
 } from "../adapter/draft-adapter";
 import { draftSelectionPickCount, draftViewPresentation, draftViewPrompt, sameDraftPrompt } from "../adapter/draft-adapter";
-import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, PlayerId, SubmitResult } from "../adapter/types";
+import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, GameState, MatchScore, PlayerId, SubmitResult } from "../adapter/types";
 import { AdapterError, AdapterErrorCode } from "../adapter/types";
 import type { DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
@@ -57,6 +57,9 @@ import {
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { createGameLoopController, type GameLoopController } from "../game/controllers/gameLoopController";
 import { processRemoteUpdate } from "../game/dispatch";
+import { clearPromptOverlayState } from "../game/sessionCleanup";
+import { recoverFullTerminal } from "../services/fullTerminalRecovery";
+import { sameFullSessionKey } from "../services/fullSessionKey";
 import type { P2PGuestAdapter, P2PHostAdapter } from "../adapter/p2p-adapter";
 import type { SeatKind, SeatMutation } from "../multiplayer/seatTypes";
 import type { HostResult, JoinResult } from "../network/connection";
@@ -91,6 +94,7 @@ import {
 } from "../adapter/server-draft-adapter";
 import type { FullSessionKey } from "../adapter/ws-adapter";
 import {
+  bindNativeDraftMatch,
   canonicalNativeDraftEndpoint,
   clearActiveDraftPodFor,
   clearActiveDraftGuest,
@@ -105,6 +109,8 @@ import {
   loadDraftGuestSession,
   loadDraftSettlementOutbox,
   loadNativeDraftCapability,
+  loadNativeDraftMatch,
+  releaseNativeDraftMatch,
   sameActiveDraftGuestCapture,
   saveActiveDraftPod,
   saveDraftIntergameCommands,
@@ -2233,6 +2239,9 @@ function deliverNativeMatchUpdate(
   if (!record || record.owner !== owner || !accepted || !sameNativeMatchIdentity(accepted, record.identity)) return;
   if (record.state === "announced") {
     record.state = "installing";
+    // The seat's recovery record holds this match's credential from now on,
+    // replacing an earlier match's, so a lost terminal delivery can be retrieved.
+    if (owner.capability !== null) void bindNativeDraftMatch(owner.capability, owner.adapter.currentMatchCredential);
     record.delivery = bindNativeMatchRuntime(record, set);
     return;
   }
@@ -2284,6 +2293,73 @@ async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Pr
     if (nativeMatch !== record) return;
     set({ error: error instanceof Error ? error.message : String(error) });
   }
+}
+
+/**
+ * Shows the end of the native match `fullKey` on its game screen: the
+ * committed winner and, when the server delivered one, its final view. It
+ * waits for the match's install and earlier updates, then acts only while
+ * that match's game is still the installed one. This is a terminal display,
+ * as the other routes present a terminal, not an engine snapshot commit: it
+ * first drops the game's pending dispatches, legal actions and open prompts,
+ * which no longer apply. The match record and its controller stay until the
+ * next announcement retires them.
+ */
+function presentNativeMatchEnd(
+  owner: InstalledNativeOwner,
+  fullKey: FullSessionKey,
+  winner: PlayerId | null,
+  finalView: GameState | undefined,
+): void {
+  const record = nativeMatch;
+  if (!record || record.owner !== owner || !sameFullSessionKey(record.identity.fullKey, fullKey)) return;
+  record.delivery = record.delivery
+    .then(() => {
+      if (nativeMatch !== record || record.state !== "installed") return;
+      clearPromptOverlayState({ keepPresentation: true });
+      useGameStore.setState({
+        waitingFor: { type: "GameOver", data: { winner } },
+        ...(finalView === undefined ? {} : { gameState: finalView }),
+      });
+    })
+    .catch((error: unknown) => {
+      debugLog(`draft-match end failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+}
+
+/**
+ * After a settled reattach that attached no game, retrieves the outcome of
+ * the match the seat's recovery record still holds a credential for, through
+ * the Full route's terminal recovery: a retained delivery is re-read and
+ * acknowledged, otherwise the terminal bootstrap is asked with that match's
+ * key and credential. The credential is released once the delivery is
+ * acknowledged or the bootstrap answers none, and kept otherwise. It runs in
+ * the installed owner's lifecycle and publishes nothing once that ends.
+ */
+async function retrieveNativeMatchOutcome(owner: InstalledNativeOwner): Promise<void> {
+  const hold = owner.capability;
+  if (hold === null) return;
+  const held = await loadNativeDraftMatch(hold);
+  if (held === null || !isCurrentNativeOwner(owner)) return;
+  // An attached game delivers its own terminal, and its install replaces the credential.
+  if (owner.adapter.currentMatchIdentity !== null) return;
+  const outcome = await recoverFullTerminal(
+    { serverUrl: hold.endpoint, fullKey: held.fullKey, playerToken: held.fullToken, terminalOnly: false },
+    {
+      isCancelled: () => !isCurrentNativeOwner(owner),
+      emit: (event) => {
+        if (event.type !== "terminalDelivery") return;
+        const { delivery } = event;
+        presentNativeMatchEnd(owner, delivery.key, delivery.display.winner, delivery.finalView);
+      },
+      retainTerminalRoute: () => {},
+      releaseTerminalRoute: () => {
+        void releaseNativeDraftMatch(hold, held.fullKey);
+      },
+      unreadableMessage: DRAFT_RECOVERY_CONNECTION_ERROR,
+    },
+  );
+  if (outcome === "reconnect") await releaseNativeDraftMatch(hold, held.fullKey);
 }
 
 // ── Initial state ──────────────────────────────────────────────────────
@@ -3339,6 +3415,7 @@ export const useMultiplayerDraftStore = create<
           playerToken: record.playerToken,
           seatIndex: record.seatIndex,
           participant: record.participant,
+          matchCredential: record.matchCredential,
         });
       } catch {
         // A later attempt that superseded this one owns what the page shows.
@@ -5412,8 +5489,9 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
 
 /**
  * A native owner's adapter events. Pod updates carry the view to every
- * participant through `installNativeDraftView`; a match's announcement and
- * its game updates drive the native match record. Picks, decisions and deck
+ * participant through `installNativeDraftView`; a match's announcement, its
+ * game updates and its end drive the native match record, and a settled
+ * reattach retrieves a held match's outcome. Picks, decisions and deck
  * submission settle in their own actions, and deck submission is recorded by
  * its awaiting caller, so their events write nothing here.
  */
@@ -5446,15 +5524,24 @@ function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: In
     case "error":
       set({ error: event.message });
       break;
+    case "gameOver":
+      presentNativeMatchEnd(owner, event.fullKey, event.winner, event.finalView);
+      break;
+    case "terminalAcknowledged":
+      if (owner.capability !== null) void releaseNativeDraftMatch(owner.capability, event.fullKey);
+      break;
+    case "reconnected":
+      void retrieveNativeMatchOutcome(owner).catch((error: unknown) => {
+        debugLog(`draft-match outcome retrieval failed: ${error instanceof Error ? error.message : String(error)}`);
+      });
+      break;
     case "serverHello":
     case "timerSync":
     case "draftOver":
     case "draftActionRejected":
-    case "gameOver":
     case "opponentDisconnected":
     case "opponentReconnected":
     case "actionPendingChanged":
-    case "reconnected":
       break;
     default:
       assertNever(event);

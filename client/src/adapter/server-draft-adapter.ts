@@ -47,7 +47,10 @@ import {
   savePendingNativeDraftCommand,
   type NativeDraftCommand,
   type NativeDraftCommandSeat,
+  type NativeDraftMatchCredential,
 } from "../services/draftPersistence";
+import { commitFullTerminalDelivery, isValidFullTerminalDelivery } from "../services/fullTerminalResult";
+import { sameFullSessionKey } from "../services/fullSessionKey";
 import type {
   DraftDeckCopySelection,
   DraftPlayerView,
@@ -69,7 +72,7 @@ import {
 } from "./draft-compatibility";
 import { SubmissionSlot } from "./submissionSlot";
 import { assertNever } from "../utils/assertNever";
-import type { FullSessionKey, ServerInfo } from "./ws-adapter";
+import { acknowledgeFullTerminalDelivery, type FullSessionKey, type ServerInfo } from "./ws-adapter";
 import { getSharedAdapter } from "./wasm-adapter";
 import type { StateCodecSession } from "./state-codec-runtime";
 import {
@@ -357,7 +360,13 @@ export type ServerDraftAdapterEvent =
   | { type: "draftOver"; standings: StandingEntry[] }
   | { type: "draftActionRejected"; reason: string }
   | { type: "gameStateUpdated"; state: GameState; events: GameEvent[]; legalResult: LegalActionsResult; logEntries?: GameLogEntry[] }
-  | { type: "gameOver"; winner: PlayerId | null; reason: string }
+  /**
+   * The accepted match ended: by the server's `GameOver`, or by its admitted
+   * terminal delivery, whose final view it carries when one was delivered.
+   */
+  | { type: "gameOver"; winner: PlayerId | null; reason: string; fullKey: FullSessionKey; finalView?: GameState }
+  /** The server released the terminal delivery of match `fullKey` once this seat retained it. */
+  | { type: "terminalAcknowledged"; fullKey: FullSessionKey }
   | { type: "opponentDisconnected"; graceSeconds: number }
   | { type: "opponentReconnected" }
   | { type: "actionPendingChanged"; pending: boolean }
@@ -830,6 +839,14 @@ export class ServerDraftAdapter implements EngineAdapter {
   private acceptedFullKey: FullSessionKey | null = null;
   /** Only this socket's accepted GameStarted authorizes new game requests. */
   private acceptedGameSocket: PhaseSocketTransport | null = null;
+  /**
+   * The Full player token the accepted match's `GameStarted` carried: the
+   * seat's credential for that match alone, held in memory and cleared with
+   * the accepted key.
+   */
+  private acceptedMatchToken: string | null = null;
+  /** The match lifetime a concession was last sent for; a second one is not sent for it. */
+  private matchConcedeSentFor: FullSessionKey | null = null;
 
   // ── Infrastructure ─────────────────────────────────────────────────
   private ws: PhaseSocketTransport | null = null;
@@ -964,6 +981,17 @@ export class ServerDraftAdapter implements EngineAdapter {
     return { matchId: this.activeMatchId, fullKey: this.activeFullKey, yourPlayer: this._playerId };
   }
 
+  /**
+   * The accepted match's Full key with the player token its `GameStarted`
+   * carried: what the terminal bootstrap takes to return that match's result
+   * after a lost delivery. Null while no match is accepted or none was sent.
+   */
+  get currentMatchCredential(): NativeDraftMatchCredential | null {
+    const identity = this.currentMatchIdentity;
+    if (identity === null || this.acceptedMatchToken === null) return null;
+    return { fullKey: identity.fullKey, fullToken: this.acceptedMatchToken };
+  }
+
   /** The seat this adapter holds, or null until it holds all of it. */
   get credential(): NativeDraftCredential | null {
     if (this.draftCode === null || this.draftToken === null || this.seatIndex === null) return null;
@@ -1036,13 +1064,41 @@ export class ServerDraftAdapter implements EngineAdapter {
     );
   }
 
+  /** The match concession is the draft server's forfeit of the whole match, sent on the seat's game socket. */
+  readonly supportsMatchConcede = true;
+
+  /**
+   * Concedes the accepted match: writes `ConcedeMatch` on the socket that
+   * accepted it, once per match lifetime. Sends nothing when that socket may
+   * not act for the match (no accepted `GameStarted`, a closed or replaced
+   * socket, a reattach interval open). An `Error` from the server while that
+   * match is still accepted, its answer to a concession it refused, lets the
+   * next press send again.
+   */
+  sendMatchConcede(): void {
+    const socket = this.ws;
+    const key = this.acceptedFullKey;
+    if (key === null || socket === null || socket.readyState !== WebSocket.OPEN
+      || this.confirmingAttachment !== null || !this.isGameReady(socket, this.activeFullKey)) return;
+    if (this.matchConcedeSentFor !== null && sameFullSessionKey(this.matchConcedeSentFor, key)) return;
+    if (this.send({ type: "ConcedeMatch" }, socket)) this.matchConcedeSentFor = key;
+  }
+
+  /** Whether `socket` is the current socket and accepted the match `ownerKey` names, which is the announced one. */
+  private isGameReady(
+    socket: PhaseSocketTransport | null,
+    ownerKey: FullSessionKey | null,
+  ): boolean {
+    return socket !== null && socket === this.ws && this.acceptedGameSocket === socket
+      && fullSessionKeysEqual(ownerKey, this.activeFullKey)
+      && fullSessionKeysEqual(this.acceptedFullKey, ownerKey);
+  }
+
   private assertGameReady(
     socket: PhaseSocketTransport | null,
     ownerKey: FullSessionKey | null,
   ): void {
-    if (socket !== null && socket === this.ws && this.acceptedGameSocket === socket
-      && fullSessionKeysEqual(ownerKey, this.activeFullKey)
-      && fullSessionKeysEqual(this.acceptedFullKey, ownerKey)) return;
+    if (this.isGameReady(socket, ownerKey)) return;
     throw new AdapterError(
       AdapterErrorCode.ACTION_NOT_SENT,
       "This connection has not accepted the current draft match; the request was not sent.",
@@ -1995,6 +2051,8 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (result.type === "Reconnected" && current && this.draftView !== null) {
           this.emit({ type: "draftViewUpdated", view: this.draftView });
         }
+        // Each settled reattach is announced once, after any game it attached.
+        if (result.type === "Reconnected" && current) this.emit({ type: "reconnected" });
         // A refused recovered result is reported as an unsolicited refused view is.
         if (refusedRecovery !== null) this.refuseView(refusedRecovery, sourceSocket, null);
         return;
@@ -2668,6 +2726,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         this._gameCode = null;
         this.activeFullKey = null;
         this.acceptedFullKey = null;
+        this.acceptedMatchToken = null;
       }
       this._serverInfo = socket.serverInfo;
       this.retireIdleSockets();
@@ -2840,6 +2899,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         if (!sameMatch) {
           this.clearSnapshot();
           this.acceptedFullKey = null;
+          this.acceptedMatchToken = null;
           this.acceptedGameSocket = null;
           // A new match needs its own GameStarted: reset before any listener
           // can observe the transition.
@@ -2950,6 +3010,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           viewer_interaction?: LegalActionsResult["viewerInteraction"];
           derived?: GameState["derived"];
           full_key?: FullSessionKey;
+          player_token?: string;
         };
         if (
           this.activeMatchId === null
@@ -2961,6 +3022,9 @@ export class ServerDraftAdapter implements EngineAdapter {
         }
         const revision = typeof data.state_revision === "number" ? data.state_revision : null;
         this.acceptedFullKey = data.full_key ?? null;
+        this.acceptedMatchToken = typeof data.player_token === "string" && data.player_token.length > 0
+          ? data.player_token
+          : null;
         if (this.cachedStateRevision !== null && revision !== null
           && revision < this.cachedStateRevision) {
           // A same-key bootstrap that regresses the applied revision must not
@@ -3192,36 +3256,27 @@ export class ServerDraftAdapter implements EngineAdapter {
 
       case "GameOver": {
         const data = msg.data as { winner: PlayerId | null; reason: string };
-        // Transition back to between_rounds — server auto-reports the
-        // match result. Per T-59-09: adapter does NOT send ReportMatchResult.
-        // A command already sent for the ending match on this socket can no
-        // longer be answered by an exact completion: the match key it is
-        // addressed to is cleared below. Settle it here, as a match transition
-        // does, so its promise and slot do not outlive the match.
-        if (this.submission.occupied && this.submissionSocket === sourceSocket && this.submissionSent) {
-          const revoked = this.submission.drop();
-          this.submissionSocket = null;
-          this.submissionFullKey = null;
-          this.submissionSent = false;
-          revoked?.reject(new AdapterError(
-            "REQUEST_FAILED",
-            "The draft match ended before this command completed",
-            true,
-          ));
-        }
-        this.phase = "between_rounds";
-        this.activeMatchId = null;
-        this._gameCode = null;
-        this.activeFullKey = null;
-        this.acceptedFullKey = null;
-        if (this.acceptedGameSocket === sourceSocket) this.acceptedGameSocket = null;
-        this.clearSnapshot();
-        this.emit({ type: "actionPendingChanged", pending: false });
-        this.emit({
-          type: "gameOver",
-          winner: data.winner,
-          reason: data.reason,
-        });
+        this.endMatchGame(data.winner, data.reason, undefined, sourceSocket);
+        break;
+      }
+
+      case "TerminalResult": {
+        const delivery = ((msg.data ?? {}) as { delivery?: unknown }).delivery;
+        // Only a well-formed delivery for the accepted match's exact Full key
+        // ends the game. Any other is ignored before it can claim the ending,
+        // so the live game keeps its submissions and its connection-loss path.
+        if (!isValidFullTerminalDelivery(delivery) || this.acceptedFullKey === null
+          || !sameFullSessionKey(this.acceptedFullKey, delivery.key)) break;
+        // The ending is claimed at admission, before any await.
+        this.endMatchGame(delivery.display.winner, delivery.display.reason, delivery.finalView, sourceSocket);
+        // The delivery is retained before it is acknowledged: the server keeps
+        // it until then, and the seat's match credential can retrieve it again.
+        void (async () => {
+          if (!(await commitFullTerminalDelivery(delivery))) return;
+          if (await acknowledgeFullTerminalDelivery(this.serverUrl, delivery.deliveryId, delivery.credential)) {
+            this.emit({ type: "terminalAcknowledged", fullKey: delivery.key });
+          }
+        })().catch(() => {});
         break;
       }
 
@@ -3255,7 +3310,13 @@ export class ServerDraftAdapter implements EngineAdapter {
 
       case "Error": {
         // Uncorrelated: it answers no draft command this adapter sends to a
-        // draft host, so it settles none and is only surfaced.
+        // draft host, so it settles none and is only surfaced. It is also the
+        // server's only answer to a match concession it refused while the game
+        // goes on, so the accepted match may be conceded again.
+        if (this.matchConcedeSentFor !== null && this.acceptedFullKey !== null
+          && sameFullSessionKey(this.matchConcedeSentFor, this.acceptedFullKey)) {
+          this.matchConcedeSentFor = null;
+        }
         const data = msg.data as { message: string };
         this.emit({ type: "error", message: data.message });
         break;
@@ -3271,6 +3332,54 @@ export class ServerDraftAdapter implements EngineAdapter {
         break;
       }
     }
+  }
+
+  /**
+   * Ends the announced match, once: by the server's `GameOver`, or by its
+   * admitted terminal delivery with that delivery's final view. A match
+   * already ended, or never announced, ends nothing, so a game that receives
+   * both frames ends once in either order. The server reports the match
+   * result itself; the adapter sends no result.
+   */
+  private endMatchGame(
+    winner: PlayerId | null,
+    reason: string,
+    finalView: GameState | undefined,
+    sourceSocket: PhaseSocketTransport,
+  ): void {
+    const endedKey = this.activeFullKey;
+    if (this.activeMatchId === null || endedKey === null) return;
+    // A command already sent for the ending match on this socket can no
+    // longer be answered by an exact completion: the match key it is
+    // addressed to is cleared below. Settle it here, as a match transition
+    // does, so its promise and slot do not outlive the match.
+    if (this.submission.occupied && this.submissionSocket === sourceSocket && this.submissionSent) {
+      const revoked = this.submission.drop();
+      this.submissionSocket = null;
+      this.submissionFullKey = null;
+      this.submissionSent = false;
+      revoked?.reject(new AdapterError(
+        "REQUEST_FAILED",
+        "The draft match ended before this command completed",
+        true,
+      ));
+    }
+    this.phase = "between_rounds";
+    this.activeMatchId = null;
+    this._gameCode = null;
+    this.activeFullKey = null;
+    this.acceptedFullKey = null;
+    this.acceptedMatchToken = null;
+    if (this.acceptedGameSocket === sourceSocket) this.acceptedGameSocket = null;
+    this.clearSnapshot();
+    this.emit({ type: "actionPendingChanged", pending: false });
+    this.emit({
+      type: "gameOver",
+      winner,
+      reason,
+      fullKey: endedKey,
+      ...(finalView === undefined ? {} : { finalView }),
+    });
   }
 
   /**
@@ -3440,6 +3549,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     this.activeMatchId = null;
     this.activeFullKey = null;
     this.acceptedFullKey = null;
+    this.acceptedMatchToken = null;
     this.acceptedGameSocket = null;
     this.stateCodec.release();
     this.submission.drop()?.reject(

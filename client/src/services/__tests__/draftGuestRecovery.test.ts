@@ -15,6 +15,7 @@ import { GENERATION_IO_TIMEOUT_MS, VIEW_TIMEOUT_MS } from "../crossTabTransactio
 import { withSavedDeckLibrary } from "../savedDeckTransaction";
 import {
   ActiveDraftPointerUnavailableError,
+  bindNativeDraftMatch,
   canonicalNativeDraftEndpoint,
   clearPendingNativeDraftCommand,
   clearActiveDraftGuest,
@@ -32,8 +33,10 @@ import {
   loadDraftGuestCapability,
   loadDraftGuestSession,
   loadNativeDraftCapability,
+  loadNativeDraftMatch,
   loadPendingNativeDraftCommand,
   publishActiveNativeDraft,
+  releaseNativeDraftMatch,
   republishActiveDraftGuest,
   republishActiveNativeDraft,
   saveActiveDraftGuest,
@@ -48,8 +51,10 @@ import type {
   ActiveNativeDraftPointer,
   DraftGuestCapability,
   DraftGuestCapabilityOwner,
+  NativeDraftCapabilityHold,
   NativeDraftCapabilityRecord,
   NativeDraftCommand,
+  NativeDraftMatchCredential,
   NativeDraftPointerCapture,
 } from "../draftPersistence";
 
@@ -913,6 +918,98 @@ describe("guest recovery records", () => {
       localStorage.removeItem(POINTER_KEY);
       await expect(republishActiveDraftGuest(standsOn, publication)).resolves.toBeNull();
       expect(localStorage.getItem(POINTER_KEY)).toBeNull();
+    });
+
+    describe("a seat's match credential", () => {
+      const HOLD_C: NativeDraftCapabilityHold = {
+        capabilityId: "cap-C", endpoint: ENDPOINT, draftCode: "NAT001", playerToken: "tok-C",
+      };
+      const FIRST_MATCH: NativeDraftMatchCredential = { fullKey: { game_code: "GAME-FIRST_MATCH", generation: 1 }, fullToken: "full-m1" };
+      const NEXT_MATCH: NativeDraftMatchCredential = { fullKey: { game_code: "GAME-NEXT_MATCH", generation: 1 }, fullToken: "full-m2" };
+
+      /** Makes every write of cap-C's record throw; returns the spy. */
+      function refuseRecordWrites() {
+        const put = IDBObjectStore.prototype.put;
+        return vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+          this: IDBObjectStore,
+          value: unknown,
+          key?: IDBValidKey,
+        ) {
+          if (key === nativeKey("cap-C")) throw new DOMException("refused", "UnknownError");
+          return put.call(this, value, key);
+        });
+      }
+
+      it("keeps a seat's match credential only for its own record", async () => {
+        await saveNativeDraftCapability(capC);
+        await expect(bindNativeDraftMatch(HOLD_C, FIRST_MATCH)).resolves.toBeUndefined();
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(FIRST_MATCH);
+
+        // Another seat's hold changes nothing and reads nothing.
+        const held = await storedNative("cap-C");
+        await bindNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" }, NEXT_MATCH);
+        await bindNativeDraftMatch({ ...HOLD_C, draftCode: "OTHER1" }, null);
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+        await expect(loadNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" })).resolves.toBeNull();
+
+        // A malformed stored credential reads as none, and the seat stays recoverable.
+        await set(nativeKey("cap-C"), {
+          ...(held as object), matchCredential: { fullKey: { game_code: "", generation: 1 }, fullToken: "full-m1" },
+        }, getDraftStore());
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toBeNull();
+        await expect(loadNativeDraftCapability(nativePointer())).resolves.toMatchObject({ type: "present" });
+      });
+
+      it("a bind whose write fails resolves and keeps the stored record", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        const held = await storedNative("cap-C");
+        const putSpy = refuseRecordWrites();
+        await expect(bindNativeDraftMatch(HOLD_C, NEXT_MATCH)).resolves.toBeUndefined();
+        // Reach: the write was attempted at the record's key.
+        expect(putSpy).toHaveBeenCalledWith(expect.anything(), nativeKey("cap-C"));
+        vi.restoreAllMocks();
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+      });
+
+      it("releases only the exact lifetime", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        await releaseNativeDraftMatch(HOLD_C, NEXT_MATCH.fullKey);
+        await releaseNativeDraftMatch(HOLD_C, { ...FIRST_MATCH.fullKey, generation: 2 });
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(FIRST_MATCH);
+
+        // A later match's credential outlives the earlier match's release.
+        await bindNativeDraftMatch(HOLD_C, NEXT_MATCH);
+        await releaseNativeDraftMatch(HOLD_C, FIRST_MATCH.fullKey);
+        await releaseNativeDraftMatch({ ...HOLD_C, playerToken: "tok-other" }, NEXT_MATCH.fullKey);
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toEqual(NEXT_MATCH);
+
+        await releaseNativeDraftMatch(HOLD_C, NEXT_MATCH.fullKey);
+        await expect(loadNativeDraftMatch(HOLD_C)).resolves.toBeNull();
+        const released = await storedNative("cap-C") as Record<string, unknown>;
+        expect(Object.keys(released)).not.toContain("matchCredential");
+        expect(released).toMatchObject(capC);
+      });
+
+      it("a release whose write fails resolves and keeps the stored record", async () => {
+        await saveNativeDraftCapability(capC);
+        await bindNativeDraftMatch(HOLD_C, FIRST_MATCH);
+        const held = await storedNative("cap-C");
+        const putSpy = refuseRecordWrites();
+        await expect(releaseNativeDraftMatch(HOLD_C, FIRST_MATCH.fullKey)).resolves.toBeUndefined();
+        // Reach: the write was attempted at the record's key.
+        expect(putSpy).toHaveBeenCalledWith(expect.anything(), nativeKey("cap-C"));
+        vi.restoreAllMocks();
+        await expect(storedNative("cap-C")).resolves.toEqual(held);
+      });
+
+      it("writes a credential only when there is one", async () => {
+        await saveNativeDraftCapability({ ...capC, matchCredential: FIRST_MATCH });
+        await expect(storedNative("cap-C")).resolves.toMatchObject({ matchCredential: FIRST_MATCH });
+        await saveNativeDraftCapability(capC);
+        expect(Object.keys(await storedNative("cap-C") as object)).not.toContain("matchCredential");
+      });
     });
 
     describe("the cross-tab recovery-pointer transaction", () => {

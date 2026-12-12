@@ -31,6 +31,8 @@ import {
   type RestoreRecordedRule,
 } from "./crossTabTransaction";
 import type { DraftIntergameCommand } from "./intergameCommandLedger";
+import { sameFullSessionKey } from "./fullSessionKey";
+import type { FullSessionKey } from "./multiplayerSession";
 
 export type { PoolInput } from "../adapter/draft-adapter";
 
@@ -218,6 +220,19 @@ export interface NativeDraftCapabilityRecord {
   seatIndex: number;
   participant: NativeDraftParticipant;
   timestamp: number;
+  /**
+   * The seat's current match, present only while one is held: from the
+   * attachment that sent it until that match's terminal delivery is
+   * acknowledged, the terminal bootstrap answers none, or a later attachment
+   * replaces it.
+   */
+  matchCredential?: NativeDraftMatchCredential;
+}
+
+/** One match lifetime of a native seat and the Full player token its attachment sent for it. */
+export interface NativeDraftMatchCredential {
+  fullKey: FullSessionKey;
+  fullToken: string;
 }
 
 /**
@@ -1328,6 +1343,93 @@ function isNativeDraftCapabilityRecord(value: unknown): value is NativeDraftCapa
     && isPositiveFiniteNumber(value.timestamp);
 }
 
+/**
+ * The match credential a stored value holds, total over any input: null for
+ * anything that is not one. A malformed credential never makes its seat's
+ * record unreadable; it reads as none.
+ */
+function nativeDraftMatchCredentialOf(value: unknown): NativeDraftMatchCredential | null {
+  if (!isRecord(value) || !isRecord(value.fullKey)) return null;
+  const { game_code: gameCode, generation } = value.fullKey;
+  if (!isNonEmptyString(gameCode) || !isPositiveSafeInteger(generation) || !isNonEmptyString(value.fullToken)) {
+    return null;
+  }
+  return { fullKey: { game_code: gameCode, generation }, fullToken: value.fullToken };
+}
+
+/** Whether `value` is the well-formed record of exactly this hold's seat. */
+function isNativeDraftCapabilityOf(
+  value: unknown,
+  hold: NativeDraftCapabilityHold,
+): value is NativeDraftCapabilityRecord {
+  return isNativeDraftCapabilityRecord(value)
+    && value.capabilityId === hold.capabilityId
+    && value.playerToken === hold.playerToken
+    && value.endpoint === hold.endpoint
+    && value.draftCode === hold.draftCode;
+}
+
+/** The record without its match credential: what a cleared credential leaves stored. */
+function withoutMatchCredential(record: NativeDraftCapabilityRecord): NativeDraftCapabilityRecord {
+  const { matchCredential: _cleared, ...seat } = record;
+  return seat;
+}
+
+/**
+ * Holds `credential` as the seat's current match, replacing any earlier one,
+ * or removes the held one for null; only in this hold's own record, which
+ * any other stored value keeps unchanged. Never rejects: a failed read or
+ * write keeps the stored record as it is.
+ */
+export async function bindNativeDraftMatch(
+  hold: NativeDraftCapabilityHold,
+  credential: NativeDraftMatchCredential | null,
+): Promise<void> {
+  try {
+    await mutateDraftRecordIf(NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId, (stored) => {
+      if (!isNativeDraftCapabilityOf(stored, hold)) return { type: "keep" };
+      if (credential === null && stored.matchCredential === undefined) return { type: "keep" };
+      const seat = withoutMatchCredential(stored);
+      return { type: "put", value: credential === null ? seat : { ...seat, matchCredential: credential } };
+    });
+  } catch {
+    // Kept: the server holds the delivery, and the next attachment binds again.
+  }
+}
+
+/**
+ * Removes the seat's held match credential only when it names exactly
+ * `fullKey`, so releasing an earlier match never removes a later one. Never
+ * rejects: a failed read or write keeps the stored record as it is.
+ */
+export async function releaseNativeDraftMatch(
+  hold: NativeDraftCapabilityHold,
+  fullKey: FullSessionKey,
+): Promise<void> {
+  try {
+    await mutateDraftRecordIf(NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId, (stored) => {
+      if (!isNativeDraftCapabilityOf(stored, hold)) return { type: "keep" };
+      const held = nativeDraftMatchCredentialOf(stored.matchCredential);
+      if (held === null || !sameFullSessionKey(held.fullKey, fullKey)) return { type: "keep" };
+      return { type: "put", value: withoutMatchCredential(stored) };
+    });
+  } catch {
+    // Kept: a later retrieval asks again.
+  }
+}
+
+/** The match credential this hold's record holds; none for any other record or a failed read. */
+export async function loadNativeDraftMatch(
+  hold: NativeDraftCapabilityHold,
+): Promise<NativeDraftMatchCredential | null> {
+  try {
+    const stored = await get<unknown>(NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId, getDraftStore());
+    return isNativeDraftCapabilityOf(stored, hold) ? nativeDraftMatchCredentialOf(stored.matchCredential) : null;
+  } catch {
+    return null;
+  }
+}
+
 function isActiveNativeDraftPointer(value: unknown): value is ActiveNativeDraftPointer {
   return isRecord(value)
     && value.transport === "native"
@@ -1342,11 +1444,13 @@ function isActiveNativeDraftPointer(value: unknown): value is ActiveNativeDraftP
 /**
  * Commits a native seat's secret half and returns the pointer that leads to
  * it, without writing that pointer: only the installed owner publishes it.
- * Throws on invalid input or a failed write.
+ * A match credential is written only when one is given. Throws on invalid
+ * input or a failed write.
  */
 export async function saveNativeDraftCapability(
   input: Omit<NativeDraftCapabilityRecord, "timestamp">,
 ): Promise<ActiveNativeDraftPointer> {
+  const matchCredential = nativeDraftMatchCredentialOf(input.matchCredential);
   const record: NativeDraftCapabilityRecord = {
     capabilityId: input.capabilityId,
     endpoint: input.endpoint,
@@ -1355,6 +1459,7 @@ export async function saveNativeDraftCapability(
     seatIndex: input.seatIndex,
     participant: input.participant,
     timestamp: Date.now(),
+    ...(matchCredential === null ? {} : { matchCredential }),
   };
   if (!isNativeDraftCapabilityRecord(record)) throw new Error("Invalid native draft recovery capability");
   await set(NATIVE_DRAFT_CAPABILITY_PREFIX + record.capabilityId, record, getDraftStore());
@@ -1777,11 +1882,7 @@ export async function clearUnusableNativeDraft(capture: NativeDraftPointerCaptur
 export async function clearNativeDraftCapability(hold: NativeDraftCapabilityHold): Promise<void> {
   await removeDraftRecordIf(
     NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId,
-    (value) => isNativeDraftCapabilityRecord(value)
-      && value.capabilityId === hold.capabilityId
-      && value.playerToken === hold.playerToken
-      && value.endpoint === hold.endpoint
-      && value.draftCode === hold.draftCode,
+    (value) => isNativeDraftCapabilityOf(value, hold),
   );
   // The pointer is read and removed inside one recovery-pointer transaction.
   await withActiveDraftPointer((txn) => {

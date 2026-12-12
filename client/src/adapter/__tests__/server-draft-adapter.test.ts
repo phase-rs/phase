@@ -43,6 +43,13 @@ import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
 import { getDraftStore, type PendingNativeDraftCommand } from "../../services/draftPersistence";
 import type * as DraftPersistence from "../../services/draftPersistence";
+import {
+  clearFullTerminalDelivery,
+  commitFullTerminalDelivery,
+  isValidFinalView,
+  loadFullTerminalDelivery,
+} from "../../services/fullTerminalResult";
+import { gameStateFactory } from "../../test/factories/gameStateFactory";
 
 const artIO = vi.hoisted(() => ({
   face: vi.fn(),
@@ -5399,6 +5406,36 @@ describe("ServerDraftAdapter — negotiated StateCodecV1", () => {
           expect.stringContaining('"type":"DraftAction"'),
         ));
         void afterAdoption;
+      } finally {
+        adapter.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it("concedes nothing while the reattach is unconfirmed, and on the adopted socket once it accepts the match", async () => {
+      vi.useFakeTimers();
+      const { adapter, ws, candidate, reconnecting } = await sentCandidate({ withCommand: false });
+      const events: unknown[] = [];
+      adapter.onEvent((event) => events.push(event));
+      const conceded = (socket: MockWebSocket) => writtenFrames(socket).filter((frame) => frame.type === "ConcedeMatch");
+      try {
+        adapter.sendMatchConcede();
+        expect(conceded(ws)).toEqual([]);
+        expect(conceded(candidate)).toEqual([]);
+
+        // Positive control: once adopted, the candidate's own GameStarted lets it concede.
+        answerReconnected(candidate, createMockDraftView());
+        await vi.waitFor(() => expect(reconnecting.value()).toEqual({ resolvedWith: undefined }));
+        candidate.dispatchSynthetic("message", draftFrame("Full", {
+          type: "GameStarted",
+          data: { state: matchState("adopted-start"), your_player: 0, full_key: FULL_KEY },
+        }));
+        await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+          type: "gameStateUpdated", state: expect.objectContaining({ label: "adopted-start" }),
+        })));
+        adapter.sendMatchConcede();
+        expect(conceded(candidate)).toHaveLength(1);
+        expect(conceded(ws)).toEqual([]);
       } finally {
         adapter.dispose();
         vi.useRealTimers();
@@ -11530,5 +11567,328 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
       expect(nativeDraftAttachmentEnded(withReadings!)).toBe(true);
       expect(nativeDraftAttachmentEnded(without!)).toBe(true);
     });
+  });
+});
+
+describe("ServerDraftAdapter — a native match's terminal delivery and concession", () => {
+  const MATCH_TOKEN = "full-seat-token";
+  const NEXT_KEY = { game_code: "GAME02", generation: 1 };
+  const TERMINAL_RECORD_KEY = `phase-full-terminal:${FULL_KEY.game_code}:${FULL_KEY.generation}`;
+  let adapter: ServerDraftAdapter;
+  let ws: MockWebSocket;
+  let events: ServerDraftAdapterEvent[];
+
+  beforeEach(async () => {
+    await clearFullTerminalDelivery(FULL_KEY);
+    await clearFullTerminalDelivery(NEXT_KEY);
+    MockWebSocket.last = null;
+    adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+    const creating = adapter.createDraft({
+      displayName: "Alice", setCodes: ["MKM"], kind: "Premier", public: true,
+      tournamentFormat: "Swiss", podPolicy: "Competitive", podSize: 8,
+    });
+    ws = await completeHandshake();
+    answerCreated(ws);
+    await creating;
+    events = [];
+    adapter.onEvent((event) => events.push(event));
+  });
+
+  afterEach(() => {
+    adapter.dispose();
+    vi.restoreAllMocks();
+  });
+
+  /** The server's announcement of match `matchId` under `key`, carrying the seat's draft credential. */
+  function announce(key = FULL_KEY, matchId = "r1-t0"): void {
+    receive(ws, "DraftMatchStart", {
+      match_id: matchId, round: 1, game_code: key.game_code, full_key: key,
+      player_token: "match-draft-token", your_player: 0, opponent_name: "Bob", opponent_player: 1,
+    });
+  }
+
+  /** The announced match's `GameStarted`, carrying the seat's Full credential unless `fields` replaces it. */
+  function start(key = FULL_KEY, fields: Record<string, unknown> = {}): void {
+    receive(ws, "GameStarted", {
+      state: matchState("started"), your_player: 0, full_key: key, player_token: MATCH_TOKEN, ...fields,
+    });
+  }
+
+  function delivery(fields: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      key: FULL_KEY, terminalRevision: 3, deliveryId: "del-1", credential: "cred-1",
+      display: { winner: 1, reason: "Match conceded" }, ...fields,
+    };
+  }
+
+  const ended = () => events.filter((event) => event.type === "gameOver");
+  const acknowledged = () => events.filter((event) => event.type === "terminalAcknowledged");
+
+  /** The terminal-only socket opened after `previous`, through its handshake, once `type` is written on it. */
+  async function terminalRequest(previous: MockWebSocket, type: string): Promise<{ socket: MockWebSocket; request: WrittenFrame }> {
+    await vi.waitFor(() => expect(MockWebSocket.last).not.toBe(previous));
+    const socket = MockWebSocket.last!;
+    socket.dispatchSynthetic("message", SERVER_HELLO);
+    await vi.waitFor(() => expect(writtenFrames(socket).map((frame) => frame.type)).toContain(type));
+    return { socket, request: writtenFrames(socket).find((frame) => frame.type === type)! };
+  }
+
+  /** Answers the acknowledgement of `deliveryId` on `socket` with the server's release of `releasedId`. */
+  async function answerAcknowledgement(socket: MockWebSocket, releasedId: string): Promise<void> {
+    receive(socket, "TerminalDeliveryAcknowledged", { delivery_id: releasedId });
+    // Reach: the request helper read the reply and closed its socket.
+    await vi.waitFor(() => expect(socket.close).toHaveBeenCalled());
+    await drainArt();
+  }
+
+  /** A private constant of the native server, read from its source; throws when the declaration is gone. */
+  function serverConstant(name: string): string {
+    const source = readFileSync(resolve(repoRoot(), "crates/phase-server/src/main.rs"), "utf8");
+    const match = new RegExp(`const ${name}: &str =\\s*"([^"]*)";`).exec(source);
+    if (!match) throw new Error(`${name} was not found in main.rs`);
+    return match[1]!;
+  }
+
+  it("ends the accepted match once on its terminal delivery, then ignores its GameOver", async () => {
+    announce();
+    start();
+    const finalView = gameStateFactory.gameOver(1).build();
+    // Reach: the final view is one a delivery may carry.
+    expect(isValidFinalView(finalView)).toBe(true);
+
+    receive(ws, "TerminalResult", { delivery: delivery({ finalView }) });
+    expect(ended()).toEqual([
+      { type: "gameOver", winner: 1, reason: "Match conceded", fullKey: FULL_KEY, finalView },
+    ]);
+    expect(adapter.currentPhase).toBe("between_rounds");
+    expect(adapter.currentMatchIdentity).toBeNull();
+    expect(adapter.currentMatchCredential).toBeNull();
+
+    receive(ws, "GameOver", { winner: 0, reason: "late" });
+    expect(ended()).toHaveLength(1);
+    const { socket } = await terminalRequest(ws, "AckTerminalDelivery");
+    await answerAcknowledgement(socket, "del-1");
+  });
+
+  it("ends the accepted match once on its GameOver, then ignores its terminal delivery", async () => {
+    const nextRecordKey = TERMINAL_RECORD_KEY.replace(
+      `${FULL_KEY.game_code}:${FULL_KEY.generation}`, `${NEXT_KEY.game_code}:${NEXT_KEY.generation}`,
+    );
+    const reads: IDBValidKey[] = [];
+    const read = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      if (key === TERMINAL_RECORD_KEY || key === nextRecordKey) reads.push(key);
+      return read.call(this, key);
+    });
+    announce();
+    start();
+    receive(ws, "GameOver", { winner: 0, reason: "life total" });
+    // Reach: the GameOver ended the match.
+    expect(ended()).toEqual([{ type: "gameOver", winner: 0, reason: "life total", fullKey: FULL_KEY }]);
+
+    receive(ws, "TerminalResult", { delivery: delivery() });
+    expect(ended()).toHaveLength(1);
+    // Dropped before any claim: its retention never starts, and no terminal socket opens.
+    await drainArt();
+    expect(reads).toEqual([]);
+    expect(MockWebSocket.last).toBe(ws);
+
+    // Positive control: the same drain records the retention read of the next match's admitted delivery.
+    announce(NEXT_KEY, "r2-t0");
+    start(NEXT_KEY);
+    receive(ws, "TerminalResult", { delivery: delivery({ key: NEXT_KEY }) });
+    expect(ended()).toHaveLength(2);
+    await drainArt();
+    expect(reads).toEqual([nextRecordKey]);
+    const { socket } = await terminalRequest(ws, "AckTerminalDelivery");
+    await answerAcknowledgement(socket, "del-1");
+  });
+
+  it.each([
+    ["another lifetime's", false, () => delivery({ key: { ...FULL_KEY, generation: FULL_KEY.generation + 1 } })],
+    ["a malformed", false, () => {
+      const { credential: _dropped, ...rest } = delivery();
+      return rest;
+    }],
+    ["an early", true, () => delivery()],
+  ] as const)("ignores %s delivery before claiming the ending", async (_label, early, hostile) => {
+    announce();
+    if (!early) start();
+    receive(ws, "TerminalResult", { delivery: hostile() });
+    expect(ended()).toEqual([]);
+    expect(adapter.currentPhase).toBe("match");
+    if (early) start();
+    // The live game still submits.
+    const submitted = adapter.submitAction({ type: "PassPriority" }, 0);
+    expect(submissionTypes(ws)).toEqual(["Action"]);
+    receive(ws, "StateUpdate", { state: matchState("after"), events: [], full_key: FULL_KEY });
+    await submitted;
+
+    // Positive control: the exact delivery ends the game.
+    receive(ws, "TerminalResult", { delivery: delivery() });
+    expect(ended()).toHaveLength(1);
+    const { socket } = await terminalRequest(ws, "AckTerminalDelivery");
+    await answerAcknowledgement(socket, "del-1");
+  });
+
+  it.each([
+    ["names it", "del-1", false, 1],
+    ["names another delivery", "del-other", false, 0],
+    ["arrives after dispose", "del-1", true, 0],
+  ] as const)("retains a delivery before acknowledging it; a release that %s is reported accordingly", async (
+    _label, releasedId, disposeFirst, reports,
+  ) => {
+    announce();
+    start();
+    receive(ws, "TerminalResult", { delivery: delivery() });
+    await vi.waitFor(() => expect(MockWebSocket.last).not.toBe(ws));
+    // The acknowledgement's socket opens only once the delivery is retained.
+    await expect(loadFullTerminalDelivery(FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
+    const { socket, request } = await terminalRequest(ws, "AckTerminalDelivery");
+    expect(request.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
+
+    if (disposeFirst) adapter.dispose();
+    await answerAcknowledgement(socket, releasedId);
+    expect(acknowledged()).toEqual(reports === 1 ? [{ type: "terminalAcknowledged", fullKey: FULL_KEY }] : []);
+  });
+
+  it("acknowledges nothing it could not retain", async () => {
+    await commitFullTerminalDelivery({
+      key: FULL_KEY, terminalRevision: 2, deliveryId: "del-other", credential: "cred-other",
+      display: { winner: 0, reason: "earlier" },
+    });
+    const reads: IDBRequest[] = [];
+    const read = IDBObjectStore.prototype.get;
+    vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
+      const request = read.call(this, key);
+      if (key === TERMINAL_RECORD_KEY) reads.push(request);
+      return request;
+    });
+    announce();
+    start();
+    receive(ws, "TerminalResult", { delivery: delivery() });
+    // Reach: the game ended, and its retention read the key's committed delivery.
+    expect(ended()).toHaveLength(1);
+    await vi.waitFor(() => expect(reads.map((request) => request.readyState)).toEqual(["done"]));
+    await drainArt();
+    expect(MockWebSocket.last).toBe(ws);
+    expect(acknowledged()).toEqual([]);
+  });
+
+  it("holds the attached match's Full credential only for that match", () => {
+    announce();
+    expect(adapter.currentMatchCredential).toBeNull();
+    start(FULL_KEY, { state_revision: 5 });
+    expect(adapter.currentMatchCredential).toEqual({ fullKey: FULL_KEY, fullToken: MATCH_TOKEN });
+    // The seat's draft credential is still the one the announcement carried.
+    expect(adapter.credential?.playerToken).toBe("match-draft-token");
+    // A same-key bootstrap that regresses the applied revision still records its own credential.
+    start(FULL_KEY, { state_revision: 3, player_token: "full-seat-token-2" });
+    expect(adapter.currentMatchCredential).toEqual({ fullKey: FULL_KEY, fullToken: "full-seat-token-2" });
+    // One that carries none holds none.
+    start(FULL_KEY, { state_revision: 6, player_token: undefined });
+    expect(adapter.currentMatchCredential).toBeNull();
+    start(FULL_KEY, { state_revision: 7 });
+    expect(adapter.currentMatchCredential).not.toBeNull();
+
+    // A new match's announcement drops it until that match's own GameStarted.
+    announce(NEXT_KEY, "r2-t0");
+    expect(adapter.currentMatchCredential).toBeNull();
+    start(NEXT_KEY);
+    expect(adapter.currentMatchCredential).toEqual({ fullKey: NEXT_KEY, fullToken: MATCH_TOKEN });
+    // The game's end drops it.
+    receive(ws, "GameOver", { winner: 0, reason: "life total" });
+    expect(adapter.currentMatchCredential).toBeNull();
+
+    announce(FULL_KEY, "r3-t0");
+    start();
+    expect(adapter.currentMatchCredential).not.toBeNull();
+    adapter.dispose();
+    expect(adapter.currentMatchCredential).toBeNull();
+  });
+
+  it("announces a match transition's settled reattach after its view", () => {
+    announce();
+    const requestId = sentRequestId(ws, "ReconnectDraft");
+    events.length = 0;
+    answerReconnected(ws, createMockDraftView({ status: "MatchInProgress" }), requestId);
+    // Reach: the reattach's view was announced.
+    expect(events.map((event) => event.type)).toEqual(["draftViewUpdated", "reconnected"]);
+  });
+
+  it("announces a reconnect's settled reattach once, and a refused one not at all", async () => {
+    const seat = () => {
+      MockWebSocket.last = null;
+      const reconnecting = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+      const seen: string[] = [];
+      reconnecting.onEvent((event) => seen.push(event.type));
+      return { reconnecting, seen };
+    };
+    const settled = seat();
+    try {
+      const reattach = settled.reconnecting.reconnectDraft({ draftCode: "ABCD12", playerToken: "tok123", seatIndex: 0 });
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = await completeHandshake();
+      answerReconnected(socket, createMockDraftView());
+      await reattach;
+      expect(settled.seen.filter((type) => type === "draftViewUpdated" || type === "reconnected"))
+        .toEqual(["draftViewUpdated", "reconnected"]);
+    } finally {
+      settled.reconnecting.dispose();
+    }
+
+    const refused = seat();
+    try {
+      const reattach = trackRejection(refused.reconnecting.reconnectDraft({ draftCode: "ABCD12", playerToken: "tok123", seatIndex: 0 }));
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = await completeHandshake();
+      answerRejected(socket, "ReconnectDraft", "Draft not found");
+      // Reach: the refusal settled the reattach.
+      expect(await reattach()).toMatchObject({ message: expect.stringContaining("Draft not found") });
+      expect(refused.seen).not.toContain("reconnected");
+    } finally {
+      refused.reconnecting.dispose();
+    }
+  });
+
+  it("concedes the attached match once per lifetime, and again after the server's refusal", () => {
+    const conceded = () => writtenFrames(ws).filter((frame) => frame.type === "ConcedeMatch");
+    expect(adapter.supportsMatchConcede).toBe(true);
+    announce();
+    // Not yet accepted: nothing is sent.
+    adapter.sendMatchConcede();
+    expect(conceded()).toEqual([]);
+
+    start();
+    adapter.sendMatchConcede();
+    expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: "ConcedeMatch" }));
+    expect(conceded()).toHaveLength(1);
+    // A second press for the same lifetime sends nothing.
+    adapter.sendMatchConcede();
+    expect(conceded()).toHaveLength(1);
+
+    // The server refused the forfeit and the game goes on: the next press sends again.
+    receive(ws, "Error", { message: serverConstant("DRAFT_MATCH_FORFEIT_UNREADABLE") });
+    adapter.sendMatchConcede();
+    expect(conceded()).toHaveLength(2);
+
+    // A later match is conceded on its own.
+    announce(NEXT_KEY, "r2-t0");
+    start(NEXT_KEY);
+    adapter.sendMatchConcede();
+    expect(conceded()).toHaveLength(3);
+  });
+
+  it("concedes nothing on a closed socket", () => {
+    const conceded = () => writtenFrames(ws).filter((frame) => frame.type === "ConcedeMatch");
+    announce();
+    start();
+    ws.readyState = MockWebSocket.CLOSED;
+    adapter.sendMatchConcede();
+    expect(conceded()).toEqual([]);
+    // Positive control: the same lifetime on the open socket is conceded.
+    ws.readyState = MockWebSocket.OPEN;
+    adapter.sendMatchConcede();
+    expect(conceded()).toHaveLength(1);
   });
 });
