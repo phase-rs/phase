@@ -22,14 +22,21 @@ import type { ObjectId } from "../adapter/types.ts";
  *
  * Because hooks can't run per-item, a single shared long-press timer serves the
  * whole list: only one pointer is active at a time, so each card's onPointerDown
- * records its object ID or public card name for the timer to read. The click
- * a browser synthesizes after a long press is
- * swallowed in the CAPTURE phase (which runs before the caller's bubble-phase
- * onClick), so the preview gesture never also toggles selection — callers keep a
- * plain onClick and need no firedRef plumbing.
+ * records its object ID or public card name, and its surface, for the timer to
+ * read. The click a browser synthesizes after a long press is swallowed in the
+ * CAPTURE phase (which runs before the caller's bubble-phase onClick), so the
+ * preview gesture never also toggles selection — callers keep a plain onClick
+ * and need no firedRef plumbing.
  *
  *   const hoverProps = useInspectHoverProps();
  *   <button {...hoverProps(id)} onClick={() => select(id)} />
+ *
+ * The surface owns the long press's request, so that its own hover leave, and
+ * only that, closes it (see `hoverOwner`). A card's surface is its object ID; a
+ * tile showing a published card name passes a key of its own, since two tiles
+ * can show the same name:
+ *
+ *   <div {...hoverProps(name, `face-up:${index}`)} />
  *
  * For per-card components (where useCardHover is callable), prefer useCardHover.
  */
@@ -38,22 +45,23 @@ export function useInspectHoverProps() {
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
 
-  // Which card most recently began a press — lets the single shared long-press
-  // timer resolve the correct target on fire (one active pointer at a time).
+  // Which card most recently began a press, and its surface's owner — lets the
+  // single shared long-press timer resolve the correct target on fire (one
+  // active pointer at a time).
   const pressedTargetRef = useRef<ObjectId | string | null>(null);
+  const pressedOwnerRef = useRef<string | undefined>(undefined);
   const pressedPlacementRef = useRef<PreviewPlacement>("cursor");
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback((pointerType: string) => {
       const target = pressedTargetRef.current;
       if (target != null) {
-        // Owners and leaves name game objects; a published card name has neither.
         inspectObjectSticky(
           target,
           undefined,
           pressedPlacementRef.current,
           undefined,
           undefined,
-          typeof target === "number" ? hoverOwner(target) : undefined,
+          pressedOwnerRef.current,
           pointerType,
         );
       }
@@ -66,7 +74,7 @@ export function useInspectHoverProps() {
   const cancelLongPress = longPressHandlers.onPointerLeave;
 
   return useCallback(
-    (target: ObjectId | string) => ({
+    (target: ObjectId | string, surface: ObjectId | string = target) => ({
       // Spread first so the composed handlers below deterministically win the
       // `onPointerDown` / `onPointerLeave` key collisions.
       ...longPressHandlers,
@@ -80,6 +88,7 @@ export function useInspectHoverProps() {
       onPointerDown: (e: React.PointerEvent) => {
         if (e.pointerType !== "touch" || !e.isPrimary || e.button !== 0) return;
         pressedTargetRef.current = target;
+        pressedOwnerRef.current = hoverOwner(surface);
         pressedPlacementRef.current = e.currentTarget.closest("[data-card-preview-dock='side']")
           ? "side"
           : "cursor";
@@ -99,8 +108,7 @@ export function useInspectHoverProps() {
         // On touch the finger-lift fires a leave, which would wipe the sticky
         // preview the long-press just opened.
         if (e.pointerType === "touch") return;
-        if (typeof target === "number") leaveInspect(target);
-        else inspectObject(null);
+        leaveInspect(surface);
       },
       // Capture phase runs before the caller's bubble-phase onClick, so a
       // stopPropagation here swallows the post-long-press click without the

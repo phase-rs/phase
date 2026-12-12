@@ -534,7 +534,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       if (!hasPriority) return;
 
       setSelectedCardId(objectId);
-      requestInspect(objectId, undefined, "hover", "cursor", "playerHand");
+      const pointerType = e?.nativeEvent instanceof PointerEvent ? e.nativeEvent.pointerType : undefined;
+      requestInspect(objectId, undefined, "hover", "cursor", "playerHand", pointerType);
     },
     [isMobile, hasPriority, requestInspect, setMobileHandOpen],
   );

@@ -303,8 +303,9 @@ export function SeparatePilesChoiceModal({
     );
   };
 
-  const renderPublicCard = (name: string) => (
-    <div role="group" aria-label={name} {...hoverProps(name)}>
+  // Two face-up tiles can show the same name, so each is its own preview surface.
+  const renderPublicCard = (name: string, index: number) => (
+    <div role="group" aria-label={name} {...hoverProps(name, `face-up:${index}`)}>
       <CardImage cardName={name} size="normal" />
     </div>
   );
@@ -325,7 +326,7 @@ export function SeparatePilesChoiceModal({
             pileDisplay.face_up_names.map((_, index) => index),
             t("separatePiles.faceUp"),
             "sky",
-            (index) => renderPublicCard(pileDisplay.face_up_names[index]),
+            (index) => renderPublicCard(pileDisplay.face_up_names[index], index),
           )}
         </>
       ) : (

@@ -480,7 +480,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
 
   const accessibleEntryName =
     [displaySourceName, isSpell ? "" : abilityLabel].filter(Boolean).join(", ") || t("stack.title");
-  const performEntryAction = () => {
+  // `pointerType` is the input of the click that activated the card; keyboard activation has none.
+  const performEntryAction = (pointerType?: string) => {
     if (isValidTarget) {
       dispatchAction({ type: "ChooseTarget", data: { target: { Object: choiceObjectId } } });
     } else if (
@@ -488,8 +489,8 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       useUiStore.getState().cardGestureHoldOwners.size > 0
     ) {
       // A click made while a refusal holds previews back, or a card's release is still being
-      // decided, is a request, not a hover: it waits.
-      openStickyPreview();
+      // decided, is a request, not a hover: it waits, keeping the input that asked for it.
+      openStickyPreview(pointerType);
     } else {
       openPreview();
     }
@@ -507,7 +508,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       // Choosing it as a target is never held back.
       if (tapOpensCalloutOnly()) return;
     }
-    performEntryAction();
+    performEntryAction(lastPointerType.current ?? undefined);
   };
   // Escape shuts this entry's bubble, from its card or from inside the bubble (focus goes
   // back to the card). An open menu or dialog of the bubble takes Escape for itself.

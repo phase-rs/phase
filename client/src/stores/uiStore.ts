@@ -171,13 +171,14 @@ function showsTarget(
   return id != null ? s.inspectedObjectId === id : s.inspectedCardName === name;
 }
 
-/** The owner a pointer surface gives the requests made on card `id` (a long press, a click),
- *  so that card's own hover leave, and only that, closes them. */
-export const hoverOwner = (id: ObjectId): string => `hover:${id}`;
+/** The owner a pointer surface gives the requests made on it (a long press, a click), so that
+ *  surface's own hover leave, and only that, closes them. The surface is a card's object id, or
+ *  the key of a tile showing a published card name, which has no object. */
+export const hoverOwner = (surface: ObjectId | string): string => `hover:${surface}`;
 
 // Set while `leaveInspect` runs, and kept by the leave waiting out its grace period when the
-// card being left is the one whose preview is shown.
-let leavingCardId: ObjectId | null = null;
+// surface being left is the one whose preview is shown.
+let leavingSurface: ObjectId | string | null = null;
 let pendingLeaveIsShownCards = false;
 
 function cancelPreviewTimers(): void {
@@ -530,18 +531,21 @@ interface UiStoreActions {
   /** Close the preview, or the held-back request, that `owner` asked for, and nothing
    *  else. Returns whether it owned either. Unlike a hover leave it is immediate. */
   closePreviewOf: (owner: string) => boolean;
-  /** The pointer left card `id`: a hover leave that names its card. A request a refusal held
-   *  back outlasts the leave of any card, except the leave of the pointer surface (`hoverOwner(id)`)
-   *  that made it: a log click for the same card is not that surface's. */
-  leaveInspect: (id: ObjectId) => void;
+  /** The pointer left `surface` (a card's object id, or a published-name tile's key): a hover
+   *  leave that names its surface. A request a refusal held back outlasts the leave of any
+   *  surface, except the leave of the pointer surface (`hoverOwner(surface)`) that made it: a log
+   *  click for the same card is not that surface's. */
+  leaveInspect: (surface: ObjectId | string) => void;
   /** Ask for a preview from an interaction that means it (a click): shown at once, unless a
-   *  refusal or a card release still being decided holds previews back, when it waits. */
+   *  refusal or a card release still being decided holds previews back, when it waits, keeping
+   *  `pointerType`, the input that asked for it. */
   requestInspect: (
     id: ObjectId,
     faceIndex?: number,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
     source?: PreviewSource,
+    pointerType?: string,
   ) => void;
   dismissPreview: () => void;
   setAltHeld: (held: boolean) => void;
@@ -821,7 +825,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // is cancelled if a new inspectObject(id) arrives in the same frame. Keep a
       // delayed show pending until this check resolves: cancelling it immediately
       // made a configured hover delay uniquely vulnerable to transient leaves.
-      if (leavingCardId !== null && get().previewOwner === hoverOwner(leavingCardId)) pendingLeaveIsShownCards = true;
+      if (leavingSurface !== null && get().previewOwner === hoverOwner(leavingSurface)) pendingLeaveIsShownCards = true;
       if (pendingClearTimer != null) return; // already scheduled
       pendingClearTimer = setTimeout(() => {
         pendingClearTimer = null;
@@ -861,23 +865,23 @@ export const useUiStore = create<UiStore>()((set, get) => ({
     }
   },
 
-  leaveInspect: (id) => {
+  leaveInspect: (surface) => {
     // A refusal drops every hover event, a leave included: close what this surface asked for now.
     if (get().cardReturnPreviewOwners.size > 0) {
-      get().closePreviewOf(hoverOwner(id));
+      get().closePreviewOf(hoverOwner(surface));
       return;
     }
-    leavingCardId = id;
+    leavingSurface = surface;
     try {
       get().inspectObject(null);
     } finally {
-      leavingCardId = null;
+      leavingSurface = null;
     }
   },
 
-  requestInspect: (id, faceIndex, timing, placement = "cursor", source) => {
+  requestInspect: (id, faceIndex, timing, placement = "cursor", source, pointerType) => {
     const held = get().cardReturnPreviewOwners.size > 0 || get().cardGestureHoldOwners.size > 0;
-    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id));
+    if (held) get().inspectObjectSticky(id, faceIndex ?? 0, placement, undefined, source, hoverOwner(id), pointerType);
     else get().inspectObject(id, faceIndex, timing, placement, source);
   },
 

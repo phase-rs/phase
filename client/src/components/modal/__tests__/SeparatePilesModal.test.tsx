@@ -286,6 +286,69 @@ describe("SeparatePilesChoiceModal (via CardChoiceModal)", () => {
     });
   });
 
+  // A wide touch device with a mouse: the finger long-presses a face-up tile
+  // while a refused card is still returning, and the mouse moves on.
+  it("closes a face-up tile's request held by a refusal on that tile's own mouse leave, and on no other", () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("innerWidth", 1440);
+    usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
+    const waitingFor = useGameStore.getState().waitingFor!;
+    useGameStore.setState({
+      gameState: {
+        ...baseState(waitingFor),
+        derived: {
+          private_library_pile: {
+            faces: "FaceDownFirst",
+            face_down_count: 2,
+            face_up_names: ["Island", "Island"],
+          },
+        },
+      },
+    });
+    render(<><CardChoiceModal /><GameCardPreview /></>);
+    const [island, otherIsland] = screen.getAllByRole("group", { name: "Island" });
+    const touch = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1, clientX: 10, clientY: 10 };
+    const mouseLeave = (tile: Element) => {
+      fireEvent.pointerLeave(tile, { pointerType: "mouse" });
+      act(() => vi.advanceTimersByTime(50));
+    };
+    const { suppressCardReturnPreview, releaseCardReturnPreview } = useUiStore.getState();
+    const longPressDuringRefusal = () => {
+      act(() => suppressCardReturnPreview("return"));
+      fireEvent.pointerDown(island, touch);
+      act(() => vi.advanceTimersByTime(500));
+      fireEvent.pointerUp(island, touch);
+      // The opening finger's lift is a touch leave: it keeps the request.
+      fireEvent.pointerLeave(island, touch);
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: null, fallbackCardName: "Island" });
+    };
+
+    try {
+      // During the return: another tile's leave, even one of the same name, keeps the request;
+      // its own tile's leave closes it, so nothing opens when the return ends.
+      longPressDuringRefusal();
+      mouseLeave(otherIsland);
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ fallbackCardName: "Island" });
+      mouseLeave(island);
+      expect(useUiStore.getState().deliberateInspection).toBeNull();
+      act(() => releaseCardReturnPreview("return"));
+      expect(useUiStore.getState().inspectedCardName).toBeNull();
+      expect(document.querySelector("[data-card-preview]")).toBeNull();
+
+      // After the return: the request it revealed outlasts another tile's leave and closes on its own.
+      longPressDuringRefusal();
+      act(() => releaseCardReturnPreview("return"));
+      expect(document.querySelector("[data-card-preview] img")).toHaveAttribute("alt", "Island");
+      mouseLeave(otherIsland);
+      expect(useUiStore.getState().inspectedCardName).toBe("Island");
+      mouseLeave(island);
+      expect(useUiStore.getState().inspectedCardName).toBeNull();
+    } finally {
+      // A failed step must not leave previews held back for the tests after it.
+      act(() => releaseCardReturnPreview("return"));
+    }
+  });
+
   describe.each([
     {
       identity: "Bala Ged Recovery // Bala Ged Sanctuary",

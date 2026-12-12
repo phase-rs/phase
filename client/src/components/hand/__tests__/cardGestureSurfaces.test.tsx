@@ -601,6 +601,39 @@ describe("hand card surface", () => {
     }
   });
 
+  it.each([["touch", "touch"], ["mouse", "other"]] as const)(
+    "keeps a %s click on a hand card during the static refusal as that input's request",
+    async (pointerType, recorded) => {
+      vi.useFakeTimers();
+      const { animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode } = usePreferencesStore.getState();
+      usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0, cardPreviewMode: "side" });
+      try {
+        const counterspell = gameObjectFactory.instant().withId(HAND_CARD).inHand().named("Counterspell").build();
+        const forest = gameObjectFactory.withId(303).inHand().named("Forest").build();
+        const state = gameStateFactory.withPlayers({ id: 0, hand: [HAND_CARD, 303] }, 1)
+          .withObjects(counterspell, forest).build();
+        seed({ state });
+        const { container } = render(<PlayerHand />);
+        const card = container.querySelector(`[data-hand-card][data-object-id="${HAND_CARD}"]`)!;
+        const other = container.querySelector(`[data-hand-card][data-object-id="303"]`)!;
+        dragDouble.scope.current = card;
+
+        drive(card, { x: 0, y: -120 });
+        await settle();
+        fireEvent(other, new PointerEvent("click", { bubbles: true, cancelable: true, detail: 1, pointerType }));
+        expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+
+        act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS));
+        expect(useUiStore.getState()).toMatchObject({ inspectedObjectId: 303, previewSticky: true, previewInput: recorded });
+      } finally {
+        act(() => {
+          useUiStore.getState().dismissPreview();
+          usePreferencesStore.setState({ animationSpeedMultiplier, cardPreviewHoverDelayMs, cardPreviewMode });
+        });
+      }
+    },
+  );
+
   it("returns a sideways drag quietly and leaves hover enabled at motion speed zero", async () => {
     const { animationSpeedMultiplier, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ animationSpeedMultiplier: 0, cardPreviewHoverDelayMs: 0 });
