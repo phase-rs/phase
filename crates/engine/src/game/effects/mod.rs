@@ -14376,6 +14376,7 @@ fn static_mode_reads_filter_population(
         StaticMode::Continuous
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
         | StaticMode::CantAttack
         | StaticMode::CantBlock
         | StaticMode::CantAttackOrBlock

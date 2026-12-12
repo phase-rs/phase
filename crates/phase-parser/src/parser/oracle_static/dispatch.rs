@@ -10,7 +10,7 @@ use super::{
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
 use crate::types::ability::Designation;
-use crate::types::statics::ProhibitionScope;
+use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::peek;
 
 /// CR 201.5: Consume a self-reference subject — `~` (produced by
@@ -842,6 +842,19 @@ pub(crate) fn try_parse_lethal_damage_determined_by_power_static(
     })
 }
 
+/// CR 609.4 + CR 120.3d: A damage result rule for all recipients.
+fn parse_global_damage_result_keyword(input: &str) -> OracleResult<'_, DamageResultKeyword> {
+    let (input, _) = tag("all damage is dealt as though its source had ").parse(input)?;
+    let (input, keyword) = value(DamageResultKeyword::Wither, tag("wither")).parse(input)?;
+    let (input, _) = opt(tag(".")).parse(input)?;
+    eof(input)?;
+    Ok((input, keyword))
+}
+
+pub(crate) fn is_global_damage_result_static(lower: &str) -> bool {
+    parse_global_damage_result_keyword(lower).is_ok()
+}
+
 /// CR 509.1b: "Creatures with power <comparison> <quantity> can't
 /// block this creature." — a can't-be-blocked-by restriction whose blocker
 /// filter gates on a power threshold that may be DYNAMIC (Kraken of the Straits:
@@ -1101,6 +1114,13 @@ pub(crate) fn parse_static_line_inner(
     // CR 514.2: "Damage isn't removed from [subject] during cleanup steps."
     if let Some(def) = parse_damage_not_removed_during_cleanup(&tp, &text) {
         return Some(def);
+    }
+    if let Some((keyword, _)) = nom_on_lower(&text, &lower, parse_global_damage_result_keyword) {
+        return Some(
+            StaticDefinition::new(StaticMode::DamageAsThoughSourceHad { keyword })
+                .affected(TargetFilter::Any)
+                .description(text.to_string()),
+        );
     }
     // CR 120.6 + CR 704.5g: "Lethal damage dealt to [subject] is determined by their power
     // rather than their toughness." (Zilortha, Strength Incarnate).

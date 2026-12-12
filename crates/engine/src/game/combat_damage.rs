@@ -3,10 +3,11 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser, owed_toxic_poison,
-    pre_replacement_damage_gate, settle_parked_player_damage_results,
-    tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
-    DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
+    apply_damage_after_replacement, combat_object_damage_result_chooser,
+    damage_results_in_counters, owed_toxic_poison, pre_replacement_damage_gate,
+    settle_parked_player_damage_results, tally_map_from_record_entries,
+    wither_infect_post_counter_core, DamageContext, DamageGateOutcome, DamagePostLossDrainOutcome,
+    DamageResult, PostCounterFlow,
 };
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
@@ -957,10 +958,16 @@ pub(crate) fn assess_combat_impact(
     };
     if attacker_context.has_deathtouch
         || blocker_context.has_deathtouch
-        || attacker_context.has_wither
-        || blocker_context.has_wither
-        || attacker_context.has_infect
-        || blocker_context.has_infect
+        || damage_results_in_counters(
+            state,
+            &attacker_context,
+            &TargetRef::Object(blocker.object_id),
+        )
+        || damage_results_in_counters(
+            state,
+            &blocker_context,
+            &TargetRef::Object(attacker.object_id),
+        )
         || attacker_object.assigns_damage_as_though_unblocked
         || blocker_object.assigns_damage_as_though_unblocked
         || crate::game::combat::has_banding(state, attacker.object_id)
@@ -1785,15 +1792,17 @@ pub struct DefenderDamageForecast {
 }
 
 /// CR 120.3a + CR 120.3b + CR 120.3g: project life loss and immediate poison per damage step. The
-/// forecast uses assigned damage before replacements. Poisonous uses a separate
+/// forecast uses assigned damage before replacements. Returns `None` if a first-strike
+/// preview pauses for a choice that can change the regular step. Poisonous uses a separate
 /// triggered ability (CR 702.70a).
 pub fn forecast_defender_damage(
     state: &GameState,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-) -> DefenderDamageForecast {
+    defender: PlayerId,
+) -> Option<DefenderDamageForecast> {
     let mut result = DefenderDamageForecast::default();
-    visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
+    let determinate = visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
         if amount == 0 {
             return;
         }
@@ -1801,14 +1810,14 @@ pub fn forecast_defender_damage(
             return;
         };
         result.damage += amount;
-        if context.has_infect {
+        if damage_results_in_counters(step_state, &context, &TargetRef::Player(defender)) {
             result.poison += amount;
         } else {
             result.life_loss += amount;
         }
         result.poison += owed_toxic_poison(&context, amount, true);
     });
-    result
+    determinate.then_some(result)
 }
 
 fn visit_defender_damage(
@@ -1816,9 +1825,9 @@ fn visit_defender_damage(
     attacker_id: ObjectId,
     blockers: &[ObjectId],
     mut record_step: impl FnMut(&GameState, u32),
-) {
+) -> bool {
     let Some(attacker) = state.objects.get(&attacker_id) else {
-        return;
+        return true;
     };
     // CR 510.1a + CR 613.11: `combat_damage_amount` is the resolver's authority for
     // how much a creature assigns — power normally, toughness under a Doran-style
@@ -1827,7 +1836,7 @@ fn visit_defender_damage(
     // CR 510.1a: a creature assigning 0 or less assigns no combat damage at all.
     let power = combat_damage_amount(attacker);
     if power == 0 {
-        return;
+        return true;
     }
     let trample = combat_trample_kind(attacker);
     let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1843,7 +1852,7 @@ fn visit_defender_damage(
         if has_double_strike {
             record_step(state, power);
         }
-        return;
+        return true;
     }
 
     // CR 702.7b: which blockers assign their damage in the first-strike step.
@@ -1858,6 +1867,7 @@ fn visit_defender_damage(
     let mut first_step_hits = Vec::new();
     let mut departed: Vec<ObjectId> = Vec::new();
     let mut preview = None;
+    let mut determinate = true;
 
     // CR 702.4b: the first combat damage step exists at all only if some
     // participant has first or double strike.
@@ -1931,7 +1941,10 @@ fn visit_defender_damage(
                 },
             )
         }));
-        preview = preview_first_step(state, attacker, blockers, &assignments);
+        match preview_first_step(state, attacker, blockers, &assignments) {
+            Ok(result) => preview = result,
+            Err(()) => determinate = false,
+        }
         if preview.is_none() {
             // The creatures this step can damage: the blockers when the attacker strikes
             // first, and the attacker itself.
@@ -1982,17 +1995,17 @@ fn visit_defender_damage(
     let regular_state = preview.as_ref().map_or(state, |(preview, _)| preview);
     if !has_departed(attacker_id) {
         let Some(attacker) = regular_state.objects.get(&attacker_id) else {
-            return;
+            return determinate;
         };
         // CR 510.4: a first-step participant must still have double strike to assign again.
         if attacker_strikes_first && !attacker.has_keyword(&Keyword::DoubleStrike) {
-            return;
+            return determinate;
         }
         // CR 510.1a + CR 613.11: the regular step assigns from the attacker as the first
         // step left it (an umbra armor Aura it lost no longer pumps it); 0 assigns nothing.
         let power = combat_damage_amount(attacker);
         if power == 0 {
-            return;
+            return determinate;
         }
         let has_trample = combat_trample_kind(attacker).is_some();
         let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -2027,6 +2040,7 @@ fn visit_defender_damage(
             assign_step_to_defender(&slots, power, has_trample).to_player,
         );
     }
+    determinate
 }
 
 /// CR 510.2 + CR 120.3b + CR 120.3g + CR 702.70a: the board after each unblocked attacker deals one step of combat damage to its player and the selected triggers that damage fires resolve, on a copy; None when either stops for a choice.
@@ -2098,7 +2112,7 @@ fn preview_first_step(
     attacker: &GameObject,
     blockers: &[ObjectId],
     assignments: &[(ObjectId, DamageAssignment)],
-) -> Option<(GameState, CombatParticipation)> {
+) -> Result<Option<(GameState, CombatParticipation)>, ()> {
     let needs_preview = assignments.iter().any(|(source, assignment)| {
         if assignment.amount == 0 {
             return false;
@@ -2109,6 +2123,7 @@ fn preview_first_step(
         };
         let damage_can_change = DamageContext::from_source(state, *source).is_some_and(|context| {
             damage_is_not_fixed(state, &context, &target, assignment.amount)
+                || damage_results_in_counters(state, &context, &target)
                 // CR 702.15b: a double striker's own lifelink gain, from damage to a blocker
                 // or the attack target, can change what it assigns in the regular step.
                 || (*source == attacker.id
@@ -2127,7 +2142,7 @@ fn preview_first_step(
         damage_can_change || destruction_can_change
     });
     if !needs_preview {
-        return None;
+        return Ok(None);
     }
     let mut preview = state.clone();
     seed_forecast_combat(&mut preview, attacker, blockers);
@@ -2135,7 +2150,7 @@ fn preview_first_step(
     if let CombatDamageBatch::Paused { .. } =
         apply_combat_damage(&mut preview, assignments, CombatDamageSubStep::FirstStrike)
     {
-        return None;
+        return Err(());
     }
 
     // CR 704.3 + CR 704.5f + CR 704.5g + CR 704.5h: check for zero toughness and
@@ -2149,12 +2164,12 @@ fn preview_first_step(
             WaitingFor::Priority { .. } | WaitingFor::GameOver { .. }
         )
     {
-        return None;
+        return Err(());
     }
     // CR 613.1: settle continuous effects on the board the step left (an Aura destroyed by
     // umbra armor stops pumping its creature) before the regular step reads it.
     crate::game::layers::flush_layers(&mut preview);
-    Some((preview, before))
+    Ok(Some((preview, before)))
 }
 
 /// The player a forecast attacker damages: its declared defending player, else the blockers'

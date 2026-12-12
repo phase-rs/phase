@@ -1189,6 +1189,13 @@ impl<'de> Deserialize<'de> for RequiredDefender {
     }
 }
 
+/// CR 120.3b + CR 120.3d: Source keywords that substitute counters for a damage result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DamageResultKeyword {
+    Wither,
+    Infect,
+}
+
 /// All static ability modes from Forge's static ability registry.
 /// Matched case-sensitively against Forge mode strings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1207,6 +1214,11 @@ pub enum StaticMode {
     /// filter, marked damage is checked against power instead of toughness wherever the game
     /// checks for lethal damage. Reader: `game::lethal_damage::lethal_damage_basis`.
     LethalDamageDeterminedByPower,
+    /// CR 609.4 + CR 120.3b + CR 120.3d: Treat damage to the recipients in `affected`
+    /// as though its source had this keyword, for damage results only.
+    DamageAsThoughSourceHad {
+        keyword: DamageResultKeyword,
+    },
     CantAttack,
     CantBlock,
     CantAttackOrBlock,
@@ -2706,6 +2718,7 @@ pub enum StaticModeKind {
     Continuous,
     DamageNotRemovedDuringCleanup,
     LethalDamageDeterminedByPower,
+    DamageAsThoughSourceHad,
     CantAttack,
     CantBlock,
     CantAttackOrBlock,
@@ -2870,6 +2883,7 @@ impl StaticMode {
             StaticMode::LethalDamageDeterminedByPower => {
                 StaticModeKind::LethalDamageDeterminedByPower
             }
+            StaticMode::DamageAsThoughSourceHad { .. } => StaticModeKind::DamageAsThoughSourceHad,
             StaticMode::CantAttack => StaticModeKind::CantAttack,
             StaticMode::CantBlock => StaticModeKind::CantBlock,
             StaticMode::CantAttackOrBlock => StaticModeKind::CantAttackOrBlock,
@@ -3168,6 +3182,7 @@ impl StaticMode {
             | StaticMode::LinkedCollectionCounterPlayPermission
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
+            | StaticMode::DamageAsThoughSourceHad { .. }
             | StaticMode::CantSetSchemeInMotion
             | StaticMode::Other(_) => None,
         }
@@ -3215,6 +3230,7 @@ impl Hash for StaticMode {
     fn hash<H: Hasher>(&self, state: &mut H) {
         std::mem::discriminant(self).hash(state);
         match self {
+            StaticMode::DamageAsThoughSourceHad { keyword } => keyword.hash(state),
             StaticMode::ReduceAbilityCost {
                 mode,
                 keyword,
@@ -3559,6 +3575,7 @@ impl StaticMode {
             | StaticMode::LinkedCollectionCounterPlayPermission
             | StaticMode::DamageNotRemovedDuringCleanup
             | StaticMode::LethalDamageDeterminedByPower
+            | StaticMode::DamageAsThoughSourceHad { .. }
             | StaticMode::CantSetSchemeInMotion
             | StaticMode::Other(_) => None,
         }
@@ -3574,6 +3591,9 @@ impl fmt::Display for StaticMode {
             }
             StaticMode::LethalDamageDeterminedByPower => {
                 write!(f, "LethalDamageDeterminedByPower")
+            }
+            StaticMode::DamageAsThoughSourceHad { keyword } => {
+                write!(f, "DamageAsThoughSourceHad({keyword:?})")
             }
             StaticMode::CantAttack => write!(f, "CantAttack"),
             StaticMode::CantBlock => write!(f, "CantBlock"),
@@ -4090,6 +4110,12 @@ impl FromStr for StaticMode {
         let mode = match s {
             "Continuous" => StaticMode::Continuous,
             "LethalDamageDeterminedByPower" => StaticMode::LethalDamageDeterminedByPower,
+            "DamageAsThoughSourceHad(Wither)" => StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Wither,
+            },
+            "DamageAsThoughSourceHad(Infect)" => StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Infect,
+            },
             "CantAttack" => StaticMode::CantAttack,
             "CantBlock" => StaticMode::CantBlock,
             "CantAttackOrBlock" => StaticMode::CantAttackOrBlock,

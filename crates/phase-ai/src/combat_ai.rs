@@ -2190,7 +2190,9 @@ pub(crate) fn choose_blocker_declaration(
                     .iter()
                     .filter_map(|&(blocker, target)| (target == attacker).then_some(blocker)),
             );
-            let damage = forecast_defender_damage(state, attacker, &blockers);
+            let Some(damage) = forecast_defender_damage(state, attacker, &blockers, player) else {
+                return false;
+            };
             life -= i64::from(damage.life_loss);
             if let Some(pool) = &mut poison {
                 pool.count = pool.count.saturating_add(damage.poison);

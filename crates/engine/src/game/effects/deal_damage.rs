@@ -41,6 +41,7 @@ use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
 use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
+use crate::types::statics::{DamageResultKeyword, StaticMode, StaticModeKind};
 use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -902,6 +903,7 @@ pub(crate) fn apply_damage_after_replacement(
         return DamageResult::Applied(0);
     };
 
+    let counter_result = damage_results_in_counters(state, ctx, t);
     let recipient = match t {
         TargetRef::Object(object) => state.objects.get(object),
         TargetRef::Player(_) => None,
@@ -966,7 +968,7 @@ pub(crate) fn apply_damage_after_replacement(
                 );
             }
 
-            if is_creature && (ctx.has_wither || ctx.has_infect) {
+            if counter_result {
                 // CR 120.3d + CR 702.80a / CR 702.90c: Wither and infect
                 // damage causes the source's controller to PUT -1/-1 counters
                 // on the creature — a put-counters event, so it routes
@@ -1076,7 +1078,7 @@ pub(crate) fn apply_damage_after_replacement(
             {
                 return DamageResult::Applied(0);
             }
-            if ctx.has_infect {
+            if counter_result {
                 // CR 120.3b + CR 614.17: Infect deals damage to players as poison
                 // counters. Route through the player-counter replacement pipeline
                 // so "players can't get poison counters" / poison-doublers apply;
@@ -1330,6 +1332,66 @@ pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_comb
     }
 }
 
+/// CR 609.4 + CR 120.3b + CR 120.3d: Whether this recipient gets a counter placement
+/// in place of life loss or marked damage. Read the functioning statics against
+/// the final recipient, using the static's own source to anchor its filter.
+pub(crate) fn damage_results_in_counters(
+    state: &GameState,
+    ctx: &DamageContext,
+    target: &TargetRef,
+) -> bool {
+    // CR 120.3c + CR 120.3e: a noncreature permanent never takes counters here.
+    let creature = match target {
+        TargetRef::Object(id)
+            if !state.objects.get(id).is_some_and(|object| {
+                object.card_types.core_types.contains(&CoreType::Creature)
+            }) =>
+        {
+            return false;
+        }
+        TargetRef::Object(_) => true,
+        TargetRef::Player(_) => false,
+    };
+    if ctx.has_infect || (creature && ctx.has_wither) {
+        return true;
+    }
+
+    use crate::game::functioning_abilities::{game_active_statics, static_kind_present};
+    if !static_kind_present(state, StaticModeKind::DamageAsThoughSourceHad) {
+        return false;
+    }
+    game_active_statics(state).any(|(source, definition)| {
+        let StaticMode::DamageAsThoughSourceHad { keyword } = definition.mode else {
+            return false;
+        };
+        let changes_result = match keyword {
+            DamageResultKeyword::Wither => creature,
+            DamageResultKeyword::Infect => true,
+        };
+        if !changes_result {
+            return false;
+        }
+        definition
+            .affected
+            .as_ref()
+            .is_none_or(|affected| match target {
+                TargetRef::Object(id) => filter::matches_target_filter(
+                    state,
+                    *id,
+                    affected,
+                    &filter::FilterContext::from_source(state, source.id),
+                ),
+                TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
+                    state,
+                    affected,
+                    *player,
+                    Some(source.controller),
+                    Some(source.id),
+                ),
+            })
+    })
+}
+
 /// CR 120.3d + CR 120.4c: infect or wither damage to a creature
 /// proposes a counter placement by the damage source's controller.
 fn creature_damage_counter_proposal(
@@ -1339,11 +1401,7 @@ fn creature_damage_counter_proposal(
     amount: u32,
     cause: CounterCause,
 ) -> Option<ProposedEvent> {
-    if amount == 0 || !(ctx.has_infect || ctx.has_wither) {
-        return None;
-    }
-    let object = state.objects.get(&object_id)?;
-    if !object.card_types.core_types.contains(&CoreType::Creature) {
+    if amount == 0 || !damage_results_in_counters(state, ctx, &TargetRef::Object(object_id)) {
         return None;
     }
     Some(ProposedEvent::AddCounter {
@@ -1453,7 +1511,7 @@ fn damage_result_may_prompt(
         count,
         applied: HashSet::new(),
     };
-    let result_may_prompt = if ctx.has_infect {
+    let result_may_prompt = if damage_results_in_counters(state, ctx, target) {
         may_prompt(&poison(amount))
     } else {
         super::life::life_loss_may_prompt(state, player_id, amount)
