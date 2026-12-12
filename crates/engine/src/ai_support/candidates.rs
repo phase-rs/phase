@@ -6005,8 +6005,9 @@ fn constrained_select_card_candidates(
 }
 
 /// CR 201.2b + CR 608.2d: bounded selections of a chosen set with disjoint qualities.
-/// Under a name constraint, sample the first card per name in prompt order, and
-/// retain every legal sampled selection. Fill spare capacity in order with
+/// Under a name-only constraint, keep the first card per name as its representative.
+/// Sample nonlands first, then descending mana value, breaking ties by prompt order.
+/// Retain every legal sampled selection. Fill spare capacity in order with
 /// uncovered representative singletons, the greedy set across all representatives,
 /// remaining legal singletons, and legal single-card swaps for same-name copies
 /// in multi-card selections. Copies can differ in game state, such as counters
@@ -6036,7 +6037,7 @@ fn distinct_quality_select_card_candidates(
     // copies can differ on it, so every card stays in the sample.
     let groups_by_name = matches!(qualities, [SharedQuality::Name]);
     let mut name_groups = HashMap::<_, Vec<ObjectId>>::new();
-    let representatives: Vec<_> = cards
+    let mut representatives: Vec<_> = cards
         .iter()
         .copied()
         .filter(|id| {
@@ -6060,6 +6061,16 @@ fn distinct_quality_select_card_candidates(
             group.len() == 1
         })
         .collect();
+    // CR 205.2a + CR 202.3: Use card type and mana value as relevance proxies
+    // so pools with many distinct land names leave room for nonlands.
+    representatives.sort_by_key(|id| {
+        state.objects.get(id).map_or((true, Reverse(0)), |object| {
+            (
+                object.card_types.core_types.contains(&CoreType::Land),
+                Reverse(object.mana_cost.mana_value()),
+            )
+        })
+    });
     let mut selections = bounded_combinations_for_sizes(
         &representatives,
         (if up_to { 0 } else { count })..=count,

@@ -934,6 +934,126 @@ fn eerie_ai_offers_a_winning_singleton_in_the_last_slot() {
 }
 
 #[test]
+fn eerie_ai_samples_oracle_after_persecutor_and_duplicate_forests() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let pool = [
+        "Forest",
+        "Forest",
+        "Forest",
+        "Forest",
+        "Island",
+        "Swamp",
+        "Plains",
+        "Mountain",
+        "Wastes",
+        "Snow-Covered Forest",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Plains",
+        "Snow-Covered Mountain",
+        "Abyssal Persecutor",
+        "Thassa's Oracle",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let oracle = pool[15];
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert_eq!(cards.as_slice(), &pool);
+    assert!(runner.state().players[0].library.is_empty());
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    // CR 201.2b: The four Forests share one name.
+    // CR 101.2: Returning Persecutor would prevent Oracle's win.
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(&candidate.action, GameAction::SelectCards { cards } if cards.as_slice() == [oracle])
+        })
+        .expect("the bounded sample offers Thassa's Oracle alone");
+    runner.act(winning.action).unwrap();
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack[0].source_id, oracle);
+    // CR 104.1: The game ends as soon as Oracle's trigger awards the win.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
+fn eerie_ai_samples_lagac_after_twelve_distinct_land_names() {
+    let mut setup = scenario(&[
+        (ManaType::White, 2),
+        (ManaType::Black, 3),
+        (ManaType::Green, 2),
+    ]);
+    setup.with_life(P1, 1);
+    let eerie = hand(&mut setup, "Eerie Ultimatum");
+    let lands = [
+        "Forest",
+        "Island",
+        "Swamp",
+        "Plains",
+        "Mountain",
+        "Wastes",
+        "Snow-Covered Forest",
+        "Snow-Covered Island",
+        "Snow-Covered Swamp",
+        "Snow-Covered Plains",
+        "Snow-Covered Mountain",
+        "Mana Confluence",
+    ]
+    .map(|name| grave(&mut setup, name));
+    let lagac = grave(&mut setup, "Spitfire Lagac");
+    let mut runner = setup.build();
+    begin_cast(&mut runner, eerie);
+    assert_eq!(runner.state().stack.len(), 1);
+    runner.resolve_top();
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P0, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected Eerie's resolution choice");
+    };
+    assert!(cards.iter().copied().eq(lands.into_iter().chain([lagac])));
+
+    let candidates = validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    assert!(candidates.len() <= 64);
+    let winning = candidates
+        .into_iter()
+        .find(|candidate| {
+            matches!(
+                &candidate.action, GameAction::SelectCards { cards }
+                    if cards.len() == 2 && cards.contains(&lagac)
+                        && cards.iter().any(|id| lands.contains(id))
+            )
+        })
+        .expect("the bounded sample offers Lagac with a land");
+    runner.act(winning.action).unwrap();
+    // CR 603.6a: Lagac sees the co-entering land and deals the lethal point.
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    ));
+}
+
+#[test]
 fn eerie_ai_offers_the_countered_skullbriar_with_impact_tremors() {
     let mut setup = scenario(&[]);
     setup.with_life(P1, 4);
