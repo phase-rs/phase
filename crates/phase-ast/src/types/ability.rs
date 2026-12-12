@@ -1218,6 +1218,12 @@ pub enum ChooseFromZoneConstraint {
     /// CR 608.2c/d + CR 202.3: the resolution-time chosen set's combined
     /// mana value must satisfy the printed fixed bound.
     TotalManaValue { comparator: Comparator, value: i32 },
+    /// CR 608.2d + CR 201.2b: require a relationship between the chosen
+    /// cards' characteristics, such as choosing cards with different names.
+    SharesQualities {
+        qualities: Vec<SharedQuality>,
+        relation: SharedQualityRelation,
+    },
 }
 
 /// Selection constraint applied to multi-card library searches at the
@@ -27542,7 +27548,7 @@ pub enum Effect {
     /// CR 601.2f: "The next spell you cast this turn costs {N} less to cast."
     /// Creates a one-shot pending cost reduction consumed when the player casts their next spell.
     ReduceNextSpellCost {
-        amount: u32,
+        amount: QuantityExpr,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spell_filter: Option<TargetFilter>,
     },
@@ -37477,7 +37483,8 @@ macro_rules! define_effect_quantity_walk {
                     member.effect.$name(f);
                 }
             }
-            Effect::GainLife { amount, .. } => {
+            Effect::GainLife { amount, .. }
+            | Effect::ReduceNextSpellCost { amount, .. } => {
                 f(amount);
             }
             Effect::LoseLife { amount, .. } => {
@@ -37969,7 +37976,6 @@ macro_rules! define_effect_quantity_walk {
             | Effect::CreateDrawReplacement { .. }
             | Effect::AddTargetReplacement { .. }
             | Effect::AddRestriction { .. }
-            | Effect::ReduceNextSpellCost { .. }
             | Effect::GrantNextSpellAbility { .. }
             | Effect::AddPendingEntersModifications { .. }
             | Effect::CreateEmblem { .. }
@@ -38500,6 +38506,7 @@ impl Effect {
             | Effect::DealDamage { amount, .. }
             // CR 120.1: uniform per-source damage amount.
             | Effect::EachSourceDealsDamage { amount, .. }
+            | Effect::ReduceNextSpellCost { amount, .. }
             | Effect::GainLife { amount, .. }
             | Effect::LoseLife { amount, .. }
             | Effect::DamageAll { amount, .. }
@@ -38684,7 +38691,6 @@ impl Effect {
             | Effect::ProcessRadCounters
             | Effect::ReassembleContraption { .. }
             | Effect::ReassembleContraptionOnSprocket { .. }
-            | Effect::ReduceNextSpellCost { .. }
             | Effect::RevealFromHand { .. }
             | Effect::RingTemptsYou
             | Effect::Ripple { .. }
@@ -38778,6 +38784,7 @@ impl Effect {
             | Effect::DealDamage { amount, .. }
             // CR 120.1: uniform per-source damage amount.
             | Effect::EachSourceDealsDamage { amount, .. }
+            | Effect::ReduceNextSpellCost { amount, .. }
             | Effect::GainLife { amount, .. }
             | Effect::LoseLife { amount, .. }
             | Effect::DamageAll { amount, .. }
@@ -38962,7 +38969,6 @@ impl Effect {
             | Effect::ProcessRadCounters
             | Effect::ReassembleContraption { .. }
             | Effect::ReassembleContraptionOnSprocket { .. }
-            | Effect::ReduceNextSpellCost { .. }
             | Effect::RevealFromHand { .. }
             | Effect::RingTemptsYou
             | Effect::Ripple { .. }
@@ -53925,6 +53931,30 @@ mod tests {
                 position.is_fixed_placement(),
                 "{position:?}: the self-library cost predicate delegates to fixed placement"
             );
+        }
+    }
+
+    #[test]
+    fn next_spell_cost_reduction_reads_legacy_integer_and_round_trips_tagged_amounts() {
+        let legacy: Effect =
+            serde_json::from_str(r#"{"type":"ReduceNextSpellCost","amount":3}"#).unwrap();
+        assert_eq!(
+            legacy,
+            Effect::ReduceNextSpellCost {
+                amount: QuantityExpr::Fixed { value: 3 },
+                spell_filter: None,
+            },
+        );
+        let dynamic = Effect::ReduceNextSpellCost {
+            amount: QuantityExpr::Ref {
+                qty: QuantityRef::TriggeringScryLookCount,
+            },
+            spell_filter: None,
+        };
+        for effect in [legacy, dynamic] {
+            let encoded = serde_json::to_value(&effect).unwrap();
+            assert!(encoded["amount"]["type"].is_string());
+            assert_eq!(serde_json::from_value::<Effect>(encoded).unwrap(), effect);
         }
     }
 

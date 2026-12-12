@@ -1405,16 +1405,17 @@ jobs:
   browser-tests:
     # Every spec under client/e2e/ against the built client on the real WASM
     # engines, served by `vite preview`. The suite runs on one worker, so it is
-    # split across shards: run whole, it grew past 30 minutes on top of the
-    # ~17-minute engine build and hit the job ceiling on every run.
-    name: Browser tests (real WASM, shard ${{ matrix.shard }}/3)
+    # split across six shards: run whole, it grew past 30 minutes on top of the
+    # ~17-minute engine build and hit the job ceiling on every run. The first
+    # two-worker attempt timed out in a stack-review hover test; a retry passed.
+    name: Browser tests (real WASM, shard ${{ matrix.shard }}/6)
     needs: browser-wasm
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1461,7 +1462,7 @@ jobs:
         # another (no serial describe; the one beforeAll builds a fixed save
         # and may rerun), and the config's single worker still runs each
         # shard's tests one at a time.
-        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/3
+        run: pnpm test:e2e --fully-parallel --shard=${{ matrix.shard }}/6
         working-directory: client
 
       - name: Upload browser test traces
