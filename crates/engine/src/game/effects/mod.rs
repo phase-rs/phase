@@ -23074,6 +23074,55 @@ fn optional_effect_infeasibility(
         .then_some(OptionalInfeasibility::Instruction)
 }
 
+/// CR 608.2d + CR 609.3: the first committed continuation of a change-zone
+/// option is a counted untargeted zone pick — "you may exile this spell and
+/// four cards named Sphinx's Approach from your graveyard" (Sphinx's Approach,
+/// Dragon's Approach). When the zone cannot supply the printed count, accepting
+/// would perform only part of the option, so CR 608.2d's "can't choose an
+/// option that's … illegal or impossible" makes the whole option impossible: it
+/// is never offered, its head does not happen, and its "If you do" riders stay
+/// gated.
+///
+/// Only the immediate continuation is judged, and only when the head neither
+/// reads from nor writes to the zone that pick scans — an earlier step could
+/// otherwise change the pick's population, and the pre-acceptance count would
+/// not be authoritative.
+fn optional_committed_pick_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
+    // An "any player may" fan-out is judged per seat, not from the controller's
+    // pool; this proof would misread that shape.
+    if ability.optional_for.is_some() {
+        return false;
+    }
+    let Effect::ChangeZone {
+        origin: head_origin,
+        destination: head_destination,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    let Some(step) = ability.sub_ability.as_deref() else {
+        return false;
+    };
+    // CR 608.2c: a conditional continuation may not happen at all, and a
+    // continuation that survives the decline is not part of the option —
+    // neither can prove the option impossible.
+    if step.condition.is_some() || should_resolve_subability_on_optional_decline(step) {
+        return false;
+    }
+    let Effect::ChangeZone {
+        origin: Some(pick_origin),
+        ..
+    } = &step.effect
+    else {
+        return false;
+    };
+    if *head_origin == Some(*pick_origin) || *head_destination == *pick_origin {
+        return false;
+    }
+    change_zone::counted_zone_pick_is_unsatisfiable(state, step)
+}
+
 /// The instruction-level arms of [`OptionalFeasibility::optional_effect_is_infeasible`].
 fn optional_instruction_is_infeasible(
     state: &GameState,
@@ -23237,6 +23286,7 @@ fn optional_instruction_is_infeasible(
         } => {
             let effective = hydrate_event_context_targets(state, ability);
             change_zone::optional_self_move_is_infeasible(state, effective.as_ref(), *origin)
+                || optional_committed_pick_is_infeasible(state, ability)
         }
         // CR 608.2d + CR 400.7: "you may put that card onto the battlefield"
         // (The Reaper, King No More) / "you may exile it. If you do, …" (Academy
@@ -23253,7 +23303,7 @@ fn optional_instruction_is_infeasible(
                 state,
                 effective.as_ref(),
                 *origin,
-            )
+            ) || optional_committed_pick_is_infeasible(state, ability)
         }
         // CR 118.12 + CR 118.3 + CR 608.2d: "Then you may exile an artifact or
         // creature card from your hand. If you do, …" (Nexus of Becoming) is

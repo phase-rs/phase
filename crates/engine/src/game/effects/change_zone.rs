@@ -1045,6 +1045,49 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
     candidates.is_empty()
 }
 
+/// CR 608.2d + CR 609.3: whether one committed instruction's counted untargeted
+/// zone pick cannot be performed from the zone it reads. `multi_target` carries
+/// the printed count and [`resolution_pick_required_min`] resolves its minimum;
+/// an unresolved dynamic count, a zero minimum, an `up_to` pick, a repeated
+/// step, an optional step, and a pick that announces targets are all outside
+/// the proof (a zero-card or partial selection is legal for those).
+pub(crate) fn counted_zone_pick_is_unsatisfiable(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let Effect::ChangeZone {
+        origin: Some(origin),
+        destination,
+        target: target @ TargetFilter::Typed(_),
+        up_to: false,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    if ability.optional || ability.repeat_for.is_some() || !ability.targets.is_empty() {
+        return false;
+    }
+    let Some(required) = resolution_pick_required_min(state, ability) else {
+        return false;
+    };
+    if required == 0 {
+        return false;
+    }
+    let filter_controller =
+        crate::game::effects::controller_for_relative_filter(state, ability, target);
+    let UntargetedZonePool { eligible, .. } = untargeted_zone_pool(
+        state,
+        ability,
+        target,
+        Some(*origin),
+        *destination,
+        filter_controller,
+        false,
+    );
+    eligible.len() < required
+}
+
 // PLAN §7 Phase A: the zone-change pipeline (result enums, delivery tail,
 // `execute_zone_move`, `deliver_replaced_zone_change`) now lives in
 // `crate::game::zone_pipeline`. These shims keep every existing

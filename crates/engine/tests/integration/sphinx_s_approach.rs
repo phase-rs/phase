@@ -15,13 +15,14 @@
 //!   * CR 121.1 — "Draw two cards" is two individual card draws.
 //!   * CR 701.23 — the search itself is a `SearchChoice`, and its shuffle
 //!     emits `PlayerActionKind::ShuffledLibrary`.
-//!   * CR 609.3 — an unsatisfiable exact count does only as much as possible.
+//!   * CR 609.3 — a shortfall is read by the counted-pick cardinality
+//!     authority; CR 608.2d turns that shortfall into an impossible option.
 //!
-//! The third test pins the SCARS-CAVEAT behaviour when the graveyard holds
-//! fewer than four named copies: the exact-count pick resolves to zero cards
-//! without a prompt (CR 609.3 / `resolution_choice_cardinality`), and because
-//! the "If you do" gate is bound to the optional self-exile head — which
-//! succeeded — the search still runs. See `Caveat #3` in the PR body.
+//! The third test pins CR 608.2d when the graveyard holds fewer than four
+//! named copies: the printed package ("this spell **and** four cards named …")
+//! cannot be performed in full, so the option is impossible and is never
+//! offered. The spell is not exiled, no named copy is exiled, and the gated
+//! search never runs.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
@@ -291,80 +292,65 @@ fn sphinx_approach_declining_exiles_nothing_and_does_not_search() {
     assert!(!shuffled(&events), "declining must not shuffle the library");
 }
 
-/// Caveat #3 — fewer than four named copies.
+/// CR 608.2d — fewer than four named copies.
 ///
-/// With only two named copies in the graveyard the exact-four pick cannot be
-/// satisfied. `resolution_choice_cardinality` resolves that to a zero-card
-/// choice (CR 609.3: the effect does only as much as possible), so there is NO
-/// zone-choice prompt and no card is exiled.
-/// The "If you do" search gate is bound to the optional self-exile head, which
-/// succeeded, so the search still runs. This pins the current engine behavior
-/// rather than the printed all-or-nothing reading of the package.
+/// The printed package is one option: "exile this spell **and** four cards
+/// named Sphinx's Approach". With only two copies in the graveyard the second
+/// half cannot be performed in full, so the entire option is impossible and
+/// must not be offered (`optional_committed_pick_is_infeasible`). The draw
+/// still happens; the spell resolves to its owner's graveyard unexiled; the two
+/// copies stay put; and the gated search never runs.
 #[test]
-fn sphinx_approach_with_two_named_copies_exiles_none_but_still_searches() {
+fn sphinx_approach_with_two_named_copies_offers_no_optional_and_searches_not() {
     let (mut runner, board) = board(2);
-    cast_to_optional(&mut runner, board.spell);
+    runner.cast(board.spell).commit();
 
-    let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for.clone() else {
-        panic!(
-            "the optional head is the self-exile, so the prompt does not depend on the \
-             graveyard population; got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(player, P0);
-
-    let mut events = runner
-        .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("accepting the optional exile package must succeed")
-        .events;
-
-    assert!(
-        !matches!(
-            runner.state().waiting_for,
-            WaitingFor::EffectZoneChoice { .. }
-        ),
-        "an unsatisfiable exact-four pick resolves to zero cards without a prompt; got {:?}",
-        runner.state().waiting_for
-    );
-
-    let WaitingFor::SearchChoice { cards, .. } = runner.state().waiting_for.clone() else {
-        panic!(
-            "the gate is the optional head, so the search still runs; got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert!(cards.contains(&board.sphinx), "offered {cards:?}");
-
-    events.extend(
-        runner
-            .act(GameAction::SelectCards {
-                cards: vec![board.sphinx],
-            })
-            .expect("finding the Sphinx must succeed")
-            .events,
-    );
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => events.extend(
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed")
+                    .events,
+            ),
+            // CR 608.2d: the controller can't choose an option that is
+            // impossible, so the impossible compound option must not be asked.
+            WaitingFor::OptionalEffectChoice { .. } => panic!(
+                "an impossible compound option must not be offered; got {:?}",
+                runner.state().waiting_for
+            ),
+            other => panic!("unexpected resolution prompt {other:?}"),
+        }
+    }
 
     assert_priority(&runner);
     assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        2,
+        "the draw still happens"
+    );
+    assert_eq!(
         zone(&runner, board.spell),
-        Zone::Exile,
-        "the optional self-exile already happened"
+        Zone::Graveyard,
+        "the option was not chosen, so the spell is not exiled"
     );
     for copy in &board.copies {
         assert_eq!(
             zone(&runner, *copy),
             Zone::Graveyard,
-            "the short pick exiles no named copy"
+            "no named copy is exiled"
         );
     }
     assert_eq!(
         zone(&runner, board.sphinx),
-        Zone::Battlefield,
-        "the gated search still puts the Sphinx onto the battlefield"
+        Zone::Library,
+        "the gated search never runs"
     );
-    assert!(
-        shuffled(&events),
-        "the search still shuffles its owner's library"
-    );
+    assert!(!shuffled(&events), "no search means no library shuffle");
 }
