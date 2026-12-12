@@ -1246,6 +1246,7 @@ export const PermanentCard = memo(function PermanentCard({
   // ⧉ badge scales with the active card width var (same idiom as the keyword
   // strip / tap glyph) so it stays a corner affordance instead of covering
   // half of a small battlefield card.
+  const attachmentBadgeInset = "calc(-0.625rem * var(--deco-scale, var(--screen-scale)))";
   const attachmentBadgeSize = useArtCrop
     ? "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.24), calc(26px * var(--deco-scale, var(--screen-scale))))"
     : "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.22), calc(28px * var(--deco-scale, var(--screen-scale))))";
@@ -1672,7 +1673,7 @@ export const PermanentCard = memo(function PermanentCard({
           at `clamp(20px, …, 28px)` it is under the 44px floor the branch above
           cites — but 44px is not reachable here. Battlefield cards sit in an
           8px gap (`BattlefieldRow.tsx:176`, `const gap = 8`) and `--card-base`
-          floors at 3.5rem, so at `-left-2.5` the badge already overhangs the
+          floors at 3.5rem, so the corner badge already overhangs the
           gap; growing outward to 44px would put ~26px over the NEIGHBOUR's face
           at `z-40` and steal its clicks, and growing inward would swallow most
           of a 56px card — either way re-creating, in miniature, the click theft
@@ -1687,8 +1688,10 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute left-[calc(-0.625rem*var(--deco-scale, var(--screen-scale)))] top-[calc(-0.625rem*var(--deco-scale, var(--screen-scale)))] z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{
+            top: attachmentBadgeInset,
+            left: attachmentBadgeInset,
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,
             fontSize: attachmentBadgeFontSize,

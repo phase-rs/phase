@@ -3144,6 +3144,19 @@ for (const display of ["art_crop", "full_card"] as const) {
         await page.waitForTimeout(2000);
         const zoom = () => land.evaluate((element) => Number((element.closest("[data-opponent-paint-row='lands']") as HTMLElement).style.zoom || 1));
         await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.0005);
+
+        if (auraCount === 1) {
+          const control = land.getByRole("button", { name: "View Forest's attached card" });
+          await expect(control).toBeVisible();
+          const insets = await control.evaluate((element) => {
+            const { top, left } = getComputedStyle(element);
+            return { top: Number.parseFloat(top), left: Number.parseFloat(left) };
+          });
+          expect(insets.top).toBeLessThan(-1);
+          expect(insets.left).toBeLessThan(-1);
+          await control.click();
+          await expect(page.locator("[data-attachment-fan]")).toBeVisible();
+        }
       });
     }
   }
