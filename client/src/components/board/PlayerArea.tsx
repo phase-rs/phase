@@ -822,13 +822,13 @@ export function PlayerArea({
               {constrainOpponentRows ? (
                 <OpponentRowsScroller gap={areaGap}>
                   {(partitioned?.other.length ?? 0) > 0 && (
-                    <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
-                      {/* The dock reaches this row from above. A nested box adds its width to the
-                          row's own tap clearance instead of replacing it. */}
-                      <div style={commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}>
+                    // The dock reaches this row from above. The reserve is outside the row, so the
+                    // row's fit zoom does not shrink it, and it adds to the row's own tap clearance.
+                    <div style={commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}>
+                      <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
                         <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
-                      </div>
-                    </OpponentPaintRow>
+                      </OpponentPaintRow>
+                    </div>
                   )}
                   {middleRow}
                 </OpponentRowsScroller>

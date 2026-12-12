@@ -1233,11 +1233,17 @@ function GamePageContent({
     seatCount,
   );
   // The focused opponent's command dock sits under their piles wherever the top
-  // row renders and the page has room for it (the slim bar's layouts); a phone or
-  // a short window keeps it in the opponent's middle row.
+  // row renders and the page has room for it (the slim bar's layouts); a window below `lg`
+  // or a short one keeps it in the opponent's middle row. So does a saved Customize Layout
+  // offset on the opponent's piles or HUD: the clearances below are held at the places the
+  // layout puts them, and do not follow a moved one.
   // It is the dock of one seat, so the board hands the seat's own area the same id: a seat the
   // page did not draw (the eliminated opponent of a finished 1v1) keeps drawing its own dock.
-  const opponentDockPlayerId = renderFocusedOpponentTopRow && slimBar ? activeOpponentId : null;
+  const opponentAnchorsHome = usePreferencesStore((s) =>
+    [s.flexLayout.widgets.opponentPiles, s.flexLayout.opponentHudByTableSize[seatCount === 2 ? "oneVsOne" : "multiplayer"]]
+      .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
+  const opponentDockPlayerId =
+    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome ? activeOpponentId : null;
   // Its measured width is what the board holds back for it, as right padding on the seat strip and
   // on the opponent's rows the dock reaches; their own command cell is left empty.
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
@@ -1965,7 +1971,8 @@ function GamePageContent({
                     )}
                     </div>
                     {opponentDockPlayerId != null && (
-                      <div ref={setOpponentDockHost} className="contents">
+                      // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
+                      <div ref={setOpponentDockHost} data-opponent-cards="" className="contents">
                         <CommandDock playerId={opponentDockPlayerId} isMirrored large />
                       </div>
                     )}
