@@ -4320,6 +4320,14 @@ pub fn measured_cascade_for_tests() -> Option<MeasuredCascadeForTests> {
     LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| cell.borrow().clone())
 }
 
+/// Test-support write of the cascade the standing offer stood on. Written after the confirmer
+/// selects the candidate, so a test read identifies the offer that stood rather than a candidate
+/// the confirmer measured and refused or discarded.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_last_bounded_cascade_for_tests(cascade: Option<MeasuredCascadeForTests>) {
+    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| *cell.borrow_mut() = cascade);
+}
+
 /// One recorded period handed to [`bounded_offer_tail`]: its certifying pair, the frames before
 /// `current` in order, the per-period signature, the published decision points and the answers the
 /// confirmer recorded.
@@ -4523,16 +4531,6 @@ fn bounded_offer_tail(
             lead,
         )
         .map(|cascade| truncate_to_declared_seats(cascade, pins.as_ref(), state))?;
-    #[cfg(any(test, feature = "test-support"))]
-    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| {
-        *cell.borrow_mut() = Some((
-            own.capacity_count(),
-            own.entries
-                .iter()
-                .map(|entry| (entry.repetition, entry.seats.clone()))
-                .collect(),
-        ));
-    });
     // Re-aiming a chosen recorded target after its seat leaves is this witness's alone, over the
     // slots `entry_announces` charges; a slot it refuses keeps the record's aim, and the count ends
     // at that seat's departure.
@@ -4721,6 +4719,14 @@ fn bounded_offer_tail(
         declaration,
         predicted_winner: None,
         other_suggestion: suggestions.next().map(|(_, witness)| witness),
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: Some((
+            own.capacity_count(),
+            own.entries
+                .iter()
+                .map(|entry| (entry.repetition, entry.seats.clone()))
+                .collect(),
+        )),
     })
 }
 
@@ -7891,6 +7897,8 @@ fn try_offer_object_growth_shortcut(
             declaration: None,
             predicted_winner: None,
             other_suggestion: None,
+            #[cfg(any(test, feature = "test-support"))]
+            measured_cascade: None,
         },
         confirmation.period,
     ))
@@ -8112,6 +8120,8 @@ pub(crate) fn counted_offer(
         declaration: None,
         predicted_winner: ending.map(|(_, winner)| winner),
         other_suggestion: None,
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: None,
     }
 }
 
