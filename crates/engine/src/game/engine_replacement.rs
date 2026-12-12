@@ -5811,7 +5811,49 @@ fn apply_copy_target_choice(
         .objects
         .get(&source_id)
         .map(crate::types::identifiers::ObjectIncarnationRef::from_object);
-    let _ = effects::resolve_ability_chain(state, &ability, events, 0);
+    // CR 614.12a + CR 707.2: the donor is judged on the board before the
+    // simultaneous entry event. When an earlier-delivered co-entrant moved
+    // the donor (a graveyard land returned by the same Splendid Reclamation)
+    // or a co-entrant's continuous effect changed it live, the live read
+    // would copy the wrong values — install the pre-event snapshot instead,
+    // through the same apply+rider authority the liminal captured path uses.
+    match super::replacement::pre_event_copy_source(state, source_id, target_id) {
+        Some(source) => {
+            let (duration, additional_modifications) = match &ability.effect {
+                Effect::BecomeCopy {
+                    duration,
+                    additional_modifications,
+                    ..
+                } => (
+                    duration
+                        .clone()
+                        .or(ability.duration.clone())
+                        .unwrap_or(crate::types::ability::Duration::Permanent),
+                    additional_modifications.clone(),
+                ),
+                _ => (crate::types::ability::Duration::Permanent, Vec::new()),
+            };
+            let _ = effects::become_copy::apply_precomputed_copy_values(
+                state,
+                source_id,
+                effects::become_copy::PrecomputedCopyValues {
+                    source_id: ability.source_id,
+                    controller: ability.controller,
+                    duration_subject: source.incarnation,
+                    duration,
+                    values: source.values,
+                    display: source.display,
+                    additional_modifications,
+                    effect_kind: crate::types::ability::EffectKind::from(&ability.effect),
+                },
+                events,
+            );
+            let _ = effects::resolve_rider_with_parent_context(state, &ability, events);
+        }
+        None => {
+            let _ = effects::resolve_ability_chain(state, &ability, events, 0);
+        }
+    }
     // CR 707.9f: the held exceptions' type gates read the realized copy. When
     // the copy effect did not apply (its source is gone), the entrant is still
     // the uncopied object, so no held exception may be evaluated against it.
@@ -6244,6 +6286,31 @@ fn surface_copy_entry_pause(
     waiting_for
 }
 
+/// CR 303.4g + CR 614.12a + CR 707.5: deny the entry of a copied Aura with
+/// no legal host on the pre-event board. The entrant's deferred entry events
+/// are discarded unpublished (no ETB observer or granted trigger fires) and
+/// the object remains in its current zone (CR 303.4g). The entry ZoneChanged
+/// event is removed, the object is reverted to its pre-move zone and incarnation,
+/// and the paused delivery is marked as Remained.
+fn deny_unhosted_copied_aura_entry(
+    state: &mut GameState,
+    source_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) {
+    // Take parked entries first so they don't replay.
+    let _ = take_parked_entries_of(state, source_id);
+    if state
+        .entering_aura_authority
+        .as_ref()
+        .is_some_and(|authority| authority.aura_id == source_id)
+    {
+        state.entering_aura_authority = None;
+    }
+    // CR 303.4g: revert the entry so the Aura never entered the battlefield.
+    // This restores the object to its origin zone with its original incarnation.
+    let _ = crate::game::zone_pipeline::revert_copied_aura_entry(state, source_id, events);
+}
+
 fn finish_copy_target_choice_entry_after_counters(
     state: &mut GameState,
     source_id: ObjectId,
@@ -6293,6 +6360,42 @@ fn finish_copy_target_choice_entry_after_counters(
         }
     }
 
+    // CR 303.4f + CR 614.12 + CR 707.5: a stored card entrant realized as a
+    // copy (Copy Enchantment becoming an Aura) has its hosts decided here —
+    // on the pre-event board with the realized Aura projected onto it
+    // (`entering_aura_hosts_paused_copy`) — BEFORE its deferred entry events
+    // publish below. With no legal host the entry does not happen
+    // (CR 303.4g): the deferred entry is discarded unpublished and the object
+    // returns to its origin zone, so no ETB observer or granted trigger fires
+    // for a permanent that never entered. Token copies keep their own
+    // pre-creation consults (`effects::token` / `effects::token_copy`), and
+    // liminal entrants keep the paused-entry read after their entry flush.
+    let copied_aura_hosts = (replay_entry_events == EntryEventReplay::Required
+        && !state.liminal_entries.contains_key(&source_id)
+        && state
+            .objects
+            .get(&source_id)
+            .is_some_and(|obj| !obj.is_token && obj.layer1_copy_effect.is_some()))
+    .then(|| crate::game::zone_pipeline::entering_aura_hosts_paused_copy(state, source_id));
+    if matches!(
+        &copied_aura_hosts,
+        Some(crate::game::zone_pipeline::EnteringAuraHosts::Hosts {
+            legal_targets, ..
+        }) if legal_targets.is_empty()
+    ) {
+        deny_unhosted_copied_aura_entry(state, source_id, events);
+        // Retire the answered copy choice, mirroring the replay-complete path
+        // below, before draining the enclosing batch.
+        state.finish_active_paused_post_replacement_dispatch();
+        if state.active_batch_delivery().is_some() {
+            crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
+            if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                return Ok(Some(state.waiting_for.clone()));
+            }
+        }
+        return Ok(None);
+    }
+
     // CR 400.7 + CR 403.3 + CR 614.12a: the copy is realized and every mandatory as-enters
     // choice is answered — the first instant the token IS the thing that entered. Placed before
     // the replay/batch-drain/aura blocks so their pause returns cannot strand a parked entry.
@@ -6338,16 +6441,6 @@ fn finish_copy_target_choice_entry_after_counters(
     // a later nested choice returned above and therefore keeps the drain
     // resident with its event context intact.
     state.finish_active_paused_post_replacement_dispatch();
-    // CR 702.49c: a ninjutsu entry that deferred `BatchCompletion::NinjutsuPlacement`
-    // while paused on `CopyTargetChoice` must run combat placement after the copy
-    // resolves (mirrors the `ReturnAsAuraTarget` batch drain in engine.rs).
-    if replay_entry_events == EntryEventReplay::Required && state.active_batch_delivery().is_some()
-    {
-        crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
-        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
-            return Ok(Some(state.waiting_for.clone()));
-        }
-    }
     // CR 303.4f + CR 303.4g: Copy Enchantment (and any "enter as a copy of an
     // enchantment" effect) can realize into an Aura only AFTER `BecomeCopy` has
     // applied the copied characteristics. `BecomeCopy` is resolved post-entry, so
@@ -6355,12 +6448,18 @@ fn finish_copy_target_choice_entry_after_counters(
     // slot ran in `move_object` — that consult was skipped and the copy sits
     // unattached, dying to the CR 704.5m unattached-Aura SBA before its copied
     // "level up"/Class ability can matter. Resolve the entering Aura's attachment
-    // now that the copy is realized and layers are flushed. This runs LAST — after
-    // the entry-trigger replay and batch drain above — so a multi-host player
-    // choice can pause on `ReturnAsAuraTarget` with nothing left to strand along
-    // the NON-liminal (real Copy Enchantment) caller: the pause resumes straight
-    // to priority, and any entry trigger already placed on the stack resolves with
-    // the host chosen (CR 303.4f). The auto-attach (0/1 host) branch never pauses.
+    // now that the copy is realized and layers are flushed. This runs after the
+    // entry-trigger replay but BEFORE the batch drain below: the host is judged
+    // as the Aura enters (CR 303.4f), on the board before its entry event, and
+    // the paused entry that holds the batch is the carrier that board is rebuilt
+    // from — draining first would settle that carrier and put every co-entrant
+    // on the live board the consult reads. A multi-host player choice therefore
+    // pauses on `ReturnAsAuraTarget` with the batch still parked; the aura-host
+    // resume in engine.rs attaches on the judged board, then drains the batch
+    // (and, for the liminal caller, the parked continuation below), and any
+    // entry trigger already placed on the stack resolves with the host chosen.
+    // The auto-attach (0/1 host) branch never pauses and falls through to the
+    // drain.
     //
     // CR 616.1: the `NeedsChoice` arm below is a PAUSE, so it owes the same
     // carrier the ETB-counter pause above owes — `counter_pause_post_actions`
@@ -6373,13 +6472,20 @@ fn finish_copy_target_choice_entry_after_counters(
     // a multi-host Aura with a token continuation), but "no card does this today"
     // is not a property the engine should depend on.
     let child_stack_start = state.resolution_stack.capture_child_boundary();
-    match crate::game::zone_pipeline::resolve_entering_aura_attachment(state, source_id, events) {
-        // CR 303.4g does NOT apply on this route: this entrant already ENTERED the
-        // battlefield as a non-Aura (Copy Enchantment enters as a plain enchantment)
-        // and only became an Aura when `BecomeCopy` realized post-entry. It cannot be
-        // un-entered, and CR 303.4g's "isn't created" clause governs only an object
-        // still in the act of entering — so the CR 704.5m unattached-Aura state-based
-        // action owns it. Same disposition as `Attached`: nothing to do here.
+    // CR 303.4f: a copied card Aura acts on the hosts decided before its
+    // entry published (above); every other entrant decides here as before.
+    let copied_aura_attachment = copied_aura_hosts.map(|hosts| {
+        crate::game::zone_pipeline::apply_entering_aura_hosts(state, source_id, hosts, events)
+    });
+    match copied_aura_attachment.unwrap_or_else(|| {
+        crate::game::zone_pipeline::resolve_entering_aura_attachment(state, source_id, events)
+    }) {
+        // CR 303.4g on this route: a copied CARD Aura with no legal host was
+        // already denied before its entry published (above), so `NoLegalHost`
+        // here is reachable only where that pre-replay decide does not run —
+        // liminal/token entrants (denied on their pre-creation seams) and
+        // entrants already attached or off the battlefield. Same disposition
+        // as `Attached` for those: nothing further to do here.
         crate::game::zone_pipeline::EnteringAuraAttachment::NotApplicable
         | crate::game::zone_pipeline::EnteringAuraAttachment::Attached
         | crate::game::zone_pipeline::EnteringAuraAttachment::NoLegalHost => {}
@@ -6426,6 +6532,16 @@ fn finish_copy_target_choice_entry_after_counters(
                     controller,
                 )),
             };
+            return Ok(Some(state.waiting_for.clone()));
+        }
+    }
+    // CR 702.49c: a ninjutsu entry that deferred `BatchCompletion::NinjutsuPlacement`
+    // while paused on `CopyTargetChoice` must run combat placement after the copy
+    // resolves (mirrors the `ReturnAsAuraTarget` batch drain in engine.rs).
+    if replay_entry_events == EntryEventReplay::Required && state.active_batch_delivery().is_some()
+    {
+        crate::game::zone_pipeline::drain_pending_batch_deliveries(state, events);
+        if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             return Ok(Some(state.waiting_for.clone()));
         }
     }

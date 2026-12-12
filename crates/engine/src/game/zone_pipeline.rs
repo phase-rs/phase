@@ -1905,6 +1905,154 @@ fn move_batch_member_with_terminal(
     )
 }
 
+/// CR 303.4g + CR 614.12a + CR 707.5: un-deliver a copied Aura's battlefield
+/// entry when it has no legal host. The object already moved and realized its
+/// copy (that is the pause this seam answers), so denying the entry is the
+/// inverse of a battlefield exit minus publication: the departure bundle
+/// (`zones::apply_zone_exit_cleanup` — CR 122.2 counters cease, CR 613.1
+/// layered characteristics revert to the printed card, combat/pairing pruned),
+/// the CR 603.6c trigger-index prune a real exit performs, the entry ledger
+/// rows tombstoned so no look-back testifies to an entry that never happened,
+/// and a layer flush so no remaining object keeps a characteristic the phantom
+/// permanent's statics gave it. The CR 303.4g disposition itself comes from
+/// [`unhosted_aura_entry`], the same authority the pre-delivery consult uses:
+/// a token isn't created, a stack-origin Aura goes to its owner's graveyard,
+/// every other Aura remains in its current zone with its pre-move incarnation.
+pub(crate) fn revert_copied_aura_entry(
+    state: &mut GameState,
+    object_id: ObjectId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    // Find the paused delivery for this member to get the pre-move incarnation
+    // and origin zone.
+    let (origin_zone, pre_move_incarnation, member) = if let Some(paused) = state
+        .active_change_zone_frame_mut()
+        .and_then(|frame| frame.pending.as_mut())
+        .and_then(|owner| owner.paused_current.as_mut())
+        .filter(|paused| paused.member.object_id == object_id)
+    {
+        let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
+            return false;
+        };
+        (*from, paused.member.incarnation, paused.member)
+    } else if let Some(paused) = state
+        .resolution_stack
+        .active_batch_delivery_or_post_replacement_child_mut()
+        .and_then(|owner| owner.paused_current.as_mut())
+        .filter(|paused| paused.member.object_id == object_id)
+    {
+        let ProposedEvent::ZoneChange { from, .. } = &paused.expected_event else {
+            return false;
+        };
+        (*from, paused.member.incarnation, paused.member)
+    } else {
+        // No paused delivery found - cannot revert properly.
+        return false;
+    };
+
+    // Get the owner before mutably borrowing the object.
+    let owner = state.objects.get(&object_id).map(|obj| obj.controller);
+    let Some(owner) = owner else {
+        return false;
+    };
+    let phantom_incarnation = state.objects[&object_id].incarnation;
+    // CR 303.4g: the disposition is the pre-delivery authority's, keyed on the
+    // entrant's token-ness and origin zone.
+    let disposition = unhosted_aura_entry(&state.objects[&object_id], origin_zone);
+    let destination = match disposition {
+        UnhostedAuraEntry::NotCreated => None,
+        UnhostedAuraEntry::RemainInCurrentZone => Some(origin_zone),
+        UnhostedAuraEntry::OwnersGraveyard => Some(Zone::Graveyard),
+    };
+
+    // CR 400.7 + CR 613.1: the departure bundle every battlefield exit runs
+    // (counters cease per CR 122.2, layered characteristics — including the
+    // realized copy — revert to the printed card, combat and pairing pruned),
+    // before the zone lists are rewritten below.
+    crate::game::zones::apply_zone_exit_cleanup(
+        state,
+        object_id,
+        Zone::Battlefield,
+        destination.unwrap_or(origin_zone),
+        Vec::new(),
+    );
+
+    match destination {
+        None => {
+            // CR 303.4g: token Auras are not created.
+            state.battlefield.retain(|&id| id != object_id);
+            state.objects.remove(&object_id);
+        }
+        Some(destination) => {
+            // Remove from battlefield zone list.
+            crate::game::zones::remove_from_zone(state, object_id, Zone::Battlefield, owner);
+            // Revert to the pre-move zone and incarnation.
+            let Some(obj) = state.objects.get_mut(&object_id) else {
+                return false;
+            };
+            obj.zone = destination;
+            obj.incarnation = pre_move_incarnation;
+            // Clear attachment since the Aura never entered attached.
+            obj.attached_to = None;
+            // Add to destination zone list.
+            crate::game::zones::add_to_zone(state, object_id, destination, owner);
+        }
+    }
+
+    // CR 603.6c: drop the never-entered permanent from the trigger index, as
+    // every battlefield exit does (`zones::move_to_zone`); leaving it indexed
+    // makes the next event consult read an off-battlefield candidate.
+    state.trigger_index.remove(object_id);
+
+    // CR 400.7: tombstone the phantom entry's ledger rows. The zone-change
+    // ledger cannot lose a row without shifting the indices later rows and
+    // events carry, so its row becomes a same-zone no-op no incarnation-keyed
+    // entry lookup matches; the battlefield-entry ledger is unindexed, so its
+    // row (the object's newest — this paused member is current) is removed.
+    if let Some(record) = state
+        .zone_changes_this_turn
+        .iter_mut()
+        .rev()
+        .find(|record| {
+            record.object_id == object_id
+                && record.to_zone == Zone::Battlefield
+                && record.entered_incarnation == Some(phantom_incarnation)
+        })
+    {
+        record.entered_incarnation = None;
+        record.to_zone = destination.unwrap_or(origin_zone);
+    }
+    if let Some(index) = state
+        .battlefield_entries_this_turn
+        .iter()
+        .rposition(|record| record.object_id == object_id)
+    {
+        state.battlefield_entries_this_turn.remove(index);
+    }
+
+    // Remove the entry ZoneChanged event from the main events vec.
+    // The event was generated during the original move_to_zone call.
+    events.retain(|event| {
+        !matches!(
+            event,
+            GameEvent::ZoneChanged { record, .. }
+                if record.trigger_source_context()
+                    .is_some_and(|ctx| ctx.identity.reference == member)
+        )
+    });
+
+    // Mark the paused delivery as Remained with empty events.
+    let _ = state.capture_paused_zone_change_delivery_for_member(object_id, &[]);
+
+    // CR 613.1: re-derive layers and the derived indexes (trigger and static)
+    // on the board without the phantom permanent, so no remaining object
+    // keeps a characteristic its statics gave it.
+    crate::game::layers::mark_layers_full(state);
+    crate::game::layers::flush_layers(state);
+
+    true
+}
+
 /// CR 306.5b + CR 310.4b: a planeswalker / battle has the intrinsic "enters
 /// with" loyalty / defense counters; CR 306.5c + CR 310.4c: on the battlefield
 /// its loyalty / defense IS that counter count, so a forced placement installs
@@ -2616,6 +2764,7 @@ fn standalone_batch_record(state: &mut GameState, destination: Zone) -> PendingB
 /// member's combat and copy observations before the move writes its record.
 pub(crate) struct SimultaneousEntrants {
     entrants: Vec<ObjectId>,
+    announced: crate::types::game_state::LazyBoxedVec<ObjectIncarnationRef>,
     departure_combat: Vec<crate::types::game_state::DepartureCombatSnapshot>,
 }
 
@@ -2628,6 +2777,9 @@ impl SimultaneousEntrants {
                 .iter()
                 .map(|member| member.identity.object_id)
                 .collect(),
+            announced: crate::types::game_state::LazyBoxedVec::from(
+                group.announced_members().to_vec(),
+            ),
             departure_combat: group.departure_combat.clone(),
         }
     }
@@ -2642,6 +2794,9 @@ impl SimultaneousEntrants {
         deliver: impl FnOnce(&mut GameState) -> R,
     ) -> R {
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
+        state
+            .active_simultaneous_announced_members
+            .swap(&mut self.announced);
         let previous = std::mem::replace(
             &mut state.active_departure_combat,
             self.departure_combat
@@ -2652,6 +2807,9 @@ impl SimultaneousEntrants {
         );
         let result = deliver(state);
         state.active_departure_combat = previous;
+        state
+            .active_simultaneous_announced_members
+            .swap(&mut self.announced);
         std::mem::swap(&mut state.active_simultaneous_entrants, &mut self.entrants);
         result
     }
@@ -9774,8 +9932,11 @@ pub(crate) fn resolve_entering_aura_attachment(
     object_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> EnteringAuraAttachment {
-    // No batch: the object entered alone (or became an Aura after entering).
-    let hosts = entering_aura_hosts(state, object_id, &[]);
+    // CR 303.4f + CR 614.12a: the Aura became an Aura (or settled its host
+    // choice) after entering, possibly in a batch that has since delivered
+    // its other members — judge its hosts on the pre-entry board of the
+    // paused entry that holds it, or the live board for a lone entry.
+    let hosts = entering_aura_hosts_paused_entry(state, object_id);
     apply_entering_aura_hosts(state, object_id, hosts, events)
 }
 
@@ -9867,7 +10028,7 @@ pub(crate) fn entering_aura_hosts(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // Read live by the act half: for these seams the stored object IS the
         // entrant, and this preserves their exact pre-existing behaviour.
         EnteringAuraEntrant::Stored,
@@ -9896,7 +10057,7 @@ pub(crate) fn entering_aura_hosts_projected(
         state,
         object_id,
         entrant,
-        co_entrants,
+        || AuraHostBoard::for_token_batch(state, object_id, co_entrants),
         // The whole point of the projected entry point: the act half must judge
         // CR 701.3a legality against this object, not against the id's stored
         // one, or CR 303.4f can offer a host CR 701.3b then refuses to attach to.
@@ -9904,13 +10065,143 @@ pub(crate) fn entering_aura_hosts_projected(
     )
 }
 
-/// Shared body of [`entering_aura_hosts`] and [`entering_aura_hosts_projected`],
-/// parameterized by which object the act half must judge legality against.
-fn entering_aura_hosts_with(
+/// CR 303.4f + CR 614.12 + CR 614.12a: the board a paused entry's Aura host
+/// is judged on, rebuilt from the carriers that still hold the entry: a
+/// token's batch ledger (`last_created_token_ids`, which the pause wrote), or
+/// a card's paused logical zone-change group. The live board when no paused
+/// entry holds the Aura (a lone entry has no co-entrants).
+fn paused_entry_aura_board<'s>(state: &'s GameState, entrant: &GameObject) -> AuraHostBoard<'s> {
+    // CR 303.4f: the entrant consulted for token status IS the Aura whose
+    // hosts are judged — its identity is derived from that one object, never
+    // a separately supplied id that could disagree with it.
+    let aura_id = entrant.id;
+    if entrant.is_token {
+        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
+            state,
+            aura_id,
+            &state.last_created_token_ids,
+        );
+        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants);
+    }
+    let co_entrants = state
+        .resolution_stack
+        .paused_owner_group_of(aura_id)
+        .and_then(|group| CoEntrants::for_entrant(group.announced_members(), aura_id));
+    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref())
+}
+
+/// CR 303.4f + CR 614.12a: [`entering_aura_hosts`] for an Aura realized only
+/// after its entry paused (an as-enters copy, or an Aura whose entry choice
+/// settled after the move): judged on [`paused_entry_aura_board`], so a
+/// permanent that entered in the same event is never a host even though this
+/// consult runs after the batch delivered it.
+pub(crate) fn entering_aura_hosts_paused_entry(
     state: &GameState,
     object_id: ObjectId,
+) -> EnteringAuraHosts {
+    if let Some(entry) = state.liminal_entries.get(&object_id) {
+        let entrant = entry.object.projected();
+        return entering_aura_hosts_with(
+            state,
+            object_id,
+            entrant,
+            || paused_entry_aura_board(state, entrant),
+            EnteringAuraEntrant::Projected(Box::new(entrant.clone())),
+        );
+    }
+    let Some(entrant) = state.objects.get(&object_id) else {
+        return EnteringAuraHosts::NotApplicable;
+    };
+    entering_aura_hosts_with(
+        state,
+        object_id,
+        entrant,
+        || paused_entry_aura_board(state, entrant),
+        EnteringAuraEntrant::Stored,
+    )
+}
+
+/// CR 303.4f + CR 614.12 + CR 707.5: [`entering_aura_hosts_paused_entry`] for
+/// an Aura realized by an as-enters copy. The copy's characteristics are
+/// re-derived on the pre-event board — the entrant transplanted onto it and
+/// layers flushed there — so a co-entrant delivered earlier (Mycosynth
+/// Lattice making every permanent colorless) cannot recolor the realized
+/// Aura live and flip a protection check (CR 702.16c) that CR 614.12 requires
+/// on the board before the event. The projected entrant rides the
+/// [`EnteringAuraEntrant::Projected`] authority into the act half, so the
+/// attachment is judged against the same object the hosts were offered for.
+/// Liminal entrants and non-copy entrants keep the paused-entry read; token
+/// copies are consulted on their own pre-creation seams
+/// (`effects::token` / `effects::token_copy`).
+pub(crate) fn entering_aura_hosts_paused_copy(
+    state: &GameState,
+    object_id: ObjectId,
+) -> EnteringAuraHosts {
+    if state.liminal_entries.contains_key(&object_id) {
+        return entering_aura_hosts_paused_entry(state, object_id);
+    }
+    let Some(entrant) = state.objects.get(&object_id) else {
+        return EnteringAuraHosts::NotApplicable;
+    };
+    if entrant.is_token || entrant.layer1_copy_effect.is_none() {
+        return entering_aura_hosts_paused_entry(state, object_id);
+    }
+    // CR 303.4f: only an Aura with an enchant filter has a host question.
+    // Check early to avoid building the host board and flushing layers for
+    // non-Aura copies (e.g., Echoing Deeps copying a Forest).
+    if aura_enchant_filter_of(entrant).is_none() {
+        return EnteringAuraHosts::NotApplicable;
+    }
+    let host_board = paused_entry_aura_board(state, entrant);
+    if matches!(host_board.board, std::borrow::Cow::Borrowed(_)) {
+        // No co-entrant board to project onto: the live read is the pre-event
+        // read, characteristics included.
+        return entering_aura_hosts_paused_entry(state, object_id);
+    }
+    let never_hosts = host_board.never_hosts.clone();
+    let mut board = host_board.board.into_owned();
+    // CR 614.12: transplant the realized entrant onto the pre-event board and
+    // re-derive its characteristics there. The board clone carries the live
+    // copy effect, so the flush stamps the copied values under the pre-event
+    // statics only.
+    match board.objects.get_mut(&object_id) {
+        Some(obj) => {
+            obj.phase_status = crate::game::game_object::PhaseStatus::PhasedIn;
+            obj.zone = Zone::Battlefield;
+            obj.attached_to = None;
+        }
+        None => {
+            let mut placed = entrant.clone();
+            placed.zone = Zone::Battlefield;
+            placed.attached_to = None;
+            board.objects.insert(object_id, placed);
+        }
+    }
+    crate::game::layers::mark_layers_full(&mut board);
+    crate::game::layers::flush_layers(&mut board);
+    let Some(projected) = board.objects.get(&object_id).cloned() else {
+        return EnteringAuraHosts::NotApplicable;
+    };
+    entering_aura_hosts_with(
+        state,
+        object_id,
+        &projected,
+        || AuraHostBoard {
+            board: std::borrow::Cow::Owned(board),
+            never_hosts,
+        },
+        EnteringAuraEntrant::Projected(Box::new(projected.clone())),
+    )
+}
+
+/// Shared body of [`entering_aura_hosts`], [`entering_aura_hosts_projected`],
+/// and [`entering_aura_hosts_paused_entry`], parameterized by how the pre-entry
+/// board is built and which object the act half must judge legality against.
+fn entering_aura_hosts_with<'s>(
+    state: &'s GameState,
+    object_id: ObjectId,
     entrant: &GameObject,
-    co_entrants: &[ObjectId],
+    make_host_board: impl FnOnce() -> AuraHostBoard<'s>,
     authority: EnteringAuraEntrant,
 ) -> EnteringAuraHosts {
     let Some(enchant_filter) = aura_enchant_filter_of(entrant) else {
@@ -9938,9 +10229,11 @@ fn entering_aura_hosts_with(
     // CR 303.4f: "that player" is the entrant's controller — read from the
     // projection, which is where a controller-changing entry effect lands first.
     let controller = entrant.controller;
-    // CR 303.4f + CR 614.12: judged on the board before the batch entered; a
-    // token of the same batch is never a host.
-    let host_board = AuraHostBoard::for_token_batch(state, object_id, co_entrants);
+    // CR 303.4f + CR 614.12: judged on the board before the entry event; a
+    // permanent entering at the same time is never a host. Built only after
+    // confirming the entrant is an unattached battlefield Aura so non-Aura
+    // entrants never clone or flush a pre-entry board.
+    let host_board = make_host_board();
     EnteringAuraHosts::Hosts {
         legal_targets: legal_aura_attachment_targets(
             &host_board,
@@ -10140,17 +10433,8 @@ pub(crate) fn attach_chosen_entering_aura_host(
 /// wrote), or a card's paused logical zone-change group. `None` when that board
 /// is the live state, or no paused entry holds the Aura.
 fn paused_entry_judged_on(state: &GameState, aura_id: ObjectId) -> Option<Box<GameState>> {
-    if state.objects.get(&aura_id)?.is_token {
-        let co_entrants = crate::game::effects::token_copy::copy_token_co_entrants(
-            state,
-            aura_id,
-            &state.last_created_token_ids,
-        );
-        return AuraHostBoard::for_token_batch(state, aura_id, &co_entrants).into_judged_on();
-    }
-    let group = state.resolution_stack.paused_owner_group_of(aura_id)?;
-    let co_entrants = CoEntrants::for_entrant(group.announced_members(), aura_id);
-    AuraHostBoard::for_entry(state, aura_id, co_entrants.as_deref()).into_judged_on()
+    let entrant = state.objects.get(&aura_id)?;
+    paused_entry_aura_board(state, entrant).into_judged_on()
 }
 
 #[cfg(test)]
