@@ -214,6 +214,7 @@ mod spell_resolution_final_part_after_paused_instruction;
 mod spellbook_draft_real_cards;
 mod spellstutter_sprite_counter_with_x;
 mod spelunking_shockland_order;
+mod spend_restriction_type_lists;
 mod sphinx_of_uthuun_etb_pile_separation;
 mod spikeshell_harrier_speed_superlative;
 mod spirit_sisters_call_returned_card_gains_exile_replacement;

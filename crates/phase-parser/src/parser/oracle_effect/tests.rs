@@ -26,11 +26,11 @@ use crate::types::ability::CastFromZoneDriver::DuringResolution;
 use crate::types::ability::{
     AbilityUseTally, ActivationRestriction, AttachSelection, AttachmentKind, AttachmentReferent,
     CardSelectionMode, CastCostModifier, CastManaObjectScope, CastManaSpentMetric, ChooseOneOfKind,
-    CommanderOwnership, CopyRecipient, CountBinding, CounterTransferMode, DefinitionOrigin,
-    DigRestOrder, DigRestRemainder, DigSource, ExcessRecipient, ForEachCategoryAction,
-    LibraryShuffleMode, ModalChoice, PerpetualModification, PileSource, PossessionAxis,
-    QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection, TurnJournalKind,
-    VoteTally, VoteVisibility, VoterScope,
+    CommanderOwnership, CopyRecipient, CostCategory, CountBinding, CounterTransferMode,
+    DefinitionOrigin, DigRestOrder, DigRestRemainder, DigSource, ExcessRecipient,
+    ForEachCategoryAction, LibraryShuffleMode, ModalChoice, PerpetualModification, PileSource,
+    PossessionAxis, QuantityModification, RepeatContinuation, RuntimeHandler, SeatDirection,
+    TurnJournalKind, VoteTally, VoteVisibility, VoterScope,
 };
 use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::mana::{CouldProduceMeasure, ManaCost, ManaCostShard};
@@ -59944,7 +59944,13 @@ fn parse_next_face_down_creature_costs_less() {
         AbilityKind::Spell,
     );
     assert!(
-        matches!(*def.effect, Effect::ReduceNextSpellCost { amount: 3, .. }),
+        matches!(
+            *def.effect,
+            Effect::ReduceNextSpellCost {
+                amount: QuantityExpr::Fixed { value: 3 },
+                ..
+            }
+        ),
         "Expected ReduceNextSpellCost {{ amount: 3 }}, got {:?}",
         def.effect
     );
@@ -96316,6 +96322,37 @@ fn standalone_mana_spend_concession_is_a_gap() {
     }
 }
 
+#[test]
+fn granted_activation_mana_spend_rider_requires_an_adjacent_grant() {
+    const RIDER: &str =
+        "You may spend blue mana as though it were mana of any color to activate those abilities.";
+    let separated = format!(
+        "This creature gains all activated abilities of target creature until end of turn. Draw a card. {RIDER}"
+    );
+    for text in [RIDER, &separated] {
+        let chain = parse_effect_chain(text, AbilityKind::Spell);
+        let effects = collect_chain_effects(&chain);
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::Unimplemented { name, .. }
+                    if name == UNREPRESENTABLE_MANA_SPEND_CONCESSION_GAP
+            )),
+            "{effects:?}"
+        );
+        assert!(
+            !effects.iter().any(|effect| matches!(
+                effect,
+                Effect::GainActivatedAbilitiesOfTarget {
+                    mana_spend_concession: Some(_),
+                    ..
+                }
+            )),
+            "{effects:?}"
+        );
+    }
+}
+
 /// Tibalt, Cosmic Impostor's emblem clause, verbatim (full self-reference).
 const TIBALT_EMBLEM_CLAUSE: &str = "you get an emblem with \"You may play cards exiled with Tibalt, Cosmic Impostor, and you may spend mana as though it were mana of any color to cast those spells.\"";
 
@@ -120927,6 +120964,152 @@ fn discard_this_way_binds_borderland_explorers_optional_search_and_shuffle() {
 }
 
 #[test]
+fn chosen_set_revision_reunion() {
+    let parsed = parse_oracle_text(
+        "Return any number of target creature cards with total power 10 or less from your graveyard to the battlefield. Exile Reunion of the House.",
+        "Reunion of the House", &[], &["Sorcery".into()], &[],
+    );
+    let ability = &parsed.abilities[0];
+    assert_eq!(
+        ability.target_constraints,
+        vec![TargetSelectionConstraint::Total {
+            property: ObjectProperty::Power,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 10 },
+        }]
+    );
+    assert_eq!(ability.target_choice_timing, TargetChoiceTiming::Stack);
+    assert_eq!(ability.multi_target.as_ref().unwrap().max, None);
+    assert!(matches!(ability.effect.as_ref(), Effect::ChangeZone {
+        destination: Zone::Battlefield, target, ..
+    } if target.extract_in_zone() == Some(Zone::Graveyard)));
+    assert!(matches!(
+        ability.sub_ability.as_deref().unwrap().effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Exile,
+            target: TargetFilter::SelfRef,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn chosen_set_revision_agadeem() {
+    let parsed = parse_oracle_text(
+        "Return from your graveyard to the battlefield any number of target creature cards that each have a different mana value X or less.",
+        "Agadeem's Awakening", &[], &["Sorcery".into()], &[],
+    );
+    let ability = &parsed.abilities[0];
+    assert_eq!(ability.target_choice_timing, TargetChoiceTiming::Stack);
+    let count = ability.multi_target.as_ref().unwrap();
+    assert_eq!(count.min, QuantityExpr::Fixed { value: 0 });
+    assert_eq!(count.max, None);
+    let Effect::ChangeZone {
+        destination: Zone::Battlefield,
+        target: TargetFilter::Typed(filter),
+        ..
+    } = ability.effect.as_ref()
+    else {
+        panic!("expected targeted graveyard return, got {ability:?}");
+    };
+    assert!(filter.type_filters.contains(&TypeFilter::Creature));
+    assert!(filter.properties.contains(&FilterProp::InZone {
+        zone: Zone::Graveyard
+    }));
+    assert!(filter.properties.contains(&FilterProp::Owned {
+        controller: ControllerRef::You
+    }));
+    assert!(filter.properties.contains(&FilterProp::Cmc {
+        comparator: Comparator::LE,
+        value: QuantityExpr::Ref {
+            qty: QuantityRef::Variable { name: "X".into() }
+        },
+    }));
+    assert!(filter.properties.contains(&FilterProp::SharesQuality {
+        quality: SharedQuality::ManaValue,
+        reference: None,
+        relation: SharedQualityRelation::DoesNotShare,
+    }));
+}
+
+#[test]
+fn chosen_set_revision_eerie() {
+    let parsed = parse_oracle_text(
+        "Return any number of permanent cards with different names from your graveyard to the battlefield.",
+        "Eerie Ultimatum", &[], &["Sorcery".into()], &[],
+    );
+    let ability = &parsed.abilities[0];
+    assert!(ability.multi_target.is_none());
+    assert!(matches!(ability.effect.as_ref(), Effect::ChooseFromZone {
+        count: u32::MAX,
+        zone: Zone::Graveyard,
+        zone_owner: ZoneOwner::Controller,
+        candidate_source: ZoneChoiceCandidateSource::Direct,
+        filter: Some(TargetFilter::Typed(filter)),
+        up_to: true,
+        constraint: Some(ChooseFromZoneConstraint::SharesQualities {
+            qualities,
+            relation: SharedQualityRelation::DoesNotShare,
+        }),
+        ..
+    } if qualities == &[SharedQuality::Name]
+        && filter.controller.is_none()
+        && filter.properties.contains(&FilterProp::Owned { controller: ControllerRef::You })));
+    assert!(matches!(
+        ability.sub_ability.as_deref().unwrap().effect.as_ref(),
+        Effect::ChangeZone {
+            destination: Zone::Battlefield,
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn chosen_set_revision_targeted_mana_value_controls() {
+    for (name, text, cap) in [
+        (
+            "Patch Up",
+            "Return up to three target creature cards with total mana value 3 or less from your graveyard to the battlefield.",
+            3,
+        ),
+        (
+            "March from the Tomb",
+            "Return any number of target Ally creature cards with total mana value 8 or less from your graveyard to the battlefield.",
+            8,
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &["Sorcery".into()], &[]);
+        let ability = &parsed.abilities[0];
+        assert_eq!(ability.target_choice_timing, TargetChoiceTiming::Stack);
+        assert!(matches!(ability.effect.as_ref(), Effect::ChangeZone {
+            destination: Zone::Battlefield, ..
+        }));
+        assert_eq!(ability.target_constraints, vec![TargetSelectionConstraint::Total {
+            property: ObjectProperty::ManaValue,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: cap },
+        }]);
+    }
+}
+
+#[test]
+fn chosen_set_revision_emergent_search_control() {
+    let parsed = parse_oracle_text(
+        "Search your library for up to three monocolored cards with different names and exile them. An opponent chooses one of those cards. Shuffle that card into your library. You may cast the other cards without paying their mana costs. Exile Emergent Ultimatum.",
+        "Emergent Ultimatum", &[], &["Sorcery".into()], &[],
+    );
+    assert!(
+        matches!(parsed.abilities[0].effect.as_ref(), Effect::SearchLibrary {
+        selection_constraint: SearchSelectionConstraint::SharesQualities {
+            qualities, relation: SharedQualityRelation::DoesNotShare,
+        },
+        ..
+    } if qualities == &[SharedQuality::Name])
+    );
+}
+
+#[test]
 fn chosen_player_mana_victory_chimes_uses_valleymaker_binding() {
     let chimes = parse_oracle_text(
         "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
@@ -121027,5 +121210,428 @@ fn sokrates_dialogue_is_not_a_token_creation_replacement() {
                 if replacement.event == ReplacementEvent::CreateToken
         )),
         "{parsed:#?}"
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_binds_where_x_through_full_parser() {
+    let scry = parse_oracle_text(
+        "Whenever you scry, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of cards looked at while scrying this way.",
+        "Elminster", &[], &["Planeswalker".into()], &[],
+    );
+    let wizards = parse_oracle_text(
+        "{T}: The next instant or sorcery spell you cast this turn costs {X} less to cast, where X is the number of Wizards you control as this ability resolves.",
+        "Kaza, Roil Chaser",
+        &[],
+        &["Creature".into()],
+        &[],
+    );
+    let power = parse_oracle_text(
+        "Whenever this creature attacks, the next instant or sorcery spell you cast this turn costs {X} less to cast, where X is this creature's power as this ability resolves.",
+        "Maelstrom Muse", &[], &["Creature".into()], &[],
+    );
+
+    let expected_filter = TargetFilter::Or {
+        filters: vec![
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Instant)),
+            TargetFilter::Typed(TypedFilter::new(TypeFilter::Sorcery)),
+        ],
+    };
+    let amount = |def: &AbilityDefinition| {
+        let Effect::ReduceNextSpellCost {
+            amount,
+            spell_filter,
+        } = def.effect.as_ref()
+        else {
+            panic!("{:?}", def.effect)
+        };
+        assert_eq!(spell_filter.as_ref(), Some(&expected_filter));
+        amount.clone()
+    };
+    assert_eq!(
+        amount(
+            scry.triggers[0]
+                .execute
+                .as_deref()
+                .expect("scry trigger body")
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::TriggeringScryLookCount
+        },
+    );
+    let wizard_count = amount(&wizards.abilities[0]);
+    assert!(
+        matches!(
+            &wizard_count,
+            QuantityExpr::Ref { qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(filter) } }
+                if filter.controller == Some(ControllerRef::You)
+                    && filter.type_filters == [TypeFilter::Subtype("Wizard".into())]
+        ),
+        "{wizard_count:?}"
+    );
+    assert_eq!(
+        amount(
+            power.triggers[0]
+                .execute
+                .as_deref()
+                .expect("attack trigger body")
+        ),
+        QuantityExpr::Ref {
+            qty: QuantityRef::Power {
+                scope: crate::types::ability::ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
+        },
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_unbound_or_unrepresentable_clauses() {
+    for line in [
+        // Elminster supplies a where-X definition. This probe leaves X unbound.
+        "The next spell you cast this turn costs {X} less to cast.",
+        // Elminster supplies a resolvable quantity. This probe uses an unknown quantity.
+        "The next spell you cast this turn costs {X} less to cast, where X is unknowable.",
+        // Maelstrom Muse has a complete source-power definition. Reject a partial
+        // match that would leave the trailing words unparsed.
+        "The next spell you cast this turn costs {X} less to cast, where X is this creature's power with sprinkles.",
+        // Invasion of the Giants has a complete spell-type filter. Reject a
+        // creature filter with an unrecognized trailing word.
+        "The next creature extra spell you cast this turn costs {1} less to cast.",
+        // Bigger on the Inside grants cascade to another player's next spell.
+        // Reject that third-person caster scope for this controller-only reduction.
+        "The next creature spell they cast this turn costs {1} less to cast.",
+        // Progenitor's Icon prints this chosen-type subject for a flash grant, and
+        // Invasion of the Giants is the nearest printed reduction (a fixed
+        // subtype). Reject the chosen-type subject for a reduction.
+        "The next spell of the chosen type you cast this turn costs {1} less to cast.",
+        // Hardened Berserker ends the clause at "less to cast". Reject a
+        // trailing timing restriction the reduction cannot represent.
+        "The next spell you cast this turn costs {1} less to cast during summer.",
+    ] {
+        let def = parse_effect_chain(line, AbilityKind::Activated);
+        assert!(matches!(*def.effect, Effect::Unimplemented { .. }), "{line}: {:?}", def.effect);
+    }
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_typed_counter_rider() {
+    // Mutated Cultist counts all removed counters. This probe asks for a typed
+    // count that cannot be recovered from the total removal result.
+    let def = parse_effect_chain(
+        "The next spell you cast this turn costs {1} less to cast for each charge counter removed this way.",
+        AbilityKind::Activated,
+    );
+    assert!(
+        matches!(*def.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        def.effect
+    );
+}
+
+#[test]
+fn next_spell_cost_reduction_rejects_variable_counter_rider() {
+    // Mutated Cultist uses a literal per-counter amount. Use the amount grammar
+    // directly so a missing where-X binding cannot account for this rejection.
+    assert!(all_consuming(parse_next_spell_reduction_amount)
+        .parse("costs {x} less to cast for each counter removed this way")
+        .is_err());
+}
+
+#[test]
+fn next_spell_cost_reduction_preserves_fixed_and_counter_scaled_amounts() {
+    for (line, value, spell_filter) in [
+        (
+            "The next spell you cast this turn costs {1} less to cast.",
+            1,
+            None,
+        ),
+        (
+            "The next Giant spell you cast this turn costs {2} less to cast.",
+            2,
+            Some(TargetFilter::Typed(TypedFilter::new(TypeFilter::Subtype(
+                "Giant".into(),
+            )))),
+        ),
+    ] {
+        let def = parse_effect_chain(line, AbilityKind::Activated);
+        assert_eq!(
+            *def.effect,
+            Effect::ReduceNextSpellCost {
+                amount: QuantityExpr::Fixed { value },
+                spell_filter,
+            }
+        );
+    }
+
+    let printed = parse_effect_chain(
+        "Remove all counters from up to one target permanent or opponent. The next spell you cast this turn costs {1} less to cast for each counter removed this way.",
+        AbilityKind::Spell,
+    );
+    let counter_amount = QuantityExpr::Ref {
+        qty: QuantityRef::PreviousEffectAmount {
+            channel: crate::types::ability::DamageChannel::Total,
+            aggregate: crate::types::ability::AggregateFunction::Sum,
+        },
+    };
+    assert_eq!(
+        *printed
+            .sub_ability
+            .expect("Mutated Cultist discount")
+            .effect,
+        Effect::ReduceNextSpellCost {
+            amount: counter_amount.clone(),
+            spell_filter: None,
+        }
+    );
+
+    // Mutated Cultist prints {1} per counter. This unprinted {2} probe locks
+    // the multiplier so the literal branch cannot silently assume {1}.
+    let def = parse_effect_chain(
+        "Remove all counters from target permanent. The next spell you cast this turn costs {2} less to cast for each counter removed this way.",
+        AbilityKind::Activated,
+    );
+    assert_eq!(
+        *def.sub_ability
+            .expect("discount follows counter removal")
+            .effect,
+        Effect::ReduceNextSpellCost {
+            amount: QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(counter_amount),
+            },
+            spell_filter: None,
+        },
+    );
+}
+
+/// CR 606.3 + CR 304.5 + CR 608.2d + CR 611.2c + CR 701.71a: Verbatim Oracle
+/// text of Jace's Machinations lowers cleanly to a non-optional player-scoped
+/// `GenericEffect` granting `ActivateAsInstant { PaysLoyalty, None }` for Jace
+/// planeswalkers you control until end of turn, chained to `EmpowerJace(8)`,
+/// with zero `Unimplemented` gaps and zero `check_swallowed_clauses` warnings.
+#[test]
+fn parse_jaces_machinations_verbatim() {
+    let text = "Until end of turn, you may activate loyalty abilities of Jace planeswalkers you control on any player's turn any time you could cast an instant.\nEmpower Jace 8. (Put eight loyalty counters on a Jace token you control. If you don't control one, first create a blue Jace planeswalker token with \"[\u{2212}1]: Surveil 1\" and \"[\u{2212}3]: Draw a card.\")";
+    let parsed = parse_oracle_text(text, "Jace's Machinations", &[], &["Instant".into()], &[]);
+
+    assert_eq!(parsed.abilities.len(), 1, "single spell ability chain");
+    let gaps = outer_gap_names(&parsed);
+    assert!(
+        gaps.is_empty(),
+        "expected zero Unimplemented gaps: {gaps:?}"
+    );
+
+    let ability = &parsed.abilities[0];
+    assert!(
+        !ability.optional,
+        "CR 608.2d: 'you may activate ... any time you could cast an instant' is a later activation permission, not an optional resolution choice"
+    );
+    assert_eq!(ability.duration, Some(Duration::UntilEndOfTurn));
+
+    match ability.effect.as_ref() {
+        Effect::GenericEffect {
+            static_abilities,
+            duration,
+            target,
+            end_cost,
+        } => {
+            assert_eq!(*duration, Some(Duration::UntilEndOfTurn));
+            assert_eq!(*target, Some(TargetFilter::Controller));
+            assert!(end_cost.is_none());
+            assert_eq!(static_abilities.len(), 1);
+            assert_eq!(static_abilities[0].modifications.len(), 1);
+            match &static_abilities[0].modifications[0] {
+                ContinuousModification::GrantStaticAbility { definition } => {
+                    assert_eq!(definition.origin, DefinitionOrigin::Resolution);
+                    assert_eq!(
+                        definition.mode,
+                        StaticMode::ActivateAsInstant {
+                            cost_category: CostCategory::PaysLoyalty,
+                            keyword: None,
+                        }
+                    );
+                    let expected_filter = TargetFilter::Typed(
+                        TypedFilter::new(TypeFilter::Planeswalker)
+                            .subtype("Jace".to_string())
+                            .controller(ControllerRef::You),
+                    );
+                    assert_eq!(definition.affected, Some(expected_filter));
+                }
+                other => panic!("expected GrantStaticAbility, got {other:?}"),
+            }
+        }
+        other => panic!("expected GenericEffect for line 1, got {other:?}"),
+    }
+
+    let empower = ability
+        .sub_ability
+        .as_deref()
+        .expect("line 2 Empower Jace 8 sub_ability");
+    assert!(!empower.optional);
+    assert_eq!(
+        empower.effect.as_ref(),
+        &Effect::EmpowerJace {
+            count: QuantityExpr::Fixed { value: 8 },
+        }
+    );
+    assert!(empower.sub_ability.is_none());
+
+    // Reach-guard above proved zero Effect::Unimplemented, so an empty
+    // parse_warnings list confirms swallow_check ran to completion cleanly.
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "expected zero swallow warnings, got {:?}",
+        parsed.parse_warnings
+    );
+}
+
+/// CR 602.5e + CR 304.5 + CR 606.3 + CR 702.6a + CR 611.2a: Duration-scoped
+/// instant-timing activation permissions generalize across leading/trailing
+/// durations, optional "the "/"on any player's turn" infixes, and tagged ability
+/// classes (equip). Synthetic class-pinning strings: no printed card currently
+/// exhibits trailing-duration, "Until your next turn", or duration-scoped Equip
+/// `ActivateAsInstant` (nearest printed cards: Jace's Machinations, Leonin
+/// Shikari, Forge Anew); pinned to guard the shared combinator class.
+#[test]
+fn parse_duration_scoped_activate_as_instant_class_axes() {
+    let cases = [
+        (
+            "trailing until end of turn",
+            "You may activate loyalty abilities of Jace planeswalkers you control on any player's turn any time you could cast an instant until end of turn.",
+            Duration::UntilEndOfTurn,
+            StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            },
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker)
+                    .subtype("Jace".to_string())
+                    .controller(ControllerRef::You),
+            ),
+        ),
+        (
+            "trailing this turn + optional 'the' + omitted 'on any player's turn'",
+            "You may activate the loyalty abilities of planeswalkers you control any time you could cast an instant this turn.",
+            Duration::UntilEndOfTurn,
+            StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            },
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+            ),
+        ),
+        (
+            "leading until your next turn + curly apostrophe",
+            "Until your next turn, you may activate loyalty abilities of planeswalkers you control on any player\u{2019}s turn any time you could cast an instant.",
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller,
+            },
+            StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::PaysLoyalty,
+                keyword: None,
+            },
+            TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Planeswalker).controller(ControllerRef::You),
+            ),
+        ),
+        (
+            "leading duration + tagged equip abilities",
+            "Until end of turn, you may activate equip abilities any time you could cast an instant.",
+            Duration::UntilEndOfTurn,
+            StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::ManaOnly,
+                keyword: Some(AbilityTag::Equip),
+            },
+            TargetFilter::Typed(TypedFilter::permanent()),
+        ),
+        (
+            "trailing duration + tagged equip abilities",
+            "You may activate equip abilities any time you could cast an instant until end of turn.",
+            Duration::UntilEndOfTurn,
+            StaticMode::ActivateAsInstant {
+                cost_category: CostCategory::ManaOnly,
+                keyword: Some(AbilityTag::Equip),
+            },
+            TargetFilter::Typed(TypedFilter::permanent()),
+        ),
+    ];
+
+    for (label, text, expected_duration, expected_mode, expected_affected) in cases {
+        let def = parse_effect_chain(text, AbilityKind::Spell);
+        assert!(!def.optional, "{label}: permission must be non-optional");
+        assert_eq!(def.duration, Some(expected_duration.clone()), "{label}");
+        match def.effect.as_ref() {
+            Effect::GenericEffect {
+                static_abilities,
+                duration,
+                target,
+                end_cost,
+            } => {
+                assert_eq!(*duration, Some(expected_duration), "{label}");
+                assert_eq!(*target, Some(TargetFilter::Controller), "{label}");
+                assert!(end_cost.is_none(), "{label}");
+                assert_eq!(static_abilities.len(), 1, "{label}");
+                match &static_abilities[0].modifications[0] {
+                    ContinuousModification::GrantStaticAbility { definition } => {
+                        assert_eq!(definition.origin, DefinitionOrigin::Resolution, "{label}");
+                        assert_eq!(definition.mode, expected_mode, "{label}");
+                        assert_eq!(definition.affected, Some(expected_affected), "{label}");
+                    }
+                    other => panic!("{label}: expected GrantStaticAbility, got {other:?}"),
+                }
+            }
+            other => panic!("{label}: expected GenericEffect, got {other:?}"),
+        }
+    }
+}
+
+/// Hostile siblings for duration-scoped `ActivateAsInstant`:
+/// 1. Durationless effect clause stays fail-closed (`Effect::Unimplemented`).
+/// 2. Unrecognized loyalty subject stays fail-closed (`Effect::Unimplemented`).
+/// 3. Comet, Stellar Pup's extra-loyalty-activation clause is not shadowed by
+///    `is_specialized_activate_body` and still parses as non-optional
+///    `Effect::GrantExtraLoyaltyActivations`.
+#[test]
+fn parse_duration_scoped_activate_as_instant_hostiles() {
+    let durationless = parse_effect_chain(
+        "You may activate loyalty abilities of planeswalkers you control on any player's turn any time you could cast an instant.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(durationless.effect.as_ref(), Effect::Unimplemented { .. }),
+        "durationless effect clause must stay fail-closed, got {:?}",
+        durationless.effect
+    );
+
+    let unrecognized_subject = parse_effect_chain(
+        "Until end of turn, you may activate loyalty abilities of foozlebars on any player's turn any time you could cast an instant.",
+        AbilityKind::Spell,
+    );
+    assert!(
+        matches!(
+            unrecognized_subject.effect.as_ref(),
+            Effect::Unimplemented { .. }
+        ),
+        "unrecognized subject must stay fail-closed, got {:?}",
+        unrecognized_subject.effect
+    );
+
+    let comet = parse_effect_chain(
+        "you may activate ~'s loyalty ability two more times this turn",
+        AbilityKind::Activated,
+    );
+    assert!(
+        !comet.optional,
+        "Comet extra loyalty grant stays non-optional"
+    );
+    assert!(
+        matches!(
+            comet.effect.as_ref(),
+            Effect::GrantExtraLoyaltyActivations { .. }
+        ),
+        "Comet clause must still lower to GrantExtraLoyaltyActivations, got {:?}",
+        comet.effect
     );
 }

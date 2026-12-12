@@ -1123,7 +1123,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
           {selectedModeLabels.length > 0 && (
             <section
               aria-label={t("stack.selectedModes")}
-              className="mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
+              className="game-scaled-chrome mt-1 rounded-b-lg border-t border-white/10 bg-gray-900/95 px-1.5 py-1 backdrop-blur-sm"
             >
               <span className="block break-words text-[10px] font-semibold uppercase tracking-wide text-purple-300">
                 {t("stack.selectedModes")}
@@ -1391,7 +1391,7 @@ export function StackEntry({ entry, choiceObjectId = entry.id, groupedObjectIds,
       </AnimatePresence>
       )}
       {showControllerName && (
-        <span role="tooltip" className="pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
+        <span role="tooltip" className="game-scaled-chrome pointer-events-none absolute bottom-2 left-2 z-40 max-w-[calc(100%-8px)] break-words rounded-md bg-slate-950/95 px-2 py-1 text-[10px] font-semibold text-white shadow-lg ring-1 ring-white/20">
           {controllerName}
         </span>
       )}

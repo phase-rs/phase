@@ -2304,6 +2304,35 @@ fn strip_fixed_return_mana_value_budget(
     ))
 }
 
+/// CR 201.2b + CR 608.2d: peel the group relation before parsing the
+/// individual cards and their origin zone.
+fn strip_return_choice_constraint(
+    text: &str,
+) -> Option<(String, crate::types::ability::ChooseFromZoneConstraint)> {
+    strip_fixed_return_mana_value_budget(text).or_else(|| {
+        let lower = text.to_ascii_lowercase();
+        let (before, quality, rest) = nom_primitives::scan_preceded(lower.as_str(), |input| {
+            preceded(
+                tag("with different "),
+                terminated(
+                    crate::parser::oracle_target::parse_shared_quality,
+                    peek(alt((value((), space1), value((), nom::combinator::eof)))),
+                ),
+            )
+            .parse(input)
+        })?;
+        let before = text[..before.len()].trim_end();
+        let after = text[lower.len() - rest.len()..].trim_start();
+        Some((
+            format!("{before} {after}").trim().to_string(),
+            crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities: vec![quality],
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            },
+        ))
+    })
+}
+
 /// CR 115.1d + CR 608.2d: a quantified descriptor return owns a resolution
 /// choice, not an announced target count. Keep its cardinality in the clause
 /// text until the return AST can bind it to the aggregate choice.
@@ -2319,10 +2348,10 @@ pub(super) fn aggregate_return_choice_cardinality(
     // Claim only the budgets the subset lowering enforces: a literal total, read
     // by the same parser the lowering uses, on a battlefield return. A dynamic
     // "total mana value X" budget stays on the shared target-constraint path
-    // (`lower::parse_total_mana_value_target_constraint`), whose resolution
+    // (`lower::parse_total_target_constraint`), whose resolution
     // refusal (`lower::refuse_unenforced_aggregate_resolution_selection`) owns
     // that class.
-    strip_fixed_return_mana_value_budget(target_text)?;
+    strip_return_choice_constraint(target_text)?;
     if destination?.zone != Zone::Battlefield {
         return None;
     }
@@ -2997,11 +3026,13 @@ pub(super) fn parse_targeted_action_ast(
         };
         // CR 608.2d + CR 202.3: peel set-level qualities before the object
         // parser can mistake the aggregate bound for an individual restriction.
-        let aggregate_return = strip_fixed_return_mana_value_budget(target_text);
+        let aggregate_return = strip_return_choice_constraint(target_text);
         let original_target_text = target_text;
         let target_text = aggregate_return
             .as_ref()
             .map_or(target_text, |(stripped, _)| stripped.as_str());
+        let stripped_total = super::lower::strip_total_target_phrase(target_text);
+        let target_text = stripped_total.as_deref().unwrap_or(target_text);
         let counted_return =
             parse_count_expr(target_text)
                 .ok()?
@@ -10945,6 +10976,7 @@ fn try_parse_gain_all_activated_abilities_of_target(text: &str) -> Option<Effect
         recipient: TargetFilter::SelfRef,
         // CR 602.1: "all ACTIVATED abilities of" — the default scope.
         scope: GrantedAbilityScope::ActivatedOnly,
+        mana_spend_concession: None,
         // CR 611.2a: emit the PARSED duration verbatim, so `None` is a true unset
         // sentinel. Injecting a `Some(Duration::UntilEndOfTurn)` default here would
         // be byte-identical to a PRINTED "until end of turn" and therefore invisible
@@ -10984,6 +11016,7 @@ fn try_parse_gain_this_cards_other_abilities(text: &str) -> Option<Effect> {
         target: TargetFilter::SelfRef, // donor = "this card" (the source)
         recipient: TargetFilter::ParentTarget, // recipient = "It" (the +1/+1 target)
         scope: GrantedAbilityScope::AllOther,
+        mana_spend_concession: None,
         duration: Some(Duration::Permanent), // CR 611.2a: no duration stated
     })
 }
@@ -20417,7 +20450,11 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 unreachable!()
             };
             let zone = origin.expect("matched explicit origin");
-            let filter = std::mem::replace(target, TargetFilter::ParentTarget);
+            // CR 400.3 + CR 404.1: a graveyard scope refers to its owner.
+            let filter = super::search::owner_scope_non_battlefield_zones(std::mem::replace(
+                target,
+                TargetFilter::ParentTarget,
+            ));
             let constraint = choice_constraint.take();
             let cardinality = choice_cardinality.take().expect("matched cardinality");
             let count = match cardinality.max {
@@ -22553,6 +22590,7 @@ mod tests {
             "put four +1/+1 counters on this creature.",
             "put a flying counter and a vigilance counter on this creature",
             "put a +1/+1 counter on each creature you control",
+            "put a +1/+1 counter on each creature each opponent controls",
             "put a +1/+1 counter on each of up to two target creatures",
             "put a +1/+1 counter on each of two target creatures",
             "put +1/+1 counters on this creature equal to its power",
@@ -32051,6 +32089,7 @@ mod tests {
             recipient,
             scope,
             duration,
+            ..
         } = effect
         else {
             panic!("expected GainActivatedAbilitiesOfTarget, got something else");
@@ -32234,10 +32273,19 @@ mod tests {
             recipient,
             scope: _,
             duration,
+            mana_spend_concession,
         } = gain
         else {
             unreachable!()
         };
+
+        assert_eq!(
+            *mana_spend_concession,
+            Some(crate::types::ability::ManaSpendConcession {
+                input_type: Some(crate::types::mana::ManaType::Blue),
+                permission: crate::types::ability::ManaSpendPermission::AnyColor,
+            }),
+        );
 
         // Recipient must be the typed "Horror you control" group filter, NOT the
         // default `SelfRef` — this is the rebind under test.
@@ -32315,6 +32363,7 @@ mod tests {
             recipient,
             scope,
             duration,
+            ..
         } = gain
         else {
             unreachable!()

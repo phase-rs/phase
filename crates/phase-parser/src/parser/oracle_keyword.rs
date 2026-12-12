@@ -61,7 +61,7 @@ fn protection_prefix(i: &str) -> nom::IResult<&str, &'static str, OracleError<'_
     .parse(i)
 }
 
-pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
+pub fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
     // Fast path: skip allocation when no expansion is needed
     if !parts.iter().any(|p| {
         let l = p.to_ascii_lowercase();
@@ -109,6 +109,21 @@ pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>
                 // CR 702.16g: ", and from Zombies" or ", from Werewolves" —
                 // an explicit "from"-prefixed continuation of the prior prefix.
                 push_quality_entry(&mut expanded, pfx, rest);
+            } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("and ").parse(lower.as_str())
+            {
+                if is_bare_protection_quality(rest) {
+                    // Final Oxford-comma list member: Nevinyrral, Urborg
+                    // Tyrant's printed "Hexproof from artifacts, creatures, and
+                    // enchantments" lists one quality per entry. The entry
+                    // continues the prior prefix as a separate ability and
+                    // closes the list. CR 702.11d: each resulting "hexproof
+                    // from [quality]" is a hexproof ability.
+                    push_quality_entry(&mut expanded, pfx, rest);
+                    active_prefix = None;
+                } else {
+                    active_prefix = None;
+                    expanded.push(Cow::Borrowed(part));
+                }
             } else if is_bare_protection_quality(&lower) {
                 // CR 702.16i: bare comma-list member — a simple subtype/color/
                 // quality noun phrase that continues the shorthand list
@@ -5038,6 +5053,36 @@ mod tests {
         assert!(
             !swallowed,
             "restriction must not be swallowed as a hexproof quality, got {entries:?}"
+        );
+    }
+
+    /// CR 702.11d: Nevinyrral, Urborg Tyrant — Oxford-comma `Hexproof from A, B, and C`
+    /// expands the final `"and <quality>"` member into its own `hexproof from` entry
+    /// while closing the list; a non-quality trailing `"and <keyword>"` (Riftmarked
+    /// Knight's `"flanking, protection from white, and haste"`) resets instead.
+    #[test]
+    fn expand_protection_oxford_comma_hexproof_list() {
+        let expanded =
+            expand_protection_parts(&["Hexproof from artifacts", "creatures", "and enchantments"]);
+        let entries: Vec<&str> = expanded.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                "hexproof from artifacts",
+                "hexproof from creatures",
+                "hexproof from enchantments",
+            ],
+            "Oxford-comma hexproof list must expand all three card types"
+        );
+
+        // Riftmarked Knight: "create a 2/2 black Knight creature token with
+        // flanking, protection from white, and haste."
+        let reset = expand_protection_parts(&["flanking", "protection from white", "and haste"]);
+        let reset_entries: Vec<&str> = reset.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            reset_entries,
+            vec!["flanking", "protection from white", "and haste"],
+            "trailing haste after `and ` must stay separate from protection from white"
         );
     }
 

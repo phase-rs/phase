@@ -16,7 +16,7 @@ import { currentSnapshot } from "../../../hooks/useGameDispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
-import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { LifeTotal } from "../../controls/LifeTotal.tsx";
 import { AnimationOverlay } from "../AnimationOverlay.tsx";
 import { cancelCardSlams } from "../CardSlamAnimation.tsx";
@@ -284,6 +284,22 @@ const blockedChildOfNight: GameEvent[] = [
   attackerChange(2, 22),
 ];
 
+/** A lifelink gain (CR 120.3f) for seat 0, named for the source whose damage caused it. */
+const lifelinkGain = (amount: number, newTotal: number, source: number): GameEvent =>
+  ({ type: "LifeChanged", data: { player_id: 0, amount, new_total: { total: newTotal }, damage_source: source } });
+
+/** Child of Night ("Lifelink", source 11), declared first, and Flying Men ("Flying", source 12)
+ *  attack seat 1 unblocked. The engine reports the lifelink gain after both hits. */
+const childAndFlyingMen = (gain: GameEvent): GameEvent[] => [
+  lose(2, 18, 11), strikeFrom(11, 2), lose(1, 17, 12), strikeFrom(12, 1), gain,
+];
+
+/** Child of Night, named, blocked by a 1/1: damage both ways, then its controller's gain. */
+const namedBlockedChildOfNight: GameEvent[] = [
+  ...blockedChildOfNight.slice(0, 2),
+  lifelinkGain(2, 22, 11),
+];
+
 /** Child of Night and eleven Warriors attack a Tainted Remedy controller: the
  *  lifelink gain becomes the attacker's loss (CR 614.1a). */
 const remediedAttackFlurry: GameEvent[] = [
@@ -421,6 +437,30 @@ describe("each hit paints its own amount at its own impact", () => {
         }
       }
 
+      // The gain is its lifelink source's: it paints at that source's own impact, never at a later
+      // hit's. Flying Men's hit is the second step.
+      for (const [name, events, amount] of [
+        ["a named Child of Night's gain beside Flying Men's hit", childAndFlyingMen(lifelinkGain(2, 22, 11)), "+2"],
+        ["a named blocked Child of Night's gain", namedBlockedChildOfNight, "+2"],
+      ] as const) {
+        for (const readoutOnHud of [true, false]) {
+          for (const reduced of [false, true]) {
+            it(`${name} paints once at its source's impact, ${readoutOnHud ? "with" : "without"} a readout, ${reduced ? "reduced" : "full"} motion`, () => {
+              motionPreference.reduced = reduced;
+              const { steps, paints, landedAt } = record([...events], [amount], readoutOnHud, 0);
+              expect(paints.map((paint) => paint.amount)).toEqual([amount]);
+              expect(paints[0].at).toBeGreaterThanOrEqual(reduced ? CARD_SLAM_FLIGHT_MS : 0);
+              expect(paints[0].at).toBeLessThan(CARD_SLAM_FLIGHT_MS + 40);
+              // Not later than the first step: a gain merged into Flying Men's step would paint
+              // with that hit, after this step's whole duration.
+              expect(paints[0].at).toBeLessThan(steps[0].duration);
+              expect(paints[0].total).toBe(22);
+              expect(landedAt).toBe(paints[0].at);
+            });
+          }
+        }
+      }
+
       // A kicked Archangel of Wrath's 2 damage to Air Elemental, and its controller's gain.
       for (const readoutOnHud of [true, false]) {
         it(`a struck permanent and the gain land together under reduced motion, ${readoutOnHud ? "with" : "without"} a readout`, () => {
@@ -478,6 +518,214 @@ describe("each hit paints its own amount at its own impact", () => {
           }
         }
       }
+    });
+  }
+});
+
+/** Twelve unblocked 1/1 lifelinkers of `attacker`, ids 20-31 (Scute Swarm copies under Whip of
+ *  Erebos, "Creatures you control have lifelink"), hit `defender` at 20. The engine reports each
+ *  hit's loss and damage, then one named gain per source (CR 702.15e: separate life gain events,
+ *  the attacker's 20 -> 21 ... 32), then the combat aggregate; twelve sources collapse to one
+ *  grouped flurry (`life_loss_precedes_combat_damage_event.rs` pins the order). */
+const lifelinkFlurry = (attacker: number, defender: number): GameEvent[] => {
+  const sources = Array.from({ length: 12 }, (_, i) => 20 + i);
+  return [
+    ...sources.flatMap((source, i): GameEvent[] => [
+      { type: "LifeChanged", data: { player_id: defender, amount: -1, new_total: { total: 19 - i }, damage_source: source } },
+      { type: "DamageDealt", data: { source_id: source, target: { Player: defender }, amount: 1, is_combat: true } },
+    ]),
+    ...sources.map((source, i): GameEvent => ({
+      type: "LifeChanged",
+      data: { player_id: attacker, amount: 1, new_total: { total: 21 + i }, damage_source: source },
+    })),
+    {
+      type: "CombatDamageDealtToPlayer",
+      data: {
+        player_id: defender,
+        source_amounts: sources.map((source): [number, number] => [source, 1]),
+        total_damage: 12,
+      },
+    },
+  ];
+};
+
+/** Plays `events` and returns what `record` saw plus every total the HUD published for `seat`. */
+function recordPublished(events: GameEvent[], amounts: string[], readoutOnHud: boolean, seat: number) {
+  const totals: number[] = [];
+  const stop = useAnimationStore.subscribe((state) => {
+    const total = state.displayedLife?.totals.get(seat)?.total;
+    if (total !== undefined && total !== totals[totals.length - 1]) totals.push(total);
+  });
+  try {
+    return { ...record(events, amounts, readoutOnHud, seat), totals };
+  } finally {
+    stop();
+  }
+}
+
+const GAIN_TOTALS = Array.from({ length: 12 }, (_, i) => 21 + i);
+
+/** Thirteen Scute Swarm copies (1/1, ids 20-32) of `attacker` under Whip of Erebos ("Creatures you
+ *  control have lifelink") attack `defender` at 20; the second declared copy (21) is blocked by
+ *  Flying Men (1/1, Flying, id 40). CR 510.1b-c: twelve sources hit the player, the blocked one hits
+ *  Flying Men. CR 702.15e: thirteen separate gains, reported in the engine's order (see
+ *  `two_lifelink_gains_in_a_blocked_combat_follow_all_hits_in_the_reported_order`): the first
+ *  unblocked source, the blocked one, then the remaining eleven (21 -> 33). The blocker's hit on its
+ *  attacker is reported first, then each attacker's hits in declared order; the aggregate (CR 510.2)
+ *  lists the twelve sources that reached the player. */
+const blockedLifelinkFlurry = (attacker: number, defender: number): GameEvent[] => {
+  const BLOCKED = 21;
+  const FLYING_MEN = 40;
+  const sources = Array.from({ length: 13 }, (_, i) => 20 + i);
+  const unblocked = sources.filter((source) => source !== BLOCKED);
+  const unblockedHit = (source: number, i: number): GameEvent[] => [
+    { type: "LifeChanged", data: { player_id: defender, amount: -1, new_total: { total: 19 - i }, damage_source: source } },
+    { type: "DamageDealt", data: { source_id: source, target: { Player: defender }, amount: 1, is_combat: true } },
+  ];
+  const creatureHit = (source: number, target: number): GameEvent =>
+    ({ type: "DamageDealt", data: { source_id: source, target: { Object: target }, amount: 1, is_combat: true } });
+  return [
+    creatureHit(FLYING_MEN, BLOCKED),
+    ...unblockedHit(unblocked[0], 0),
+    creatureHit(BLOCKED, FLYING_MEN),
+    ...unblocked.slice(1).flatMap((source, k) => unblockedHit(source, k + 1)),
+    ...sources.map((source, i): GameEvent => ({
+      type: "LifeChanged",
+      data: { player_id: attacker, amount: 1, new_total: { total: 21 + i }, damage_source: source },
+    })),
+    {
+      type: "CombatDamageDealtToPlayer",
+      data: {
+        player_id: defender,
+        source_amounts: unblocked.map((source): [number, number] => [source, 1]),
+        total_damage: 12,
+      },
+    },
+  ];
+};
+
+const BLOCKED_GAIN_TOTALS = Array.from({ length: 13 }, (_, i) => 21 + i);
+
+describe("a grouped lifelink attack shows its gain once, at its impact", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    currentSnapshot.clear();
+    useGameStore.setState({ gameState: buildGameState(), engineCommitEpoch: 1 });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    motionPreference.reduced = false;
+    useGameStore.getState().reset();
+    currentSnapshot.clear();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+  });
+
+  for (const vfxQuality of ["full", "minimal"] as const) {
+    describe(`${vfxQuality} effects`, () => {
+      beforeEach(() => {
+        usePreferencesStore.setState({ vfxQuality, animationSpeedMultiplier: 1 });
+      });
+
+      for (const readoutOnHud of [true, false]) {
+        it(`two seats: twelve lifelinkers show one +12 beside 32, never twelve +1, ${readoutOnHud ? "with" : "without"} a readout`, () => {
+          const { paints, totals } = recordPublished(lifelinkFlurry(0, 1), ["+12", "+1", "-12"], readoutOnHud, 0);
+          expect(paints.map(({ amount }) => amount).sort()).toEqual(["+12", "-12"]);
+          const gain = paints.find(({ amount }) => amount === "+12")!;
+          // The number appears at the flurry's impact, with the seat's whole gain landed.
+          expect(gain.at).toBeGreaterThanOrEqual(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+          expect(gain.total).toBe(32);
+          // The engine's twelve readings each publish once, in order.
+          expect(totals).toEqual(GAIN_TOTALS);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(0)?.total).toBe(32);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
+        });
+      }
+
+      it("three seats: a bystander's life stays out of the gain of seat 2's lifelinkers hitting seat 1", () => {
+        useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2).build() });
+        const { paints, totals } = recordPublished(lifelinkFlurry(2, 1), ["+12", "+1", "-12"], true, 2);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+12", "-12"]);
+        expect(paints.find(({ amount }) => amount === "+12")!.total).toBe(32);
+        expect(totals).toEqual(GAIN_TOTALS);
+        const displayed = useAnimationStore.getState().displayedLife?.totals;
+        expect(displayed?.get(2)?.total).toBe(32);
+        expect(displayed?.get(1)?.total).toBe(8);
+        expect(displayed?.has(0)).toBe(false);
+      });
+
+      it("a shared-life side shows one +12 and publishes every reading to both members", () => {
+        useGameStore.setState({
+          gameState: gameStateFactory.withPlayers(0, 1, 2, 3).build({
+            derived: { shared_life: [[0, 1], [2, 3]].map((members) => ({ members, current: 20, starting: 20 })) },
+          }),
+        });
+        const { paints, totals } = recordPublished(lifelinkFlurry(0, 2), ["+12", "+1", "-12"], true, 1);
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+12", "-12"]);
+        expect(totals).toEqual(GAIN_TOTALS);
+        expect(useAnimationStore.getState().displayedLife?.totals.get(0)?.total).toBe(32);
+      });
+
+      // The client initially groups the blocked Scute's gain with its hit on Flying Men, then
+      // moves it behind the first unblocked gain to preserve report order. One flurry releases all thirteen gains.
+      for (const readoutOnHud of [true, false]) {
+        it(`two seats: a blocked Scute among twelve unblocked shows one +13 beside 33 at the flurry's impact, ${readoutOnHud ? "with" : "without"} a readout`, () => {
+          const events = blockedLifelinkFlurry(0, 1);
+          const { steps, paints, totals } = recordPublished(
+            events, ["+13", "+12", "+11", "+2", "+1", "-12"], readoutOnHud, 0,
+          );
+          // The blocker's exchange is one step; every gain, the blocked one included, rides the flurry.
+          expect(steps).toHaveLength(2);
+          expect(steps[steps.length - 1].effects.flatMap(({ event }) =>
+            event.type === "LifeChanged" && event.data.amount > 0 ? [event.data.damage_source] : [],
+          )).toEqual(Array.from({ length: 13 }, (_, i) => 20 + i));
+          // One number for the seat's whole +13, never +1, +1 and +11 at one impact.
+          expect(paints.map(({ amount }) => amount).sort()).toEqual(["+13", "-12"]);
+          const gain = paints.find(({ amount }) => amount === "+13")!;
+          expect(gain.at).toBeGreaterThanOrEqual(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+          expect(gain.total).toBe(33);
+          // The engine's thirteen readings each publish once, in report order.
+          expect(totals).toEqual(BLOCKED_GAIN_TOTALS);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(0)?.total).toBe(33);
+          expect(useAnimationStore.getState().displayedLife?.totals.get(1)?.total).toBe(8);
+        });
+      }
+
+      it("three seats: the same blocked board shows one +13 for seat 2 and leaves seat 0 out", () => {
+        useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2).build() });
+        const { paints, totals } = recordPublished(
+          blockedLifelinkFlurry(2, 1), ["+13", "+12", "+11", "+2", "+1", "-12"], true, 2,
+        );
+        expect(paints.map(({ amount }) => amount).sort()).toEqual(["+13", "-12"]);
+        expect(paints.find(({ amount }) => amount === "+13")!.total).toBe(33);
+        expect(totals).toEqual(BLOCKED_GAIN_TOTALS);
+        const displayed = useAnimationStore.getState().displayedLife?.totals;
+        expect(displayed?.get(2)?.total).toBe(33);
+        expect(displayed?.get(1)?.total).toBe(8);
+        expect(displayed?.has(0)).toBe(false);
+      });
+
+      // Child of Night (2/1, lifelink) is blocked by Flying Men; a second Child of Night is not.
+      // The gains release with their own source's impact, so each shows its own number.
+      it("gains at distinct impacts keep their own +2 at their own times, landing 22 then 24", () => {
+        const events: GameEvent[] = [
+          { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: true } },
+          { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 1, is_combat: true } },
+          lose(2, 18, 13),
+          strikeFrom(13, 2),
+          lifelinkGain(2, 22, 11),
+          lifelinkGain(2, 24, 13),
+          aggregate([[13, 2]]),
+        ];
+        const { steps, paints, totals } = recordPublished(events, ["+2"], true, 0);
+        expect(steps.length).toBeGreaterThanOrEqual(2);
+        expect(paints.map(({ amount }) => amount)).toEqual(["+2", "+2"]);
+        expect(paints.map(({ total }) => total)).toEqual([22, 24]);
+        expect(paints[1].at).toBeGreaterThanOrEqual(steps[0].duration);
+        expect(totals).toEqual([22, 24]);
+      });
     });
   }
 });
