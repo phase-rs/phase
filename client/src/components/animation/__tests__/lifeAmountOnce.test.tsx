@@ -668,8 +668,8 @@ describe("a grouped lifelink attack shows its gain once, at its impact", () => {
         expect(useAnimationStore.getState().displayedLife?.totals.get(0)?.total).toBe(32);
       });
 
-      // The blocked Scute's gain is first reported with its hit on Flying Men, then moved behind
-      // the first unblocked gain (report order), so one step's flurry releases all thirteen gains.
+      // The client initially groups the blocked Scute's gain with its hit on Flying Men, then
+      // moves it behind the first unblocked gain to preserve report order. One flurry releases all thirteen gains.
       for (const readoutOnHud of [true, false]) {
         it(`two seats: a blocked Scute among twelve unblocked shows one +13 beside 33 at the flurry's impact, ${readoutOnHud ? "with" : "without"} a readout`, () => {
           const events = blockedLifelinkFlurry(0, 1);
