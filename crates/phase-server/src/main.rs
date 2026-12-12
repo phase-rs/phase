@@ -29180,15 +29180,32 @@ mod game_submission_tests {
         restarted
     }
 
-    /// An expiry whose terminal cannot be written, and whose own record of the
-    /// owed retirement could not be written either, followed by one retry
-    /// that still cannot write the terminal, then a restart: startup restores
-    /// the same generation still owing its no-result retirement, the hosted
-    /// sweep keeps retrying it, and once the terminal can be written the table
-    /// retires with no result. An ordinary game restored alongside it goes on
-    /// untouched.
+    /// Whether the expiry's own record of an owed retirement can be written.
+    #[derive(Clone, Copy)]
+    enum ExpiryRecordWrite {
+        Lands,
+        FailsOnce,
+    }
+
+    /// An expiry whose terminal cannot be written, followed by a restart
+    /// before any retry: startup restores the same generation still owing its
+    /// no-result retirement, the hosted sweep keeps retrying it, and once the
+    /// terminal can be written the table retires with no result. An ordinary
+    /// game restored alongside it goes on untouched.
     #[tokio::test]
     async fn a_restart_keeps_an_expired_tables_retirement_owed() {
+        restart_keeps_an_expired_retirement_owed(ExpiryRecordWrite::Lands).await;
+    }
+
+    /// The same, but the expiry's own record of the owed retirement cannot be
+    /// written either: one retry, which still cannot write the terminal,
+    /// records it before the restart.
+    #[tokio::test]
+    async fn a_retry_records_an_owed_retirement_the_expiry_could_not() {
+        restart_keeps_an_expired_retirement_owed(ExpiryRecordWrite::FailsOnce).await;
+    }
+
+    async fn restart_keeps_an_expired_retirement_owed(record_write: ExpiryRecordWrite) {
         use lobby_broker::tournament::TournamentStatus;
 
         let (db, deck) = hosted_tournament_deck_fixture();
@@ -29242,7 +29259,9 @@ mod game_submission_tests {
             app.game_db
                 .plant_terminal_conflict(&key)
                 .expect("plant the terminal conflict");
-            app.game_db.fail_next_expired_records(1);
+            if let ExpiryRecordWrite::FailsOnce = record_write {
+                app.game_db.fail_next_expired_records(1);
+            }
             expire_events(&app).await;
             assert_eq!(
                 app.lobby
@@ -29260,21 +29279,37 @@ mod game_submission_tests {
                 Some(key.clone()),
                 "reach guard: the retirement did not land"
             );
-            assert!(
-                app.game_db.load_expired_hosted_tables().unwrap().is_empty(),
-                "reach guard: the expiry could not record the owed retirement"
-            );
+            match record_write {
+                ExpiryRecordWrite::Lands => {
+                    assert_eq!(
+                        app.game_db.load_expired_hosted_tables().unwrap().len(),
+                        1,
+                        "the expiry recorded the owed retirement"
+                    );
+                }
+                ExpiryRecordWrite::FailsOnce => {
+                    assert_eq!(
+                        app.game_db.expired_record_faults_left(),
+                        0,
+                        "reach guard: the expiry tried to record the owed retirement"
+                    );
+                    assert!(
+                        app.game_db.load_expired_hosted_tables().unwrap().is_empty(),
+                        "reach guard: the expiry could not record it"
+                    );
 
-            // A retry, which still cannot write the terminal, records it.
-            while app.game_db.load_expired_hosted_tables().unwrap().is_empty() {
-                sweep_tables_at(&app, Instant::now()).await;
-                tokio::time::sleep(Duration::from_millis(20)).await;
+                    // A retry, which still cannot write the terminal, records it.
+                    while app.game_db.load_expired_hosted_tables().unwrap().is_empty() {
+                        sweep_tables_at(&app, Instant::now()).await;
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    assert_eq!(
+                        app.game_db.load_active_full_key(&game_code).unwrap(),
+                        Some(key.clone()),
+                        "the retry did not land either"
+                    );
+                }
             }
-            assert_eq!(
-                app.game_db.load_active_full_key(&game_code).unwrap(),
-                Some(key.clone()),
-                "the retry did not land either"
-            );
             (game_code, key, token0, event.pairing_id, room)
         })
         .await
@@ -29282,7 +29317,7 @@ mod game_submission_tests {
         server.abort();
         let (game_code, key, token0, pairing_id, room) = before;
 
-        // A restart before any retry.
+        // A restart: before any retry, or after one that still failed.
         let app = restart_over(&app, &temp_dir).await;
         let room_key = {
             let mgr = app.sessions.lock().await;

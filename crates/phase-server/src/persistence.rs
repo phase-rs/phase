@@ -213,6 +213,13 @@ impl GameDb {
         *self.failing_expired_records.lock().unwrap() = count;
     }
 
+    /// Test fault: how many of the planted expired-table record failures are
+    /// still to come, so a test can prove a write was attempted.
+    #[cfg(test)]
+    pub(crate) fn expired_record_faults_left(&self) -> usize {
+        *self.failing_expired_records.lock().unwrap()
+    }
+
     /// Test fault: the next `count` recipient delivery reads fail. Zero
     /// clears the fault.
     #[cfg(test)]
@@ -1043,7 +1050,7 @@ impl GameDb {
     }
 
     /// Record that the hosted table `key` of pairing `pairing_id` belongs to
-    /// tournament `tournament_code`, which has expired, so the generation must
+    /// tournament `tournament_code`, which has ended (expired), so the generation must
     /// end with no result. Written before each attempt at that retirement, the
     /// expiry's and every retry's, so a restart before it lands still knows:
     /// startup binds the table again and the hosted sweep retries it. The
