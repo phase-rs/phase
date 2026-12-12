@@ -221,6 +221,7 @@ mod ivory_gargoyle_temporal_and_skip_tail;
 mod jace_multiverse_architect;
 mod jace_vryns_prodigy_transform;
 mod jace_wielder_empty_library_win;
+mod jaces_machinations;
 mod jadar_ghoulcaller_intervening_if;
 mod jagged_lightning_each_of_two_targets;
 mod jasmine_boreal_blocking;

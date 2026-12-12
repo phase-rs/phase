@@ -5614,6 +5614,7 @@ fn redact_ability_payment(
     // Cleared on every prompt-held carrier, including resolving abilities,
     // before the trigger-source payment entries below.
     ability.announced_usage_key = None;
+    ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
@@ -5686,6 +5687,7 @@ fn redact_pending_mana_ability_payment(
     // key is engine authority — never shown to a viewer. The single
     // choke point: every owner call site routes through here.
     pending.announced_usage_key = None;
+    pending.granted_activation_payment = None;
     pending.selected_taps_for_mana.clear();
     // CR 400.2 + CR 613.1f: the activation-time definition snapshot is a
     // stamped clone like the TCE grant payloads — a mana ability a hidden-zone
@@ -10411,6 +10413,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -15480,6 +15483,7 @@ mod tests {
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),
                         amount: 3,
+                        damage_source: Default::default(),
                     },
                 ]),
                 staged_gains: Vec::new(),
@@ -15649,6 +15653,7 @@ mod tests {
                 ability_index: None,
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,

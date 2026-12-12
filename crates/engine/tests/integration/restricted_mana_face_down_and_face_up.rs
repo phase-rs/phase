@@ -120,6 +120,7 @@ fn face_down_spell_mana_rejects_every_production_context() {
                 source_types: &["Creature".to_string()],
                 source_subtypes: &[],
                 ability_tag: None,
+                granted_mana_spending: None,
                 mana_color_constraint:
                     engine::types::mana::ActivationManaColorConstraint::Unrestricted,
             }
