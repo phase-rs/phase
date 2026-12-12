@@ -50724,6 +50724,7 @@ impl GameState {
             lands_played_this_turn: _,
             max_lands_per_turn: _,
             priority_pass_count: _,
+            priority_rounds_completed: _,
             pending_replacement: _,
             // Unbounded within its clause (entry+exit feeds), like its
             // `pending_combat_lifelink` sibling's batch events.
@@ -52365,6 +52366,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         lands_played_this_turn: _,
         max_lands_per_turn: _,
         priority_pass_count: _,
+        priority_rounds_completed: _,
         pending_replacement: _,
         //   - `pending_simultaneous_token_clause`: COMPARED (hand-written `impl
         //     PartialEq` conjunct) — the parked span of one CR 608.2f token

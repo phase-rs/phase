@@ -3437,11 +3437,8 @@ fn finish_action_boundary_with_lifecycle(
     EngineError,
 > {
     let before = std::sync::Arc::clone(&raw.boundary_snapshot);
-    let journal_start = raw.journal_start;
-    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle)?;
-    if finished.0.disposition.is_applied() {
-        super::undo_window::close_window_if_crossed(state, &before, journal_start);
-    }
+    let _journal_start = raw.journal_start;
+    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle, before, _journal_start)?;
     Ok(finished)
 }
 
@@ -3450,6 +3447,8 @@ fn settle_action_boundary(
     raw: RawActionApplication,
     mode: PublicFinalizeMode,
     return_outer_lifecycle: bool,
+    before: std::sync::Arc<GameState>,
+    journal_start: usize,
 ) -> Result<
     (
         ActionResult,
@@ -3731,6 +3730,12 @@ fn settle_action_boundary(
     state.staged_population_parent = None;
     #[cfg(debug_assertions)]
     super::perf_counters::outside_take_cost(|| debug_assert_runtime_resolution_invariants(state));
+    // Close the Undo window if the action (including auto-pass settlement) crossed
+    // an irreversible boundary. This must run after the auto-pass loop so that
+    // priority round completions during auto-pass are detected.
+    if result.disposition.is_applied() {
+        super::undo_window::close_window_if_crossed(state, &before, journal_start);
+    }
     let lifecycle_facts = if reversed {
         lifecycle.discard();
         None

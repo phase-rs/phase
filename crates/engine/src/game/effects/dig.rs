@@ -9,6 +9,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{BatchCompletion, DigSecondKeepPrompt, GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::{ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime};
 use crate::types::zones::{EtbTapState, Zone};
 
 /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
@@ -235,6 +236,15 @@ pub fn resolve(
         state.remember_card_identities(
             crate::game::turn_control::decision_audience_for_player(state, ability.controller),
             &cards,
+        );
+        // CR 701.20e: A private "look at" discloses library cards to the
+        // specified player. Journal this as a private reveal so Undo cannot
+        // step back past the disclosure.
+        let _ = state.resolve_and_apply_information(
+            &cards,
+            ResolvedInformationAudience::Controller(ability.controller),
+            ResolvedInformationLifetime::UntilActionBoundary,
+            ResolvedInformationEdit::Reveal,
         );
     }
 

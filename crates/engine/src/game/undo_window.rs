@@ -20,7 +20,7 @@ use crate::types::game_state::{
     GameState, LocalCheckpointBoundary, PendingCastOwner, StackEntryKind,
 };
 use crate::types::identifiers::ObjectId;
-use crate::types::resolved_commands::{ResolvedInformationEdit, ResolvedRulesCommand};
+use crate::types::resolved_commands::{ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime, ResolvedRulesCommand};
 use crate::types::zones::Zone;
 
 /// Why an applied action closed the Undo window.
@@ -217,6 +217,14 @@ pub(crate) fn is_reversal_barrier(
                         .get(&occurrence.object_id)
                         .is_some_and(|object| scope.covers(object.zone))
                 })
+                // CR 708.9: A face-down permanent leaving the battlefield is revealed
+                // to all players. The reveal uses Public audience + UntilZoneChange
+                // lifetime, but by the time we check, the object has moved zones.
+                // Treat any Public+UntilZoneChange reveal as a boundary since it
+                // discloses hidden information tied to the object's prior zone.
+                || (info.edit == ResolvedInformationEdit::Reveal
+                    && info.audience == ResolvedInformationAudience::Public
+                    && info.lifetime == ResolvedInformationLifetime::UntilZoneChange)
         }
         ResolvedRulesCommand::ManaInsert(_)
         | ResolvedRulesCommand::ManaSpend(_)
