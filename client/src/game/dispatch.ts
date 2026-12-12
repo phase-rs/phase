@@ -217,7 +217,21 @@ interface DispatchRetry {
   position: string;
 }
 
-type PendingWork = PendingLocalAction | PendingRemoteUpdate;
+/**
+ * An engine-authored interaction response (`dispatchInteraction`'s own
+ * submit → snapshot → commit flow), queued behind the mutex exactly like a
+ * local action — see `dispatchInteraction`. `run` is the full flow, deferred
+ * until this entry reaches the front of the queue, so it re-reads current
+ * state rather than acting on what was true when it was queued.
+ */
+interface PendingInteraction {
+  kind: "interaction";
+  run: () => Promise<{ status: "applied" | "stale" }>;
+  resolve: (outcome?: { status: "applied" | "stale" }) => void;
+  reject: (err: unknown) => void;
+}
+
+type PendingWork = PendingLocalAction | PendingRemoteUpdate | PendingInteraction;
 
 export type BoundGameSession = {
   adapter: EngineAdapter;
@@ -1176,6 +1190,10 @@ async function processQueue(generation: DispatchGeneration): Promise<void> {
         }
         continue;
       }
+      if (next.kind === "interaction") {
+        next.resolve(await next.run());
+        continue;
+      }
       await processRemoteUpdateInner(
         next.snapshot,
         next.events,
@@ -1475,13 +1493,46 @@ export async function dispatchPassTurnInteraction(
 }
 
 /**
- * Submit an engine-authored interaction response through the same adapter and
- * atomic snapshot boundary used by ordinary game actions.  The response is
- * opaque: UI callers cannot materialize or reinterpret a GameAction.
+ * Submit an engine-authored interaction response, queued behind the mutex
+ * exactly like an ordinary local action or `dispatchPassTurnInteraction`:
+ * while one is in flight (its animation window open), this submission waits
+ * its turn rather than reaching the engine and committing its own snapshot
+ * ahead of the in-flight dispatch's own commit (follow-up ledger N14 — every
+ * other `dispatchInteraction` caller, e.g. `AttachmentFan`, `LoopShortcutModal`,
+ * `LibraryTopArrangementModal`, used to bypass this mutex entirely).
  */
 export async function dispatchInteraction(
   submission: InteractionSubmission,
   actor: number = getPlayerId(),
+): Promise<{ status: "applied" | "stale" }> {
+  if (isAnimating) {
+    return new Promise<{ status: "applied" | "stale" }>((resolve, reject) => {
+      pendingQueue.push({
+        kind: "interaction",
+        run: () => runInteraction(submission, actor),
+        resolve: (outcome) => resolve(outcome ?? { status: "stale" }),
+        reject,
+      });
+    });
+  }
+  const generation = dispatchGeneration;
+  isAnimating = true;
+  try {
+    return await runInteraction(submission, actor);
+  } finally {
+    releaseDispatchMutex(generation);
+  }
+}
+
+/**
+ * Submit an engine-authored interaction response through the same adapter and
+ * atomic snapshot boundary used by ordinary game actions.  The response is
+ * opaque: UI callers cannot materialize or reinterpret a GameAction. Re-reads
+ * current state itself: a queued call may run long after it was requested.
+ */
+async function runInteraction(
+  submission: InteractionSubmission,
+  actor: number,
 ): Promise<{ status: "applied" | "stale" }> {
   const { adapter, gameState, gameMode, gameSessionGeneration, pendingUndoId } = useGameStore.getState();
   const engineRecovering = isEngineRecovering(useGameStore.getState());
