@@ -7418,43 +7418,37 @@ fn parse_delayed_subject_filter(condition_text: &str, ctx: &mut ParseContext) ->
 
 /// CR 601.2f: Generic mana reduction for the next qualifying spell.
 fn parse_next_spell_reduction_amount(input: &str) -> OracleResult<'_, QuantityExpr> {
-    nom::combinator::map_opt(
-        (
-            preceded(
-                tag("costs "),
-                nom::sequence::delimited(
-                    tag("{"),
-                    alt((
-                        value(
-                            QuantityExpr::Ref {
-                                qty: QuantityRef::Variable {
-                                    name: "X".to_string(),
-                                },
-                            },
-                            tag("x"),
-                        ),
-                        nom::combinator::map_res(nom::character::complete::u32, |amount| {
-                            i32::try_from(amount).map(|value| QuantityExpr::Fixed { value })
-                        }),
+    preceded(
+        tag("costs "),
+        alt((
+            map(
+                (
+                    delimited(
+                        tag("{"),
+                        nom::combinator::map_res(nom::character::complete::u32, i32::try_from),
+                        tag("} less to cast"),
+                    ),
+                    opt(preceded(
+                        // The removal result counts all removed counters, so a typed
+                        // noun such as "charge counter" would overcount.
+                        (tag(" for each "), peek(tag("counter "))),
+                        super::oracle_quantity::parse_counters_removed_this_way,
                     )),
-                    tag("}"),
                 ),
+                |(value, per_counter)| match per_counter {
+                    Some(qty) => QuantityExpr::Ref { qty }.scaled_by(value as u32),
+                    None => QuantityExpr::Fixed { value },
+                },
             ),
-            tag(" less to cast"),
-            opt(preceded(
-                // Untyped rider only: the removal result counts every removed
-                // counter, so a typed noun ("charge counter") would overcount.
-                (tag(" for each "), peek(tag("counter "))),
-                super::oracle_quantity::parse_counters_removed_this_way,
-            )),
-        ),
-        |(amount, _, per_counter)| match (amount, per_counter) {
-            (amount, None) => Some(amount),
-            (QuantityExpr::Fixed { value }, Some(qty)) => {
-                Some(QuantityExpr::Ref { qty }.scaled_by(value as u32))
-            }
-            (_, Some(_)) => None,
-        },
+            value(
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                tag("{x} less to cast"),
+            ),
+        )),
     )
     .parse(input)
 }

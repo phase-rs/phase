@@ -6745,8 +6745,13 @@ fn rw_effect(
             }
             (p, None)
         }
-        Effect::ReduceNextSpellCost { amount, .. } => {
+        Effect::ReduceNextSpellCost {
+            amount,
+            // The cast pipeline evaluates this filter against a later spell.
+            spell_filter: _,
+        } => {
             let mut profile = ext_write(StateKind::Other);
+            // Resolution reads and stores the amount before any later cast.
             profile.merge(rw_quantity_expr(amount));
             (profile, None)
         }
