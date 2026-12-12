@@ -53,6 +53,9 @@ import {
   appendWorkspaceInstanceToResolvedDestination,
   createDraftWorkspaceState,
   makeInteractiveVirtualBasicInstanceId,
+  DEFAULT_PHYSICAL_DRAFT_ZONE,
+  canAddWorkspaceCard,
+  hasDisplacedCommanderGrant,
   placeArrivingPoolCards,
   reconcileWorkspaceState,
   unplacedPoolIds,
@@ -70,6 +73,7 @@ import type {
   DraftCardPlacement,
   DraftWorkspaceState,
   DraftZone,
+  WorkspaceEditBaseline,
 } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
@@ -172,7 +176,7 @@ export type PendingDraftPickIntent =
       destination: DraftPickDestination;
       placementHint?: DraftPickPlacementHint;
     }
-  | { kind: "auto-pick"; destination: "deck" };
+  | { kind: "auto-pick"; destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE };
 
 interface DraftStoreState {
   draftId: string | null;
@@ -232,8 +236,8 @@ interface DraftStoreActions {
     destination?: DraftPickDestination,
     placementHint?: DraftPickPlacementHint,
   ): Promise<DraftPickOutcome>;
-  autoPickCard(destination?: "deck", placementHints?: DraftAutoPickPlacementHints): Promise<DraftPickOutcome>;
-  setWorkspaceState(next: DraftWorkspaceState): void;
+  autoPickCard(destination?: typeof DEFAULT_PHYSICAL_DRAFT_ZONE, placementHints?: DraftAutoPickPlacementHints): Promise<DraftPickOutcome>;
+  setWorkspaceState(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): boolean;
   setWorkspacePlacement(instanceId: string, placement: DraftCardPlacement): void;
   selectCard(cardInstanceId: string | null): void;
   addBasicLand(name: string): void;
@@ -537,30 +541,14 @@ type WorkspaceInstallOperation =
  * Ids this operation resolves a placement for ITSELF, which the arriving pass
  * must leave alone.
  *
- * A `sideboard` destination, because the pass is deck-only: the card still
- * carries reconcile's `"deck"` default when the pass runs, so the pass would
- * stamp a deck-geometry column that `applyDestination` then carries into the
- * sideboard, to be clamped by `normalizeWorkspaceForBoardGeometry` to that
- * zone's last column once it overflows the narrower sideboard.
- *
- * A `placementHint`, because `applyDestination` falls back per FIELD:
- * `placementHint?.row ?? placement.row`. `DraftPickPlacementHint.row` is
- * optional, and `useDraftWorkspaceDrag` omits it whenever the drop hit a column
- * but no row band. On a two-row board the pass would then decide that card's
- * row through the engine classification, where the hint path has always fallen
- * back to reconcile's default — a drag-behaviour change this change has no
- * business making. That card's own COLUMN is unaffected either way, since a
- * hint always wins there — `row` is the whole of what this arm protects.
- *
- * `acknowledged-auto-pick` installs to `"deck"` unconditionally below, so only
- * its hint can exclude it.
+ * Explicit destinations and hints own their geometry, including omitted rows.
  */
 function operationResolvesOwnPlacement(operation: WorkspaceInstallOperation): readonly string[] {
   switch (operation.kind) {
     case "state":
       return [];
     case "acknowledged-pick":
-      return operation.placementHint !== undefined || operation.destination !== "deck"
+      return operation.placementHint !== undefined || operation.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
         ? operation.placeInstanceIds
         : [];
     case "acknowledged-auto-pick":
@@ -590,23 +578,9 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
   // placement call.
   const arriving = unplacedPoolIds(operation.baseWorkspace, operation.authoritativeView.pool)
     .filter((instanceId) => !ownPlacement.includes(instanceId));
-  // Sorted placement for cards that reach the pool with no hint resolved for
-  // them: the `kind: "state"` installs `startLocalDraft` and `resumeDraft` make,
-  // plus the hint-less deck picks `PackDisplay.request` dispatches through
-  // `pickCard`, `pickCardStep` and `pickCardWithDraftEffect`. Without this they
-  // stack in the board's first column whatever the sort says.
-  // BEFORE the switch, and the order is load-bearing — do not move this below
-  // it. For a multi-id hint-less DECK pick (`pickCardWithDraftEffect` from
-  // `PackDisplay.request`) both calls write the same two ids' placements: this
-  // pass appends them in POOL order, `applyDestination` appends them in REQUEST
-  // order and re-appends an id it finds already placed (`if (!placement)
-  // continue` is its only skip). Whichever runs last decides the stack order.
-  // Pinned by `appends_a_hint_less_deck_draft_effect_pick_in_request_order`,
-  // which was the single placement failure of a full `npx vitest run` with this
-  // call moved below the switch — it failed there on `second.order`, expecting
-  // 0 and getting 1, the pool-order result.
+  // Sort hint-less Pool arrivals before applying the request's exact copy order.
   let workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(operation.baseWorkspace, operation.authoritativeView.pool),
+    reconcileWorkspaceState(operation.baseWorkspace, operation.authoritativeView.pool, operation.authoritativeView.grantable_commander_fillers),
     arriving,
     operation.authoritativeView.pool,
     operation.authoritativeView.pool_groups,
@@ -630,7 +604,7 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
           workspace,
           operation.authoritativeView.pool,
           [instanceId],
-          "deck",
+          DEFAULT_PHYSICAL_DRAFT_ZONE,
           operation.placementHints?.[instanceId],
         );
       }
@@ -654,7 +628,10 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
       ? { interactionGeneration: nextInteractionGeneration(), interactionGenerationCause: promptMoveCause(operation) }
       : {}),
   });
-  if (operation.persistence === "schedule") schedulePersistence(0);
+  const repairedDisplacedGrant = operation.persistence === "skip" && hasDisplacedCommanderGrant(
+    operation.baseWorkspace, operation.authoritativeView.grantable_commander_fillers,
+  );
+  if (operation.persistence === "schedule" || repairedDisplacedGrant) schedulePersistence(0);
 }
 
 async function prepareCardDatabase(): Promise<Uint8Array> {
@@ -787,7 +764,7 @@ type PickRequest =
     }
   | {
       readonly kind: "auto-pick";
-      readonly destination: "deck";
+      readonly destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE;
       readonly placementHints?: DraftAutoPickPlacementHints;
     };
 
@@ -844,7 +821,7 @@ function validPickRequest(request: PickRequest): boolean {
         && new Set(request.instanceIds).size === request.instanceIds.length;
     }
     case "auto-pick":
-      return request.destination === "deck" && validAutoPickPlacementHints(request.placementHints);
+      return request.destination === DEFAULT_PHYSICAL_DRAFT_ZONE && validAutoPickPlacementHints(request.placementHints);
   }
 }
 
@@ -923,7 +900,7 @@ function pendingIntentFor(request: PickRequest): PendingDraftPickIntent {
         placementHint: request.placementHint,
       };
     case "auto-pick":
-      return { kind: "auto-pick", destination: "deck" };
+      return { kind: "auto-pick", destination: DEFAULT_PHYSICAL_DRAFT_ZONE };
   }
 }
 
@@ -1987,14 +1964,14 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     if (id) await cleanupQuickDraftLifecycle(id);
   },
 
-  pickCard: (cardInstanceId, destination = "deck", placementHint) => performPick({
+  pickCard: (cardInstanceId, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "pick",
     instanceId: cardInstanceId,
     destination,
     placementHint,
   }),
 
-  confirmPick: (destination = "deck", placementHint) => {
+  confirmPick: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const selectedCard = get().selectedCard;
     if (!selectedCard) {
       return Promise.resolve({ status: "rejected", reason: "invalid-request" });
@@ -2010,7 +1987,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
   pickCardWithDraftEffect: (
     effectCardInstanceId,
     instanceIds,
-    destination = "deck",
+    destination = DEFAULT_PHYSICAL_DRAFT_ZONE,
     placementHint,
   ) => performPick({
     kind: "draft-effect",
@@ -2020,15 +1997,16 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     placementHint,
   }),
 
-  autoPickCard: (destination = "deck", placementHints) => performPick({
+  autoPickCard: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHints) => performPick({
     kind: "auto-pick",
     destination,
     placementHints,
   }),
 
-  setWorkspaceState: (next) => {
+  setWorkspaceState: (next, baseline) => {
     const state = get();
-    if (workspaceMutationBlocked(state) || !state.view) return;
+    if (baseline && (state.view !== baseline.view || state.workspaceState !== baseline.workspace)) return false;
+    if (workspaceMutationBlocked(state) || !state.view) return false;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
@@ -2036,6 +2014,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       patch: {},
       persistence: "schedule",
     });
+    return true;
   },
 
   setWorkspacePlacement: (instanceId, placement) => {
@@ -2067,7 +2046,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
   addBasicLand: (name) => {
     const state = get();
     if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return;
-    if (state.workspaceState.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return;
+    if (!canAddWorkspaceCard(state.workspaceState, state.view, name)) return;
     const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
     installWorkspace({
       kind: "state",

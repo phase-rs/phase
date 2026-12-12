@@ -1,3 +1,4 @@
+import { DEFAULT_PHYSICAL_DRAFT_ZONE } from "./workspace/workspacePlacement";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -791,7 +792,7 @@ export function PackDisplay({
   };
   const submitDoublePick = async (card: DraftCardInstance, inputKind: "touch" | "mouse") => {
     if (offeredEffect !== null || requiredCount !== 1) {
-      await request(chosenCards(card), "deck");
+      await request(chosenCards(card), DEFAULT_PHYSICAL_DRAFT_ZONE);
       return;
     }
     if (local === null) return;
@@ -799,7 +800,7 @@ export function PackDisplay({
       ? armTouchPickSuppression(card.instance_id, draftStep(view), local.interactionGeneration)
       : null;
     try {
-      const outcome = await local.confirmPick("deck");
+      const outcome = await local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE);
       if (outcome.status === "rejected" && suppression !== null) clearTouchPickSuppression(suppression);
     } catch {
       if (suppression !== null) clearTouchPickSuppression(suppression);
@@ -900,8 +901,8 @@ export function PackDisplay({
               data-confirm-pick
               disabled={locked}
               onClick={() => void (requiredCount === 1
-                ? local.confirmPick("deck")
-                : local.pickCardStep(selectedCards.map((card) => card.instance_id), "deck"))}
+                ? local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE)
+                : local.pickCardStep(selectedCards.map((card) => card.instance_id), DEFAULT_PHYSICAL_DRAFT_ZONE))}
               className={menuButtonClass({
                 tone: "emerald",
                 size: "sm",
@@ -1047,8 +1048,8 @@ export function PackDisplay({
               data-mobile-deck-action
               disabled={!canConfirmPick || locked || mobileWorkspaceOpen}
               onClick={() => void (requiredCount === 1
-                ? local.confirmPick("deck")
-                : local.pickCardStep(selectedCards.map((card) => card.instance_id), "deck"))}
+                ? local.confirmPick(DEFAULT_PHYSICAL_DRAFT_ZONE)
+                : local.pickCardStep(selectedCards.map((card) => card.instance_id), DEFAULT_PHYSICAL_DRAFT_ZONE))}
               className={menuButtonClass({ tone: "emerald", size: "sm", disabled: !canConfirmPick || locked || mobileWorkspaceOpen })}
             >
               {t("workspace.zone.deck")}

@@ -187,7 +187,7 @@
     "scaleReset": "Ripristina dimensione della busta",
     "scaleIncrease": "Aumenta dimensione della busta",
     "pickToDeck": "Scegli {{card}} per il mazzo",
-    "pickToSideboard": "Scegli {{card}} per la sideboard"
+    "pickToSideboard": "Scegli {{card}} per il pool"
   },
   "sealedOpening": {
     "title": "Apri il tuo pool Sealed",
@@ -259,18 +259,18 @@
       "deck_few": "Mazzo ({{count}} carte)",
       "deck_many": "Mazzo ({{count}} carte)",
       "deck_other": "Mazzo ({{count}} carte)",
-      "sideboard_one": "Sideboard ({{count}} carta)",
-      "sideboard_few": "Sideboard ({{count}} carte)",
-      "sideboard_many": "Sideboard ({{count}} carte)",
-      "sideboard_other": "Sideboard ({{count}} carte)"
+      "sideboard_one": "Pool ({{count}} carta)",
+      "sideboard_few": "Pool ({{count}} carte)",
+      "sideboard_many": "Pool ({{count}} carte)",
+      "sideboard_other": "Pool ({{count}} carte)"
     },
-    "empty": { "sideboard": "Nessuna carta nel sideboard" },
+    "empty": { "sideboard": "Nessuna carta nel pool" },
     "sideboard": {
-      "expand_one": "Mostra sideboard ({{count}} carta)",
-      "expand_few": "Mostra sideboard ({{count}} carte)",
-      "expand_many": "Mostra sideboard ({{count}} carte)",
-      "expand_other": "Mostra sideboard ({{count}} carte)",
-      "collapse": "Nascondi sideboard"
+      "expand_one": "Mostra pool ({{count}} carta)",
+      "expand_few": "Mostra pool ({{count}} carte)",
+      "expand_many": "Mostra pool ({{count}} carte)",
+      "expand_other": "Mostra pool ({{count}} carte)",
+      "collapse": "Nascondi pool"
     },
     "pool": {
       "label": "Pool di carte",
@@ -286,13 +286,13 @@
         "deck_few": "Mazzo ({{count}})",
         "deck_many": "Mazzo ({{count}})",
         "deck_other": "Mazzo ({{count}})",
-        "sideboard_one": "Sideboard ({{count}})",
-        "sideboard_few": "Sideboard ({{count}})",
-        "sideboard_many": "Sideboard ({{count}})",
-        "sideboard_other": "Sideboard ({{count}})"
+        "sideboard_one": "Pool ({{count}})",
+        "sideboard_few": "Pool ({{count}})",
+        "sideboard_many": "Pool ({{count}})",
+        "sideboard_other": "Pool ({{count}})"
       }
     },
-    "compact": { "sideboardRegion": "Sideboard compatto" },
+    "compact": { "sideboardRegion": "Pool compatto" },
     "toolbar": { "label": "Disposizione del tabellone" },
     "layout": { "label": "Layout", "columns": "Colonne", "maxPerRow": "Massimo di colonne per riga", "decreaseMaxPerRow": "Riduci massimo di colonne per riga", "increaseMaxPerRow": "Aumenta massimo di colonne per riga" },
     "sort": { "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo" },
@@ -314,7 +314,7 @@
       "inspect": "Esamina {{card}}",
       "moveToZone": "Sposta {{card}} in {{zone}}"
     },
-    "zone": { "deck": "Mazzo", "sideboard": "Sideboard" },
+    "zone": { "deck": "Mazzo", "sideboard": "Pool" },
     "drop": { "zone": "Rilascia in questa zona", "column": "Rilascia in questa colonna", "row": "Rilascia in questa riga" },
     "drag": { "started": "Trascinamento di {{card}}.", "target": "Rilascia in {{zone}}, colonna {{column}}.", "success": "{{card}} scelta.", "moved": "{{card}} spostata.", "cancelled": "Scelta annullata.", "rejected": "Impossibile scegliere {{card}}. È stata ripristinata.", "dispatchError": "Impossibile inviare {{card}}. Riprova." },
     "announcement": {
@@ -332,6 +332,20 @@
     "versus": "vs"
   },
   "limitedDeck": {
+    "clearDeck": "Svuota mazzo",
+    "undoClear": "Annulla",
+    "basicLandsCount_one": "Terre base ({{count}})",
+    "returnedToPool_one": "{{count}} carta rimessa nel pool",
+    "removedAdditions_one": "{{count}} carta aggiunta rimossa",
+    "basicLandsCount_few": "Terre base ({{count}})",
+    "returnedToPool_few": "{{count}} carte rimesse nel pool",
+    "removedAdditions_few": "{{count}} carte aggiunte rimosse",
+    "basicLandsCount_many": "Terre base ({{count}})",
+    "returnedToPool_many": "{{count}} carte rimesse nel pool",
+    "removedAdditions_many": "{{count}} carte aggiunte rimosse",
+    "basicLandsCount_other": "Terre base ({{count}})",
+    "returnedToPool_other": "{{count}} carte rimesse nel pool",
+    "removedAdditions_other": "{{count}} carte aggiunte rimosse",
     "poolHeading": "Pool ({{count}})",
     "searchPool": "Cerca nel pool...",
     "allAdded": "Tutte le carte aggiunte al mazzo.",

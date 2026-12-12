@@ -165,9 +165,9 @@ describe("controlled workspace pool panel", () => {
     const first = container.querySelector<HTMLElement>('[data-instance-id="shared-a"]')!;
     fireEvent.click(within(first).getByRole("button", { name: "Shared Name" }));
     expect(screen.getByRole("button", { name: "Deck (1)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sideboard (2)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Pool (2)" })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sideboard (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pool (2)" }));
     expect(renderedIds()).toEqual(["shared-b", "shared-a"]);
   });
 

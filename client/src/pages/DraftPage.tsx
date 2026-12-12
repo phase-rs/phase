@@ -21,7 +21,7 @@ import { DraftSteps } from "../components/draft/DraftSteps";
 import { SetSelector } from "../components/draft/SetSelector";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
+import { DEFAULT_PHYSICAL_DRAFT_ZONE, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
   type DraftDropRequest,
@@ -586,11 +586,11 @@ export function DraftPage() {
     //
     // This is the only path that changes `deck`; `setPackScale` below spreads
     // `workspacePreferences` and touches one numeric field.
-    setArrivingCardBoardPreferences(next.deck);
+    setArrivingCardBoardPreferences(next.sideboard);
   }, []);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
-    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().deck);
+    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
   }, []);
 
   const handleDrop = useCallback((request: DraftDropRequest) => {
@@ -633,7 +633,7 @@ export function DraftPage() {
     placementHint?: DraftPickPlacementHint,
   ) => {
     const state = useDraftStore.getState();
-    if (placementHint !== undefined || destination !== "deck") {
+    if (placementHint !== undefined) {
       return state.confirmPick(destination, placementHint);
     }
     const card = state.view?.current_pack?.find((entry) => entry.instance_id === state.selectedCard);
@@ -644,11 +644,11 @@ export function DraftPage() {
         state.view.pool,
         state.view.pool_groups,
         state.workspaceState,
-        workspacePreferences.deck,
+        workspacePreferences[destination],
       )
       : { column: 0 };
     return state.confirmPick(destination, resolvedPlacement);
-  }, [workspacePreferences.deck]);
+  }, [workspacePreferences]);
 
   const handleAutoPick = useCallback(() => {
     const state = useDraftStore.getState();
@@ -658,16 +658,16 @@ export function DraftPage() {
         card.instance_id,
         resolveWorkspacePickPlacement(
           card,
-          "deck",
+          DEFAULT_PHYSICAL_DRAFT_ZONE,
           view.pool,
           view.pool_groups,
           workspaceState,
-          workspacePreferences.deck,
+          workspacePreferences.sideboard,
         ),
       ]))
       : undefined;
-    return state.autoPickCard("deck", placementHints);
-  }, [workspacePreferences.deck]);
+    return state.autoPickCard(DEFAULT_PHYSICAL_DRAFT_ZONE, placementHints);
+  }, [workspacePreferences.sideboard]);
 
   const packController = useMemo<PackDisplayController>(() => ({
     kind: "local-workspace",
@@ -872,7 +872,7 @@ export function DraftPage() {
               workspace: workspaceState,
               preferences: workspacePreferences,
               interactionLocked: pickInteractionLocked,
-              onWorkspaceChange: (next) => useDraftStore.getState().setWorkspaceState(next),
+              onWorkspaceChange: (next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline),
               onPreferencesChange: handleWorkspacePreferencesChange,
               onAddBasicLand: (name) => useDraftStore.getState().addBasicLand(name),
               onRemoveBasicLand: (name) => useDraftStore.getState().removeBasicLand(name),

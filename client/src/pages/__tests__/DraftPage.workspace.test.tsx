@@ -204,7 +204,7 @@ function view(overrides: Partial<DraftPlayerView> = {}): DraftPlayerView {
       workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
     },
     seats: [], current_pack_number: 1, pick_number: 1, pass_direction: "Left",
-    cards_per_pack: 14, required_pick_count: 1, pack_count: 3, min_deck_size: 40, addable_cards: [],
+    cards_per_pack: 14, required_pick_count: 1, pack_count: 3, min_deck_size: 40, addable_cards: ["Plains"],
     timer_remaining_ms: null, standings: [], current_round: 0, tournament_format: "Swiss",
     pod_policy: "Casual", pairings: [], match_config: { match_type: "Bo1" },
     ...overrides,
@@ -298,6 +298,9 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(controller!.view).toBe(useDraftStore.getState().view);
     expect(controller!.workspace).toBe(useDraftStore.getState().workspaceState);
     expect(controller!.interactionLocked).toBe(false);
+
+    expect(controller!.workspace.placements.c1.zone).toBe("sideboard");
+    act(() => useDraftStore.getState().setWorkspacePlacement("c1", { zone: "deck", row: 0, column: 0, order: 0 }));
 
     // Basic-land control flows to the store's typed virtual-basic action.
     act(() => controller!.onAddBasicLand("Plains"));
@@ -532,7 +535,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     await act(async () => { await captured.pack!.autoPickCard(); });
 
     expect(useDraftStore.getState().workspaceState?.placements["three-drop"])
-      .toMatchObject({ zone: "deck", column: 3, row: 0 });
+      .toMatchObject({ zone: "sideboard", column: 3, row: 0 });
   });
 
   it("publishes_the_stored_board_columns_on_mount", () => {
@@ -543,7 +546,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     // rather than the columns this player actually chose.
     localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
       ...createDefaultDraftWorkspacePreferences(),
-      deck: { sort: "color", columnCount: 5, rows: "one", showHeaders: true },
+      sideboard: { sort: "color", columnCount: 5, rows: "one", showHeaders: true },
     }));
     arrivingPreferences.mockClear();
 
@@ -561,7 +564,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     // would have flushed it by the time this assertion runs.
     localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
       ...createDefaultDraftWorkspacePreferences(),
-      deck: { sort: "rarity", columnCount: 4, rows: "one", showHeaders: true },
+      sideboard: { sort: "rarity", columnCount: 4, rows: "one", showHeaders: true },
     }));
     wasm.start_quick_draft.mockReturnValue(started({ current_pack: [card("c1")] }));
     await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));

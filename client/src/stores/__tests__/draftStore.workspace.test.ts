@@ -201,7 +201,7 @@ function view(pool: DraftCardInstance[] = []): DraftPlayerView {
     pick_steps_per_pack: 14,
     pack_count: 3,
     min_deck_size: 40,
-    addable_cards: [],
+    addable_cards: ["Plains", "Island", "Swamp", "Mountain", "Forest"],
     timer_remaining_ms: null,
     standings: [],
     current_round: 0,
@@ -234,6 +234,7 @@ function deferred<T>() {
 async function restoreLegacyQuick(options: {
   view?: DraftPlayerView;
   meta?: Partial<ActiveQuickDraftMeta>;
+  workspace?: ReturnType<typeof createDraftWorkspaceState>;
 } = {}): Promise<void> {
   const restored = options.view ?? view();
   const meta: ActiveQuickDraftMeta = {
@@ -245,7 +246,7 @@ async function restoreLegacyQuick(options: {
   persistence.loadDraftRun.mockResolvedValueOnce(null);
   persistence.loadQuickDraftSession.mockResolvedValue({
     sessionJson: "legacy-saved", mainDeck: [], landCounts: {},
-    poolSortMode: "color", poolPanelOpen: true, workspace: createDraftWorkspaceState(),
+    poolSortMode: "color", poolPanelOpen: true, workspace: options.workspace ?? createDraftWorkspaceState(),
   });
   wasm.import_draft_session.mockReturnValue(restored);
   const imports = wasm.import_draft_session.mock.calls.length;
@@ -268,6 +269,7 @@ async function restoreLegacyQuick(options: {
 
 async function startLaunchWithBotSeats(indices: number[]): Promise<void> {
   await restoreLegacyQuick({ view: view([card("human", "Forest")]) });
+  useDraftStore.getState().setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
   useDraftStore.setState((state) => ({
     phase: "launching",
     view: { ...state.view!, seats: indices.map(botSeat) },
@@ -399,7 +401,7 @@ describe("draft store workspace authority", () => {
     persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue(null);
     // Module state, so it survives `reset()` and would otherwise leak the
     // geometry one test publishes into the next.
-    setArrivingCardBoardPreferences(createDefaultDraftWorkspacePreferences().deck);
+    setArrivingCardBoardPreferences(createDefaultDraftWorkspacePreferences().sideboard);
     useDraftStore.getState().reset();
     // `reset()` deliberately keeps the player's chosen bot difficulty, so pin
     // it here to keep tests independent of order.
@@ -677,18 +679,18 @@ describe("draft store workspace authority", () => {
 
     const placements = useDraftStore.getState().workspaceState!.placements;
     expect(placements.cheap.column).toBe(1);
-    expect(placements.costly.column).toBe(6);
+    expect(placements.costly.column).toBe(5);
   });
 
-  it("sorts_a_hint_less_deck_pick_into_the_column_its_mana_value_means", async () => {
+  it("sorts_a_hint_less_pool_pick_into_the_column_its_mana_value_means", async () => {
     // `PackDisplay.request` dispatches `pickCard` with no placement hint, so
     // `applyDestination` has only reconcile's column-0 default to fall back on.
     await restoreLegacyQuick();
     wasm.submit_pick.mockReturnValue(view([cardWithCmc("picked", 6)]));
 
-    await useDraftStore.getState().pickCard("picked", "deck");
+    await useDraftStore.getState().pickCard("picked", "sideboard");
 
-    expect(useDraftStore.getState().workspaceState!.placements.picked.column).toBe(6);
+    expect(useDraftStore.getState().workspaceState!.placements.picked.column).toBe(5);
   });
 
   it("keeps_the_hint_column_on_a_deck_pick_that_resolved_one", async () => {
@@ -743,7 +745,7 @@ describe("draft store workspace authority", () => {
     // geometry through `getArrivingCardBoardPreferences`, so a page that has
     // published three columns must get three-column placement. Three is chosen
     // because `manaValueColumn` clamps to `columnCount - 1`: a six-drop lands in
-    // column 2 here and column 6 under the seven-column default, so no default
+    // column 2 here and column 5 under the six-column Pool default, so no default
     // can produce this result.
     setArrivingCardBoardPreferences({
       sort: "cmc", columnCount: 3, rows: "one", showHeaders: true,
@@ -751,7 +753,7 @@ describe("draft store workspace authority", () => {
     await restoreLegacyQuick();
     wasm.submit_pick.mockReturnValue(view([cardWithCmc("picked", 6)]));
 
-    await useDraftStore.getState().pickCard("picked", "deck");
+    await useDraftStore.getState().pickCard("picked", "sideboard");
 
     expect(useDraftStore.getState().workspaceState!.placements.picked.column).toBe(2);
   });
@@ -762,18 +764,18 @@ describe("draft store workspace authority", () => {
     // reaches it with no `setArrivingCardBoardPreferences` call on the module
     // instance it reads — the `beforeEach` one lands on this file's static
     // instance, not the one imported below. Three stored columns against the
-    // seven-column module default: `manaValueColumn` clamps a six-drop to 2
-    // here and to 6 under the defaults, so only the stored value produces this,
-    // and replacing that initializer with `{ ...DECK_DEFAULTS }` reds this test
-    // with `expected 6 to be 2`.
+    // six-column module default: `manaValueColumn` clamps a six-drop to 2
+    // here and to 5 under the defaults, so only the stored value produces this,
+    // and replacing that initializer with `{ ...SIDEBOARD_DEFAULTS }` reds this test
+    // with `expected 5 to be 2`.
     localStorage.setItem(DRAFT_WORKSPACE_PREFERENCES_KEY, JSON.stringify({
       ...createDefaultDraftWorkspacePreferences(),
-      deck: { sort: "cmc", columnCount: 3, rows: "one", showHeaders: true },
+      sideboard: { sort: "cmc", columnCount: 3, rows: "one", showHeaders: true },
     }));
     // A fresh module registry: the initializer runs once per module instance,
     // and the instance this file imported statically is not it — drop
-    // `vi.resetModules()` and this install places against the seven-column
-    // default instead, `expected 6 to be 2`. `vi.mock` registrations survive
+    // `vi.resetModules()` and this install places against the six-column
+    // default instead, `expected 5 to be 2`. `vi.mock` registrations survive
     // `resetModules`: the pool asserted on below is the one
     // `wasm.start_quick_draft` returns, so the re-imported store is still
     // running against the mocked engine.
@@ -787,22 +789,15 @@ describe("draft store workspace authority", () => {
     localStorage.removeItem(DRAFT_WORKSPACE_PREFERENCES_KEY);
   });
 
-  it("leaves_a_hint_less_sideboard_pick_in_the_first_column", async () => {
-    // The arriving pass is deck-only. Were it allowed to run for a sideboard
-    // pick it would stamp this card with a column from the DECK's geometry —
-    // 6, asserted above as the stored value on the deck-pick case — which the
-    // sideboard's narrower six columns cannot hold, so
-    // `normalizeWorkspaceForBoardGeometry` would clamp it at render to 5, the
-    // sideboard's last column, rather than leaving it in the first. A cheaper
-    // card would land mid-board instead; the clamp is the overflow case, not
-    // the general one.
+  it("leaves_a_hint_less_explicit_deck_pick_in_the_first_column", async () => {
+    // An explicit Deck destination bypasses the Pool's arrival sort.
     await restoreLegacyQuick();
     wasm.submit_pick.mockReturnValue(view([cardWithCmc("picked", 6)]));
 
-    await useDraftStore.getState().pickCard("picked", "sideboard");
+    await useDraftStore.getState().pickCard("picked", "deck");
 
     const placement = useDraftStore.getState().workspaceState!.placements.picked;
-    expect(placement.zone).toBe("sideboard");
+    expect(placement.zone).toBe("deck");
     expect(placement.column).toBe(0);
   });
 
@@ -875,8 +870,8 @@ describe("draft store workspace authority", () => {
     expect(observations).toHaveLength(1);
     expect(state.workspaceState?.placements).not.toHaveProperty("stale");
     expect(state.workspaceState?.placements.one).toMatchObject({ zone: "sideboard", column: 3 });
-    expect(state.workspaceState?.placements).toHaveProperty("two");
-    expect(projectWorkspaceMainDeck(state.workspaceState!, state.view!.pool)).toEqual(["Shared"]);
+    expect(state.workspaceState?.placements).toHaveProperty("two.zone", "sideboard");
+    expect(projectWorkspaceMainDeck(state.workspaceState!, state.view!.pool)).toEqual([]);
     expect(vi.getTimerCount()).toBe(1);
     await settleTimers();
     expect(persistence.persistQuickDraftSnapshot).toHaveBeenCalledOnce();
@@ -958,7 +953,7 @@ describe("draft store workspace authority", () => {
       .resolves.toEqual({ status: "acknowledged" });
     expect(useDraftStore.getState().workspaceState?.placements.requested)
       .toMatchObject({ zone: "sideboard", column: 5, row: 1 });
-    expect(useDraftStore.getState().workspaceState?.placements.unrelated.zone).toBe("deck");
+    expect(useDraftStore.getState().workspaceState?.placements.unrelated.zone).toBe("sideboard");
   });
 
   it("appends_an_acknowledged_single_pick_to_its_resolved_target_stack", async () => {
@@ -1031,7 +1026,7 @@ describe("draft store workspace authority", () => {
     expect(adapterIds).not.toBe(tuple);
   });
 
-  it("appends_a_hint_less_deck_draft_effect_pick_in_request_order", async () => {
+  it("appends_a_hint_less_pool_draft_effect_pick_in_request_order", async () => {
     // `appends_acknowledged_draft_effect_cards_in_request_order`, below, sends
     // `"sideboard"` with a `{ column: 4 }` hint, so `operationResolvesOwnPlacement`
     // excludes both ids from the arriving pass and that test stays green whichever
@@ -1065,7 +1060,7 @@ describe("draft store workspace authority", () => {
       "effect", ["first", "second"], "sideboard", { column: 4 },
     )).resolves.toEqual({ status: "acknowledged" });
     const placements = useDraftStore.getState().workspaceState!.placements;
-    expect(placements.effect.zone).toBe("deck");
+    expect(placements.effect.zone).toBe("sideboard");
     expect(placements.first).toEqual({ zone: "sideboard", column: 4, row: 0, order: 0 });
     expect(placements.second).toEqual({ zone: "sideboard", column: 4, row: 0, order: 1 });
   });
@@ -1088,16 +1083,16 @@ describe("draft store workspace authority", () => {
     // of the pod store's `sorts an auto-picked card that carries no hint of its
     // own`. `performPick` builds this card's hint as
     // `request.placementHints?.[addedInstanceId]`, so an id the page's
-    // pack-keyed map does not cover — or any bare `autoPickCard("deck")` —
+    // pack-keyed map does not cover — or any bare `autoPickCard("sideboard")` —
     // arrives with no decision of its own and must be sorted, not parked in
     // column 0.
     await restoreLegacyQuick();
     wasm.auto_pick.mockReturnValue(view([cardWithCmc("added", 6)]));
 
-    await expect(useDraftStore.getState().autoPickCard("deck"))
+    await expect(useDraftStore.getState().autoPickCard("sideboard"))
       .resolves.toEqual({ status: "acknowledged" });
 
-    expect(useDraftStore.getState().workspaceState!.placements.added.column).toBe(6);
+    expect(useDraftStore.getState().workspaceState!.placements.added.column).toBe(5);
   });
 
   it("leaves_a_row_less_auto_pick_hint_on_a_two_row_board_in_the_reconcile_default_row", async () => {
@@ -1114,7 +1109,7 @@ describe("draft store workspace authority", () => {
       { ...cardWithCmc("added", 6), type_line: "Creature — Bear" },
     ]));
 
-    await expect(useDraftStore.getState().autoPickCard("deck", { added: { column: 2 } }))
+    await expect(useDraftStore.getState().autoPickCard("sideboard", { added: { column: 2 } }))
       .resolves.toEqual({ status: "acknowledged" });
 
     const placement = useDraftStore.getState().workspaceState!.placements.added;
@@ -1128,18 +1123,18 @@ describe("draft store workspace authority", () => {
       zone: "sideboard", row: 0, column: 2, order: 0,
     });
     useDraftStore.getState().setWorkspacePlacement("target", {
-      zone: "deck", row: 1, column: 4, order: 0,
+      zone: "sideboard", row: 1, column: 4, order: 0,
     });
     wasm.auto_pick.mockReturnValue(view([card("existing"), card("target"), card("added")]));
-    await expect(useDraftStore.getState().autoPickCard("deck", {
+    await expect(useDraftStore.getState().autoPickCard("sideboard", {
       added: { column: 4, row: 1 },
     }))
       .resolves.toEqual({ status: "acknowledged" });
     expect(useDraftStore.getState().workspaceState?.placements.existing.zone).toBe("sideboard");
     expect(useDraftStore.getState().workspaceState?.placements.target)
-      .toEqual({ zone: "deck", column: 4, row: 1, order: 0 });
+      .toEqual({ zone: "sideboard", column: 4, row: 1, order: 0 });
     expect(useDraftStore.getState().workspaceState?.placements.added)
-      .toEqual({ zone: "deck", column: 4, row: 1, order: 1 });
+      .toEqual({ zone: "sideboard", column: 4, row: 1, order: 1 });
   });
 
   it.each([
@@ -1839,21 +1834,31 @@ describe("draft store workspace authority", () => {
       poolPanelOpen: true,
       workspace: savedWorkspace,
     });
-    wasm.import_draft_session.mockReturnValue(view([card("fresh", "Fresh")]));
+    wasm.import_draft_session.mockReturnValue(view([
+      card("fresh", "Fresh"), card("same-name", "Fresh"), card("surplus", "Fresh"),
+    ]));
 
     await useDraftStore.getState().resumeDraft();
     expect(useDraftStore.getState().workspaceState?.placements).not.toHaveProperty("stale");
-    expect(useDraftStore.getState().workspaceState?.placements.fresh.zone).toBe("deck");
-    expect(vi.getTimerCount()).toBe(0);
-
-    wasm.suggest_deck.mockReturnValue({ main_deck: [], lands: { Island: 2 } });
-    await useDraftStore.getState().autoSuggestDeck();
     expect(useDraftStore.getState().workspaceState?.placements.fresh.zone).toBe("sideboard");
+    expect(vi.getTimerCount()).toBe(0);
+    expect(projectWorkspaceMainDeck(useDraftStore.getState().workspaceState!, useDraftStore.getState().view!.pool)).toEqual([]);
+
+    wasm.suggest_deck.mockReturnValue({ main_deck: ["Fresh", "Fresh"], lands: { Island: 2 } });
+    await useDraftStore.getState().autoSuggestDeck();
+    const afterSuggestion = useDraftStore.getState().workspaceState!;
+    expect(afterSuggestion.placements.fresh.zone).toBe("deck");
+    expect(afterSuggestion.placements["same-name"].zone).toBe("deck");
+    expect(afterSuggestion.placements.surplus.zone).toBe("sideboard");
     expect(projectWorkspaceLandCounts(useDraftStore.getState().workspaceState!)).toEqual({ Island: 2 });
 
     wasm.suggest_lands.mockReturnValue({ Plains: 1 });
     await useDraftStore.getState().autoSuggestLands();
-    expect(projectWorkspaceLandCounts(useDraftStore.getState().workspaceState!)).toEqual({ Plains: 1 });
+    const afterLands = useDraftStore.getState().workspaceState!;
+    expect(projectWorkspaceLandCounts(afterLands)).toEqual({ Plains: 1 });
+    for (const id of ["fresh", "same-name", "surplus"]) {
+      expect(afterLands.placements[id]).toBe(afterSuggestion.placements[id]);
+    }
 
     const submittedView = { ...view([card("returned", "Returned")]), status: "Pairing" as const };
     wasm.submit_deck.mockReturnValue(submittedView);
@@ -1863,11 +1868,11 @@ describe("draft store workspace authority", () => {
       phase: "launching",
     });
     expect(useDraftStore.getState().workspaceState?.placements).not.toHaveProperty("fresh");
-    expect(useDraftStore.getState().workspaceState?.placements.returned.zone).toBe("deck");
+    expect(useDraftStore.getState().workspaceState?.placements.returned.zone).toBe("sideboard");
     expect(projectWorkspaceMainDeck(
       useDraftStore.getState().workspaceState!,
       useDraftStore.getState().view!.pool,
-    )).toEqual(["Returned"]);
+    )).toEqual([]);
   });
 
   it.each([
@@ -2227,6 +2232,7 @@ describe("draft store workspace authority", () => {
     },
   ])("submits the exact deck $label", async ({ addLands, expected }) => {
     await restoreLegacyQuick({ view: view([card("spell", "Spell")]) });
+    useDraftStore.getState().setWorkspacePlacement("spell", { zone: "deck", row: 0, column: 0, order: 0 });
     for (const land of addLands) useDraftStore.getState().addBasicLand(land);
 
     wasm.submit_deck.mockReturnValue({ ...view(), status: "Pairing" });
@@ -2237,6 +2243,7 @@ describe("draft store workspace authority", () => {
 
   it("excludes sideboard virtual lands from the submitted deck", async () => {
     await restoreLegacyQuick({ view: view([card("spell", "Spell")]) });
+    useDraftStore.getState().setWorkspacePlacement("spell", { zone: "deck", row: 0, column: 0, order: 0 });
     useDraftStore.getState().addBasicLand("Plains");
     useDraftStore.getState().addBasicLand("Island");
     const workspace = useDraftStore.getState().workspaceState!;
@@ -2254,10 +2261,83 @@ describe("draft store workspace authority", () => {
     expect(wasm.submit_deck).toHaveBeenCalledWith(JSON.stringify(["Spell", "Plains"]), "[]", null, '["spell",null]');
   });
 
+  it("starts Sealed and acknowledges the final Quick pick with nonempty Pool and empty Deck", async () => {
+    const sealed = { ...view([card("sealed-spell", "Wind Drake")]), kind: "Sealed" as const, status: "Deckbuilding" as const };
+    wasm.start_sealed_draft.mockReturnValue(sealed);
+    await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);
+    useDraftStore.getState().completeSealedOpening();
+    const get = useDraftStore.getState;
+    expect(get().phase).toBe("deckbuilding");
+    expect(get().workspaceState?.placements["sealed-spell"].zone).toBe("sideboard");
+    expect(projectWorkspaceMainDeck(get().workspaceState!, sealed.pool)).toEqual([]);
+
+    const opening = fifoView({ currentPack: [card("final")] });
+    wasm.start_quick_draft.mockReturnValue({ owner: 7, view: opening });
+    await get().startDraft("pool", "TST", "Test", 2);
+    const last = fifoView({
+      pool: [{ ...card("final"), cmc: 3 }], currentPack: [], promptGeneration: null, status: "Deckbuilding",
+    });
+    wasm.local_fifo_select.mockReturnValue(last);
+    await expect(get().pickCard("final")).resolves.toEqual({ status: "acknowledged" });
+    expect(get().phase).toBe("deckbuilding");
+    expect(get().workspaceState?.placements.final).toMatchObject({ zone: "sideboard", column: 3 });
+    expect(projectWorkspaceMainDeck(get().workspaceState!, last.pool)).toEqual([]);
+  });
+
+  it("persists a repaired displaced grant and retains the drafted copy during resume", async () => {
+    const name = "The Prismatic Piper";
+    const physical = { zone: "sideboard", row: 1, column: 3, order: 7 } as const;
+    await restoreLegacyQuick({
+      view: { ...view([card("drafted-piper", name)]), grantable_commander_fillers: [{ card_name: name, max_copies: 1 }] },
+      workspace: {
+        ...createDraftWorkspaceState(),
+        placements: { "drafted-piper": physical, grant: { ...physical, order: 8 } },
+        virtualBasics: [{ instanceId: "grant", name }],
+      },
+    });
+    const restored = useDraftStore.getState().workspaceState!;
+    expect(restored.placements["drafted-piper"]).toEqual(physical);
+    expect(restored.placements).not.toHaveProperty("grant");
+    expect(restored.virtualBasics).toEqual([]);
+    await settleTimers();
+    expect(persistence.persistQuickDraftSnapshot).toHaveBeenCalledWith(
+      "legacy-draft", "session", expect.objectContaining({ workspace: restored }), expect.any(Object),
+    );
+    useDraftStore.getState().addBasicLand(name);
+    const next = useDraftStore.getState().workspaceState!;
+    expect(next.virtualBasics).toHaveLength(1);
+    expect(next.virtualBasics[0]).toMatchObject({ name });
+    expect(next.virtualBasics[0].instanceId).not.toBe("grant");
+    expect(next.placements[next.virtualBasics[0].instanceId].zone).toBe("deck");
+  });
+
+  it("admits only exact addable basic names on a restored custom Cube workspace", async () => {
+    await restoreLegacyQuick({ view: {
+      ...view([card("drafted-wastes", "Wastes")]),
+      draft_set_codes: ["custom-cube"], addable_cards: ["Plains"],
+    } });
+    const initial = useDraftStore.getState().workspaceState;
+    const publish = vi.fn();
+    const unsubscribe = useDraftStore.subscribe(publish);
+    try {
+      useDraftStore.getState().addBasicLand("Wastes");
+      expect(publish).not.toHaveBeenCalled();
+      expect(useDraftStore.getState().workspaceState).toBe(initial);
+      useDraftStore.getState().addBasicLand("Plains");
+      expect(publish).toHaveBeenCalledOnce();
+      const admitted = useDraftStore.getState().workspaceState!;
+      expect(admitted.virtualBasics.map(({ name }) => name)).toEqual(["Plains"]);
+      expect(admitted.placements[admitted.virtualBasics[0].instanceId].zone).toBe("deck");
+    } finally {
+      unsubscribe();
+    }
+  });
+
   it("projects custom addables as spells for persistence and land suggestions", async () => {
     await restoreLegacyQuick({
       view: { ...view([card("spell", "Wind Drake")]), addable_cards: ["Plains", "Academy Ruins"] },
     });
+    useDraftStore.getState().setWorkspacePlacement("spell", { zone: "deck", row: 0, column: 0, order: 0 });
     await settleTimers();
     vi.clearAllMocks();
 
@@ -2415,6 +2495,7 @@ describe("draft store workspace authority", () => {
 
   it("applies an effect destination independently and excludes the effect card", async () => {
     await restoreLegacyQuick({ view: view([card("effect")]) });
+    useDraftStore.getState().setWorkspacePlacement("effect", { zone: "deck", row: 0, column: 0, order: 0 });
     wasm.submit_pick_with_draft_effect.mockReturnValue(view([
       card("effect"), card("first"), card("second"),
     ]));
@@ -2447,6 +2528,8 @@ describe("draft store workspace authority", () => {
 
   it("projects workspace and compatibility fields in one subscriber-visible commit", async () => {
     await restoreLegacyQuick({ view: view([card("one", "Shared"), card("two", "Shared")]) });
+    useDraftStore.getState().setWorkspacePlacement("one", { zone: "deck", row: 0, column: 0, order: 0 });
+    useDraftStore.getState().setWorkspacePlacement("two", { zone: "deck", row: 0, column: 0, order: 1 });
     const observations: Array<{ zone?: string; deck: string[] }> = [];
     const unsubscribe = useDraftStore.subscribe((state) => {
       observations.push({
@@ -2541,7 +2624,7 @@ describe("draft store workspace authority", () => {
 
     wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView({ pool: [card("retry")] }) });
     await useDraftStore.getState().startDraft("pool", "TST", "Test", 2);
-    expect(useDraftStore.getState().workspaceState?.placements.retry.zone).toBe("deck");
+    expect(useDraftStore.getState().workspaceState?.placements.retry.zone).toBe("sideboard");
   });
 
   it("clears a matching rejected pick without changing its workspace", async () => {
@@ -2675,6 +2758,7 @@ describe("draft store workspace authority", () => {
     } else {
       await restoreLegacyQuick({ view: draftView });
     }
+    useDraftStore.getState().setWorkspacePlacement("spell", { zone: "deck", row: 0, column: 0, order: 0 });
     wasm.booster_pack_pool_for_game.mockReturnValue(pool);
     wasm.get_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
     const randomUuid = vi.spyOn(crypto, "randomUUID")
@@ -2920,6 +3004,8 @@ describe("draft store workspace authority", () => {
   it("rejects an ante human deck before SubmitDeck while admitting its legal sibling", async () => {
     const pool = [card("ante", "Contract from Below"), card("legal", "Forest")];
     await restoreLegacyQuick({ view: view(pool) });
+    useDraftStore.getState().setWorkspacePlacement("ante", { zone: "deck", row: 0, column: 0, order: 0 });
+    useDraftStore.getState().setWorkspacePlacement("legal", { zone: "deck", row: 0, column: 0, order: 1 });
     const reason = "Can't be in a deck or sideboard unless the game is played for ante: Contract from Below";
     formatGate.evaluate.mockResolvedValueOnce({ compatible: false, reasons: [reason] });
     await expect(useDraftStore.getState().submitDeck()).rejects.toThrow(reason);
@@ -2957,6 +3043,7 @@ describe("draft store workspace authority", () => {
   it("preflights both exact Bo1 seats before initial publication and rejects an invalid opponent", async () => {
     await restoreLegacyQuick({ view: view([card("human", "Forest")]) });
     useDraftStore.setState({ phase: "launching" });
+    useDraftStore.getState().setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
     wasm.get_bot_deck.mockReturnValue({ main_deck: ["Opponent"], lands: {} });
     persistence.loadDraftRun.mockResolvedValue(null);
     const navigate = vi.fn();
@@ -3262,6 +3349,7 @@ describe("draft store workspace authority", () => {
     wasm.start_sealed_draft.mockReturnValue(sealedView);
     await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);
     useDraftStore.getState().completeSealedOpening();
+    useDraftStore.getState().setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
     wasm.submit_deck.mockReturnValue({ ...sealedView, status: "Pairing" });
     await useDraftStore.getState().submitDeck();
     expect(useDraftStore.getState().runFormat).toBe("single");
@@ -3939,7 +4027,7 @@ describe("draft store workspace authority", () => {
         effect_card_instance_ids: [],
       });
       expect(wasm.submit_pick).not.toHaveBeenCalled();
-      expect(useDraftStore.getState().workspaceState!.placements["pk-a"].zone).toBe("deck");
+      expect(useDraftStore.getState().workspaceState!.placements["pk-a"].zone).toBe("sideboard");
     });
 
     it.each([
@@ -3955,7 +4043,7 @@ describe("draft store workspace authority", () => {
         kind, requirements, pool: added.map((instanceId) => card(instanceId)), promptGeneration: 4,
       }));
 
-      await expect(useDraftStore.getState().autoPickCard("deck", hints)).resolves.toEqual({ status: "acknowledged" });
+      await expect(useDraftStore.getState().autoPickCard("sideboard", hints)).resolves.toEqual({ status: "acknowledged" });
 
       expect(wasm.local_fifo_auto_select).toHaveBeenCalledExactlyOnceWith(
         7,
@@ -3966,7 +4054,7 @@ describe("draft store workspace authority", () => {
       const placements = useDraftStore.getState().workspaceState!.placements;
       for (const instanceId of added) {
         expect(placements[instanceId]).toMatchObject({
-          zone: "deck",
+          zone: "sideboard",
           column: hints[instanceId as keyof typeof hints].column,
         });
       }
@@ -4323,6 +4411,7 @@ describe("draft store workspace authority", () => {
 
     it("submits_a_fifo_deck_through_its_owner_at_explicit_time", async () => {
       await resumeFifo({ view: fifoView({ pool: [card("human", "Forest")] }) });
+      useDraftStore.getState().setWorkspacePlacement("human", { zone: "deck", row: 0, column: 0, order: 0 });
       const state = useDraftStore.getState();
       const main = projectWorkspaceMainDeck(state.workspaceState!, state.view!.pool);
       const submitted = {

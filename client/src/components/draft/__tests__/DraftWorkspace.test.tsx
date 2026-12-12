@@ -1,3 +1,4 @@
+import type { DraftZone } from "../workspace/types";
 import { useEffect, useState, type ComponentProps } from "react";
 import {
   act,
@@ -326,6 +327,7 @@ function StatefulWorkspace({
   dragController,
   responsiveLayout,
   responsiveContext,
+  poolFirst = false,
 }: {
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
@@ -338,6 +340,7 @@ function StatefulWorkspace({
   dragController?: DraftWorkspaceDragController;
   responsiveLayout?: "phone-portrait" | "phone-landscape" | "tablet-portrait" | "tablet-landscape" | "desktop";
   responsiveContext?: "draft" | "builder";
+  poolFirst?: boolean;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
   const [workspacePreferences, setPreferences] = useState(initialPreferences);
@@ -351,6 +354,7 @@ function StatefulWorkspace({
       dragController={dragController}
       responsiveLayout={responsiveLayout}
       responsiveContext={responsiveContext}
+      fixedPool={!poolFirst}
       onWorkspaceChange={(next) => {
         workspaceChanges(next);
         setWorkspace(next);
@@ -593,7 +597,7 @@ describe("draft workspace shell", () => {
     expect(visualTrailingControls).toHaveClass("flex", "flex-nowrap");
     expect(visualTrailingControls).not.toHaveClass("ml-auto");
     expect(visualTrailingControls).toContainElement(toolbar.querySelector<HTMLElement>("[data-deck-type-counts]"));
-    expect(screen.getByRole("region", { name: "Compact sideboard" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Compact pool" })).toBeInTheDocument();
     expect(deck).toHaveClass("overflow-y-auto", "overscroll-contain");
     expect(within(deck).queryByRole("group", { name: "Board columns" })).not.toBeInTheDocument();
     expect(deck.querySelectorAll("header[aria-label^='Column ']")).toHaveLength(4);
@@ -631,7 +635,7 @@ describe("draft workspace shell", () => {
           })}
           preferences={workspacePreferences}
           responsiveLayout={responsiveLayout}
-          responsiveContext="builder"
+          responsiveContext="builder" fixedPool
           onWorkspaceChange={vi.fn()}
           onPreferencesChange={setPreferences}
         />
@@ -651,29 +655,29 @@ describe("draft workspace shell", () => {
     expect(within(layoutDialog).getByRole("group", { name: "Max columns per row" })).toBeInTheDocument();
     expect(within(layoutDialog).getByRole("button", { name: "Decrease max columns per row" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Layout" }));
-    const portrait = screen.getByRole("region", { name: "Compact sideboard" });
-    const portraitOpen = within(portrait).getByRole("button", { name: "Show sideboard (2 cards)" });
+    const portrait = screen.getByRole("region", { name: "Compact pool" });
+    const portraitOpen = within(portrait).getByRole("button", { name: "Show pool (2 cards)" });
     expect(portraitOpen).toHaveTextContent("▲");
     expect(portrait.querySelector("[data-sideboard-body]")).not.toBeInTheDocument();
     fireEvent.click(portraitOpen);
-    const portraitClose = within(portrait).getByRole("button", { name: "Hide sideboard" });
+    const portraitClose = within(portrait).getByRole("button", { name: "Hide pool" });
     expect(portraitClose).toHaveTextContent("▼");
     expect(portrait.querySelector("[data-sideboard-body]")).toHaveClass("overflow-y-auto", "touch-pan-y");
 
     rerender(<BuilderWorkspace key="landscape" responsiveLayout="phone-landscape" />);
-    const landscape = screen.getByRole("region", { name: "Compact sideboard" });
-    const landscapeOpen = within(landscape).getByRole("button", { name: "Show sideboard (2 cards)" });
+    const landscape = screen.getByRole("region", { name: "Compact pool" });
+    const landscapeOpen = within(landscape).getByRole("button", { name: "Show pool (2 cards)" });
     expect(landscape).toHaveAttribute("data-sideboard-collapsed", "true");
-    expect(within(landscape).getByRole("heading", { name: "Sideboard" })).toHaveClass("[writing-mode:vertical-rl]");
+    expect(within(landscape).getByRole("heading", { name: "Pool" })).toHaveClass("[writing-mode:vertical-rl]");
     expect(landscapeOpen).toHaveTextContent("▲");
     expect(landscapeOpen.querySelector("span")).toHaveClass("-rotate-90");
     const collapsedHeader = landscape.querySelector("header")!;
     expect(collapsedHeader.children[0]).toBe(landscapeOpen);
     expect(collapsedHeader.children[1]).toHaveAttribute("data-sideboard-count");
     expect(collapsedHeader.children[1]).toHaveTextContent("2");
-    expect(collapsedHeader.children[2]).toHaveTextContent("Sideboard");
+    expect(collapsedHeader.children[2]).toHaveTextContent("Pool");
     fireEvent.click(landscapeOpen);
-    expect(within(landscape).getByRole("button", { name: "Hide sideboard" })).toHaveTextContent("▼");
+    expect(within(landscape).getByRole("button", { name: "Hide pool" })).toHaveTextContent("▼");
     expect(landscape.querySelector("[data-sideboard-body]")).toHaveClass("overflow-y-auto", "touch-pan-y");
     expect(landscape.querySelector("[data-card-stack]")).toHaveClass("relative");
     expect(landscape.querySelector("[data-card-stack]")).toHaveAttribute("data-sideboard-column-count", "1");
@@ -697,7 +701,7 @@ describe("draft workspace shell", () => {
     const column = deck.querySelector<HTMLElement>('[data-board-column="0"]')!;
     const cardArea = column.querySelector<HTMLElement>("[data-card-area]")!;
     const row = column.querySelector<HTMLElement>('[data-board-row="0"]')!;
-    const compactSideboard = screen.getByRole("region", { name: "Compact sideboard" });
+    const compactSideboard = screen.getByRole("region", { name: "Compact pool" });
     const compactSideboardTarget = container.querySelector<HTMLElement>('[data-drop-target="collapsed-sideboard"]')!;
     const rect = (left: number, top: number, right: number, bottom: number) => ({
       left, top, right, bottom, width: right - left, height: bottom - top,
@@ -721,7 +725,7 @@ describe("draft workspace shell", () => {
     fireEvent.pointerUp(boardCard, { clientX: 240, clientY: 40, pointerId: 1, pointerType: "touch" });
     expect(screen.getByTestId("deck-card-zone")).toHaveTextContent("sideboard");
 
-    fireEvent.click(within(compactSideboard).getByRole("button", { name: "Show sideboard (2 cards)" }));
+    fireEvent.click(within(compactSideboard).getByRole("button", { name: "Show pool (2 cards)" }));
     const compactCard = within(compactSideboard).getByRole("button", { name: "Inspect deck" });
     compactCard.getBoundingClientRect = () => rect(200, 0, 300, 140);
     compactCard.setPointerCapture = vi.fn();
@@ -774,35 +778,35 @@ describe("draft workspace shell", () => {
 
     const deckCard = () => within(container.querySelector<HTMLElement>('[data-zone="deck"]')!)
       .getByRole("button", { name: "Inspect deck" });
-    const sideboard = () => screen.getByRole("region", { name: "Compact sideboard" });
+    const sideboard = () => screen.getByRole("region", { name: "Compact pool" });
     expect(deckCard()).toHaveClass("touch-none");
     expect(within(sideboard()).getByRole("button", { name: "Inspect side" })).toHaveClass("touch-pan-y");
     expect(sideboard().querySelector("[data-card-stack]")).toHaveClass("relative");
-    expect(within(sideboard()).getByRole("heading", { name: "Sideboard" })).toBeInTheDocument();
-    expect(within(sideboard()).queryByText("Sideboard (1 card)")).not.toBeInTheDocument();
+    expect(within(sideboard()).getByRole("heading", { name: "Pool" })).toBeInTheDocument();
+    expect(within(sideboard()).queryByText("Pool (1 card)")).not.toBeInTheDocument();
 
     rerender(<DraftWorkspace {...baseProps} responsiveLayout="phone-landscape" />);
     expect(sideboard()).toHaveAttribute("data-sideboard-collapsed", "false");
-    expect(within(sideboard()).getByRole("heading", { name: "Sideboard (1 card)" })).toBeInTheDocument();
+    expect(within(sideboard()).getByRole("heading", { name: "Pool (1 card)" })).toBeInTheDocument();
 
     rerender(<DraftWorkspace {...baseProps} responsiveLayout="tablet-landscape" />);
     expect(deckCard()).toHaveClass("touch-pan-y");
     expect(sideboard().querySelector("[data-card-stack]")).toHaveClass("relative");
     expect(sideboard().querySelector("[data-card-stack]")).not.toHaveClass("grid-cols-2");
-    expect(within(sideboard()).getByRole("heading", { name: /Sideboard/ })).toBeInTheDocument();
-    const expandedToggle = within(sideboard()).getByRole("button", { name: "Hide sideboard" });
+    expect(within(sideboard()).getByRole("heading", { name: /Pool/ })).toBeInTheDocument();
+    const expandedToggle = within(sideboard()).getByRole("button", { name: "Hide pool" });
     expect(expandedToggle).toHaveTextContent("▲");
     expect(expandedToggle.querySelector("span")).not.toHaveClass("rotate-90", "-rotate-90");
 
     rerender(<DraftWorkspace {...baseProps} preferences={preferences({ sideboardCollapsed: true })} responsiveLayout="tablet-landscape" />);
-    const collapsedToggle = within(sideboard()).getByRole("button", { name: "Show sideboard (1 card)" });
+    const collapsedToggle = within(sideboard()).getByRole("button", { name: "Show pool (1 card)" });
     expect(collapsedToggle).toHaveTextContent("▲");
     expect(collapsedToggle.querySelector("span")).toHaveClass("-rotate-90");
 
     rerender(<DraftWorkspace {...baseProps} responsiveLayout="tablet-portrait" />);
     expect(sideboard().querySelector("[data-card-stack]")).toHaveClass("relative");
 
-    rerender(<DraftWorkspace {...baseProps} responsiveLayout="phone-portrait" responsiveContext="builder" />);
+    rerender(<DraftWorkspace {...baseProps} responsiveLayout="phone-portrait" responsiveContext="builder" fixedPool />);
     expect(deckCard()).toHaveClass("touch-pan-y");
   });
 
@@ -819,9 +823,9 @@ describe("draft workspace shell", () => {
       />,
     );
 
-    const sideboard = screen.getByRole("region", { name: "Compact sideboard" });
+    const sideboard = screen.getByRole("region", { name: "Compact pool" });
     const header = sideboard.querySelector("header")!;
-    const toggle = within(sideboard).getByRole("button", { name: "Show sideboard (1 card)" });
+    const toggle = within(sideboard).getByRole("button", { name: "Show pool (1 card)" });
     expect(sideboard).toHaveAttribute("data-sideboard-collapsed", "true");
     expect(sideboard).toHaveClass("relative");
     expect(header).toHaveClass("relative", "z-10", "h-full", "flex-1");
@@ -876,7 +880,7 @@ describe("draft workspace shell", () => {
           sideboardCollapsed: false,
         })}
         responsiveLayout={responsiveLayout}
-        responsiveContext="builder"
+        responsiveContext="builder" fixedPool
         onWorkspaceChange={vi.fn()}
         onPreferencesChange={vi.fn()}
       />,
@@ -911,9 +915,9 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
     };
     const { rerender } = render(<DraftWorkspace {...props} responsiveLayout="phone-portrait" />);
-    const stack = () => screen.getByRole("region", { name: "Compact sideboard" })
+    const stack = () => screen.getByRole("region", { name: "Compact pool" })
       .querySelector<HTMLElement>("[data-card-stack]")!;
-    const cardArea = () => screen.getByRole("region", { name: "Compact sideboard" })
+    const cardArea = () => screen.getByRole("region", { name: "Compact pool" })
       .querySelector<HTMLElement>("[data-sideboard-card-area]")!;
     const positions = () => [...stack().querySelectorAll<HTMLElement>("[data-sideboard-column]")]
       .map((node) => [node.dataset.sideboardColumn, node.dataset.sideboardRow]);
@@ -931,7 +935,7 @@ describe("draft workspace shell", () => {
     expect(cardAt(0, 1).style.width).toBe("91px");
     expect(stack().querySelector<HTMLElement>("[data-sideboard-stack-spacer]")!.style.width).toBe("91px");
     expect(stack().querySelector<HTMLElement>("[data-sideboard-stack-spacer]")!.style.marginBottom).toBe("56px");
-    expect(screen.getByRole("region", { name: "Compact sideboard" }).querySelectorAll("header[aria-label^='Column ']")).toHaveLength(0);
+    expect(screen.getByRole("region", { name: "Compact pool" }).querySelectorAll("header[aria-label^='Column ']")).toHaveLength(0);
 
     rerender(<DraftWorkspace {...props} responsiveLayout="phone-landscape" />);
     expect(stack()).toHaveAttribute("data-sideboard-column-count", "6");
@@ -976,15 +980,15 @@ describe("draft workspace shell", () => {
           workspace={state({ "side-card": { zone: "sideboard", row: 0, column: 0, order: 0 } })}
           preferences={preferences({ sideboardCollapsed: true })}
           responsiveLayout="tablet-landscape"
-          responsiveContext={responsiveContext}
+          responsiveContext={responsiveContext} fixedPool
           onWorkspaceChange={vi.fn()}
           onPreferencesChange={vi.fn()}
         />,
       );
 
-      const sideboard = screen.getByRole("region", { name: "Compact sideboard" });
-      const heading = within(sideboard).getByRole("heading", { name: /Sideboard/ });
-      const toggle = within(sideboard).getByRole("button", { name: "Show sideboard (1 card)" });
+      const sideboard = screen.getByRole("region", { name: "Compact pool" });
+      const heading = within(sideboard).getByRole("heading", { name: /Pool/ });
+      const toggle = within(sideboard).getByRole("button", { name: "Show pool (1 card)" });
       expect(heading).toHaveClass("pointer-events-none", "absolute", "inset-0", "items-center", "justify-center");
       expect(toggle.parentElement).toHaveClass("relative", "z-10");
       expect(heading.parentElement).toHaveClass("h-full", "flex-1");
@@ -1015,8 +1019,8 @@ describe("draft workspace shell", () => {
       />,
     );
 
-    const sideboard = screen.getByRole("region", { name: "Compact sideboard" });
-    expect(within(sideboard).getByText("No cards in the sideboard")).toBeInTheDocument();
+    const sideboard = screen.getByRole("region", { name: "Compact pool" });
+    expect(within(sideboard).getByText("No cards in the pool")).toBeInTheDocument();
     expect(sideboard.querySelector("[data-card-stack]"))
       .toHaveAttribute("data-sideboard-column-count", String(columnCount));
     expect(sideboard.querySelector("[data-instance-id], [data-drag-projection-slot]")).not.toBeInTheDocument();
@@ -1796,7 +1800,7 @@ describe("draft workspace shell", () => {
     expect(projection.querySelector("img")).not.toBeInTheDocument();
     expect(sideboard.querySelector("[data-card-stack]")).toBeInTheDocument();
     expect(within(sideboard).queryByText("No cards in sideboard")).not.toBeInTheDocument();
-    expect(within(sideboard.parentElement!).getByRole("heading", { name: "Sideboard (0 cards)" })).toBeInTheDocument();
+    expect(within(sideboard.parentElement!).getByRole("heading", { name: "Pool (0 cards)" })).toBeInTheDocument();
   });
 
   it("keeps_a_compact_workspace_pointer_overlay_despite_a_stale_controller_projection", () => {
@@ -1842,7 +1846,7 @@ describe("draft workspace shell", () => {
         preferences={preferences()}
         dragController={dragController}
         responsiveLayout="phone-portrait"
-        responsiveContext="builder"
+        responsiveContext="builder" fixedPool
         onWorkspaceChange={vi.fn()}
         onPreferencesChange={vi.fn()}
       />,
@@ -1902,7 +1906,7 @@ describe("draft workspace shell", () => {
         preferences={preferences()}
         dragController={dragController}
         responsiveLayout="phone-portrait"
-        responsiveContext="builder"
+        responsiveContext="builder" fixedPool
         onWorkspaceChange={vi.fn()}
         onPreferencesChange={vi.fn()}
       />,
@@ -2042,7 +2046,7 @@ describe("draft workspace shell", () => {
         })}
         dragController={dragController}
         responsiveLayout={responsiveLayout}
-        responsiveContext={responsiveContext}
+        responsiveContext={responsiveContext} fixedPool
         onWorkspaceChange={vi.fn()}
         onPreferencesChange={vi.fn()}
       />,
@@ -2331,7 +2335,7 @@ describe("draft workspace shell", () => {
     expect(screen.queryByRole("group", { name: "Workspace view" })).not.toBeInTheDocument();
     expect(screen.queryByText("Build your deck")).not.toBeInTheDocument();
     expect(screen.getAllByRole("toolbar", { name: "Board layout" })).toHaveLength(1);
-    expect(screen.getByRole("button", { name: "Show sideboard (0 cards)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show pool (0 cards)" })).toBeInTheDocument();
     expect(container.querySelector('[data-safe-area-probe="true"]')).not.toBeInTheDocument();
     expect(screen.queryByRole("separator")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Pin workspace|Unpin workspace/ })).not.toBeInTheDocument();
@@ -2463,7 +2467,7 @@ describe("draft workspace shell", () => {
       shiftKey: true,
     });
     expect(screen.getByText("Deck (1 card)")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Show sideboard (1 card)" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show pool (1 card)" })).toBeInTheDocument();
     expect(lastWorkspaceChange(workspaceChanges).placements["shared-a"].zone).toBe("sideboard");
     expect(lastWorkspaceChange(workspaceChanges).placements["shared-b"].zone).toBe("deck");
   });
@@ -2481,7 +2485,7 @@ describe("draft workspace shell", () => {
     );
 
     expect(container.querySelector('[data-zone="deck"]')).toHaveAccessibleName("Deck");
-    expect(container.querySelector('[data-zone="sideboard"]')).toHaveAccessibleName("Sideboard");
+    expect(container.querySelector('[data-zone="sideboard"]')).toHaveAccessibleName("Pool");
     const deckHeading = screen.getByRole("heading", { name: "Deck (0 cards)", level: 2 });
     const deckToolbar = within(container.querySelector<HTMLElement>('[data-zone="deck"]')!)
       .getByRole("toolbar", { name: "Board layout" });
@@ -2489,7 +2493,7 @@ describe("draft workspace shell", () => {
     expect(deckToolbar).toHaveClass("py-1.5");
     expect(deckToolbar).not.toHaveClass("py-2.5");
     expect(deckToolbar).toContainElement(within(deckToolbar).getByRole("combobox", { name: "Group by" }));
-    expect(screen.getByText("Sideboard (0 cards)")).toBeInTheDocument();
+    expect(screen.getByText("Pool (0 cards)")).toBeInTheDocument();
   });
 
   it("shows_live_deck_only_creature_and_land_counts_after_the_header_toggle", () => {
@@ -2587,6 +2591,7 @@ describe("draft workspace shell", () => {
       compactDeckControls: <button type="button">Add Lands</button>,
       responsiveLayout: "phone-landscape" as const,
       responsiveContext: "builder" as const,
+      fixedPool: true,
     };
     const { container, rerender } = render(
       <DraftWorkspace {...props} preferences={preferences({ explicitView: null })} />,
@@ -2599,14 +2604,14 @@ describe("draft workspace shell", () => {
     expect(phonePrimary.children[2]).toHaveAttribute("data-deck-type-counts");
     expect(container.querySelector("[data-compact-pool-trailing-controls]")).toHaveClass("ml-auto");
     expect(container.querySelector("[data-deck-type-counts]")).toHaveClass("text-[0.65625rem]");
-    expect(screen.queryByRole("region", { name: "Compact sideboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
     expect(container.querySelector<HTMLElement>("[data-zone='deck']")).toHaveClass("overflow-hidden");
     fireEvent.click(screen.getByRole("button", { name: "Visual builder" }));
     expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "board" }));
 
     rerender(<DraftWorkspace {...props} preferences={preferences({ explicitView: "board" })} />);
     expect(screen.getByRole("button", { name: "Text builder" })).toHaveClass("ml-auto", "min-h-11");
-    expect(screen.getByRole("region", { name: "Compact sideboard" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Compact pool" })).toBeInTheDocument();
     expect(container.querySelector<HTMLElement>("[data-zone='deck']")).toHaveClass("overflow-y-auto", "overscroll-contain");
     fireEvent.click(screen.getByRole("button", { name: "Text builder" }));
     expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "compact" }));
@@ -2624,14 +2629,14 @@ describe("draft workspace shell", () => {
       responsiveLayout="phone-portrait"
       preferences={preferences({ explicitView: "compact" })}
     />);
-    expect(screen.queryByRole("region", { name: "Compact sideboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
 
     rerender(<DraftWorkspace
       {...props}
       responsiveLayout="phone-portrait"
       preferences={preferences({ explicitView: "board" })}
     />);
-    expect(screen.getByRole("region", { name: "Compact sideboard" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Compact pool" })).toBeInTheDocument();
     expect(screen.getByRole("toolbar", { name: "Board layout" })).toHaveClass("px-2");
     expect(container.querySelector("[data-deck-type-counts]")).toHaveClass("text-[0.65625rem]");
     const phoneVisualToolbar = screen.getByRole("toolbar", { name: "Board layout" });
@@ -2653,7 +2658,7 @@ describe("draft workspace shell", () => {
     expect(container.querySelector("[data-workspace-composition='collapsed']"))
       .toHaveClass("flex", "h-full", "min-h-0", "flex-col", "overflow-hidden");
     expect(screen.queryByRole("heading", { name: "Deck (1 card)", level: 2 })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Compact sideboard" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
     fireEvent.click(within(tabletPrimary).getByRole("button", { name: "Group by" }));
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Color" }));
     expect(within(tabletPrimary).getByRole("button", { name: "Group by" })).toBeInTheDocument();
@@ -2693,6 +2698,7 @@ describe("draft workspace shell", () => {
         compactDeckControls: <button type="button">Add Lands</button>,
         responsiveLayout,
         responsiveContext: "builder" as const,
+      fixedPool: true,
       };
       expect(shouldShowDraftWorkspaceDeck(true, true)).toBe(true);
       const { rerender } = render(
@@ -2728,7 +2734,7 @@ describe("draft workspace shell", () => {
         `clamp(166.4px, 16vw, ${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX * 0.8}px)`,
       );
 
-    rerender(<DraftWorkspace {...props} responsiveContext="builder" />);
+    rerender(<DraftWorkspace {...props} responsiveContext="builder" fixedPool />);
     expect(container.querySelector<HTMLElement>("[data-workspace-composition='collapsed']")!.style
       .getPropertyValue("--collapsed-sideboard-card-width")).toBe("240.89999999999998px");
   });
@@ -2749,12 +2755,12 @@ describe("draft workspace shell", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Hide sideboard" }));
+    fireEvent.click(screen.getByRole("button", { name: "Hide pool" }));
     expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ sideboardCollapsed: true }));
-    expect(screen.getByRole("button", { name: "Show sideboard (1 card)" })).toHaveAttribute("aria-expanded", "false");
-    const compactSideboard = screen.getByRole("region", { name: "Compact sideboard" });
+    expect(screen.getByRole("button", { name: "Show pool (1 card)" })).toHaveAttribute("aria-expanded", "false");
+    const compactSideboard = screen.getByRole("region", { name: "Compact pool" });
     const compactCard = container.querySelector<HTMLElement>(
-      '[aria-label="Compact sideboard"] [data-instance-id="side"]',
+      '[aria-label="Compact pool"] [data-instance-id="side"]',
     )!;
     fireEvent.mouseEnter(within(compactCard).getByRole("button", { name: "Inspect Side Card" }));
     expect(onCardHover).toHaveBeenLastCalledWith({
@@ -2764,7 +2770,7 @@ describe("draft workspace shell", () => {
 
     fireEvent.click(within(compactCard).getByRole("button", { name: "Inspect Side Card" }));
     expect(lastWorkspaceChange(workspaceChanges).placements.side.zone).toBe("deck");
-    expect(within(compactSideboard).getByText("No cards in the sideboard")).toBeInTheDocument();
+    expect(within(compactSideboard).getByText("No cards in the pool")).toBeInTheDocument();
   });
 
   it("removes_virtual_basics_clicked_in_the_phone_text_sideboard_filter", () => {
@@ -2783,7 +2789,7 @@ describe("draft workspace shell", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Sideboard (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pool (1)" }));
     const sideboardPoolCard = screen.getByRole("button", { name: "Remove Island" });
     expect(sideboardPoolCard)
       .toBeInTheDocument();
@@ -2952,7 +2958,7 @@ describe("draft workspace shell", () => {
     expect(lastWorkspaceChange(workspaceChanges).placements.moving).toEqual({
       zone: "sideboard", row: 0, column: 1, order: 0,
     });
-    expect(screen.getByText("Moved moving to Sideboard, column 2, position 1.")).toBeInTheDocument();
+    expect(screen.getByText("Moved moving to Pool, column 2, position 1.")).toBeInTheDocument();
   });
 
   it("moves_sideboard_to_deck_with_destination_columns_rows_position_and_announcement", () => {
@@ -2998,16 +3004,16 @@ describe("draft workspace shell", () => {
     expect(screen.queryByRole("button", { name: /Actions/ })).not.toBeInTheDocument();
 
     const initialPoolCard = container.querySelector<HTMLElement>('[aria-label="Card pool"] [data-instance-id="moving"]')!;
-    fireEvent.click(within(initialPoolCard).getByRole("button", { name: "Move moving to Sideboard" }));
+    fireEvent.click(within(initialPoolCard).getByRole("button", { name: "Move moving to Pool" }));
     expect(lastWorkspaceChange(workspaceChanges).placements.moving.zone).toBe("sideboard");
 
-    fireEvent.click(screen.getByRole("button", { name: "Sideboard (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Pool (1)" }));
     fireEvent.click(screen.getByRole("button", { name: "Move moving to Deck" }));
     expect(lastWorkspaceChange(workspaceChanges).placements.moving.zone).toBe("deck");
 
     fireEvent.click(screen.getByRole("button", { name: "Deck (1)" }));
     const poolCard = container.querySelector<HTMLElement>('[aria-label="Card pool"] [data-instance-id="moving"]')!;
-    fireEvent.click(within(poolCard).getByRole("button", { name: "Move moving to Sideboard" }));
+    fireEvent.click(within(poolCard).getByRole("button", { name: "Move moving to Pool" }));
     expect(lastWorkspaceChange(workspaceChanges).placements.moving.zone).toBe("sideboard");
   });
 
@@ -3061,11 +3067,11 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
     };
     const { rerender } = render(<DraftWorkspace {...props} />);
-    const collapsed = screen.getByRole("region", { name: "Compact sideboard" });
-    const count = within(collapsed).getByRole("heading", { name: "Sideboard (1 card)" });
-    const toggle = within(collapsed).getByRole("button", { name: "Show sideboard (1 card)" });
+    const collapsed = screen.getByRole("region", { name: "Compact pool" });
+    const count = within(collapsed).getByRole("heading", { name: "Pool (1 card)" });
+    const toggle = within(collapsed).getByRole("button", { name: "Show pool (1 card)" });
     expect(count.closest("header")).toBe(toggle.closest("header"));
-    expect(toggle).toHaveAttribute("title", "Show sideboard (1 card)");
+    expect(toggle).toHaveAttribute("title", "Show pool (1 card)");
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(toggle.querySelector("[aria-hidden='true']")).toBeInTheDocument();
     expect(toggle).toBeEnabled();
@@ -3078,13 +3084,13 @@ describe("draft workspace shell", () => {
       .not.toBeInTheDocument();
 
     rerender(<DraftWorkspace {...props} interactionLocked />);
-    expect(within(collapsed).getByRole("button", { name: "Show sideboard (1 card)" })).toBeDisabled();
+    expect(within(collapsed).getByRole("button", { name: "Show pool (1 card)" })).toBeDisabled();
     expect(within(collapsed).getByRole("button", { name: "Inspect Side Card" })).toBeDisabled();
     expect(within(collapsed).getByRole("button", { name: "Move Side Card to Deck" })).toBeDisabled();
 
     rerender(<DraftWorkspace {...props} preferences={preferences({ sideboardCollapsed: false })} />);
-    expect(screen.queryByRole("region", { name: "Compact sideboard" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Show sideboard (1 card)" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show pool (1 card)" })).not.toBeInTheDocument();
   });
 
   it("preserves_collapsed_sideboard_registration_drop_attributes_and_active_styling", () => {
@@ -3121,10 +3127,10 @@ describe("draft workspace shell", () => {
     expect(target).toHaveAttribute("data-drop-state", "active");
     expect(target).toHaveAttribute("data-sideboard-card-area");
     expect(target).toHaveClass("draft-card-area-drop-active");
-    expect(target.closest('[aria-label="Compact sideboard"]')).toHaveClass("overflow-visible");
+    expect(target.closest('[aria-label="Compact pool"]')).toHaveClass("overflow-visible");
     expect(target.closest("header")).toBeNull();
-    expect(target.closest('[aria-label="Compact sideboard"]')?.querySelector("header")).toHaveClass("z-10");
-    expect(target.closest('[aria-label="Compact sideboard"]')?.querySelector("[data-sideboard-body]")).not.toBeInTheDocument();
+    expect(target.closest('[aria-label="Compact pool"]')?.querySelector("header")).toHaveClass("z-10");
+    expect(target.closest('[aria-label="Compact pool"]')?.querySelector("[data-sideboard-body]")).not.toBeInTheDocument();
     expect(target.querySelector("[data-card-stack], [data-instance-id]")).not.toBeInTheDocument();
     expect(target.querySelector('[data-drop-highlight="active"]')).not.toBeInTheDocument();
 
@@ -3132,7 +3138,7 @@ describe("draft workspace shell", () => {
     rerender(<DraftWorkspace {...props} />);
     expect(target).toHaveAttribute("data-drop-state", "idle");
     expect(target).not.toHaveClass("draft-card-area-drop-active");
-    expect(target.closest('[aria-label="Compact sideboard"]')).toHaveClass("overflow-hidden");
+    expect(target.closest('[aria-label="Compact pool"]')).toHaveClass("overflow-hidden");
 
     rerender(<DraftWorkspace {...props} preferences={preferences({ sideboardCollapsed: false })} />);
     expect(container.querySelector('[data-drop-target="collapsed-sideboard"]')).not.toBeInTheDocument();
@@ -3184,14 +3190,14 @@ describe("draft workspace shell", () => {
         })}
         preferences={preferences({ sideboardCollapsed: true, builderPhoneSideboardCollapsed: true })}
         responsiveLayout={responsiveLayout}
-        responsiveContext="builder"
+        responsiveContext="builder" fixedPool
         dragController={controller}
         onWorkspaceChange={vi.fn()}
         onPreferencesChange={vi.fn()}
       />,
     );
 
-    const sideboard = screen.getByRole("region", { name: "Compact sideboard" });
+    const sideboard = screen.getByRole("region", { name: "Compact pool" });
     const sideboardArea = sideboard.querySelector<HTMLElement>("[data-sideboard-card-area]")!;
     expect(sideboardArea).toHaveAttribute("data-drop-target", "collapsed-sideboard");
     expect(sideboardArea.classList.contains("draft-card-area-drop-active")).toBe(activeZone === "sideboard");
@@ -3227,7 +3233,7 @@ describe("draft workspace shell", () => {
         onPreferencesChange={vi.fn()}
       />,
     );
-    expect(container.querySelectorAll('[aria-label="Compact sideboard"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[aria-label="Compact pool"]')).toHaveLength(1);
     for (const instanceId of ["shared-a", "shared-b", "basic"]) {
       expect(container.querySelectorAll(`[data-instance-id="${instanceId}"]`)).toHaveLength(1);
     }
@@ -3251,7 +3257,7 @@ describe("draft workspace shell", () => {
         onCardHover={onCardHover}
       />,
     );
-    const collapsed = screen.getByRole("region", { name: "Compact sideboard" });
+    const collapsed = screen.getByRole("region", { name: "Compact pool" });
     const sharedCards = within(collapsed).getAllByRole("button", { name: "Inspect Shared Name" });
     fireEvent.mouseEnter(sharedCards[0]);
     expect(onCardHover).toHaveBeenLastCalledWith({
@@ -3395,14 +3401,14 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
     };
     const { container, rerender } = render(<DraftWorkspace {...props} />);
-    const sideboard = container.querySelector<HTMLElement>('section[aria-label="Sideboard"]')!;
+    const sideboard = container.querySelector<HTMLElement>('section[aria-label="Pool"]')!;
     const toolbar = within(sideboard).getByRole("toolbar", { name: "Board layout" });
-    const toggle = within(toolbar).getByRole("button", { name: "Hide sideboard" });
+    const toggle = within(toolbar).getByRole("button", { name: "Hide pool" });
     expect(toolbar.firstElementChild).toBe(
-      within(toolbar).getByRole("heading", { name: "Sideboard (1 card)" }),
+      within(toolbar).getByRole("heading", { name: "Pool (1 card)" }),
     );
     expect(toolbar.lastElementChild).toBe(toggle);
-    expect(toggle).toHaveAttribute("title", "Hide sideboard");
+    expect(toggle).toHaveAttribute("title", "Hide pool");
     expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(toggle.querySelector("[aria-hidden='true']")).toBeInTheDocument();
     expect(within(toolbar).getByRole("combobox", { name: "Group by" })).toBeInTheDocument();
@@ -3410,10 +3416,134 @@ describe("draft workspace shell", () => {
     expect(within(toolbar).getByRole("group", { name: "Board columns" })).toBeInTheDocument();
     expect(within(toolbar).getByRole("checkbox", { name: "Show headers" })).toBeInTheDocument();
     const deck = container.querySelector<HTMLElement>('section[aria-label="Deck"]')!;
-    expect(within(deck).queryByRole("button", { name: "Hide sideboard" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("button", { name: "Hide pool" })).not.toBeInTheDocument();
 
     rerender(<DraftWorkspace {...props} interactionLocked />);
-    expect(within(sideboard).getByRole("button", { name: "Hide sideboard" })).toBeDisabled();
+    expect(within(sideboard).getByRole("button", { name: "Hide pool" })).toBeDisabled();
     expect(within(sideboard).getByRole("combobox", { name: "Group by" })).toBeDisabled();
+  });
+});
+
+describe("editable Pool-first board", () => {
+  const cards = [card("first"), card("second")];
+  const initialWorkspace = state({
+    first: { zone: "sideboard", row: 0, column: 0, order: 0 },
+    second: { zone: "sideboard", row: 0, column: 0, order: 1 },
+  });
+
+  it("transfers keyboard focus with the exact copy in both horizontal directions", () => {
+    const workspaceChanges = vi.fn();
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      workspaceChanges={workspaceChanges} responsiveLayout="desktop" responsiveContext="builder" poolFirst
+    />);
+    const cardIn = (zone: string) => container.querySelector<HTMLButtonElement>(
+      `[data-zone="${zone}"] [data-instance-id="second"] > button`,
+    )!;
+    const modifier = { ctrlKey: true, shiftKey: true };
+    cardIn("sideboard").focus();
+    fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowLeft" });
+    expect(workspaceChanges).not.toHaveBeenCalled();
+    expect(cardIn("sideboard")).toHaveFocus();
+
+    fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowRight" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("deck");
+    expect(cardIn("deck")).toHaveFocus();
+    fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowRight" });
+    expect(workspaceChanges).toHaveBeenCalledOnce();
+    expect(cardIn("deck")).toHaveFocus();
+
+    fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowLeft" });
+    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
+    expect(cardIn("sideboard")).toHaveFocus();
+  });
+
+  it("drops into the empty Deck and back through registered pointer geometry", () => {
+    const workspaceChanges = vi.fn();
+    function DragHarness() {
+      const dragController = useDraftWorkspaceDrag({
+        enabled: true,
+        workspaceProjectionEnabled: true,
+        readPickInteraction: () => ({
+          interactionGeneration: 1, interactionGenerationCause: "lifecycle",
+          pickInteractionLocked: false, pendingPickIntent: null,
+        }),
+        subscribePickInteraction: () => () => {},
+        resolveCollapsedSideboardColumn: () => 0,
+        onDrop: () => { throw new Error("Workspace drags do not submit picks"); },
+      });
+      return <StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        workspaceChanges={workspaceChanges} responsiveLayout="desktop"
+        responsiveContext="builder" poolFirst dragController={dragController}
+      />;
+    }
+    const { container } = render(<DragHarness />);
+    const rect = (left: number) => ({
+      left, top: 100, right: left + 180, bottom: 400,
+      width: 180, height: 300, x: left, y: 100, toJSON: () => ({}),
+    }) as DOMRect;
+    const board = (zone: DraftZone) => container.querySelector<HTMLElement>(
+      `[data-zone="${zone}"]`,
+    )!;
+    for (const [zone, left] of [["sideboard", 40], ["deck", 400]] as const) {
+      const region = board(zone);
+      const measured = region.querySelector<HTMLElement>("[data-drop-state]")!;
+      measured.getBoundingClientRect = () => rect(left);
+      const column = region.querySelector<HTMLElement>('[data-board-column="0"]')!;
+      column.getBoundingClientRect = () => rect(left);
+    }
+    const drag = (from: DraftZone, start: number, end: number, pointerId: number) => {
+      const button = board(from).querySelector<HTMLButtonElement>('[data-instance-id="second"] > button')!;
+      button.getBoundingClientRect = () => rect(start);
+      button.setPointerCapture = vi.fn();
+      button.releasePointerCapture = vi.fn();
+      const pointer = { pointerId, pointerType: "mouse", clientY: 140 };
+      fireEvent.pointerDown(button, { ...pointer, button: 0, isPrimary: true, clientX: start });
+      fireEvent.pointerMove(button, { ...pointer, clientX: end });
+      fireEvent.pointerUp(button, { ...pointer, clientX: end });
+    };
+    expect(board("deck").querySelector("[data-instance-id]")).toBeNull();
+    drag("sideboard", 70, 440, 71);
+    expect(workspaceChanges).toHaveBeenCalledTimes(1);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "deck", column: 0, row: 0 });
+    expect(board("sideboard").querySelector('[data-instance-id="first"]')).toBeVisible();
+    drag("deck", 440, 70, 72);
+    expect(workspaceChanges).toHaveBeenCalledTimes(2);
+    expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "sideboard", column: 0, row: 0 });
+  });
+
+  it("restores focus in a stacked compact Pool and Deck after vertical keyboard moves", () => {
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={preferences({ sideboardCollapsed: false, explicitView: "board" })}
+      responsiveLayout="tablet-landscape" responsiveContext="draft"
+    />);
+    const focusedCopy = (zone: DraftZone) => container.querySelector<HTMLButtonElement>(
+      `[data-zone="${zone}"] [data-instance-id="second"] > button`,
+    )!;
+    focusedCopy("sideboard").focus();
+    fireEvent.keyDown(focusedCopy("sideboard"), { ctrlKey: true, shiftKey: true, key: "ArrowUp" });
+    expect(focusedCopy("deck")).toHaveFocus();
+    fireEvent.keyDown(focusedCopy("deck"), { ctrlKey: true, shiftKey: true, key: "ArrowDown" });
+    expect(focusedCopy("sideboard")).toHaveFocus();
+  });
+
+  it.each(["tablet-portrait", "tablet-landscape"] as const)("opens and closes the Deck on %s", (responsiveLayout) => {
+    const { container } = render(<StatefulWorkspace
+      cards={cards} initialWorkspace={initialWorkspace}
+      initialPreferences={createDefaultDraftWorkspacePreferences()}
+      responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+    />);
+    const toggle = screen.getByRole("button", { name: "Deck (0 cards)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(container.querySelector('[data-zone="deck"]')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(container.querySelector('[data-zone="deck"]')).toBeVisible();
+    fireEvent.click(toggle);
+    expect(container.querySelector('[data-zone="deck"]')).toBeNull();
   });
 });

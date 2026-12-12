@@ -2,10 +2,13 @@ import type { ParseKeys } from "i18next";
 import type {
   DraftCardInstance,
   DraftPoolGroup,
+  DraftPlayerView,
+  GrantableCommanderFiller,
   DraftPoolGroupKind,
   DraftPoolGroups,
   DraftWorkspaceCapabilities,
 } from "../../../adapter/draft-adapter";
+import { BASIC_LAND_NAMES } from "../../../constants/game";
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
@@ -13,6 +16,7 @@ import { removeVirtualBasic } from "./workspaceProjection";
 import {
   DRAFT_WORKSPACE_SCHEMA_VERSION,
   SORT_GROUP_KINDS,
+  MAX_MATERIALIZED_VIRTUAL_BASICS,
   type DraftCardPlacement,
   type DraftWorkspaceState,
   type DraftZone,
@@ -24,11 +28,34 @@ import {
   type DraftBoardSort,
 } from "./workspacePreferences";
 
-const DEFAULT_PLACEMENT = {
-  zone: "deck",
-  row: 0,
-  column: 0,
-} as const;
+export const DEFAULT_PHYSICAL_DRAFT_ZONE = "sideboard" satisfies DraftZone;
+
+export const isLand = (typeLine: string) => /\bland\b/i.test(typeLine);
+export const isBasicLand = (typeLine: string) => /\bbasic\b/i.test(typeLine) && isLand(typeLine);
+
+type CommanderGrants = readonly GrantableCommanderFiller[] | null | undefined;
+
+function commanderGrant(name: string, grants: CommanderGrants) {
+  return grants?.find((grant) => grant.card_name === name);
+}
+
+export function hasDisplacedCommanderGrant(state: DraftWorkspaceState, grants: CommanderGrants): boolean {
+  return state.virtualBasics.some((card) => (
+    state.placements[card.instanceId]?.zone === "sideboard" && commanderGrant(card.name, grants) !== undefined
+  ));
+}
+
+export function canAddWorkspaceCard(
+  state: DraftWorkspaceState,
+  view: Pick<DraftPlayerView, "addable_cards" | "grantable_commander_fillers">,
+  name: string,
+): boolean {
+  if (state.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return false;
+  const grant = commanderGrant(name, view.grantable_commander_fillers);
+  return grant
+    ? state.virtualBasics.filter((card) => card.name === name).length < grant.max_copies
+    : view.addable_cards.includes(name);
+}
 
 const UUID_ATTEMPTS = 4;
 
@@ -57,11 +84,11 @@ function isValidPlacement(placement: DraftCardPlacement): boolean {
     .every((value) => Number.isInteger(value) && value >= 0);
 }
 
-function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>): number {
+function nextDefaultOrder(placements: Readonly<Record<string, DraftCardPlacement>>, zone: DraftZone): number {
   let maximum = -1;
   for (const placement of Object.values(placements)) {
     if (
-      placement.zone === "deck"
+      placement.zone === zone
       && placement.row === 0
       && placement.column === 0
     ) {
@@ -92,11 +119,15 @@ export function createDraftWorkspaceState(): DraftWorkspaceState {
 export function reconcileWorkspaceState(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
+  grants?: CommanderGrants,
 ): DraftWorkspaceState {
   const poolInstanceIds = new Set(pool.map((card) => card.instance_id));
   const virtualInstanceIds = new Set<string>();
   const virtualBasics = state.virtualBasics.filter((basic) => {
     if (poolInstanceIds.has(basic.instanceId) || virtualInstanceIds.has(basic.instanceId)) {
+      return false;
+    }
+    if (state.placements[basic.instanceId]?.zone === "sideboard" && commanderGrant(basic.name, grants)) {
       return false;
     }
     virtualInstanceIds.add(basic.instanceId);
@@ -110,15 +141,17 @@ export function reconcileWorkspaceState(
     }
   }
 
-  let order = nextDefaultOrder(placements);
-  const addDefaultPlacement = (instanceId: string) => {
+  const nextOrder = {
+    deck: nextDefaultOrder(placements, "deck"),
+    sideboard: nextDefaultOrder(placements, "sideboard"),
+  };
+  const addDefaultPlacement = (instanceId: string, zone: DraftZone) => {
     if (placements[instanceId] !== undefined) return;
-    placements[instanceId] = { ...DEFAULT_PLACEMENT, order };
-    order += 1;
+    placements[instanceId] = { zone, row: 0, column: 0, order: nextOrder[zone]++ };
   };
 
-  for (const card of pool) addDefaultPlacement(card.instance_id);
-  for (const basic of virtualBasics) addDefaultPlacement(basic.instanceId);
+  for (const card of pool) addDefaultPlacement(card.instance_id, DEFAULT_PHYSICAL_DRAFT_ZONE);
+  for (const basic of virtualBasics) addDefaultPlacement(basic.instanceId, "deck");
 
   if (
     virtualBasics.length === state.virtualBasics.length
@@ -870,7 +903,10 @@ export function moveWorkspaceInstance(
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
   instanceId: string,
   target: WorkspaceMoveTarget,
+  grants?: CommanderGrants,
 ): DraftWorkspaceState {
+  const virtual = state.virtualBasics.find((card) => card.instanceId === instanceId);
+  if (target.zone === "sideboard" && virtual && commanderGrant(virtual.name, grants)) return state;
   const isKnown = pool.some((card) => card.instance_id === instanceId)
     || state.virtualBasics.some((basic) => basic.instanceId === instanceId);
   if (!isKnown || state.placements[instanceId] === undefined) return state;
@@ -914,6 +950,34 @@ export function activateWorkspaceInstance(
     column: Math.min(source.column, targetPreferences.columnCount - 1),
     beforeInstanceId: null,
   });
+}
+
+export function clearWorkspaceDeck(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+  groups: DraftPoolGroups,
+  preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
+  grants?: CommanderGrants,
+): { workspace: DraftWorkspaceState; returned: number; removed: number } {
+  const returning = pool.filter((card) => (
+    state.placements[card.instance_id]?.zone === "deck" && !isBasicLand(card.type_line)
+  )).sort((left, right) => {
+    const a = state.placements[left.instance_id];
+    const b = state.placements[right.instance_id];
+    return a.column - b.column || a.row - b.row || a.order - b.order;
+  });
+  let workspace = state;
+  for (const card of returning) {
+    workspace = activateWorkspaceInstance(workspace, pool, groups, preferences, card.instance_id);
+  }
+
+  let removed = 0;
+  for (const card of state.virtualBasics) {
+    if (BASIC_LAND_NAMES.has(card.name) && !commanderGrant(card.name, grants)) continue;
+    workspace = removeVirtualBasic(workspace, card.instanceId);
+    removed += 1;
+  }
+  return { workspace, returned: returning.length, removed };
 }
 
 function dropPresentation(active: boolean, descriptionKey: ParseKeys<"draft">): WorkspaceDropPresentation {
@@ -1282,12 +1346,7 @@ export function placeArrivingPoolCards(
     const card = pool.find((entry) => entry.instance_id === instanceId);
     if (card === undefined) continue;
     const placement = next.placements[instanceId];
-    // Deck zone only. The caller passes ids the workspace had NO placement for
-    // before this reconcile, so a card the player has already moved is not in
-    // the list at all and this can never overrule a person; the zone test is
-    // the belt to that braces, and the one thing it catches on its own is a
-    // caller that widened the list to cards already in the sideboard.
-    if (placement === undefined || placement.zone !== "deck") continue;
+    if (placement?.zone !== DEFAULT_PHYSICAL_DRAFT_ZONE) continue;
     // Arrivals still waiting for their turn hold only reconcile's default
     // column; leaving them in would read as cards spread over the board.
     const settled: DraftWorkspaceState = {
@@ -1298,14 +1357,14 @@ export function placeArrivingPoolCards(
     };
     const hint = resolveWorkspacePickPlacement(
       card,
-      "deck",
+      DEFAULT_PHYSICAL_DRAFT_ZONE,
       pool,
       poolGroups,
       settled,
       preferences,
     );
     next = appendWorkspaceInstanceToResolvedDestination(next, pool, instanceId, {
-      zone: "deck",
+      zone: DEFAULT_PHYSICAL_DRAFT_ZONE,
       column: hint.column,
       row: hint.row ?? placement.row,
     });

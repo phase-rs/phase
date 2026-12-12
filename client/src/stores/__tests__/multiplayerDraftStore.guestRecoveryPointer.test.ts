@@ -381,7 +381,7 @@ describe("guest recovery pointer publication", () => {
     await expect(joined).resolves.toEqual({ status: "opened" });
     const hostPeerId = hostPeerIdFor("ABCDE");
     const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
-    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true, addable_cards: ["Plains", "Island", "Forest", "Mountain", "Swamp"] };
     await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
     const store = useMultiplayerDraftStore.getState();
 
@@ -446,7 +446,7 @@ describe("guest recovery pointer publication", () => {
     await expect(joined).resolves.toEqual({ status: "opened" });
     const host = hostPeerIdFor("ABCDE");
     const identity = { roomCode: "ABCDE", draftToken: "guest-token" };
-    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true };
+    const view = { ...lobbyView(), status: "Deckbuilding", deck_submission_open: true, addable_cards: ["Plains", "Island", "Forest", "Mountain", "Swamp"] };
     await conn.receiveRaw(rawMessage({ type: "draft_state_update", view }));
 
     async function submit(name: string) {

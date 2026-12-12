@@ -445,7 +445,7 @@ describe("PackDisplay local workspace controller", () => {
     const firstCard = container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
     expect(within(firstCard).getByText("Same")).toHaveClass("text-white/50");
     expect(within(firstCard).getByRole("button", { name: "Pick Same to Deck" })).toHaveClass("sr-only");
-    expect(within(firstCard).getByRole("button", { name: "Pick Same to Sideboard" })).toHaveClass("sr-only");
+    expect(within(firstCard).getByRole("button", { name: "Pick Same to Pool" })).toHaveClass("sr-only");
   });
 
   it("publishes_pack_preview_art_immediately_and_invalidates_it_for_errors", () => {
@@ -616,7 +616,7 @@ describe("PackDisplay local workspace controller", () => {
       );
 
       expect(screen.getByRole("button", { name: "Deck" })).toBeDisabled();
-      expect(screen.getByRole("button", { name: "Sideboard" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Pool" })).toBeDisabled();
     },
   );
 
@@ -660,7 +660,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(within(firstCard).getByRole("img", { name: "Same" })).toHaveAttribute("src", "/card.png");
     expect(firstCard.querySelector(".absolute.bottom-1")).not.toBeInTheDocument();
     expect(within(firstCard).getByRole("button", { name: "Pick Same to Deck" })).toHaveClass("sr-only");
-    expect(within(firstCard).getByRole("button", { name: "Pick Same to Sideboard" })).toHaveClass("sr-only");
+    expect(within(firstCard).getByRole("button", { name: "Pick Same to Pool" })).toHaveClass("sr-only");
   });
 
   it("shows_a_face_toggle_and_swaps_a_pack_card_without_selecting_it", () => {
@@ -792,14 +792,14 @@ describe("PackDisplay local workspace controller", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset pack scale" }));
     fireEvent.click(screen.getByRole("button", { name: "Increase pack scale" }));
     const firstCard = container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
-    fireEvent.click(within(firstCard).getByRole("button", { name: "Pick Same to Sideboard" }));
+    fireEvent.click(within(firstCard).getByRole("button", { name: "Pick Same to Pool" }));
     await user.dblClick(screen.getAllByRole("button", { name: "Same" })[0]);
     expect(setPackScale.mock.calls.map(([value]) => value)).toEqual([0.8, 0.65, 1.65, 0.85]);
     expect(pickCard).toHaveBeenNthCalledWith(1, "unknown", "sideboard");
     expect(pickCard).toHaveBeenCalledTimes(1);
     expect(selectCard).toHaveBeenCalledWith("unknown");
     expect(selectCard.mock.invocationCallOrder[0]).toBeLessThan(confirmPick.mock.invocationCallOrder[0]);
-    expect(confirmPick).toHaveBeenCalledWith("deck");
+    expect(confirmPick).toHaveBeenCalledWith("sideboard");
   });
 
   it("selects_on_desktop_pointer_down_and_keeps_the_matching_click_selected", async () => {
@@ -838,7 +838,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(cardElement).not.toHaveClass("!duration-0");
 
     fireEvent.doubleClick(cardElement);
-    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("deck"));
+    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
   });
 
   it("selects_a_desktop_pack_card_when_pointer_capture_retargets_its_click_to_the_card_shell", async () => {
@@ -868,7 +868,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(cardElement).toHaveClass("ring-arcane", "shadow-[0_0_7px_3px_#38bdf8]");
     expect(screen.getByRole("button", { name: "Confirm Pick" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("deck"));
+    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
     expect(onSelectionChange).toHaveBeenCalledTimes(1);
   });
 
@@ -1016,7 +1016,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(cardElement).toHaveClass("ring-2", "ring-arcane", "shadow-[0_0_7px_3px_#38bdf8]");
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("deck"));
+    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
   });
 
   it.each([
@@ -1070,7 +1070,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(card("third")).toHaveAttribute("data-visual-state", "selected");
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "sideboard");
   });
 
   it("consumes_a_native_workspace_drag_double_click_before_commander_pick_two_pack_selection", () => {
@@ -1100,7 +1100,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(card("unknown")).toHaveAttribute("data-visual-state", "selected");
     expect(card("common")).toHaveAttribute("data-visual-state", "selected");
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["unknown", "common"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["unknown", "common"], "sideboard");
   });
 
   it("replaces_the_oldest_completed_commander_pick_two_selection_on_desktop_and_submits_the_new_pair_manually", () => {
@@ -1120,7 +1120,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(card("third")).toHaveAttribute("data-visual-state", "selected");
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "sideboard");
   });
 
   it.each([
@@ -1159,7 +1159,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(card("third")).toHaveAttribute("data-visual-state", "selected");
 
     fireEvent.click(screen.getByRole("button", { name: responsiveLayout === "phone-portrait" ? "Deck" : "Confirm Pick" }));
-    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "deck");
+    expect(pickCardStep).toHaveBeenCalledWith(["common", "third"], "sideboard");
   });
 
   it("disables_commander_pick_two_double_click_and_double_tap_confirmation", () => {
@@ -1227,7 +1227,7 @@ describe("PackDisplay local workspace controller", () => {
 
     expect(selectCard).toHaveBeenCalledTimes(1);
     expect(selectCard).toHaveBeenCalledWith("unknown");
-    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("deck"));
+    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
   });
 
   it.each(["expiry", "generation"] as const)(
@@ -1449,7 +1449,7 @@ describe("PackDisplay local workspace controller", () => {
   firePointerActivation(button, "click", { detail: 1, pointerId: 11, pointerType: "mouse" });
     firePointerActivation(button, "dblclick", { detail: 2, pointerId: 11, pointerType: "mouse" });
   expect(selectCard).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("deck"));
+    await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
   });
 
   it("ignores_exact_shell_desktop_clicks_while_locked_before_consuming_compatibility_activation", () => {
@@ -1526,7 +1526,7 @@ describe("PackDisplay local workspace controller", () => {
     expect(confirmButton.parentElement).toHaveAttribute("data-pack-status-controls");
     expect(confirmButton.closest("[data-pack-toolbar]")).toHaveClass("flex-nowrap", "overflow-x-auto", "min-h-9");
     fireEvent.click(confirmButton);
-    expect(confirmPick).toHaveBeenCalledWith("deck");
+    expect(confirmPick).toHaveBeenCalledWith("sideboard");
     expect(within(firstCard).getByRole("button", { name: "Same" })).toHaveTextContent("Same");
   });
 
@@ -1557,7 +1557,7 @@ describe("PackDisplay local workspace controller", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Effect" }));
     const duplicateCard = duplicate.container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
     fireEvent.click(within(duplicateCard).getByRole("button", { name: "Same" }));
-    fireEvent.click(within(duplicateCard).getByRole("button", { name: "Pick Same to Sideboard" }));
+    fireEvent.click(within(duplicateCard).getByRole("button", { name: "Pick Same to Pool" }));
     expect(pickEffect).not.toHaveBeenCalled();
     duplicate.unmount();
 
@@ -1581,12 +1581,12 @@ describe("PackDisplay local workspace controller", () => {
       surface: "pack",
       sourceInstanceId: "common",
     }));
-    fireEvent.click(within(first).getByRole("button", { name: "Pick Same to Sideboard" }));
+    fireEvent.click(within(first).getByRole("button", { name: "Pick Same to Pool" }));
     fireEvent.doubleClick(within(second).getByRole("button", { name: "Same" }));
     fireEvent.pointerDown(first, { button: 0, isPrimary: true, pointerId: 2, pointerType: "mouse" });
     await vi.waitFor(() => expect(pickEffect).toHaveBeenCalledTimes(2));
     expect(pickEffect).toHaveBeenNthCalledWith(1, "effect", ["unknown", "common"], "sideboard");
-    expect(pickEffect).toHaveBeenNthCalledWith(2, "effect", ["unknown", "common"], "deck");
+    expect(pickEffect).toHaveBeenNthCalledWith(2, "effect", ["unknown", "common"], "sideboard");
     expect(localDrag.handlePointerDown).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       kind: "draft-effect",
       authorityId: "effect",

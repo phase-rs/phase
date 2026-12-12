@@ -1,3 +1,4 @@
+import { isBasicLand, isLand } from "./workspace/workspacePlacement";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -18,8 +19,6 @@ const TYPE_ROWS = [
   "basicLand",
 ] as const;
 
-const isLand = (typeLine: string) => /\bland\b/i.test(typeLine);
-const isBasicLand = (typeLine: string) => /\bbasic\b/i.test(typeLine) && isLand(typeLine);
 
 function countColorSymbols(manaCost: string, color: string): number {
   let count = 0;

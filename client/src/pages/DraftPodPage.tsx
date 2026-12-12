@@ -55,7 +55,7 @@ import {
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
+import { DEFAULT_PHYSICAL_DRAFT_ZONE, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
   type DraftDropRequest,
@@ -1169,11 +1169,11 @@ function DraftingPhaseContent({
     // `installEventView` place and publish the arrivals against the PREVIOUS
     // columns. This is the only path that changes `deck`: the scale setters
     // below spread `current` and touch one numeric field.
-    setArrivingCardBoardPreferences(next.deck);
+    setArrivingCardBoardPreferences(next.sideboard);
   }, []);
   // Mount only. The change path publishes for itself, above.
   useEffect(() => {
-    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().deck);
+    setArrivingCardBoardPreferences(loadDraftWorkspacePreferences().sideboard);
   }, []);
   const setPackScale = useCallback((next: number) => {
     setWorkspacePreferences((current) => {
@@ -1231,7 +1231,7 @@ function DraftingPhaseContent({
     placementHint?: DraftPickPlacementHint,
   ) => {
     const state = useMultiplayerDraftStore.getState();
-    if (placementHint !== undefined || destination !== "deck") {
+    if (placementHint !== undefined) {
       return state.confirmPick(destination, placementHint);
     }
     const card = state.view?.current_pack?.find((entry) => entry.instance_id === state.selectedCard);
@@ -1242,11 +1242,11 @@ function DraftingPhaseContent({
         state.view.pool,
         state.view.pool_groups,
         state.workspaceState,
-        workspacePreferences.deck,
+        workspacePreferences[destination],
       )
       : { column: 0 };
     return state.confirmPick(destination, resolvedPlacement);
-  }, [workspacePreferences.deck]);
+  }, [workspacePreferences]);
   const handleSharedStackDecision = useCallback((pile: number, decision: SharedStackPileDecision) => {
     void useMultiplayerDraftStore.getState().submitSharedStackDecision(pile, decision);
   }, []);
@@ -1258,16 +1258,16 @@ function DraftingPhaseContent({
         card.instance_id,
         resolveWorkspacePickPlacement(
           card,
-          "deck",
+          DEFAULT_PHYSICAL_DRAFT_ZONE,
           currentView.pool,
           currentView.pool_groups,
           workspaceState,
-          workspacePreferences.deck,
+          workspacePreferences.sideboard,
         ),
       ]))
       : undefined;
     return state.autoPickCard(placementHints);
-  }, [workspacePreferences.deck]);
+  }, [workspacePreferences.sideboard]);
   const packController = useMemo<PackDisplayController>(() => ({
     kind: "local-workspace",
     view,
@@ -1546,7 +1546,7 @@ function PodDeckBuilder({
           preferences,
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" },
-          onWorkspaceChange: (next) => useMultiplayerDraftStore.getState().setWorkspaceState(next),
+          onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
           onPreferencesChange: handlePreferencesChange,
           onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
           onRemoveBasicLand: (name) => useMultiplayerDraftStore.getState().removeBasicLand(name),

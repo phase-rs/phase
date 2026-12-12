@@ -9,7 +9,7 @@ import {
 import { motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups, GrantableCommanderFiller } from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { PoolPanel } from "../PoolPanel";
@@ -181,7 +181,13 @@ export interface DraftWorkspaceProps {
   dragController?: DraftWorkspaceDragController;
   deckControls?: ReactNode;
   compactDeckControls?: ReactNode;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  deckSummary?: ReactNode;
+  phoneActions?: ReactNode;
+  phoneDeckSection?: ReactNode;
+  phoneDeckBasicIds?: ReadonlySet<string>;
+  grants?: readonly GrantableCommanderFiller[] | null;
+  fixedPool?: boolean;
+  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
@@ -200,6 +206,12 @@ export function DraftWorkspace({
   dragController,
   deckControls,
   compactDeckControls,
+  deckSummary,
+  phoneActions,
+  phoneDeckSection,
+  phoneDeckBasicIds,
+  grants,
+  fixedPool = false,
   onWorkspaceChange,
   onPreferencesChange,
   onCardHover,
@@ -210,6 +222,10 @@ export function DraftWorkspace({
   responsiveContext = "draft",
 }: DraftWorkspaceProps) {
   const { t } = useTranslation(["draft", "common"]);
+  const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
+  const [builderDeckOpen, setBuilderDeckOpen] = useState(false);
+  const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
+  const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
   const [compactSort, setCompactSort] = useState<DraftBoardSort>(preferences.deck.sort);
   const [deckCollapsed, setDeckCollapsed] = useState(false);
@@ -235,7 +251,9 @@ export function DraftWorkspace({
     viewportWidth,
     responsiveLayout,
   );
-  const renderedView: DraftWorkspaceView = tabletDraftLayout
+  const renderedView: DraftWorkspaceView = editableBuilder
+    ? responsiveLayout.startsWith("phone") ? "compact" : "board"
+    : tabletDraftLayout
     ? "board"
     : phoneDraftOverlay
       ? phoneDraftView
@@ -660,6 +678,25 @@ export function DraftWorkspace({
     }
     onPreferencesChange({ ...preferences, sideboardCollapsed: !sideboardCollapsed });
   };
+  const boardFocus = (zone: DraftZone) => ({
+    focusInstanceId: moveFocus?.zone === zone && normalized.placements[moveFocus.instanceId]?.zone === zone
+      ? moveFocus.instanceId
+      : undefined,
+    onCrossZoneFocus: (destination: DraftZone, instanceId: string) => {
+      if (editableBuilder && destination === "deck") setBuilderDeckOpen(true);
+      if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
+        toggleSideboard();
+      }
+      setMoveFocus({ zone: destination, instanceId });
+    },
+    onFocusRestored: () => setMoveFocus(null),
+  });
+  useLayoutEffect(() => {
+    if (moveFocus !== null && normalized.placements[moveFocus.instanceId]?.zone !== moveFocus.zone) {
+      setMoveFocus(null);
+    }
+  }, [moveFocus, normalized]);
+  const crossZoneDirection = editableBuilder && desktopWorkspace ? "horizontal" : "vertical";
   const deck = (
     <section
       aria-label={t("workspace.zone.deck")}
@@ -674,10 +711,13 @@ export function DraftWorkspace({
     >
       {renderedView === "board" ? (
         <CardPoolBoard
-          heading={phoneLayout || (responsiveContext === "builder" && tabletLayout)
+          {...boardFocus("deck")}
+          grants={grants}
+          crossZoneDirection={crossZoneDirection}
+          heading={editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout)
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
-          deckTypeCounts={deckTypeCounts}
+          deckTypeCounts={editableBuilder ? undefined : deckTypeCounts}
           deckControls={deckControls}
           trailingControls={phoneDraftVisualControls ?? visualBuilderControls}
           zone="deck"
@@ -695,7 +735,7 @@ export function DraftWorkspace({
           registerBoard={dragController?.registerBoard("deck")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("deck")}
-          visualColumnCap={visualColumnCap}
+          visualColumnCap={editableBuilder && desktopWorkspace ? 3 : visualColumnCap}
           forceShowHeaders={phoneLayout}
           phoneToolbar={phoneLayout || tabletLayout}
           phoneLayoutDialog={phoneLayout || tabletLayout}
@@ -793,6 +833,79 @@ export function DraftWorkspace({
       )}
     </section>
   );
+  const editableBoards = (
+    <div data-workspace-composition="pool-first" className={desktopWorkspace
+      ? "grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 overflow-y-auto"
+      : "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"}>
+      <section aria-label={t("workspace.zone.sideboard")} data-zone="sideboard" className="min-w-0">
+        <CardPoolBoard
+          {...boardFocus("sideboard")}
+          grants={grants}
+          crossZoneDirection={crossZoneDirection}
+          heading={t("workspace.count.sideboard", { count: counts.sideboard })}
+          zone="sideboard"
+          pool={pool}
+          poolGroups={poolGroups}
+          workspace={normalized}
+          preferences={preferences.sideboard}
+          oppositeZonePreferences={preferences.deck}
+          cardPreviewMode={cardPreviewMode}
+          cardPreviewHoverDelayMs={0}
+          onWorkspaceChange={onWorkspaceChange}
+          onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
+          interactionLocked={interactionLocked}
+          dragController={dragController}
+          registerBoard={dragController?.registerBoard("sideboard")}
+          registerColumn={dragController?.registerColumn}
+          dropState={dragController?.dropState("sideboard")}
+          desktopCardAreaMinHeight={desktopWorkspace}
+          touchScrollEnabled={!desktopWorkspace}
+          touchDragEnabled={!desktopWorkspace}
+          draggedSourceInstanceId={draggedSourceInstanceId}
+          dragProjection={draggedSourceInstanceId !== undefined && workspaceDragProjectionTarget?.zone === "sideboard"
+            ? workspaceDragProjectionTarget : undefined}
+        />
+      </section>
+      <div data-builder-deck-rail className="flex min-w-0 flex-col gap-2">
+        {desktopWorkspace && (
+          <h2 className="px-2 pt-2 font-display text-sm font-semibold text-fg">
+            {t("workspace.count.deck", { count: counts.deck })}
+          </h2>
+        )}
+        {tabletLayout && (
+          <button type="button" aria-expanded={builderDeckOpen}
+            className="min-h-11 text-left"
+            onClick={() => setBuilderDeckOpen(!builderDeckOpen)}>
+            {t("workspace.count.deck", { count: counts.deck })}
+          </button>
+        )}
+        {deckSummary}
+        {(desktopWorkspace || builderDeckOpen) && deck}
+      </div>
+    </div>
+  );
+  const editablePhone = (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {phoneActions}
+      <PoolPanel
+        onCardHover={onCardHover}
+        controlledWorkspace={{
+          pool,
+          poolGroups,
+          workspace: normalized,
+          preferences: boardPreferences,
+          filter: compactZone,
+          sort: preferences[compactZone].sort,
+          onFilterChange: (next) => { if (next !== "combined") setCompactZone(next); },
+          onSortChange: (sort) => setBoardPreferences(compactZone, { ...preferences[compactZone], sort }),
+          onWorkspaceChange,
+          builderCompact: true,
+          builderTabs: { basicIds: phoneDeckBasicIds, deckSection: phoneDeckSection },
+        }}
+      />
+    </div>
+  );
+
   return (
     <>
     {phoneWorkspaceOverlayOpen && (
@@ -826,7 +939,8 @@ export function DraftWorkspace({
         {interactionLocked ? t("workspace.locked") : dragController?.announcement ?? ""}
       </div>
       <fieldset disabled={interactionLocked} className="contents">
-        {sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout ? (
+        {editableBuilder ? (phoneLayout ? editablePhone : editableBoards)
+          : sideboardCollapsed || builderPhoneLayout || draftPhoneLayout || tabletLayout ? (
           <div
             data-workspace-composition="collapsed"
             style={{
@@ -849,6 +963,7 @@ export function DraftWorkspace({
                   : "min-w-0"}
             >
               <CompactSideboard
+                {...boardFocus("sideboard")}
                 pool={pool}
                 poolGroups={poolGroups}
                 workspace={normalized}
@@ -859,7 +974,7 @@ export function DraftWorkspace({
                 collapsed={sideboardCollapsed}
                 {...(dragController === undefined ? {} : { dragController })}
                 onToggle={toggleSideboard}
-                onWorkspaceChange={(next) => { if (!interactionLocked) onWorkspaceChange(next); }}
+                onWorkspaceChange={(next) => interactionLocked ? false : onWorkspaceChange(next)}
                 onCardHover={interactionLocked ? undefined : onCardHover}
                 responsiveLayout={responsiveLayout}
                 responsiveContext={responsiveContext}
@@ -887,6 +1002,8 @@ export function DraftWorkspace({
               className="min-w-0"
             >
           <CardPoolBoard
+            {...boardFocus("sideboard")}
+            grants={grants}
             heading={t("workspace.count.sideboard", { count: counts.sideboard })}
             trailingControls={(
               <button

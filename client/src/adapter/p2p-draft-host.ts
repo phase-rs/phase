@@ -1,3 +1,4 @@
+import { workspaceStatesEqual } from "../components/draft/workspace/types";
 /**
  * P2P Draft Tournament Host.
  *
@@ -513,29 +514,6 @@ function deckSubmission(deck: DraftDeckPayload): { main: DeckCardCount[]; sidebo
     main: deckCardCounts(deck.main_deck),
     sideboard: deckCardCounts(deck.sideboard),
   };
-}
-
-function workspaceStatesEqual(
-  left: DraftWorkspaceState,
-  right: DraftWorkspaceState,
-): boolean {
-  const leftPlacements = Object.entries(left.placements);
-  const rightPlacements = Object.entries(right.placements);
-  return left.schemaVersion === right.schemaVersion
-    && leftPlacements.length === rightPlacements.length
-    && leftPlacements.every(([instanceId, placement]) => {
-      const candidate = right.placements[instanceId];
-      return candidate !== undefined
-        && candidate.zone === placement.zone
-        && candidate.row === placement.row
-        && candidate.column === placement.column
-        && candidate.order === placement.order;
-    })
-    && left.virtualBasics.length === right.virtualBasics.length
-    && left.virtualBasics.every((basic, index) => {
-      const candidate = right.virtualBasics[index];
-      return candidate.instanceId === basic.instanceId && candidate.name === basic.name;
-    });
 }
 
 /** Sideboarding may move cards between zones, but cannot change a player's pool. */
@@ -1142,7 +1120,7 @@ export class P2PDraftHost {
       if (!live || this.guestSessions.get(reconnectSeat) !== session) {
         throw new Error("Reconnect session ended before acknowledgement");
       }
-      const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view.pool);
+      const reconciliation = this.reconcileRetainedWorkspace(reconnectSeat, view);
       if (reconciliation.changed) await this.persistSessionStrict();
       await session.send({
         type: "draft_reconnect_ack",
@@ -1635,7 +1613,7 @@ export class P2PDraftHost {
     if (view.status !== "Deckbuilding") {
       throw new Error("Land suggestions are available only during deckbuilding");
     }
-    const reconciliation = this.reconcileRetainedWorkspace(seat, view.pool);
+    const reconciliation = this.reconcileRetainedWorkspace(seat, view);
     if (!reconciliation.workspaceState) {
       throw new Error("No retained workspace is available for this seat");
     }
@@ -1663,14 +1641,14 @@ export class P2PDraftHost {
       maxPlacementCount: view.pool.length + MAX_MATERIALIZED_VIRTUAL_BASICS,
     });
     if ("error" in validated) throw new Error(validated.error);
-    const reconciled = reconcileWorkspaceState(validated, view.pool);
+    const reconciled = reconcileWorkspaceState(validated, view.pool, view.grantable_commander_fillers);
     this.perSeatWorkspaceSnapshots.set(seat, reconciled);
     await this.persistSessionStrict();
   }
 
   private reconcileRetainedWorkspace(
     seat: number,
-    pool: DraftPlayerView["pool"],
+    view: DraftPlayerView,
   ): { workspaceState: DraftWorkspaceState | null; changed: boolean } {
     const state = this.perSeatWorkspaceSnapshots.get(seat);
     if (!state) return { workspaceState: null, changed: false };
@@ -1679,7 +1657,7 @@ export class P2PDraftHost {
       this.perSeatWorkspaceSnapshots.delete(seat);
       return { workspaceState: null, changed: true };
     }
-    const reconciled = reconcileWorkspaceState(validated, pool);
+    const reconciled = reconcileWorkspaceState(validated, view.pool, view.grantable_commander_fillers);
     if (!workspaceStatesEqual(reconciled, state)) {
       this.perSeatWorkspaceSnapshots.set(seat, reconciled);
       return { workspaceState: reconciled, changed: true };
@@ -4291,7 +4269,7 @@ export class P2PDraftHost {
       for (const seat of this.expiredDisconnectedSeats) {
         await this.awaitAdmittedHostView(() => this.adapter.setSeatConnected(seat, false));
       }
-      if (this.reconcileRetainedWorkspace(0, view.pool).changed) this.persistSession();
+      if (this.reconcileRetainedWorkspace(0, view).changed) this.persistSession();
       await this.recoverSettlementOutbox(view);
       if (this.rotateLegacyBotMatchAuthorities(view)) {
         await this.persistSessionStrict();

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -8,7 +9,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups, GrantableCommanderFiller } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
 import { CardPoolColumn } from "./CardPoolColumn";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
@@ -37,6 +38,11 @@ import type { WorkspaceDragProjection } from "./WorkspaceCard";
 
 export interface CardPoolBoardProps {
   heading?: string;
+  grants?: readonly GrantableCommanderFiller[] | null;
+  crossZoneDirection?: "horizontal" | "vertical";
+  focusInstanceId?: string;
+  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
+  onFocusRestored?(): void;
   deckTypeCounts?: { creatures: number; lands: number };
   deckControls?: ReactNode;
   trailingControls?: ReactNode;
@@ -71,7 +77,7 @@ export interface CardPoolBoardProps {
   desktopCardAreaMinHeight?: boolean;
   draggedSourceInstanceId?: string;
   dragProjection?: WorkspaceDragProjection;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
 
@@ -129,6 +135,11 @@ function crossRowCard(
 
 export function CardPoolBoard({
   heading,
+  grants,
+  crossZoneDirection = "vertical",
+  focusInstanceId,
+  onCrossZoneFocus,
+  onFocusRestored,
   deckTypeCounts,
   deckControls,
   trailingControls,
@@ -251,7 +262,15 @@ export function CardPoolBoard({
     if (card !== null) cardRefs.current.get(card.key)?.focus();
   };
 
-  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget): boolean => {
+  useLayoutEffect(() => {
+    if (focusInstanceId === undefined) return;
+    const element = cardRefs.current.get(focusInstanceId);
+    if (element === undefined) return;
+    element.focus();
+    onFocusRestored?.();
+  }, [focusInstanceId, onFocusRestored]);
+
+  const dispatchMove = (card: WorkspaceCardEntryModel, target: WorkspaceMoveTarget, keyboard = false): boolean => {
     if (interactionLocked) return false;
     const next = moveWorkspaceInstance(
       workspace,
@@ -260,10 +279,11 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
       target,
+      grants,
     );
-    if (next === workspace) return false;
-    pendingCardFocus.current = card.key;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return false;
+    if (target.zone === zone) pendingCardFocus.current = card.key;
+    else if (keyboard) onCrossZoneFocus?.(target.zone, card.instanceId);
     const destinationModel = buildCardPoolBoardModel(
       target.zone,
       pool,
@@ -343,8 +363,7 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
     );
-    if (next === workspace) return;
-    onWorkspaceChange(next);
+    if (next === workspace || onWorkspaceChange(next) === false) return;
     if (card.isVirtualBasic) {
       setAnnouncement(t("limitedDeck.removeCard", { name: card.name }));
       return;
@@ -410,13 +429,15 @@ export function CardPoolBoard({
     let moveTarget: WorkspaceMoveTarget | null = null;
 
     if (event.ctrlKey && event.shiftKey) {
-      if (event.key === "ArrowDown" && zone === "deck") {
+      const towardPool = crossZoneDirection === "horizontal" ? "ArrowLeft" : "ArrowDown";
+      const towardDeck = crossZoneDirection === "horizontal" ? "ArrowRight" : "ArrowUp";
+      if (event.key === towardPool && zone === "deck") {
         moveTarget = {
           zone: "sideboard",
           column: Math.min(location.column, oppositeModel.columnCount - 1),
           beforeInstanceId: null,
         };
-      } else if (event.key === "ArrowUp" && zone === "sideboard") {
+      } else if (event.key === towardDeck && zone === "sideboard") {
         moveTarget = {
           zone: "deck",
           column: Math.min(location.column, oppositeModel.columnCount - 1),
@@ -473,7 +494,7 @@ export function CardPoolBoard({
 
     if (moveTarget !== null) {
       event.preventDefault();
-      dispatchMove(card, moveTarget);
+      dispatchMove(card, moveTarget, true);
     } else if (focusTarget !== null) {
       event.preventDefault();
       focusCard(focusTarget);

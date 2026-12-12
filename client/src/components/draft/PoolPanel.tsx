@@ -1,6 +1,6 @@
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 import { useDraftStore } from "../../stores/draftStore";
 import type { PoolSortMode } from "../../stores/draftStore";
@@ -100,7 +100,7 @@ export interface ControlledWorkspacePool {
   sort: DraftBoardSort;
   onFilterChange(filter: DraftWorkspaceFilter): void;
   onSortChange(sort: DraftBoardSort): void;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   /** Primary control shown after sorting, such as Add lands. */
   compactPrimaryControls?: ReactNode;
   /** Optional deck counts shown immediately after the primary control. */
@@ -109,6 +109,7 @@ export interface ControlledWorkspacePool {
   compactTrailingControls?: ReactNode;
   /** Phone/tablet builder compact uses a single grouping menu. */
   builderCompact?: boolean;
+  builderTabs?: { basicIds?: ReadonlySet<string>; deckSection?: ReactNode };
 }
 
 interface PoolPanelProps {
@@ -134,6 +135,13 @@ function ControlledPoolPanel({
   onCardHover?: (info: CardHoverInfo | null) => void;
 }) {
   const { t } = useTranslation("draft");
+  const panelRef = useRef<HTMLElement>(null);
+  const pendingFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return;
+    panelRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"][data-pool-tab]')?.focus();
+    pendingFocus.current = false;
+  });
   const effectiveSort = resolveAvailableBoardSort(
     value.sort,
     value.poolGroups.workspace_capabilities,
@@ -144,11 +152,13 @@ function ControlledPoolPanel({
     ...value.workspace.virtualBasics.map((basic) => basic.instanceId),
   ]);
   const countFor = (filter: DraftWorkspaceFilter) => [...liveIds].filter((instanceId) => (
-    filter === "combined" || value.workspace.placements[instanceId]?.zone === filter
+    filter === "combined" || (value.workspace.placements[instanceId]?.zone === filter
+      && !(filter === "deck" && value.builderTabs?.basicIds?.has(instanceId)))
   )).length;
   const visibleIds = new Set([...liveIds].filter((instanceId) => (
     value.filter === "combined"
-    || value.workspace.placements[instanceId]?.zone === value.filter
+    || (value.workspace.placements[instanceId]?.zone === value.filter
+      && !(value.filter === "deck" && value.builderTabs?.basicIds?.has(instanceId)))
   )));
   const seenIds = new Set<string>();
   const renderedGroups = groupsForSort(effectiveSort, value.poolGroups).flatMap((group) => {
@@ -176,7 +186,10 @@ function ControlledPoolPanel({
       value.preferences,
       instanceId,
     );
-    if (next !== value.workspace) value.onWorkspaceChange(next);
+    if (next !== value.workspace) {
+      if (value.builderTabs) pendingFocus.current = true;
+      if (value.onWorkspaceChange(next) === false) pendingFocus.current = false;
+    }
   };
 
   const renderCard = (instanceId: string, card?: DraftCardInstance) => {
@@ -202,14 +215,14 @@ function ControlledPoolPanel({
           onMouseLeave={() => onCardHover?.(null)}
           onFocus={() => onCardHover?.(preview)}
           onBlur={() => onCardHover?.(null)}
-          onClick={() => activate(instanceId)}
+          onClick={() => value.builderTabs ? onCardHover?.(preview) : activate(instanceId)}
         >
           {name}
         </button>
         {card !== undefined && <ColorPips colors={card.colors} />}
         <button
           type="button"
-          className="shrink-0 border border-white/20 px-2 py-1 text-white/70 hover:border-amber-300 hover:text-amber-200"
+          className={`shrink-0 rounded border border-white/20 px-2 py-1 text-white/70 hover:border-amber-300 hover:text-amber-200 ${value.builderTabs ? "min-h-11" : ""}`}
           aria-label={basic === undefined
             ? t("workspace.card.moveToZone", {
               card: name,
@@ -218,7 +231,11 @@ function ControlledPoolPanel({
             : t("limitedDeck.removeCard", { name })}
           onClick={() => activate(instanceId)}
         >
-          {basic === undefined ? t(`workspace.zone.${targetZone}`) : <span aria-hidden="true">×</span>}
+          {basic === undefined
+            ? value.builderTabs
+              ? (targetZone === "deck" ? "+ " : "− ") + t(`workspace.zone.${targetZone}`)
+              : t(`workspace.zone.${targetZone}`)
+            : <span aria-hidden="true">×</span>}
         </button>
       </div>
     );
@@ -284,12 +301,13 @@ function ControlledPoolPanel({
   );
 
   return (
-    <section className="flex h-full min-h-0 flex-col overflow-hidden" aria-label={t("workspace.pool.label")}>
-      {value.builderCompact && sortControls}
-      <div role="group" aria-label={t("workspace.pool.filterLabel")} className="grid grid-cols-3 border-b border-white/10">
-        {(["combined", "deck", "sideboard"] as const).map((filter) => (
+    <section ref={panelRef} className="flex h-full min-h-0 flex-col overflow-hidden" aria-label={t("workspace.pool.label")}>
+      {value.builderCompact && !value.builderTabs && sortControls}
+      <div role="group" aria-label={t("workspace.pool.filterLabel")} className={`grid border-b border-white/10 ${value.builderTabs ? "grid-cols-2" : "grid-cols-3"}`}>
+        {(value.builderTabs ? (["sideboard", "deck"] as const) : (["combined", "deck", "sideboard"] as const)).map((filter) => (
           <button
             key={filter}
+            data-pool-tab={value.builderTabs ? filter : undefined}
             type="button"
             aria-pressed={value.filter === filter}
             onClick={() => value.onFilterChange(filter)}
@@ -299,7 +317,7 @@ function ControlledPoolPanel({
           </button>
         ))}
       </div>
-      {!value.builderCompact && sortControls}
+      {(!value.builderCompact || value.builderTabs) && sortControls}
       <div className="min-h-0 flex-1 overflow-y-auto p-2">
         {renderedGroups.map((group) => (
           <section key={group.key} className="mb-3">
@@ -312,7 +330,7 @@ function ControlledPoolPanel({
         {supplemental.length > 0 && (
           <section>
             <h3 className="mb-1 text-xs font-semibold uppercase text-white/45">
-              {t("workspace.headers.addedBasics")} ({supplemental.length})
+              {t(value.builderTabs ? "workspace.headers.unclassified" : "workspace.headers.addedBasics")} ({supplemental.length})
             </h3>
             {supplemental.map((instanceId) => renderCard(instanceId, liveCards.get(instanceId)))}
           </section>
@@ -322,6 +340,7 @@ function ControlledPoolPanel({
             {t("workspace.pool.empty")}
           </div>
         )}
+        {value.filter === "deck" && value.builderTabs?.deckSection}
       </div>
     </section>
   );

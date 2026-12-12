@@ -256,7 +256,7 @@ vi.mock("../../components/draft/PackDisplay", () => ({
 vi.mock("../../components/draft/workspace/DraftWorkspace", () => ({
   DraftWorkspace: (props: DraftWorkspaceProps) => {
     captured.workspace = props;
-    return <div data-testid="workspace" />;
+    return <div data-testid="workspace">{props.deckSummary}</div>;
   },
 }));
 vi.mock("../../services/deckCompatibility", () => ({
@@ -270,7 +270,7 @@ vi.mock("../../components/draft/LimitedDeckBuilder", async (importOriginal) => {
   return {
     ...actual,
     LimitedDeckBuilder: (props: {
-      local?: WorkspaceDeckBuilderController;
+      local: WorkspaceDeckBuilderController;
       responsiveLayout?: ResponsiveDraftLayout;
       showSuggestions?: boolean;
     }) => {

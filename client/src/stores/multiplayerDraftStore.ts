@@ -29,7 +29,7 @@ import { draftViewPresentation } from "../adapter/draft-adapter";
 import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, SubmitResult } from "../adapter/types";
 import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
-import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
+import type { DraftCardPlacement, DraftWorkspaceState, WorkspaceEditBaseline } from "../components/draft/workspace/types";
 import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
 import { ordinaryP2PDraftRoute, usesExactP2PDraftDecks } from "../adapter/p2p-draft-host";
@@ -38,6 +38,8 @@ import {
   appendWorkspaceInstanceToResolvedDestination,
   createDraftWorkspaceState,
   makeInteractiveVirtualBasicInstanceId,
+  DEFAULT_PHYSICAL_DRAFT_ZONE,
+  canAddWorkspaceCard,
   placeArrivingPoolCards,
   reconcileWorkspaceState,
   unplacedPoolIds,
@@ -561,7 +563,7 @@ interface MultiplayerDraftActions {
   autoPickCard: (placementHints?: DraftAutoPickPlacementHints) => Promise<DraftPickOutcome>;
   /** Ask the authoritative pod host to suggest basics for the current deckbuilding workspace. */
   autoSuggestLands: () => Promise<void>;
-  setWorkspaceState: (next: DraftWorkspaceState) => void;
+  setWorkspaceState: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => boolean;
   setWorkspacePlacement: (instanceId: string, placement: DraftCardPlacement) => void;
   addBasicLand: (name: string) => void;
   removeBasicLand: (name: string) => void;
@@ -1257,7 +1259,7 @@ function installWorkspace(input: {
   publish: boolean;
   patch?: Partial<MultiplayerDraftState>;
 }): DraftWorkspaceState {
-  const workspace = reconcileWorkspaceState(input.base, input.view.pool);
+  const workspace = reconcileWorkspaceState(input.base, input.view.pool, input.view.grantable_commander_fillers);
   const current = useMultiplayerDraftStore.getState();
   const next = {
     ...input.patch,
@@ -1300,7 +1302,7 @@ type MultiplayerPickRequest =
   | {
       kind: "auto-pick";
       instanceIds: readonly string[];
-      destination: "deck";
+      destination: typeof DEFAULT_PHYSICAL_DRAFT_ZONE;
       placementHints?: DraftAutoPickPlacementHints;
     };
 
@@ -1311,7 +1313,7 @@ function intentForPick(request: MultiplayerPickRequest): PendingDraftPickIntent 
     case "draft-effect":
       return { kind: "draft-effect", instanceIds: request.instanceIds, destination: request.destination, placementHint: request.placementHint };
     case "auto-pick":
-      return { kind: "auto-pick", destination: "deck" };
+      return { kind: "auto-pick", destination: DEFAULT_PHYSICAL_DRAFT_ZONE };
   }
 }
 
@@ -1383,53 +1385,15 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
       cleanup();
       return { status: "rejected", reason: "unacknowledged" };
     }
-    // Sorted placement for a pick that resolved no hint of its own. The pod page
-    // resolves one in `handleConfirmPick` and `handleAutoPick`, but
-    // `PackDisplay`'s `request` dispatches `pickCard`,
-    // `pickCardStep` and `pickCardWithDraftEffect` with no hint at all, and `applyDestination` then
-    // falls back to `placement.column` — reconcile's column-0 default.
-    //
-    // Ids this request places itself, which the arriving pass must leave alone.
-    //
-    // A `sideboard` destination, because the pass is deck-only: the card still
-    // carries reconcile's `"deck"` default when the pass runs, so the pass would
-    // stamp a deck-geometry column that `applyDestination` carries into the
-    // sideboard, to be clamped by `normalizeWorkspaceForBoardGeometry` to that
-    // zone's last column once it overflows the narrower sideboard.
-    //
-    // A `placementHint`, because `applyDestination` falls back per FIELD:
-    // `placementHint?.row ?? placement.row`. A drag that hits a column but no
-    // row band omits `row` (`useDraftWorkspaceDrag` sends none when
-    // `target.row === null`), so on a two-row board the pass would decide that
-    // card's row through the engine classification instead of leaving the
-    // reconcile default the hint path has always fallen back to. That card's own
-    // column is unaffected — the hint always wins there — so `row` is the whole
-    // of what this arm protects.
-    //
-    // `auto-pick` types its `destination` as the literal `"deck"`, and carries
-    // per-id hints rather than one.
+    // Explicit destinations and hints own their geometry, including omitted rows.
     const ownPlacement = request.kind === "auto-pick"
       ? request.instanceIds.filter((instanceId) => request.placementHints?.[instanceId] !== undefined)
-      : request.placementHint !== undefined || request.destination !== "deck"
+      : request.placementHint !== undefined || request.destination !== DEFAULT_PHYSICAL_DRAFT_ZONE
         ? request.instanceIds
         : [];
-    // BEFORE the `applyDestination` below, and the order is load-bearing — do
-    // not move this under it. For a multi-id hint-less DECK pick — what
-    // `PackDisplay`'s `request` sends as `pickCardWithDraftEffect(effect, ids,
-    // destination)` with no hint, which `DraftPodPage`'s controller forwards to
-    // `submitPickWithDraftEffect` — both calls write the same two ids'
-    // placements: this pass appends them in POOL order, `applyDestination`
-    // appends them in REQUEST order and re-appends an id it finds already
-    // placed (`if (!placement) continue` is its only skip). Whichever runs last
-    // decides the stack order. Pinned by `appends a hint-less deck draft-effect
-    // pick in request order`, which was the single placement failure of a full
-    // `npx vitest run` with this call moved below the `applyDestination`
-    // assignment — it failed there on `second.order`, expecting 0 and getting
-    // 1, the pool-order result. Count the placement failures, not the failures:
-    // `devServerPort.test.ts` times out beside it in some runs of that move,
-    // and timed out on this tree with nothing moved too.
+    // Sort hint-less Pool arrivals before applying the request's exact copy order.
     let workspace = placeArrivingPoolCards(
-      reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool),
+      reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool, acknowledgedView.grantable_commander_fillers),
       // Against the PRE-reconcile workspace, so the cards this pick just added
       // still count as arriving; asked afterwards they would already hold
       // reconcile's column-0 default and be filtered out.
@@ -1582,7 +1546,7 @@ async function performSharedStackDecision(
     installWorkspace({
       view: acknowledgedView,
       base: placeArrivingPoolCards(
-        reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool),
+        reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool, acknowledgedView.grantable_commander_fillers),
         unplacedPoolIds(state.workspaceState, acknowledgedView.pool),
         acknowledgedView.pool,
         acknowledgedView.pool_groups,
@@ -3470,11 +3434,11 @@ export const useMultiplayerDraftStore = create<
     await host.startDraft(botFillEmptySeats);
   },
 
-  submitPick: (cardInstanceId, destination = "deck", placementHint) => performPick({
+  submitPick: (cardInstanceId, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "pick", instanceIds: [cardInstanceId], destination, placementHint,
   }),
 
-  submitPickStep: (cardInstanceIds, destination = "deck", placementHint) => {
+  submitPickStep: (cardInstanceIds, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const { view } = get();
     const selected = [...cardInstanceIds];
     const pack = view?.current_pack ?? [];
@@ -3491,7 +3455,7 @@ export const useMultiplayerDraftStore = create<
     return performPick({ kind: "pick", instanceIds: selected, destination, placementHint });
   },
 
-  submitPickWithDraftEffect: (effectCardInstanceId, cardInstanceIds, destination = "deck", placementHint) => performPick({
+  submitPickWithDraftEffect: (effectCardInstanceId, cardInstanceIds, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
     kind: "draft-effect", effectCardInstanceId, instanceIds: cardInstanceIds, destination, placementHint,
   }),
 
@@ -3503,7 +3467,7 @@ export const useMultiplayerDraftStore = create<
     set({ selectedCard: cardInstanceId });
   },
 
-  confirmPick: (destination = "deck", placementHint) => {
+  confirmPick: (destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => {
     const { selectedCard } = get();
     if (!selectedCard) return Promise.resolve({ status: "rejected", reason: "invalid-request" });
     return performPick({ kind: "pick", instanceIds: [selectedCard], destination, placementHint });
@@ -3519,7 +3483,7 @@ export const useMultiplayerDraftStore = create<
     return performPick({
       kind: "auto-pick",
       instanceIds,
-      destination: "deck",
+      destination: DEFAULT_PHYSICAL_DRAFT_ZONE,
       placementHints,
     });
   },
@@ -3557,13 +3521,15 @@ export const useMultiplayerDraftStore = create<
     }
   },
 
-  setWorkspaceState: (next) => {
+  setWorkspaceState: (next, baseline) => {
     const state = get();
+    if (baseline && (state.view !== baseline.view || state.workspaceState !== baseline.workspace)) return false;
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
-      || draftViewPresentation(state.view).isReadOnly) return;
-    const reconciled = reconcileWorkspaceState(next, state.view.pool);
-    if (reconciled === state.workspaceState) return;
+      || draftViewPresentation(state.view).isReadOnly) return false;
+    const reconciled = reconcileWorkspaceState(next, state.view.pool, state.view.grantable_commander_fillers);
+    if (reconciled === state.workspaceState) return false;
     installWorkspace({ view: state.view, base: reconciled, publish: true });
+    return true;
   },
 
   setWorkspacePlacement: (instanceId, placement) => {
@@ -3579,7 +3545,7 @@ export const useMultiplayerDraftStore = create<
     const state = get();
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
       || draftViewPresentation(state.view).isReadOnly
-      || state.workspaceState.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return;
+      || !canAddWorkspaceCard(state.workspaceState, state.view, name)) return;
     const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
     installWorkspace({
       view: state.view,
@@ -3606,13 +3572,13 @@ export const useMultiplayerDraftStore = create<
   retryWorkspaceSync: async () => {
     const state = get();
     if (!state.view || !state.workspaceState || draftViewPresentation(state.view).isReadOnly) return;
-    await publishWorkspace(reconcileWorkspaceState(state.workspaceState, state.view.pool));
+    await publishWorkspace(reconcileWorkspaceState(state.workspaceState, state.view.pool, state.view.grantable_commander_fillers));
   },
 
   setIntergameWorkspaceState: (next) => {
     const state = get();
     if (draftPodScreen(state) !== "betweenGames" || !state.view || !state.intergameWorkspaceState) return;
-    const workspace = reconcileWorkspaceState(next, state.view.pool);
+    const workspace = reconcileWorkspaceState(next, state.view.pool, state.view.grantable_commander_fillers);
     if (workspace === state.intergameWorkspaceState) return;
     set({ intergameWorkspaceState: workspace });
   },
@@ -3620,7 +3586,7 @@ export const useMultiplayerDraftStore = create<
   submitDeck: async (commanders = [], companion = null) => {
     const { role, view, workspaceState } = get();
     if (!view || !workspaceState) return;
-    const workspace = reconcileWorkspaceState(workspaceState, view.pool);
+    const workspace = reconcileWorkspaceState(workspaceState, view.pool, view.grantable_commander_fillers);
     const owner = installedDraftOwner;
     if (owner?.role === "native") {
       if (!view.deck_submission_open || view.commanders_required > 0) return;
@@ -4981,7 +4947,7 @@ export const useMultiplayerDraftStore = create<
     let intergameWorkspaceState: DraftWorkspaceState | null = null;
     let error = state.error;
     if (source && launch && view) {
-      const candidate = reconcileWorkspaceState(cloneWorkspace(source), view.pool);
+      const candidate = reconcileWorkspaceState(cloneWorkspace(source), view.pool, view.grantable_commander_fillers);
       const partition = projectWorkspacePartition(candidate, view.pool);
       const registered = localLaunchDeck(launch);
       if (sameNameMultiset(
@@ -5218,7 +5184,7 @@ function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDra
   // resume arrives holding a whole pool at once. Same treatment as the decision
   // path, for the same reason — otherwise they land in column 0.
   const workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(base, view.pool),
+    reconcileWorkspaceState(base, view.pool, view.grantable_commander_fillers),
     unplacedPoolIds(base, view.pool),
     view.pool,
     view.pool_groups,

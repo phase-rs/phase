@@ -189,6 +189,23 @@ describe("P2PDraftHost.commanderSeatPlan", () => {
 });
 
 describe("P2PDraftHost.commanderSeatDecks + sendCommanderLaunches", () => {
+  it.each([{ spares: [] }, { spares: [{ name: "Spare Card" }] }])("preserves the names-only Piper sideboard reconstruction with $spares", async ({ spares }) => {
+    const host = newHost();
+    const adapter = launchAdapter();
+    const exportSession = adapter.exportSession.getMockImplementation() as () => Promise<string>;
+    const session = JSON.parse(await exportSession());
+    const name = "The Prismatic Piper";
+    session.pools[0] = [{ name }, ...spares];
+    session.submitted_decks["0"] = { seat: 0, main_deck: [name], commanders: [name] };
+    adapter.exportSession.mockResolvedValue(JSON.stringify(session));
+    asPrivate(host).adapter = adapter;
+
+    const { hostDeck } = await host.commanderSeatDecks(commanderPodView(), 0);
+    expect(hostDeck.main_deck).toEqual([name]);
+    expect(hostDeck.commander).toEqual([name]);
+    expect(hostDeck.sideboard).toEqual(spares.map((card) => card.name));
+  });
+
   /**
    * The production path: the host is ALWAYS pod seat 0, so its own launch has
    * to come back through `sendToSeat`'s seat-0 arm as a local event.

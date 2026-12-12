@@ -30,7 +30,6 @@ import {
   createDraftWorkspaceState,
   moveWorkspaceInstance,
   rebuildWorkspaceZone,
-  reconcileWorkspaceState,
   resolveWorkspacePickPlacement,
 } from "../../components/draft/workspace/workspacePlacement";
 import type { DraftBoardPreferences } from "../../components/draft/workspace/workspacePreferences";
@@ -183,7 +182,12 @@ describe("quick draft persistence coordinator", () => {
       })),
     };
     const preferences: DraftBoardPreferences = { sort: "color", columnCount: 2, rows: "one", showHeaders: true };
-    const initial = reconcileWorkspaceState(createDraftWorkspaceState(), pool);
+    const initial = {
+      ...createDraftWorkspaceState(),
+      placements: Object.fromEntries(pool.map(({ instance_id }, order) => [
+        instance_id, { zone: "deck" as const, row: 0, column: 0, order },
+      ])),
+    };
     const sorted = rebuildWorkspaceZone(initial, "deck", pool, poolGroups, preferences);
     expect(pool.map(({ instance_id }) => sorted.placements[instance_id].column)).toEqual([0, 1, 1]);
 

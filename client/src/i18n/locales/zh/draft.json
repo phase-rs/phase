@@ -200,6 +200,20 @@
     }
   },
   "limitedDeck": {
+    "clearDeck": "清空套牌",
+    "undoClear": "撤销",
+    "basicLandsCount_one": "基本地（{{count}}）",
+    "returnedToPool_one": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_one": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_few": "基本地（{{count}}）",
+    "returnedToPool_few": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_few": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_many": "基本地（{{count}}）",
+    "returnedToPool_many": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_many": "已移除 {{count}} 张额外加入的牌",
+    "basicLandsCount_other": "基本地（{{count}}）",
+    "returnedToPool_other": "已将 {{count}} 张牌移回牌池",
+    "removedAdditions_other": "已移除 {{count}} 张额外加入的牌",
     "addCard": "添加 {{name}}",
     "addLands": "添加地牌",
     "addableCards": "可添加的牌",
@@ -297,7 +311,7 @@
     "draftEffects": "轮抽效应：",
     "label": "轮抽补充包",
     "pickToDeck": "将 {{card}} 选入套牌",
-    "pickToSideboard": "将 {{card}} 选入备牌",
+    "pickToSideboard": "将 {{card}} 选入牌池",
     "picking": "选牌中…",
     "queuedPacks_few": "队列中有 {{count}} 个补充包",
     "queuedPacks_many": "队列中有 {{count}} 个补充包",
@@ -720,17 +734,17 @@
       "removeHeader": "移除列 {{column}}"
     },
     "compact": {
-      "sideboardRegion": "紧凑备牌区"
+      "sideboardRegion": "紧凑牌池区"
     },
     "count": {
       "deck_few": "套牌（{{count}} 张牌）",
       "deck_many": "套牌（{{count}} 张牌）",
       "deck_one": "套牌（{{count}} 张牌）",
       "deck_other": "套牌（{{count}} 张牌）",
-      "sideboard_few": "备牌（{{count}} 张牌）",
-      "sideboard_many": "备牌（{{count}} 张牌）",
-      "sideboard_one": "备牌（{{count}} 张牌）",
-      "sideboard_other": "备牌（{{count}} 张牌）"
+      "sideboard_few": "牌池（{{count}} 张牌）",
+      "sideboard_many": "牌池（{{count}} 张牌）",
+      "sideboard_one": "牌池（{{count}} 张牌）",
+      "sideboard_other": "牌池（{{count}} 张牌）"
     },
     "drag": {
       "cancelled": "已取消选牌。",
@@ -747,7 +761,7 @@
       "zone": "拖放到此区域"
     },
     "empty": {
-      "sideboard": "备牌中没有牌"
+      "sideboard": "牌池中没有牌"
     },
     "headers": {
       "accessible_few": "列 {{column}}：{{labels}}，{{count}} 张牌",
@@ -779,10 +793,10 @@
         "deck_many": "套牌（{{count}}）",
         "deck_one": "套牌（{{count}}）",
         "deck_other": "套牌（{{count}}）",
-        "sideboard_few": "备牌（{{count}}）",
-        "sideboard_many": "备牌（{{count}}）",
-        "sideboard_one": "备牌（{{count}}）",
-        "sideboard_other": "备牌（{{count}}）"
+        "sideboard_few": "牌池（{{count}}）",
+        "sideboard_many": "牌池（{{count}}）",
+        "sideboard_one": "牌池（{{count}}）",
+        "sideboard_other": "牌池（{{count}}）"
       },
       "filterLabel": "牌池区域筛选",
       "label": "牌池",
@@ -811,11 +825,11 @@
       "title": "构筑你的套牌"
     },
     "sideboard": {
-      "collapse": "隐藏备牌",
-      "expand_few": "显示备牌（{{count}} 张牌）",
-      "expand_many": "显示备牌（{{count}} 张牌）",
-      "expand_one": "显示备牌（{{count}} 张牌）",
-      "expand_other": "显示备牌（{{count}} 张牌）"
+      "collapse": "隐藏牌池",
+      "expand_few": "显示牌池（{{count}} 张牌）",
+      "expand_many": "显示牌池（{{count}} 张牌）",
+      "expand_one": "显示牌池（{{count}} 张牌）",
+      "expand_other": "显示牌池（{{count}} 张牌）"
     },
     "sort": {
       "cmc": "法术力值",
@@ -835,7 +849,7 @@
     },
     "zone": {
       "deck": "套牌",
-      "sideboard": "备牌"
+      "sideboard": "牌池"
     }
   }
 }

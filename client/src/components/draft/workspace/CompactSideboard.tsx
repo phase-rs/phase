@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { CSSProperties, RefCallback } from "react";
+import type { CSSProperties, KeyboardEvent, RefCallback } from "react";
 
 import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
 import type { CardHoverInfo } from "../../card/CardPreview";
@@ -39,7 +39,10 @@ interface CompactSideboardProps {
   dragProjection?: WorkspaceDragProjection;
   collapsed?: boolean;
   onToggle(): void;
-  onWorkspaceChange(next: DraftWorkspaceState): void;
+  focusInstanceId?: string;
+  onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
+  onFocusRestored?(): void;
+  onWorkspaceChange(next: DraftWorkspaceState): boolean | void;
   onCardHover?(info: CardHoverInfo | null): void;
   responsiveLayout?: ResponsiveDraftLayout;
   responsiveContext?: "draft" | "builder";
@@ -75,6 +78,9 @@ export function CompactSideboard({
   draggedSourceInstanceId,
   dragProjection,
   collapsed = true,
+  focusInstanceId,
+  onCrossZoneFocus,
+  onFocusRestored,
   onToggle,
   onWorkspaceChange,
   onCardHover,
@@ -227,6 +233,17 @@ export function CompactSideboard({
         beforeInstanceId: null,
       });
     if (next !== workspace) onWorkspaceChange(next);
+  };
+
+  const handleCardKeyDown = (event: KeyboardEvent<HTMLButtonElement>, card: WorkspaceCardEntryModel) => {
+    if (interactionLocked || !event.ctrlKey || !event.shiftKey || event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const next = moveWorkspaceInstance(workspace, pool, poolGroups, preferences, card.instanceId, {
+      zone: "deck",
+      column: Math.min(card.placement.column, preferences.deck.columnCount - 1),
+      beforeInstanceId: null,
+    });
+    if (next !== workspace && onWorkspaceChange(next) !== false) onCrossZoneFocus?.("deck", card.instanceId);
   };
 
   const makeDragSource = (
@@ -423,6 +440,12 @@ export function CompactSideboard({
                 stackIndex={stackIndex}
                 dragHidden={hidden}
                 interactionLocked={interactionLocked}
+                registerCard={card.instanceId === focusInstanceId ? (element) => {
+                  if (element === null) return;
+                  element.focus();
+                  onFocusRestored?.();
+                } : undefined}
+                onKeyDown={collapsed ? undefined : handleCardKeyDown}
                 onHover={(hoveredCard) => onCardHover?.(hoveredCard?.preview ?? null)}
                 onBlur={() => onCardHover?.(null)}
                 onActivate={(activatedCard) => activate(activatedCard.instanceId)}

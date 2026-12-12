@@ -9,6 +9,7 @@ import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance } from "../../../adapter/draft-adapter";
 import { CardFoilImage } from "../../animation/cardVfx/CardFoilOverlay";
+import { getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
 import { useDraftCardFace } from "../DraftCardFace.tsx";
 import type { WorkspaceCardEntryModel } from "./workspacePlacement";
 import type {
@@ -95,7 +96,7 @@ export function WorkspaceCard({
   dragHidden = false,
 }: WorkspaceCardProps) {
   const { t } = useTranslation("draft");
-  const { src, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
+  const { src, rungs, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
     card.image.cardName,
     card.image.sourcePrinting,
     card.image.printing,
@@ -175,7 +176,7 @@ export function WorkspaceCard({
         onLostPointerCapture={drag?.controller.handleLostPointerCapture}
       >
         {src === null ? (
-          <span className="flex aspect-[488/680] items-start px-2 py-1 text-xs text-white/80">
+          <span role="img" aria-label={displayName} className="flex aspect-[488/680] items-start px-2 py-1 text-xs text-white/80">
             {card.name}
           </span>
         ) : (
@@ -183,6 +184,7 @@ export function WorkspaceCard({
             key={src}
             ownerFace={ownerFace}
             src={src}
+            {...getCardImageSrcSetProps(src, rungs)}
             alt={displayName}
             draggable={card.image.draggable}
             className="aspect-[488/680] w-full object-cover"

@@ -626,6 +626,7 @@ describe("the native draft owner", () => {
 
       const kept = role === "host" ? "foil" : "nonfoil";
       const moved = role === "host" ? "nonfoil" : "foil";
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       store().addBasicLand("Swamp");
       const reply = held<DraftPlayerView>();
@@ -715,6 +716,7 @@ describe("the native draft owner", () => {
       const p2pBuilding = { ...building, seat_index: 1 };
       peer.emit({ type: "joined", seatIndex: p2pBuilding.seat_index, draftCode: "DRAFT" });
       peer.emit({ type: "viewUpdated", view: p2pBuilding });
+      store().setWorkspacePlacement(kept, { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement(moved, { zone: "sideboard", row: 0, column: 0, order: 0 });
       await store().submitDeck();
       expect(peer.submitDeck).toHaveBeenCalledExactlyOnceWith(

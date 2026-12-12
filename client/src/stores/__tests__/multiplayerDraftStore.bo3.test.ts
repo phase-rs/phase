@@ -153,6 +153,7 @@ describe("multiplayerDraftStore Bo3", () => {
       await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
+      useMultiplayerDraftStore.getState().setWorkspacePlacement("twin-a", { zone: "deck", row: 0, column: 0, order: 0 });
       useMultiplayerDraftStore.getState().setWorkspacePlacement("twin-b", {
         zone: "sideboard", row: 0, column: 0, order: 0,
       });
@@ -314,6 +315,7 @@ describe("multiplayerDraftStore Bo3", () => {
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
       const store = () => useMultiplayerDraftStore.getState();
+      store().setWorkspacePlacement("twin-a", { zone: "deck", row: 0, column: 0, order: 0 });
       store().setWorkspacePlacement("twin-b", { zone: "sideboard", row: 0, column: 0, order: 0 });
       store().addBasicLand("Island");
       await store().submitDeck();

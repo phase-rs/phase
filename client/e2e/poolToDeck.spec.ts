@@ -1,0 +1,211 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const SET_CODE = "TST";
+const SET_NAME = "Proof Set";
+const SPELLS = ["Walking Corpse", "Grizzly Bears", "Wind Drake", "Silvercoat Lion"];
+const NONBASIC = "Evolving Wilds";
+const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/** Each booster of the set: four commons. */
+const CARDS_PER_BOOSTER = 4;
+
+/** The set's draft-pools.json entry. */
+function draftPools(): Record<string, unknown> {
+  return {
+    [SET_CODE.toLowerCase()]: {
+      code: SET_CODE,
+      name: SET_NAME,
+      release_date: null,
+      pack_variants: [{
+        contents: [
+          { slot: "land", count: 1, choices: [{ sheet: "land", weight: 1 }] },
+          { slot: "common", count: CARDS_PER_BOOSTER - 1, choices: [{ sheet: "common", weight: 1 }] },
+        ],
+        weight: 1,
+      }],
+      pack_variants_total_weight: 1,
+      sheets: {
+        land: {
+          cards: [{ name: NONBASIC, set_code: SET_CODE, collector_number: "5", rarity: "common", weight: 1 }],
+          total_weight: 1, foil: false, balance_colors: false,
+        },
+        common: {
+          cards: SPELLS.map((name, index) => ({
+            name, set_code: SET_CODE, collector_number: String(index + 1), rarity: "common", weight: 1,
+          })),
+          total_weight: SPELLS.length,
+          foil: false,
+          balance_colors: false,
+        },
+      },
+      prints: [],
+      basic_lands: [],
+    },
+  };
+}
+
+/** card-data.json for the cards in play: the commons as vanilla 1/1s, and the basic lands. */
+function cardDatabase(): Record<string, unknown> {
+  return Object.fromEntries([...SPELLS, NONBASIC, ...BASICS].map((name) => {
+    const basic = BASICS.includes(name);
+    const land = basic || name === NONBASIC;
+    return [name.toLowerCase(), {
+      name,
+      mana_cost: { type: "NoCost" },
+      card_type: { supertypes: basic ? ["Basic"] : [], core_types: [land ? "Land" : "Creature"], subtypes: [] },
+      power: land ? null : "1",
+      toughness: land ? null : "1",
+      loyalty: null,
+      defense: null,
+      oracle_text: null,
+      abilities: [],
+      triggers: [],
+      static_abilities: [],
+      replacements: [],
+      keywords: [],
+      bracket_signals: { game_changer: false, mass_land_denial: false, extra_turn: false, efficient_tutor: false },
+    }];
+  }));
+}
+
+async function serveDraftData(page: Page): Promise<void> {
+  await page.route("**/draft-pools.json", (route) => route.fulfill({ json: draftPools() }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase() }));
+}
+
+async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft") {
+  await serveDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: new RegExp(`^${mode}`) }).click();
+  await page.getByRole("button", { name: `Add a pack of ${SET_NAME}` }).click();
+  if (mode === "Sealed") {
+    await page.getByRole("button", { name: `Fill the remaining 5 packs with ${SET_NAME}` }).click();
+    await page.getByRole("button", { name: "Start Sealed", exact: true }).click();
+    await page.getByRole("button", { name: "Open all packs", exact: true }).click();
+    await page.getByRole("button", { name: "View your pool", exact: true }).click();
+    await page.getByRole("button", { name: "Build deck", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: "Start Draft", exact: true }).click();
+    await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+    for (let pick = 0; pick < CARDS_PER_BOOSTER * 3; pick += 1) {
+      await expect(page.locator("[data-pack-toolbar]")).toContainText(
+        `Pack ${Math.floor(pick / CARDS_PER_BOOSTER) + 1} Pick ${pick % CARDS_PER_BOOSTER + 1}`,
+      );
+      const cards = page.locator("[data-pack-card-activation]");
+      const first = pick === 0 ? cards.and(page.getByRole("button", { name: NONBASIC, exact: true })) : cards.first();
+      await first.click();
+      await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+    }
+  }
+  await expect(page.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+}
+
+async function drag(page: Page, source: Locator, target: Locator) {
+  await source.scrollIntoViewIfNeeded();
+  const from = await source.boundingBox();
+  const to = await target.boundingBox();
+  if (!from || !to) throw new Error("Missing workspace drag geometry");
+  await page.mouse.move(from.x + from.width / 2, from.y + Math.min(from.height / 2, 6));
+  await page.mouse.down();
+  await page.mouse.move(to.x + to.width / 2, to.y + Math.min(to.height / 2, 24), { steps: 8 });
+  await page.mouse.up();
+}
+
+async function addForests(page: Page, count: number) {
+  await page.getByRole("button", { name: /^(Add Lands|Lands)$/ }).click();
+  const picker = page.getByRole("dialog", { name: "Add Lands" });
+  await picker.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button, n) => {
+    for (let i = 0; i < n; i += 1) (button as HTMLButtonElement).click();
+  }, count);
+  await picker.getByRole("button", { name: "Add Lands", exact: true }).click();
+}
+
+for (const mode of ["Sealed", "Quick Draft"] as const) {
+  test(`${mode} builds from an empty desktop Deck by exact copy`, async ({ page }) => {
+    await startBuilder(page, mode);
+    const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
+    const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
+    const card = pool.locator("[data-instance-id]").first();
+    await expect(card).toBeVisible();
+    const id = await card.getAttribute("data-instance-id");
+    const exact = `[data-instance-id="${id}"]`;
+    await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+    await card.locator("button").click({ position: { x: 12, y: 6 } });
+    await expect(deck.locator(exact)).toBeVisible();
+    await deck.locator(exact).locator("button").click({ position: { x: 12, y: 6 } });
+    await expect(pool.locator(exact)).toBeVisible();
+    await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
+    await expect(deck.locator(exact)).toBeVisible();
+    await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+    await expect(pool.locator(exact)).toBeVisible();
+    const spell = pool.locator("[data-instance-id]").filter({ hasNot: page.getByRole("img", { name: NONBASIC }) }).first();
+    const spellId = await spell.getAttribute("data-instance-id");
+    await spell.locator("button").click({ position: { x: 12, y: 6 } });
+    if (mode === "Sealed") {
+      await page.getByRole("button", { name: "Clear deck", exact: true }).click();
+      await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+      await page.getByRole("button", { name: "Undo", exact: true }).click();
+      await expect(deck.locator(`[data-instance-id="${spellId}"]`)).toBeVisible();
+    }
+    for (let index = 0; index < 2; index += 1) {
+      await spell.locator("button").click({ position: { x: 12, y: 6 } });
+    }
+    await expect(deck.locator("[data-instance-id]")).toHaveCount(3);
+    await addForests(page, 36);
+    const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
+    await expect(page.locator("[data-deck-status]")).toContainText("39 / 40 cards");
+    await expect(submit).toBeDisabled();
+    await addForests(page, 1);
+    await expect(submit).toBeEnabled();
+    await submit.click();
+    await expect(page.getByRole("button", { name: /^Full Run/ })).toBeVisible();
+  });
+
+  test.describe(`${mode} touch builder`, () => {
+    test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    test("moves the nonbasic land and steps basic copies without changing the Deck tab count", async ({ page }) => {
+      await startBuilder(page, mode);
+      const poolTab = page.locator('[data-pool-tab="sideboard"]');
+      const deckTab = page.locator('[data-pool-tab="deck"]');
+      const dock = page.locator("[data-mobile-builder-submit-dock]");
+      await expect(poolTab).toHaveAttribute("aria-pressed", "true");
+      await expect(deckTab).toHaveText("Deck (0)");
+      const addLand = page.getByRole("button", { name: `Move ${NONBASIC} to Deck`, exact: true }).first();
+      const id = await addLand.locator("..").getAttribute("data-instance-id");
+      await addLand.tap();
+      await deckTab.tap();
+      const exact = page.locator(`[data-instance-id="${id}"]`);
+      await expect(exact).toBeVisible();
+      await exact.getByRole("button", { name: `Move ${NONBASIC} to Pool`, exact: true }).tap();
+      await expect(deckTab).toHaveText("Deck (0)");
+      await poolTab.tap();
+      await exact.getByRole("button", { name: `Move ${NONBASIC} to Deck`, exact: true }).tap();
+      const addSpell = page.getByRole("button", { name: /^Move (Walking Corpse|Grizzly Bears|Wind Drake|Silvercoat Lion) to Deck$/ }).first();
+      await addSpell.tap();
+      await deckTab.tap();
+      await addForests(page, 37);
+      const forest = page.locator('[data-land-row="Forest"]');
+      const submit = dock.getByRole("button", { name: "Submit Deck" });
+      await expect(dock).toContainText("39 / 40 cards");
+      await expect(dock).toContainText("38 lands");
+      await expect(dock).toContainText("1 more needed");
+      await expect(submit).toBeDisabled();
+      await forest.getByRole("button", { name: "Add Forest" }).tap();
+      await expect(forest).toContainText("38");
+      await expect(page.getByText("Basic lands (38)")).toBeVisible();
+      await expect(dock).toContainText("40 / 40 cards");
+      await expect(dock).toContainText("1 spell + 39 lands");
+      await expect(dock).toContainText("ready to submit");
+      await expect(deckTab).toHaveText("Deck (2)");
+      await expect(submit).toBeEnabled();
+      await forest.getByRole("button", { name: "Remove Forest" }).tap();
+      await expect(forest).toContainText("37");
+      await expect(dock).toContainText("38 lands");
+      await expect(submit).toBeDisabled();
+      await forest.getByRole("button", { name: "Add Forest" }).tap();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await submit.tap();
+      await expect(page.getByRole("button", { name: /^Full Run/ })).toBeVisible();
+    });
+  });
+}
