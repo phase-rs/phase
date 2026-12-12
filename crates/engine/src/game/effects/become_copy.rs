@@ -5,15 +5,15 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::{remove_subtype_set, subtype_matches_core_types};
 use crate::game::printed_cards::ensure_keyword_triggers_for_copiable_values;
 use crate::types::ability::{
-    AbilityDefinition, AbilityProvenance, CharacteristicSetRef, ContinuousModification,
-    CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect, EffectError,
-    EffectKind, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef, TriggerDefinition,
-    TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
+    AbilityDefinition, AbilityProvenance, AnnouncedThisAbility, CharacteristicSetRef,
+    ContinuousModification, CopiableValues, CopyEffectInstanceRef, CopyRecipient, Duration, Effect,
+    EffectError, EffectKind, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
+    TriggerDefinition, TriggerDefinitionOccurrenceRef, TriggerDefinitionRef, TriggerPrintedOrigin,
 };
 use crate::types::card::PrintedLoyalty;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved, StackEntryKind,
+    AbilityUsageKey, GameState, PendingCounterAddition, PendingEffectResolved,
     TransientContinuousEffectBindings,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
@@ -640,16 +640,78 @@ enum RetainedAbilityKind {
     Activated,
 }
 
+/// CR 707.9a: whether one effect is a copy effect that keeps the activated
+/// ability it belongs to ("except it has this ability").
+fn effect_retains_activated_this_ability(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::BecomeCopy { additional_modifications, .. }
+            if additional_modifications.iter().any(|modification| matches!(
+                CopyExceptionOperation::classify(modification),
+                CopyExceptionOperation::RetainThisAbility(RetainedAbilityKind::Activated)
+            ))
+    )
+}
+
+/// CR 707.9a: whether an activated chain contains a copy effect that keeps the
+/// activated ability it belongs to ("except it has this ability").
+pub(crate) fn chain_retains_activated_this_ability(ability: &ResolvedAbility) -> bool {
+    effect_retains_activated_this_ability(&ability.effect)
+        || ability
+            .child_links()
+            .any(|(_, child)| chain_retains_activated_this_ability(child))
+}
+
+/// CR 707.9a + CR 608.2c: whether an ability definition (a granted one, before
+/// it is activated) contains, in its own resolution, a copy effect that keeps
+/// it. Same leaf as [`chain_retains_activated_this_ability`], over the shared
+/// definition walk.
+pub(crate) fn definition_retains_activated_this_ability(definition: &AbilityDefinition) -> bool {
+    use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
+    use std::ops::ControlFlow;
+
+    visit_ability_def_scoped(
+        definition,
+        ResolutionScope::OwnResolutionOnly,
+        &mut |effect| {
+            if effect_retains_activated_this_ability(effect) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        },
+    )
+    .is_break()
+}
+
+/// CR 602.2a + CR 707.9a: bind "this ability" for an activation whose copy
+/// effect keeps it, at the activation's announcement, from the characteristic
+/// set or donor the announced slot names (`activated_definition`). Needs the
+/// announced usage key and provenance, which the announcement binds first. An
+/// existing binding is never overwritten.
+pub(crate) fn bind_announced_this_ability(state: &GameState, ability: &mut ResolvedAbility) {
+    if ability.context.announced_this_ability.is_some()
+        || !chain_retains_activated_this_ability(ability)
+    {
+        return;
+    }
+    let definition = ability
+        .announced_usage_key
+        .as_deref()
+        .zip(ability.context.source_ability_provenance)
+        .and_then(|(key, provenance)| activated_definition(state, key, provenance));
+    ability.set_announced_this_ability_recursive(Some(match definition {
+        Some(definition) => AnnouncedThisAbility::Definition(Box::new(definition)),
+        None => AnnouncedThisAbility::Unnamed,
+    }));
+}
+
 /// CR 113.7a + CR 602.2a + CR 603.3: the identity the resolving ability
 /// latched when it was triggered or activated — the exact trigger occurrence,
-/// or the activation's announced usage key and the provenance of the announced
-/// slot on its source.
+/// or the text its activation's announcement bound (CR 602.2a).
 enum ResolvingIdentity<'a> {
     Triggered(&'a TriggerDefinitionRef),
-    Activated {
-        key: &'a AbilityUsageKey,
-        provenance: AbilityProvenance,
-    },
+    Activated(&'a AbilityDefinition),
     Unattributed,
 }
 
@@ -669,31 +731,31 @@ enum ThisAbility {
 /// CR 707.9a + CR 113.7a: sole authority for the ability "except it has this
 /// ability" names. It is the resolving ability itself (CR 602.2a: the stack
 /// object "has the text of the ability that created it"), so it is read through
-/// the identity latched when the ability was triggered or activated — never
-/// through a printed slot on whichever object holds it now. `None` retains
-/// nothing.
+/// the identity latched when the ability was triggered (its occurrence
+/// snapshot) or activated (the text bound at announcement) — never through a
+/// printed slot on whichever object holds it now. `None` retains nothing.
 fn bind_this_ability(
     state: &GameState,
     resolving: &ResolvedAbility,
     kind: RetainedAbilityKind,
 ) -> Option<ThisAbility> {
     // CR 707.9a + CR 113.7a: "this ability" is the resolving ability itself, read through the identity latched when it was triggered or activated, never through the holder's printed slot.
-    match (resolving_identity(state, resolving), kind) {
+    match (resolving_identity(resolving), kind) {
         (ResolvingIdentity::Triggered(definition_ref), RetainedAbilityKind::Triggered) => {
             Some(ThisAbility::Triggered {
                 definition: Box::new(resolving.triggered_definition()?.clone()),
                 printed_origin: occurrence_printed_origin(state, definition_ref),
             })
         }
-        (ResolvingIdentity::Activated { key, provenance }, RetainedAbilityKind::Activated) => {
-            activated_definition(state, key, provenance).map(|definition| ThisAbility::Activated {
-                definition: Box::new(definition),
+        (ResolvingIdentity::Activated(definition), RetainedAbilityKind::Activated) => {
+            Some(ThisAbility::Activated {
+                definition: Box::new(definition.clone()),
             })
         }
         // The parser emits the retain kind of the enclosing ability, so an
         // identity of the other kind names no ability to retain.
         (ResolvingIdentity::Triggered(_), RetainedAbilityKind::Activated)
-        | (ResolvingIdentity::Activated { .. }, RetainedAbilityKind::Triggered) => None,
+        | (ResolvingIdentity::Activated(_), RetainedAbilityKind::Triggered) => None,
         // Fail closed: without an identity there is no ability to name.
         (
             ResolvingIdentity::Unattributed,
@@ -703,54 +765,18 @@ fn bind_this_ability(
 }
 
 /// Read the identity the resolving ability latched: its trigger occurrence, or
-/// its activation's announced usage key with the announced slot's provenance.
-fn resolving_identity<'a>(
-    state: &'a GameState,
-    resolving: &'a ResolvedAbility,
-) -> ResolvingIdentity<'a> {
+/// the "this ability" text its activation's announcement bound.
+fn resolving_identity(resolving: &ResolvedAbility) -> ResolvingIdentity<'_> {
     if let Some(definition_ref) = resolving.trigger_definition_ref.as_ref() {
         return ResolvingIdentity::Triggered(definition_ref);
     }
-    let Some(provenance) = resolving.context.source_ability_provenance else {
-        return ResolvingIdentity::Unattributed;
-    };
-    // CR 602.2a + CR 113.7a: a sub-ability node shares its activation's announced key, carried on the root of the resolving entry.
-    let key = resolving
-        .announced_usage_key
-        .as_deref()
-        .or_else(|| resolving_root_usage_key(state, resolving, provenance));
-    match key {
-        Some(key) => ResolvingIdentity::Activated { key, provenance },
-        None => ResolvingIdentity::Unattributed,
+    // CR 602.2a + CR 608.2c: every node of the activation carries the text its announcement bound; a sub-ability node receives it with its parent's context.
+    match resolving.context.announced_this_ability.as_ref() {
+        Some(AnnouncedThisAbility::Definition(definition)) => {
+            ResolvingIdentity::Activated(definition)
+        }
+        Some(AnnouncedThisAbility::Unnamed) | None => ResolvingIdentity::Unattributed,
     }
-}
-
-/// The announced usage key on the root of the resolving stack entry, when that
-/// entry is this node's own activation: same source, and the same provenance
-/// and announcement-time source incarnation, both of which the announcement
-/// sets on every node of the chain. A stale or foreign entry answers `None`.
-fn resolving_root_usage_key<'a>(
-    state: &'a GameState,
-    resolving: &ResolvedAbility,
-    provenance: AbilityProvenance,
-) -> Option<&'a AbilityUsageKey> {
-    let entry = state
-        .resolving_stack_entry
-        .as_ref()
-        .filter(|entry| entry.source_id == resolving.source_id)?;
-    let root = match &entry.kind {
-        StackEntryKind::ActivatedAbility { ability, .. } => ability,
-        StackEntryKind::Spell { .. }
-        | StackEntryKind::TriggeredAbility { .. }
-        | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => return None,
-    };
-    if root.context.source_ability_provenance != Some(provenance)
-        || root.announced_source_incarnation != resolving.announced_source_incarnation
-    {
-        return None;
-    }
-    root.announced_usage_key.as_deref()
 }
 
 /// CR 707.2 + CR 707.9a: the printed identity a retained trigger carries into
@@ -785,8 +811,9 @@ fn occurrence_printed_origin(
     }
 }
 
-/// CR 707.9a + CR 602.2a: the activated ability the announced key names, read
-/// from the characteristic set its provenance names, or from the granting donor.
+/// CR 707.9a + CR 602.2a: at the activation's announcement, the activated
+/// ability the announced key names, read from the characteristic set its
+/// provenance names, or from the granting donor.
 ///
 /// The key was built from the announced definition after cost concretization
 /// (`SelfManaCost` / `SelfManaValue` placeholders); no class ability's cost
@@ -861,12 +888,13 @@ fn copy_effect_abilities(
 
 /// CR 707.9a + CR 602.5c + CR 201.5a: the copy keeps the ability's text, not the layer-6 acquisition: no granter stamp, no lineage, and no use restriction the granting effect added.
 ///
-/// The donated definition is read from the object named by the key's granter
-/// stamp (the layer-6 expansion stamps every donated definition with its
-/// immediate provider's incarnation), then from each stamp of the key's grant
-/// lineage. Only when no stamp's copiable values hold the ability (its lineage
-/// began with a quoted grant) is the donor's live list read. An unstamped key
-/// names the holder itself as the text source.
+/// Read at the activation's announcement. The donated definition is read from
+/// the object named by the key's granter stamp (the layer-6 expansion stamps
+/// every donated definition with its immediate provider's incarnation), then
+/// from each stamp of the key's grant lineage. Only when no stamp's copiable
+/// values hold the ability (its lineage began with a quoted grant) is the
+/// donor's live list read. An unstamped key names the holder itself as the
+/// text source.
 fn granted_definition(state: &GameState, key: &AbilityUsageKey) -> Option<AbilityDefinition> {
     let mut definition = match key.provenance {
         None => {
@@ -874,8 +902,7 @@ fn granted_definition(state: &GameState, key: &AbilityUsageKey) -> Option<Abilit
             definition_for_usage_key(&holder.abilities, key)?
         }
         Some(donor) => {
-            // CR 113.7a + CR 400.7 + CR 707.9a: the donated ability's text is read from the donor's copiable values at the stamped incarnation, live or last known, so removing or stripping the donor in response does not remove "this ability".
-            // CR 113.7a + CR 602.5c: a re-donated ability's text is read through the key's grant lineage, so removing the intermediate carrier or ending its grant in response does not remove "this ability".
+            // CR 602.2a + CR 707.9a: read at announcement from the donor's copiable values at the stamped incarnation, live or last known, then through the key's grant lineage; the text is then fixed, so removing or stripping the donor in response cannot change it (CR 113.7a).
             std::iter::once(donor)
                 .chain(key.grant_chain.iter().copied())
                 .find_map(|stamp| {
@@ -896,9 +923,12 @@ fn granted_definition(state: &GameState, key: &AbilityUsageKey) -> Option<Abilit
     Some(definition)
 }
 
-/// CR 707.2 + CR 400.7: an object's copiable values at one incarnation — the
-/// current ones while the object is still that incarnation, else the last-known
-/// ones recorded when that incarnation left its zone.
+/// CR 707.2 + CR 400.7: an object's copiable values at one incarnation, read at
+/// an activation's announcement — the current ones while the object is still
+/// that incarnation, else the last-known ones recorded when that incarnation
+/// left its zone (a grant snapshotted by a resolved effect keeps the stamp of a
+/// donor that has since left; the step transition keeps those values while the
+/// grant lives, `GameState::retain_readable_lki_at_step_change`).
 fn copiable_values_at(
     state: &GameState,
     incarnation: ObjectIncarnationRef,
@@ -1239,10 +1269,11 @@ mod tests {
         )
     }
 
-    /// CR 602.2a: latch the identity `casting::record_activation_announcement`
-    /// gives an activated ability — its announced usage key (built from the
-    /// announced definition) and the announced slot's provenance on every node.
+    /// CR 602.2a: latch what `casting::record_activation_announcement`
+    /// latches: the key (built from the announced definition), the provenance
+    /// on every node, and the bound text.
     fn with_activated_identity(
+        state: &GameState,
         ability: &mut ResolvedAbility,
         source: crate::types::identifiers::ObjectId,
         definition: &crate::types::ability::AbilityDefinition,
@@ -1252,6 +1283,7 @@ mod tests {
             crate::game::restrictions::ability_usage_key_for_definition(source, definition),
         ));
         ability.set_source_ability_provenance_recursive(Some(provenance));
+        bind_announced_this_ability(state, ability);
     }
 
     /// CR 113.7a + CR 603.3: latch the identity trigger instantiation gives a
@@ -2707,6 +2739,7 @@ mod tests {
             PlayerId(0),
         );
         with_activated_identity(
+            &state,
             &mut ability,
             source,
             &copy_ability,
@@ -2774,6 +2807,7 @@ mod tests {
             PlayerId(0),
         );
         with_activated_identity(
+            &state,
             &mut ability,
             source,
             &copy_ability,
@@ -2830,6 +2864,80 @@ mod tests {
         let copied = &state.objects[&source];
         assert_eq!(copied.power, Some(3), "Bear's 2 plus the layered +1");
         assert!(copied.abilities.iter().any(|a| a == &copy_ability));
+    }
+
+    // CR 602.2a + CR 707.9a: an announcement whose usage key names no
+    // definition of its characteristic set binds `Unnamed`, and the copy keeps
+    // no extra ability (fail closed). Synthetic: the key is built from a cost
+    // the holder does not print; nearest printed card Thespian's Stage
+    // ("{2}, {T}: This land becomes a copy of target land, except it has this
+    // ability.").
+    #[test]
+    fn an_announcement_whose_key_names_no_definition_retains_nothing() {
+        use crate::types::ability::{
+            AbilityCost, AbilityDefinition, AbilityKind, ContinuousModification,
+        };
+
+        let mut state = GameState::new_two_player(42);
+        let target = create_creature(&mut state, 1, PlayerId(0), "Bear", 2, 2);
+        let source = create_creature(&mut state, 2, PlayerId(0), "Stage", 0, 0);
+        let retaining_effect = Effect::BecomeCopy {
+            recipient: crate::types::ability::CopyRecipient::Source,
+            target: TargetFilter::Any,
+            duration: None,
+            mana_value_limit: None,
+            additional_modifications: vec![
+                ContinuousModification::RetainPrintedAbilityFromSource {
+                    source_ability_index: 0,
+                },
+            ],
+        };
+        let printed = AbilityDefinition::new(AbilityKind::Activated, retaining_effect.clone())
+            .cost(AbilityCost::Tap);
+        state.objects.get_mut(&source).unwrap().base_abilities = Arc::new(vec![printed]);
+        // The key names a `{1}` ability the holder does not print.
+        let unprinted = AbilityDefinition::new(AbilityKind::Activated, retaining_effect.clone())
+            .cost(AbilityCost::Mana {
+                cost: ManaCost::generic(1),
+            });
+
+        let mut ability = ResolvedAbility::new(
+            retaining_effect,
+            vec![TargetRef::Object(target)],
+            source,
+            PlayerId(0),
+        );
+        with_activated_identity(
+            &state,
+            &mut ability,
+            source,
+            &unprinted,
+            crate::types::ability::AbilityProvenance::Characteristic(
+                crate::types::ability::CharacteristicSetRef::Own,
+            ),
+        );
+        assert_eq!(
+            ability.context.announced_this_ability,
+            Some(AnnouncedThisAbility::Unnamed),
+            "the key names no printed definition, so the binding fails closed"
+        );
+
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        evaluate_layers(&mut state);
+
+        // Reach-guard: the copy itself applied.
+        let copied = &state.objects[&source];
+        assert_eq!(copied.name, "Bear", "the copy applied");
+        assert_eq!((copied.power, copied.toughness), (Some(2), Some(2)));
+        assert!(
+            !copied
+                .abilities
+                .iter()
+                .any(|a| matches!(a.effect.as_ref(), Effect::BecomeCopy { .. })),
+            "fail closed: an Unnamed binding retains nothing; got {:?}",
+            copied.abilities
+        );
     }
 
     /// CR 707.9a (issue #6009): Sakashima of a Thousand Faces — "except it has

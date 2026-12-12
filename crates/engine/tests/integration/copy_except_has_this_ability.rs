@@ -60,19 +60,23 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
-    AbilityDefinition, AbilityProvenance, ActivationRestriction, Effect, TargetRef,
+    AbilityDefinition, AbilityProvenance, ActivationRestriction, AnnouncedThisAbility,
+    CharacteristicSetRef, ContinuousModification, ControllerRef, Effect, ResolvedAbility,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::Supertype;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
-    AbilityUsageKey, CastPaymentMode, ExileLink, ExileLinkKind, StackEntryKind, WaitingFor,
+    AbilityUsageKey, CastPaymentMode, ExileLink, ExileLinkKind, GameState, PersistedGameState,
+    PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::statics::{ActivationExemption, CostModifyMode, StaticMode};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
@@ -242,6 +246,189 @@ fn stacked_activation_key(runner: &GameRunner, source: ObjectId) -> AbilityUsage
         .expect("the activated ability waits on the stack with its announced key")
 }
 
+/// CR 602.2a + CR 707.9a: the "this ability" text the announcement of
+/// `source`'s activated ability bound, read off its stack entry.
+fn stacked_this_ability(runner: &GameRunner, source: ObjectId) -> AbilityDefinition {
+    runner
+        .state()
+        .stack
+        .iter()
+        .find_map(|entry| {
+            let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+                return None;
+            };
+            if entry.source_id != source {
+                return None;
+            }
+            match ability.context.announced_this_ability.as_ref()? {
+                AnnouncedThisAbility::Definition(definition) => Some((**definition).clone()),
+                AnnouncedThisAbility::Unnamed => None,
+            }
+        })
+        .expect("the activation waits on the stack with the \"this ability\" text it bound")
+}
+
+/// The index of a copy ability `holder` has as a characteristic of its copy
+/// effect (CR 707.9a), as opposed to one a live grant gives it (CR 613.1f).
+fn retained_copy_ability(runner: &GameRunner, holder: ObjectId) -> Option<usize> {
+    let object = &runner.state().objects[&holder];
+    object
+        .abilities
+        .iter()
+        .enumerate()
+        .find_map(|(index, ability)| {
+            (has_become_copy(ability)
+                && matches!(
+                    object.activated_ability_provenance(index),
+                    AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(_))
+                ))
+            .then_some(index)
+        })
+}
+
+/// The index of `holder`'s copy ability stamped with granter `stamp`.
+fn stamped_copy_ability(
+    runner: &GameRunner,
+    holder: ObjectId,
+    stamp: ObjectIncarnationRef,
+) -> Option<usize> {
+    runner.state().objects[&holder]
+        .abilities
+        .iter()
+        .position(|ability| has_become_copy(ability) && ability.granting_object == Some(stamp))
+}
+
+/// Whether a resolving chain holds a copy effect at any node.
+fn chain_has_become_copy(ability: &ResolvedAbility) -> bool {
+    matches!(ability.effect, Effect::BecomeCopy { .. })
+        || ability
+            .child_links()
+            .any(|(_, child)| chain_has_become_copy(child))
+}
+
+/// Whether the layer-1 copy effect of `aura` (Metamorphic Alteration's
+/// "Enchanted creature is a copy of the chosen creature") is installed.
+fn aura_copy_effect_installed(runner: &GameRunner, aura: ObjectId) -> bool {
+    runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .any(|effect| {
+            effect.source_id == aura
+                && effect.modifications.iter().any(|modification| {
+                    matches!(modification, ContinuousModification::CopyValues { .. })
+                })
+        })
+}
+
+/// Whether some live grant gives an ability stamped with granter `stamp`.
+fn a_live_grant_names(runner: &GameRunner, stamp: ObjectIncarnationRef) -> bool {
+    runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .flat_map(|effect| effect.modifications.iter())
+        .any(|modification| {
+            matches!(
+                modification,
+                ContinuousModification::GrantAbility { definition }
+                    if definition.granting_object == Some(stamp)
+            )
+        })
+}
+
+/// Whether the last-known copiable values of `stamp` are recorded.
+fn has_last_known_values(runner: &GameRunner, stamp: ObjectIncarnationRef) -> bool {
+    runner
+        .state()
+        .lki_copiable_values_by_incarnation
+        .get(&stamp.object_id)
+        .is_some_and(|by_incarnation| by_incarnation.contains_key(&stamp.incarnation))
+}
+
+// ---------------------------------------------------------------------------
+// Persistence helpers (house rule: an old save is refused, never rescued)
+// ---------------------------------------------------------------------------
+
+/// The trusted persisted form the production writer produces.
+fn trusted_save(runner: &GameRunner) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the persisted state serializes")
+}
+
+/// The raw persisted form.
+fn raw_save(runner: &GameRunner) -> serde_json::Value {
+    serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
+        .expect("the persisted state serializes")
+}
+
+/// Remove every object key named `field` below `value`; returns how many.
+fn strip_field(value: &mut serde_json::Value, field: &str) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            let removed = usize::from(map.remove(field).is_some());
+            removed
+                + map
+                    .values_mut()
+                    .map(|child| strip_field(child, field))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(items) => items
+            .iter_mut()
+            .map(|child| strip_field(child, field))
+            .sum(),
+        _ => 0,
+    }
+}
+
+/// Count every object key named `field` below `value`.
+fn count_field(value: &serde_json::Value, field: &str) -> usize {
+    match value {
+        serde_json::Value::Object(map) => {
+            usize::from(map.contains_key(field))
+                + map
+                    .values()
+                    .map(|child| count_field(child, field))
+                    .sum::<usize>()
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().map(|child| count_field(child, field)).sum()
+        }
+        _ => 0,
+    }
+}
+
+/// Remove `object`'s entry from the id-keyed map at `pointer`; returns how many
+/// entries were removed.
+fn strip_object_entry(value: &mut serde_json::Value, pointer: &str, object: ObjectId) -> usize {
+    value
+        .pointer_mut(pointer)
+        .and_then(serde_json::Value::as_object_mut)
+        .and_then(|map| map.remove(&object.0.to_string()))
+        .map_or(0, |_| 1)
+}
+
+/// The production restore through the checked entry point: decode, prepare,
+/// finalize.
+fn restore_checked(value: serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(value)
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .map_err(|error| error.to_string())?
+        .finalize_immediately()
+        .map_err(|error| error.to_string())
+}
+
+/// Decode `value` (it must decode: the refusal belongs to the checked restore,
+/// not to decoding) and return the error preparing it for restore raises.
+fn restore_refusal(value: serde_json::Value) -> PersistedRestoreError {
+    serde_json::from_value::<PersistedGameState>(value)
+        .expect("decoding admits the save: the checked restore is what refuses it")
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .map(|_| ())
+        .expect_err("the checked restore refuses the save")
+}
+
 // ---------------------------------------------------------------------------
 // Explicit prompt steps (each answers exactly one expected prompt)
 // ---------------------------------------------------------------------------
@@ -264,8 +451,9 @@ fn cast_spell_action(runner: &mut GameRunner, spell: ObjectId) {
         .expect("casting the spell must be accepted");
 }
 
-/// CR 601.2c: answer the spell's own target prompt.
-fn choose_spell_target(runner: &mut GameRunner, target: ObjectId) {
+/// CR 601.2c (+ CR 602.2b for an activation): answer the spell's or
+/// activation's own target prompt.
+fn choose_announced_target(runner: &mut GameRunner, target: ObjectId) {
     let WaitingFor::TargetSelection {
         target_slots,
         selection,
@@ -273,20 +461,20 @@ fn choose_spell_target(runner: &mut GameRunner, target: ObjectId) {
     } = runner.state().waiting_for.clone()
     else {
         panic!(
-            "expected the spell's target prompt, got {:?}",
+            "expected the spell's or activation's target prompt, got {:?}",
             runner.state().waiting_for
         );
     };
     let legal = &target_slots[selection.current_slot].legal_targets;
     assert!(
         legal.contains(&TargetRef::Object(target)),
-        "{target:?} must be a legal spell target, got {legal:?}"
+        "{target:?} must be a legal target, got {legal:?}"
     );
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(target)),
         })
-        .expect("the spell target must be accepted");
+        .expect("the target must be accepted");
 }
 
 /// CR 603.3d: answer one triggered ability's target prompt.
@@ -329,7 +517,7 @@ fn cast_triggering_twice(
     trigger_targets: [ObjectId; 2],
 ) -> [TriggerPrompt; 2] {
     cast_spell_action(runner, spell);
-    choose_spell_target(runner, spell_target);
+    choose_announced_target(runner, spell_target);
     let WaitingFor::OrderTriggers { triggers, .. } = runner.state().waiting_for.clone() else {
         panic!(
             "CR 603.3b: two targeted triggers ask for their order, got {:?}",
@@ -366,6 +554,27 @@ fn announce_x_activation(runner: &mut GameRunner, source: ObjectId, index: usize
     runner
         .act(GameAction::ChooseX { value: x })
         .expect("the announced X must be accepted");
+    assert_priority(runner, P0);
+}
+
+/// CR 602.2a + CR 602.2b: announce `source`'s targeted activation through the
+/// public action, answer its target prompt with `target`, and stop with the
+/// ability on the stack and its controller holding priority (the response
+/// window).
+fn announce_targeted_activation(
+    runner: &mut GameRunner,
+    source: ObjectId,
+    index: usize,
+    target: ObjectId,
+) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating the ability must be accepted");
+    choose_announced_target(runner, target);
     assert_priority(runner, P0);
 }
 
@@ -485,7 +694,7 @@ fn hulkling_retained_trigger_fires_again_from_the_copy() {
     // legal targets. Giant Growth targets Grizzly Bears, never Hulkling, so
     // Hulkling's own P/T stays the copy exception's 4/4.
     cast_spell_action(&mut runner, growth_1);
-    choose_spell_target(&mut runner, bears);
+    choose_announced_target(&mut runner, bears);
     let prompt = choose_trigger_target(&mut runner, bears);
     assert_eq!(
         prompt.source,
@@ -829,8 +1038,9 @@ fn clone_of_a_looter_copy_keeps_the_x_ability_and_uses_it_again() {
 /// Hostile: as above, Clone activates the inherited {X} (X = 3, Centaur
 /// Courser); in response Turn to Frog ("Until end of turn, target creature
 /// loses all abilities and becomes a blue Frog with base power and toughness
-/// 1/1.") strips Clone in layer 6. "This ability" is read from Clone's copiable
-/// values (CR 613.1a), not from its live abilities (CR 613.1f): a second Clone
+/// 1/1.") strips Clone in layer 6. "This ability" was bound at announcement
+/// from Clone's copiable values (CR 613.1a), not from its live abilities
+/// (CR 613.1f): a second Clone
 /// that enters as a copy of the first afterwards has the {X} ability
 /// (CR 707.9a; Unstable Shapeshifter ruling: the gained ability is removed by
 /// ability-removing effects, but stays a copiable value).
@@ -1422,8 +1632,8 @@ fn experiment_kraj_keeps_a_granted_looter_ability_through_its_copy() {
 /// Kraj's {X}. Murder resolves (the Looter dies, Kraj's grant ends), then the
 /// {X} ability resolves and Kraj keeps it (CR 113.7a: "Destruction or removal
 /// of the source after that time won't affect the ability"; CR 400.7;
-/// CR 707.9a). "This ability" is read from the Looter's last-known copiable
-/// values.
+/// CR 707.9a). "This ability" was bound at announcement, while the Looter
+/// lived.
 ///
 /// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Kraj's printed slot 1
 /// (absent), so after the {X} ability resolves `copy_ability_index(kraj)` is
@@ -1459,15 +1669,9 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_dies_in_respon
     let key = stacked_activation_key(&runner, kraj);
     let donor = key.provenance.expect("a granted key names its donor");
     assert_eq!(donor.object_id, looter, "the key names the Looter");
-    // The departed donor's last-known copiable values hold the ability.
     assert!(
-        runner
-            .state()
-            .lki_copiable_values_by_incarnation
-            .get(&donor.object_id)
-            .and_then(|by_incarnation| by_incarnation.get(&donor.incarnation))
-            .is_some_and(|values| values.abilities.iter().any(has_become_copy)),
-        "CR 400.7: the Looter's last-known copiable values are recorded"
+        has_become_copy(&stacked_this_ability(&runner, kraj)),
+        "CR 602.2a: the announcement bound the {{X}} text while the Looter lived"
     );
 
     runner.resolve_top();
@@ -1480,9 +1684,9 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_dies_in_respon
 /// toughness 1/1.") on the Likeness Looter in response. The Looter stays on the
 /// battlefield as a blue Frog with base power and toughness 1/1 and no
 /// abilities — 2/2 with its +1/+1 counter, which keeps it a Kraj provider — so
-/// Kraj gets nothing from it. The {X} ability resolves and Kraj keeps it: the
-/// donor's copiable values (CR 613.1a) are untouched by the layer-6 loss
-/// (CR 613.1f); Turn to Frog ruling: "Turn to Frog doesn't counter abilities
+/// Kraj gets nothing from it. The {X} ability resolves and Kraj keeps it: its
+/// text was bound at announcement, before the loss (CR 613.1a, CR 613.1f);
+/// Turn to Frog ruling: "Turn to Frog doesn't counter abilities
 /// that have already triggered or been activated." (CR 113.7a, CR 707.9a).
 ///
 /// REVERT DISCRIMINATOR: as for the Murder row; a read of the donor's live
@@ -1533,8 +1737,8 @@ fn experiment_kraj_keeps_a_granted_looter_ability_when_the_looter_turns_into_a_f
 /// (granter stamp Kraj A, lineage the Looter). The two Krajs have different
 /// controllers, so the legend rule does not apply. Kraj B activates the
 /// re-donated {X}; P1 casts Murder on Kraj A in response; the {X} ability
-/// resolves and Kraj B keeps it — its text is read through the key's grant
-/// lineage (CR 113.7a, CR 602.5c, CR 707.9a).
+/// resolves and Kraj B keeps it — its text was bound at announcement through
+/// the key's grant lineage (CR 113.7a, CR 602.5c, CR 707.9a).
 ///
 /// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Kraj B's printed slot
 /// 1 (absent); a read of the stamped donor only (Kraj A's last-known copiable
@@ -1605,6 +1809,31 @@ fn experiment_kraj_keeps_a_redonated_looter_ability_when_the_carrier_dies_in_res
     assert_kept_granted_x_and_reuse(&mut runner, kraj_b, courser);
 }
 
+/// Locus is Grizzly Bears with flying and exactly one {X}, without Locus's
+/// once-each-turn cap (CR 707.9a, CR 602.5c); returns that {X}'s index.
+fn assert_locus_keeps_one_uncapped_x(runner: &GameRunner, locus: ObjectId, when: &str) -> usize {
+    {
+        let obj = &runner.state().objects[&locus];
+        assert_eq!(obj.name, "Grizzly Bears", "{when}");
+        assert!(obj.has_keyword(&Keyword::Flying), "{when}");
+    }
+    assert_eq!(
+        copy_ability_count(runner, locus),
+        1,
+        "CR 707.9a: exactly one {{X}} {when}, got {:?}",
+        runner.state().objects[&locus].abilities
+    );
+    let index = copy_ability_index(runner, locus)
+        .unwrap_or_else(|| panic!("Locus keeps \"this ability\" {when}"));
+    assert!(
+        !runner.state().objects[&locus].abilities[index]
+            .activation_restrictions
+            .contains(&ActivationRestriction::OnlyOnceEachTurn),
+        "CR 602.5c: the cap applied only to the ability as acquired from Locus ({when})"
+    );
+    index
+}
+
 /// Hostile (grant with a use restriction that ends before resolution): Locus of
 /// Enlightenment has the {X} ability of a Likeness Looter card exiled to craft
 /// it, capped at "only once each turn". Locus activates it (X = 2); its own
@@ -1614,7 +1843,10 @@ fn experiment_kraj_keeps_a_redonated_looter_ability_when_the_carrier_dies_in_res
 /// the original resolves although Locus no longer has the grant (CR 113.7a).
 /// Locus keeps exactly one {X}, without the cap (CR 602.5c: the restriction
 /// "applies only to that ability as acquired from that object"), and uses it
-/// twice more in the same turn (CR 707.9a).
+/// twice more in the same turn (CR 707.9a). The copy's own resolution is
+/// observed with the original still on the stack, so a copy that dropped "this
+/// ability" fails before the original could restore it (maintainer review 2,
+/// F3).
 ///
 /// REVERT DISCRIMINATOR: at c4e5e69838 the retain reads Locus's printed slot 1
 /// (Locus prints no activated ability), so after the first activation's
@@ -1671,26 +1903,36 @@ fn locus_keeps_a_crafted_looter_ability_without_the_once_each_turn_cap() {
     runner
         .act(GameAction::KeepAllCopyTargets)
         .expect("keeping the copy's targets must be accepted");
-    runner.advance_until_stack_empty();
-    assert_completed(&runner);
-    {
-        let obj = &runner.state().objects[&locus];
-        assert_eq!(obj.name, "Grizzly Bears");
-        assert!(obj.has_keyword(&Keyword::Flying));
-    }
+    // CR 707.10: the copy is put on the stack above the original activation, which is
+    // the bottom-most Locus activation (stack index 0 is the bottom).
+    let original = runner
+        .state()
+        .stack
+        .iter()
+        .find(|entry| {
+            entry.source_id == locus
+                && matches!(entry.kind, StackEntryKind::ActivatedAbility { .. })
+        })
+        .expect("Locus's original activation is on the stack")
+        .id;
+    // CR 707.10: the copy resolves first; the original activation still waits.
+    runner.resolve_top();
     assert_eq!(
-        copy_ability_count(&runner, locus),
+        runner.state().stack.len(),
         1,
-        "CR 707.9a: exactly one {{X}}, got {:?}",
-        runner.state().objects[&locus].abilities
+        "the original waits, got {:?}",
+        runner.state().stack
     );
-    let index = copy_ability_index(&runner, locus).expect("Locus keeps \"this ability\"");
-    assert!(
-        !runner.state().objects[&locus].abilities[index]
-            .activation_restrictions
-            .contains(&ActivationRestriction::OnlyOnceEachTurn),
-        "CR 602.5c: the cap applied only to the ability as acquired from Locus"
+    assert_eq!(
+        runner.state().stack[0].id,
+        original,
+        "the waiting entry is Locus's original activation, not the copy"
     );
+    assert_locus_keeps_one_uncapped_x(&runner, locus, "after the copied activation resolved");
+    runner.resolve_top();
+    assert_completed(&runner);
+    let index =
+        assert_locus_keeps_one_uncapped_x(&runner, locus, "after the original activation resolved");
 
     runner
         .activate(locus, index)
@@ -1709,4 +1951,847 @@ fn locus_keeps_a_crafted_looter_ability_without_the_once_each_turn_cap() {
     assert_completed(&runner);
     assert_eq!(runner.state().objects[&locus].name, "Grizzly Bears");
     assert!(copy_ability_index(&runner, locus).is_some());
+}
+
+// ---------------------------------------------------------------------------
+// "This ability" is bound at announcement (maintainer review 2, F1)
+// ---------------------------------------------------------------------------
+
+/// Dimir Doppelganger, built from its Oracle text, on P0's battlefield.
+fn add_dimir_doppelganger(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Dimir Doppelganger", 0, 2)
+        .with_subtypes(vec!["Shapeshifter"])
+        .from_oracle_text(DOPPELGANGER_ORACLE)
+        .id()
+}
+
+/// Dimir Doppelganger enchanted by Metamorphic Alteration with the Doppelganger
+/// itself chosen, so its ability comes from the Aura's copy effect; Grizzly
+/// Bears and Centaur Courser in P0's graveyard; Disenchant in P1's hand.
+/// Returns `(runner, doppelganger, alteration, bears, courser, disenchant)`.
+fn metamorphic_doppelganger_board() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId, ObjectId)
+{
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Colorless, 4),
+            pool(ManaType::Blue, 4),
+            pool(ManaType::Black, 4),
+        ]
+        .concat(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [pool(ManaType::White, 1), pool(ManaType::Colorless, 1)].concat(),
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    let alteration = printed(&mut scenario, P0, "Metamorphic Alteration", Zone::Hand);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let disenchant = printed(&mut scenario, P1, "Disenchant", Zone::Hand);
+    let mut runner = scenario.build();
+
+    // Metamorphic Alteration ruling: it can make a creature a copy of itself.
+    runner
+        .cast(alteration)
+        .target_object(doppelganger)
+        .copy_target(doppelganger)
+        .resolve();
+    assert_completed(&runner);
+    (runner, doppelganger, alteration, bears, courser, disenchant)
+}
+
+/// The Doppelganger announces its ability (slot from the Aura's copy effect)
+/// targeting Grizzly Bears; P1 casts Disenchant on the Aura in response and it
+/// resolves. Stops with the activation waiting on the stack. Returns the
+/// activated slot.
+fn destroy_the_alteration_in_response(
+    runner: &mut GameRunner,
+    doppelganger: ObjectId,
+    alteration: ObjectId,
+    bears: ObjectId,
+    disenchant: ObjectId,
+) -> usize {
+    let index = copy_ability_index(runner, doppelganger).expect("the Doppelganger's ability");
+    // Reach-guards: the slot is a characteristic of the Aura's copy effect.
+    assert!(
+        matches!(
+            runner.state().objects[&doppelganger].activated_ability_provenance(index),
+            AbilityProvenance::Characteristic(CharacteristicSetRef::Copied(_))
+        ),
+        "CR 613.1a: the ability comes from the Aura's layer-1 copy effect"
+    );
+    assert!(
+        aura_copy_effect_installed(runner, alteration),
+        "the Aura's copy effect is installed"
+    );
+
+    announce_targeted_activation(runner, doppelganger, index, bears);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing priority must be accepted");
+    assert_priority(runner, P1);
+    runner.cast(disenchant).target_object(alteration).commit();
+    runner.resolve_top();
+
+    // Reach-guards: the Aura is gone and so is its copy effect; the activation
+    // still waits.
+    assert_eq!(runner.state().objects[&alteration].zone, Zone::Graveyard);
+    assert!(
+        !aura_copy_effect_installed(runner, alteration),
+        "CR 611.3b: the Aura's copy effect ended with the Aura"
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the activation waits");
+    index
+}
+
+/// F1 (maintainer review 2): Metamorphic Alteration ("Enchant creature / As
+/// this Aura enters, choose a creature. / Enchanted creature is a copy of the
+/// chosen creature.") enchants Dimir Doppelganger ("{1}{U}{B}: Exile target
+/// creature card from a graveyard. This creature becomes a copy of that card,
+/// except it has this ability.") with the Doppelganger itself chosen. The
+/// Doppelganger activates the ability on Grizzly Bears; in response Disenchant
+/// ("Destroy target artifact or enchantment.") destroys the Aura. The ability
+/// resolves and the Doppelganger becomes Grizzly Bears with the ability
+/// (CR 602.2a: the stack object "has the text of the ability that created it";
+/// CR 113.7a; CR 707.9a; CR 611.3b: the Aura's copy effect ended), then uses it
+/// on Centaur Courser and keeps it (Dimir Doppelganger ruling).
+///
+/// REVERT DISCRIMINATOR: at b1e46f386f the activation binds Characteristic(Copied) and reads that copy effect at resolution; Disenchant removed it, so after the activation resolves copy_ability_index(dopp) is None (maintainer review 2, F1).
+#[test]
+fn dimir_doppelganger_keeps_its_ability_when_metamorphic_alteration_is_destroyed_in_response() {
+    let (mut runner, doppelganger, alteration, bears, courser, disenchant) =
+        metamorphic_doppelganger_board();
+    destroy_the_alteration_in_response(&mut runner, doppelganger, alteration, bears, disenchant);
+
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    {
+        let obj = &runner.state().objects[&doppelganger];
+        assert_eq!(obj.name, "Grizzly Bears");
+        assert_eq!((obj.power, obj.toughness), (Some(2), Some(2)));
+    }
+    let index = copy_ability_index(&runner, doppelganger).unwrap_or_else(|| {
+        panic!(
+            "CR 602.2a + CR 707.9a: the copy keeps \"this ability\", got {:?}",
+            runner.state().objects[&doppelganger].abilities
+        )
+    });
+
+    // The Bears copy uses the retained ability (Dimir Doppelganger ruling).
+    runner
+        .activate(doppelganger, index)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    let obj = &runner.state().objects[&doppelganger];
+    assert_eq!(obj.name, "Centaur Courser");
+    assert!(
+        copy_ability_index(&runner, doppelganger).is_some(),
+        "the Courser copy keeps the ability too, got {:?}",
+        obj.abilities
+    );
+}
+
+/// House rule (an old save is refused, never rescued) + CR 602.2a: a trusted
+/// save of the F1 board, with the activation waiting on the stack and both its
+/// "this ability" text and its usage key stripped (a save from before
+/// 2026-11-05 has no usage key), decodes and is refused by the stack owner.
+/// The current save restores, and the activation resolves keeping the ability.
+#[test]
+fn a_trusted_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
+    let (mut runner, doppelganger, alteration, bears, _courser, disenchant) =
+        metamorphic_doppelganger_board();
+    destroy_the_alteration_in_response(&mut runner, doppelganger, alteration, bears, disenchant);
+    let save = trusted_save(&runner);
+
+    let mut stripped = save.clone();
+    let stack = stripped
+        .pointer_mut("/state/stack")
+        .expect("the trusted save holds the stack under `state`");
+    assert!(strip_field(stack, "announced_this_ability") > 0);
+    assert!(strip_field(stack, "announced_usage_key") > 0);
+    let error = restore_refusal(stripped);
+    assert_eq!(
+        error,
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("RESTORE_INCOMPATIBLE_ANNOUNCED_THIS_ABILITY:"),
+        "{error}"
+    );
+
+    // Positive pair: the current save restores and completes correctly.
+    let mut runner =
+        GameRunner::from_state(restore_checked(save).expect("a current save restores"));
+    assert!(
+        !aura_copy_effect_installed(&runner, alteration),
+        "the restored board no longer holds the Aura's copy effect"
+    );
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&doppelganger].name, "Grizzly Bears");
+    assert!(
+        copy_ability_index(&runner, doppelganger).is_some(),
+        "CR 707.9a: the restored activation keeps \"this ability\""
+    );
+}
+
+/// House rule + CR 602.2a: the same refusal through the raw form of the checked
+/// entry point (a save from before 2026-11-05 has no usage key).
+#[test]
+fn a_raw_save_from_before_the_usage_key_is_refused_by_the_stack_owner() {
+    let (mut runner, doppelganger, alteration, bears, _courser, disenchant) =
+        metamorphic_doppelganger_board();
+    destroy_the_alteration_in_response(&mut runner, doppelganger, alteration, bears, disenchant);
+    let save = raw_save(&runner);
+
+    let mut stripped = save.clone();
+    let stack = stripped
+        .pointer_mut("/stack")
+        .expect("the raw save holds the stack at its root");
+    assert!(strip_field(stack, "announced_this_ability") > 0);
+    assert!(strip_field(stack, "announced_usage_key") > 0);
+    assert_eq!(
+        restore_refusal(stripped),
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
+
+    // Positive pair: the unstripped raw save restores.
+    restore_checked(save).expect("a current raw save restores");
+}
+
+/// Plain Dimir Doppelganger (its printed ability), Grizzly Bears and Centaur
+/// Courser in P0's graveyard; the ability announced and parked at its target
+/// prompt (two legal targets). Returns `(runner, doppelganger, bears)`.
+fn doppelganger_at_its_target_prompt() -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Colorless, 1),
+            pool(ManaType::Blue, 1),
+            pool(ManaType::Black, 1),
+        ]
+        .concat(),
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+    let index = copy_ability_index(&runner, doppelganger).expect("the printed ability");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: doppelganger,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating the ability must be accepted");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for else {
+        panic!(
+            "CR 602.2b + CR 601.2c: the activation asks for its target, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    (runner, doppelganger, bears)
+}
+
+/// House rule + CR 602.2a + CR 602.2b: a trusted save parked at the
+/// activation's target prompt, with its "this ability" text and usage key
+/// stripped but its announcement record kept (a save from before 2026-11-05
+/// has no usage key), is refused by the in-flight owner through the record.
+/// The current save restores and completes.
+#[test]
+fn a_save_at_the_target_prompt_from_before_the_usage_key_is_refused_by_its_announcement_record() {
+    let (runner, doppelganger, bears) = doppelganger_at_its_target_prompt();
+    let save = trusted_save(&runner);
+
+    let mut stripped = save.clone();
+    let waiting_for = stripped
+        .pointer_mut("/state/waiting_for")
+        .expect("the trusted save holds the prompt under `state`");
+    assert!(strip_field(waiting_for, "announced_this_ability") > 0);
+    assert!(strip_field(waiting_for, "announced_usage_key") > 0);
+    // Reach-guard: the announcement record is the marker that refuses.
+    assert!(
+        count_field(waiting_for, "activation_record") > 0,
+        "the parked activation keeps its announcement record"
+    );
+    assert_eq!(
+        restore_refusal(stripped),
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
+
+    // Positive pair: the current save restores and completes correctly.
+    let mut runner =
+        GameRunner::from_state(restore_checked(save).expect("a current save restores"));
+    choose_announced_target(&mut runner, bears);
+    assert_priority(&runner, P0);
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&doppelganger].name, "Grizzly Bears");
+    assert!(
+        copy_ability_index(&runner, doppelganger).is_some(),
+        "CR 707.9a: the restored activation keeps \"this ability\""
+    );
+}
+
+/// House rule + CR 602.2a + CR 601.2c: a trusted save parked at the
+/// activation's target prompt, with its "this ability" text, usage key and
+/// announcement record all stripped (a save from before 2026-09-27 has no
+/// announcement record), is refused by the in-flight owner because the prompt
+/// it is parked at is only ever raised after the announcement. The positive
+/// pair is the unstripped restore of
+/// `a_save_at_the_target_prompt_from_before_the_usage_key_is_refused_by_its_announcement_record`.
+#[test]
+fn a_save_at_the_target_prompt_from_before_the_activation_record_is_refused_by_its_prompt() {
+    let (runner, _doppelganger, _bears) = doppelganger_at_its_target_prompt();
+    let mut stripped = trusted_save(&runner);
+    let waiting_for = stripped
+        .pointer_mut("/state/waiting_for")
+        .expect("the trusted save holds the prompt under `state`");
+    assert!(strip_field(waiting_for, "announced_this_ability") > 0);
+    assert!(strip_field(waiting_for, "announced_usage_key") > 0);
+    assert!(strip_field(waiting_for, "activation_record") > 0);
+    // Reach-guard: the classified prompt is the refusing fact.
+    assert_eq!(waiting_for["type"], "TargetSelection");
+    let error = restore_refusal(stripped);
+    assert_eq!(
+        error,
+        PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("RESTORE_INCOMPATIBLE_ANNOUNCED_THIS_ABILITY:"),
+        "{error}"
+    );
+}
+
+/// Volrath, the Shapestealer (verbatim Oracle text).
+const VOLRATH_ORACLE: &str = "At the beginning of combat on your turn, put a -1/-1 counter on up to one target creature.\n{1}: Until your next turn, Volrath becomes a copy of target creature with a counter on it, except it's 7/5 and it has this ability.";
+/// Training Grounds (verbatim Oracle text).
+const TRAINING_GROUNDS: &str = "Activated abilities of creatures you control cost {2} less to activate. This effect can't reduce the mana in that cost to less than one mana.";
+/// Suppression Field (verbatim Oracle text).
+const SUPPRESSION_FIELD: &str =
+    "Activated abilities cost {2} more to activate unless they're mana abilities.";
+
+/// Copied from `activation_cost_reduction_election.rs`: a −`amount` reducer of
+/// activated abilities of creatures you control with an optional floor.
+fn reducer(amount: u32, minimum_mana: Option<u32>) -> StaticDefinition {
+    StaticDefinition::new(StaticMode::ReduceAbilityCost {
+        mode: CostModifyMode::Reduce,
+        keyword: "activated".to_string(),
+        amount,
+        minimum_mana,
+        dynamic_count: None,
+        exemption: ActivationExemption::None,
+        activator: None,
+        targets: None,
+        frequency: None,
+    })
+    .affected(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::You),
+    ))
+}
+
+/// Copied from `activation_cost_reduction_election.rs`: an unfloored
+/// "activated abilities of creatures you control cost {N} less" reducer — the
+/// Professor Hojo shape, which no printed card on this tree carries yet, so it
+/// is built directly (synthetic).
+fn unfloored_reducer(amount: u32) -> StaticDefinition {
+    reducer(amount, None)
+}
+
+/// Positive control for the in-flight refusal (CR 601.2f + CR 602.2b + CR 602.2a
+/// + CR 707.9a): Volrath's "{1}: ... becomes a copy of target creature with a
+/// counter on it, except it's 7/5 and it has this ability." under Suppression
+/// Field (+2: `{3}`), Training Grounds (−2, floor one mana) and an unfloored −2
+/// reducer raises the cost-reduction election before the announcement (the two
+/// orders lock `{0}` and `{1}`). A current trusted save parked there holds a
+/// root that keeps "this ability" with no record, key or text yet; it restores,
+/// and answering the election announces and binds the text, so Volrath becomes a
+/// 7/5 Grizzly Bears with the ability.
+#[test]
+fn a_save_parked_before_the_announcement_still_restores_and_keeps_this_ability() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(ManaType::Colorless, 3));
+    let volrath = scenario
+        .add_creature(P0, "Volrath, the Shapestealer", 7, 5)
+        .as_legendary()
+        .with_subtypes(vec!["Phyrexian", "Shapeshifter"])
+        .from_oracle_text(VOLRATH_ORACLE)
+        .id();
+    scenario.add_enchantment_from_oracle(P0, "Training Grounds", TRAINING_GROUNDS);
+    scenario.add_enchantment_from_oracle(P0, "Suppression Field", SUPPRESSION_FIELD);
+    scenario
+        .add_creature(P0, "Reducer", 1, 1)
+        .with_static_definition(unfloored_reducer(2));
+    // Two creatures with a counter, so the target is chosen at a prompt.
+    let bears = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    scenario.with_counter(bears, CounterType::Plus1Plus1, 1);
+    let courser = printed(&mut scenario, P1, "Centaur Courser", Zone::Battlefield);
+    scenario.with_counter(courser, CounterType::Plus1Plus1, 1);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let index = copy_ability_index(&runner, volrath).expect("Volrath's copy ability");
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: volrath,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activating the ability must be accepted");
+    let WaitingFor::OrderCostReductions {
+        pending_cast,
+        outcomes,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "CR 601.2f: the two reductions lock different totals, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    // Reach-guards: this is the record-less root that keeps "this ability".
+    assert!(pending_cast.ability.activation_record.is_none());
+    assert!(pending_cast.ability.announced_usage_key.is_none());
+    assert!(pending_cast
+        .ability
+        .context
+        .announced_this_ability
+        .is_none());
+    assert!(chain_has_become_copy(&pending_cast.ability));
+    assert!(outcomes.len() > 1, "the election offers {outcomes:?}");
+    let order = outcomes[0].order.clone();
+
+    let mut runner = GameRunner::from_state(
+        restore_checked(trusted_save(&runner)).expect("a current save restores"),
+    );
+    runner
+        .act(GameAction::OrderCostReductions {
+            order,
+            hybrid_announcement: vec![],
+        })
+        .expect("the election must be accepted");
+    choose_announced_target(&mut runner, bears);
+    assert_priority(&runner, P0);
+    runner.resolve_top();
+    assert_completed(&runner);
+    let obj = &runner.state().objects[&volrath];
+    assert_eq!(obj.name, "Grizzly Bears");
+    assert_eq!(
+        (obj.power, obj.toughness),
+        (Some(7), Some(5)),
+        "except it's 7/5"
+    );
+    assert!(
+        retained_copy_ability(&runner, volrath).is_some(),
+        "CR 707.9a: the copy keeps \"this ability\", got {:?}",
+        obj.abilities
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A granted ability whose donor has left (Quicksilver Elemental through Kraj)
+// ---------------------------------------------------------------------------
+
+/// Quicksilver Elemental's own "{U}: This creature gains all activated
+/// abilities of target creature until end of turn." slot.
+fn quicksilver_gain_ability(runner: &GameRunner, quicksilver: ObjectId) -> usize {
+    runner.state().objects[&quicksilver]
+        .abilities
+        .iter()
+        .position(|ability| !has_become_copy(ability))
+        .expect("Quicksilver Elemental's printed {U} ability")
+}
+
+/// CR 611.2c + CR 400.7 + CR 707.2: Experiment Kraj ("Experiment Kraj has all
+/// activated abilities of each other creature with a +1/+1 counter on it.")
+/// has the ability of Dimir Doppelganger (with a +1/+1 counter); Quicksilver
+/// Elemental ("{U}: This creature gains all activated abilities of target
+/// creature until end of turn.") gains it from Kraj; Murder ("Destroy target
+/// creature.") destroys the Doppelganger. Quicksilver then announces the
+/// Doppelganger ability, in the same step, on Grizzly Bears: its text is read at
+/// announcement from the Doppelganger's last-known copiable values (CR 602.2a,
+/// CR 707.9a), so Quicksilver becomes Grizzly Bears with the ability and uses
+/// it again on Centaur Courser.
+///
+/// GUARD: green at b1e46f386f (last-known values read at resolution); it pins that the announcement-time binding keeps reading last-known values for a stamp whose donor has left (plan review r3, B1).
+#[test]
+fn quicksilver_elemental_keeps_a_doppelganger_ability_it_gained_through_kraj_after_the_doppelganger_died(
+) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Blue, 4),
+            pool(ManaType::Black, 5),
+            pool(ManaType::Colorless, 4),
+        ]
+        .concat(),
+    );
+    let kraj = printed(&mut scenario, P0, "Experiment Kraj", Zone::Battlefield);
+    let quicksilver = printed(
+        &mut scenario,
+        P0,
+        "Quicksilver Elemental",
+        Zone::Battlefield,
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    scenario.with_counter(doppelganger, CounterType::Plus1Plus1, 1);
+    let murder = printed(&mut scenario, P0, "Murder", Zone::Hand);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let old = stamp(&runner, doppelganger);
+
+    // Reach-guard: Kraj's copy ability is a grant stamped with the Doppelganger.
+    let kraj_index = granted_copy_ability(&runner, kraj);
+    assert_eq!(
+        runner.state().objects[&kraj].abilities[kraj_index].granting_object,
+        Some(old)
+    );
+    let gain = quicksilver_gain_ability(&runner, quicksilver);
+    runner
+        .activate(quicksilver, gain)
+        .target_object(kraj)
+        .resolve();
+    assert_completed(&runner);
+    assert!(
+        stamped_copy_ability(&runner, quicksilver, old).is_some(),
+        "CR 611.2c: Quicksilver's grant snapshots the stamped Doppelganger ability, got {:?}",
+        runner.state().objects[&quicksilver].abilities
+    );
+
+    runner.cast(murder).target_object(doppelganger).resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&doppelganger].zone, Zone::Graveyard);
+    assert!(
+        copy_ability_index(&runner, kraj).is_none(),
+        "Kraj's grant ended with the Doppelganger"
+    );
+    let index = stamped_copy_ability(&runner, quicksilver, old)
+        .expect("Quicksilver still has the ability until end of turn");
+
+    announce_targeted_activation(&mut runner, quicksilver, index, bears);
+    // Reach-guard: the key names the departed incarnation, so only the
+    // last-known values can answer for its text.
+    assert_eq!(
+        stacked_activation_key(&runner, quicksilver).provenance,
+        Some(old)
+    );
+    assert_ne!(
+        runner.state().objects[&doppelganger].incarnation,
+        old.incarnation
+    );
+    assert!(
+        has_become_copy(&stacked_this_ability(&runner, quicksilver)),
+        "CR 602.2a: the announcement bound the Doppelganger text"
+    );
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Grizzly Bears");
+    // The until-end-of-turn grant still gives a granted copy ability, so the
+    // retained one is told apart by its provenance.
+    let retained = retained_copy_ability(&runner, quicksilver).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: the copy keeps \"this ability\", got {:?}",
+            runner.state().objects[&quicksilver].abilities
+        )
+    });
+
+    runner
+        .activate(quicksilver, retained)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Centaur Courser");
+    assert!(retained_copy_ability(&runner, quicksilver).is_some());
+}
+
+/// The board of the cross-step rows, in main 2.
+struct QuicksilverKrajBoard {
+    runner: GameRunner,
+    quicksilver: ObjectId,
+    doppelganger: ObjectId,
+    bears: ObjectId,
+    courser: ObjectId,
+    /// The Doppelganger's battlefield incarnation, which Kraj's grant stamps.
+    old: ObjectIncarnationRef,
+}
+
+/// Experiment Kraj, Quicksilver Elemental and Dimir Doppelganger (with a +1/+1
+/// counter) on P0's battlefield; Grizzly Bears and Centaur Courser in P0's
+/// graveyard. Main 1: Quicksilver's {U} on Kraj, then Murder on the
+/// Doppelganger. Then the game moves through combat to main 2, where P0's pool
+/// is refilled (CR 500.5 emptied it). Only reach-guards that hold at
+/// b1e46f386f too.
+fn quicksilver_kraj_board_in_main_2() -> QuicksilverKrajBoard {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Quicksilver's {U}, then Murder {1}{B}{B}.
+    scenario.with_mana_pool(
+        P0,
+        [
+            pool(ManaType::Blue, 1),
+            pool(ManaType::Black, 2),
+            pool(ManaType::Colorless, 1),
+        ]
+        .concat(),
+    );
+    let kraj = printed(&mut scenario, P0, "Experiment Kraj", Zone::Battlefield);
+    let quicksilver = printed(
+        &mut scenario,
+        P0,
+        "Quicksilver Elemental",
+        Zone::Battlefield,
+    );
+    let doppelganger = add_dimir_doppelganger(&mut scenario);
+    scenario.with_counter(doppelganger, CounterType::Plus1Plus1, 1);
+    let murder = printed(&mut scenario, P0, "Murder", Zone::Hand);
+    let bears = printed(&mut scenario, P0, "Grizzly Bears", Zone::Graveyard);
+    let courser = printed(&mut scenario, P0, "Centaur Courser", Zone::Graveyard);
+    let mut runner = scenario.build();
+    evaluate_layers(runner.state_mut());
+    let old = stamp(&runner, doppelganger);
+
+    // Main 1. Reach-guard: Kraj's copy ability is a grant stamped `old`.
+    let kraj_index = granted_copy_ability(&runner, kraj);
+    assert_eq!(
+        runner.state().objects[&kraj].abilities[kraj_index].granting_object,
+        Some(old)
+    );
+    let gain = quicksilver_gain_ability(&runner, quicksilver);
+    runner
+        .activate(quicksilver, gain)
+        .target_object(kraj)
+        .resolve();
+    assert_completed(&runner);
+    assert!(
+        stamped_copy_ability(&runner, quicksilver, old).is_some(),
+        "CR 611.2c: Quicksilver's grant snapshots the stamped Doppelganger ability, got {:?}",
+        runner.state().objects[&quicksilver].abilities
+    );
+    runner.cast(murder).target_object(doppelganger).resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&doppelganger].zone, Zone::Graveyard);
+    assert!(
+        copy_ability_index(&runner, kraj).is_none(),
+        "Kraj's grant ended with the Doppelganger"
+    );
+
+    // Main 2.
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[])
+        .expect("declaring no attackers must be accepted");
+    runner.advance_to_phase(Phase::PostCombatMain);
+    assert_eq!(runner.state().phase, Phase::PostCombatMain);
+    assert_priority(&runner, P0);
+    assert!(
+        stamped_copy_ability(&runner, quicksilver, old).is_some(),
+        "CR 611.2a: Quicksilver still has the ability until end of turn"
+    );
+    assert!(
+        a_live_grant_names(&runner, old),
+        "the live grant still names the departed Doppelganger"
+    );
+    // Board setup, not a prompt answer: two {1}{U}{B} activations.
+    for kind in [ManaType::Blue, ManaType::Black, ManaType::Colorless] {
+        for unit in pool(kind, 2) {
+            runner.state_mut().players[0].mana_pool.add(unit);
+        }
+    }
+    QuicksilverKrajBoard {
+        runner,
+        quicksilver,
+        doppelganger,
+        bears,
+        courser,
+        old,
+    }
+}
+
+/// CR 611.2c + CR 611.2a + CR 514.2 + CR 400.7 + CR 707.2 + CR 608.2h +
+/// CR 602.2a + CR 707.9a: Experiment Kraj ("Experiment Kraj has all activated
+/// abilities of each other creature with a +1/+1 counter on it.") has the
+/// ability of Dimir Doppelganger ("{1}{U}{B}: Exile target creature card from a
+/// graveyard. This creature becomes a copy of that card, except it has this
+/// ability."); in main 1 Quicksilver Elemental ("{U}: This creature gains all
+/// activated abilities of target creature until end of turn.") gains it from
+/// Kraj, and Murder ("Destroy target creature.") destroys the Doppelganger. The
+/// grant is fixed in main 1 and lasts until cleanup, so in main 2 Quicksilver
+/// still has the ability; its text is the departed Doppelganger's last-known
+/// copiable values, which the step transitions keep while the grant names
+/// them. Quicksilver becomes Grizzly Bears with the ability and uses it again
+/// on Centaur Courser. In the next turn the grant has ended and the kept values
+/// are gone.
+///
+/// REVERT DISCRIMINATOR: at b1e46f386f the step transition after Murder drops the Doppelganger's last-known copiable values (only own-copy sources are kept), so in main 2 the binding finds no text and Quicksilver becomes Grizzly Bears without the Doppelganger ability. At the merge base aea086271d the copy keeps the holder's own printed slot 0 instead, Quicksilver's "{U}: This creature gains all activated abilities of target creature until end of turn" (read from that commit's RetainPrintedAbilityFromSource fold, not run). Both fail the retained-ability assertion.
+#[test]
+fn quicksilver_elemental_keeps_a_doppelganger_ability_from_kraj_in_main_2_after_the_doppelganger_died_in_main_1(
+) {
+    let QuicksilverKrajBoard {
+        mut runner,
+        quicksilver,
+        doppelganger,
+        bears,
+        courser,
+        old,
+    } = quicksilver_kraj_board_in_main_2();
+    // Positive half of the drop pair: the values are kept across the steps.
+    assert!(
+        has_last_known_values(&runner, old),
+        "CR 608.2h: the departed Doppelganger's last-known copiable values are kept"
+    );
+    let index = stamped_copy_ability(&runner, quicksilver, old)
+        .expect("Quicksilver still has the stamped ability");
+
+    announce_targeted_activation(&mut runner, quicksilver, index, bears);
+    assert_eq!(
+        stacked_activation_key(&runner, quicksilver).provenance,
+        Some(old)
+    );
+    assert_ne!(
+        runner.state().objects[&doppelganger].incarnation,
+        old.incarnation,
+        "only the last-known values can answer for the stamp"
+    );
+    assert!(
+        has_become_copy(&stacked_this_ability(&runner, quicksilver)),
+        "CR 602.2a: the announcement bound the Doppelganger text"
+    );
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Grizzly Bears");
+    let retained = retained_copy_ability(&runner, quicksilver).unwrap_or_else(|| {
+        panic!(
+            "CR 707.9a: the copy keeps \"this ability\", got {:?}",
+            runner.state().objects[&quicksilver].abilities
+        )
+    });
+    {
+        let ability = &runner.state().objects[&quicksilver].abilities[retained];
+        assert_eq!(
+            ability.granting_object, None,
+            "CR 707.9a: the copy keeps the ability's text, not the grant"
+        );
+        assert!(ability.grant_chain.is_empty());
+    }
+
+    runner
+        .activate(quicksilver, retained)
+        .target_object(courser)
+        .resolve();
+    assert_completed(&runner);
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&quicksilver].name, "Centaur Courser");
+    assert!(retained_copy_ability(&runner, quicksilver).is_some());
+
+    // CR 514.2: the grant ends in cleanup; the next step transition drops the
+    // values it kept (negative half, on the same key).
+    runner.advance_to_phase(Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P1);
+    assert!(
+        !a_live_grant_names(&runner, old),
+        "the until-end-of-turn grant has ended"
+    );
+    assert!(
+        !has_last_known_values(&runner, old),
+        "the kept values go once no live grant names them"
+    );
+}
+
+/// House rule (an old save is refused, never rescued) + CR 611.2c: a trusted
+/// save in main 2 of the cross-step board, written before step transitions
+/// kept the values a live grant names (the Doppelganger's last-known copiable
+/// values already dropped), is refused. The current save restores and the
+/// ability keeps "this ability".
+#[test]
+fn a_trusted_save_from_before_the_step_keep_is_refused_by_the_live_grant() {
+    let board = quicksilver_kraj_board_in_main_2();
+    let save = trusted_save(&board.runner);
+
+    let mut stripped = save.clone();
+    assert_eq!(
+        strip_object_entry(
+            &mut stripped,
+            "/state/lki_copiable_values_by_incarnation",
+            board.doppelganger,
+        ),
+        1,
+        "the save holds the Doppelganger's last-known copiable values"
+    );
+    let error = restore_refusal(stripped);
+    assert_eq!(
+        error,
+        PersistedRestoreError::LegacyGrantedAbilityDonorValuesNotRestorable
+    );
+    assert!(
+        error
+            .to_string()
+            .starts_with("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES:"),
+        "{error}"
+    );
+
+    // Positive pair: the current save (with the main-2 pool) restores and completes.
+    let mut runner =
+        GameRunner::from_state(restore_checked(save).expect("a current save restores"));
+    let index = stamped_copy_ability(&runner, board.quicksilver, board.old)
+        .expect("Quicksilver still has the stamped ability");
+    announce_targeted_activation(&mut runner, board.quicksilver, index, board.bears);
+    runner.resolve_top();
+    assert_completed(&runner);
+    assert_eq!(
+        runner.state().objects[&board.quicksilver].name,
+        "Grizzly Bears"
+    );
+    assert!(
+        retained_copy_ability(&runner, board.quicksilver).is_some(),
+        "CR 707.9a: the restored activation keeps \"this ability\""
+    );
+}
+
+/// House rule + CR 611.2c: the same refusal through the raw form of the checked
+/// entry point (a save written before step transitions kept the values a live
+/// grant names).
+#[test]
+fn a_raw_save_from_before_the_step_keep_is_refused_by_the_live_grant() {
+    let board = quicksilver_kraj_board_in_main_2();
+    let save = raw_save(&board.runner);
+
+    let mut stripped = save.clone();
+    assert_eq!(
+        strip_object_entry(
+            &mut stripped,
+            "/lki_copiable_values_by_incarnation",
+            board.doppelganger,
+        ),
+        1,
+        "the save holds the Doppelganger's last-known copiable values"
+    );
+    assert_eq!(
+        restore_refusal(stripped),
+        PersistedRestoreError::LegacyGrantedAbilityDonorValuesNotRestorable
+    );
+
+    // Positive pair: the unstripped raw save restores.
+    restore_checked(save).expect("a current raw save restores");
 }
