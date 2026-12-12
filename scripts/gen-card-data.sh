@@ -9,6 +9,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/mtgjson-fetch.sh
 source "$SCRIPT_DIR/lib/mtgjson-fetch.sh"
+# shellcheck source=scripts/lib/sha256.sh
+source "$SCRIPT_DIR/lib/sha256.sh"
 
 DATA_DIR="data"
 OUTPUT_DIR="client/public"
@@ -377,7 +379,7 @@ cp "$PROVENANCE_OUTPUT" "$DATA_DIR/card-data.provenance.json"
 # so old WASM bundles continue resolving their own old hashed URL even after
 # new deploys publish new card-data. This makes WASM/card-data schema drift
 # across deploys structurally impossible.
-DATA_HASH=$(sha256sum "$OUTPUT" | awk '{print substr($1, 1, 16)}')
+DATA_HASH=$("${SHA256_CMD[@]}" "$OUTPUT" | awk '{print substr($1, 1, 16)}')
 HASHED_OUTPUT="${OUTPUT_DIR}/card-data-${DATA_HASH}.json"
 # Prune older hashed copies from this directory so local public/ doesn't grow
 # unbounded across regenerations. Deploy targets (R2) keep their own history.
