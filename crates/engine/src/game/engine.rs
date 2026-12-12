@@ -1953,10 +1953,11 @@ fn apply_action_boundary_core(
                     }));
                 }
             };
-            // CR 601.2h + CR 602.2b + CR 605.3b: a parked counter-cost root's subtree is
-            // finished and the root resumed before the action returns; when that made
+            // CR 601.2h + CR 602.2b + CR 605.3b + CR 730.3a: a parked cost-move
+            // root's subtree is finished and the root resumed before the action
+            // returns (the drain decides which roots are due); when that made
             // progress, its events join the convergence pass below.
-            let resumed_parked_root = match resume_parked_counter_cost_root_at_action_boundary(
+            let resumed_parked_root = match resume_parked_cost_move_root_at_action_boundary(
                 state,
                 &result.waiting_for,
                 &mut result.events,
@@ -2134,8 +2135,11 @@ fn owed_spell_final_part_is_due(state: &mut GameState, result: &ActionResult) ->
     owes_spell_final_part && resolution_instructions_are_done(state)
 }
 
-/// CR 601.2h + CR 602.2b + CR 605.3b + CR 608.2c: the action-boundary resume
-/// authority for a parked counter-cost root under a Priority result. A handler
+/// CR 601.2h + CR 602.2b + CR 605.3b + CR 608.2c + CR 730.3a: the
+/// action-boundary resume authority for a parked cost-move root under a Priority
+/// result. It covers a counter-cost root under a live replacement subtree and a
+/// generic cost move whose component-order delivery has just finished (a merged
+/// permanent's library cost). A handler
 /// may finish the root's subtree by draining directly (a resolution-time cost
 /// choice, a mana-colour choice, a Prevented-arm child block), or leave it one
 /// advanceable step short (a mana-colour child whose last instruction is the
@@ -2146,22 +2150,35 @@ fn owed_spell_final_part_is_due(state: &mut GameState, result: &ActionResult) ->
 /// boundary's loop runs here, finishing the subtree and resuming the root before
 /// the action returns. `Some` only when that made progress — the wait changed or
 /// the root left its slot — so a subtree the loop cannot advance (residual 3)
-/// runs no convergence pass. Inert with no counter-cost root parked.
-fn resume_parked_counter_cost_root_at_action_boundary(
+/// runs no convergence pass. Inert with no cost-move root parked.
+fn resume_parked_cost_move_root_at_action_boundary(
     state: &mut GameState,
     waiting_for: &WaitingFor,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<WaitingFor>, EngineError> {
+    // CR 730.3a: only the merged-permanent split enters here off its component
+    // order. Every other parked root keeps its own readiness path — notably a
+    // counter-addition unless payment, whose concession reconciliation needs the
+    // interrupted draw sequence restored first (CR 121.6b). Counter-cost roots
+    // keep the existing action-boundary readiness rule.
+    let merged_split = matches!(
+        state.pending_cost_move_resume,
+        Some(PendingCostMoveResume::Cast {
+            completion: PendingCostMoveCompletion::FinishPending,
+            ..
+        })
+    );
     if !matches!(waiting_for, WaitingFor::Priority { .. })
-        || state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent
+        || (state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent && !merged_split)
     {
         return Ok(None);
     }
     sync_waiting_for(state, waiting_for);
     let events_before = events.len();
     resume_pending_continuation_if_priority(state, events)?;
-    let progressed = state.waiting_for != *waiting_for
-        || state.counter_cost_root_subtree() == CounterCostRootSubtree::Absent;
+    // A counter-cost root and the merged-split cost move both signal progress the
+    // same way: the root left its slot, or the answer raised a new wait.
+    let progressed = state.waiting_for != *waiting_for || state.pending_cost_move_resume.is_none();
     if !progressed {
         // CR 603.2 + CR 603.3: the loop advanced part of the subtree and stopped
         // short of the root. Whatever it emitted waits in the still-live
@@ -7105,9 +7122,9 @@ fn submit_ordinary_phyrexian_choices(
             .map(|p| p.mana_pool.clone())
             .ok_or_else(|| EngineError::InvalidAction("Player not found".to_string()))?;
         let activation_ability_index = pending_ref.activation_ability_index;
-        let current_shards = if let Some(ability_index) = activation_ability_index {
+        let current_shards = if activation_ability_index.is_some() {
             let activation_context =
-                casting::activation_payment_context(state, spell_object, Some(ability_index));
+                casting::pending_activation_payment_context(state, pending_ref);
             let activation_ctx = activation_context.as_payment_context();
             let mana_spend_permission = casting::player_mana_spend_permission_for_payment(
                 state,
@@ -9706,9 +9723,11 @@ pub(crate) enum CostMoveDrainBoundary {
 
 /// CR 601.2h + CR 602.2b + CR 605.3b + CR 616.1: Drain the one typed cost-move
 /// root eligible at this exact reducer boundary. Replacement delivery happens
-/// before ordinary continuations; the common Priority boundary only resumes
-/// Delve, mana-ability cursors, and a counter-cost root whose replacement
-/// subtree has retired, after those continuations have settled.
+/// before ordinary continuations; the common Priority boundary resumes Delve and
+/// a generic `FinishPending` cost move (a merged permanent's component-order
+/// delivery returns here, not through a replacement), mana-ability cursors, and
+/// a counter-cost root whose replacement subtree has retired, after those
+/// continuations have settled.
 pub(crate) fn drain_pending_cost_move_resume(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -9800,7 +9819,8 @@ pub(crate) fn drain_pending_cost_move_resume(
                     state.pending_cost_move_resume,
                     Some(
                         PendingCostMoveResume::Cast {
-                            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+                            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. }
+                                | PendingCostMoveCompletion::FinishPending,
                             ..
                         } | PendingCostMoveResume::ManaAbilityPayment { .. }
                             | PendingCostMoveResume::CounterCostRemovalPayment { .. }
@@ -9979,7 +9999,7 @@ pub(crate) fn cost_includes_draw_instruction(cost: &crate::types::ability::Abili
 /// replacement subtree is still live: `resume_resolution_frames` advances one
 /// top frame per pass, so a subtree several frames deep needs several, and the
 /// root resumes in the pass that retires the last of it (a due root resumes
-/// mid-pass through `resume_due_counter_cost_root`; the cost-move drain admits
+/// mid-pass through `resume_due_cost_move_root`; the cost-move drain admits
 /// it at `PriorityBoundary`). Second (CR 117.2e + CR 614.6), a pass that leaves
 /// a copy owner or a post-replacement drain on top at priority: a substitute's
 /// retired drain or completed inner copy owner exposed it, and the work it
@@ -10112,14 +10132,20 @@ pub(super) fn top_frame_owes_resolving_work(state: &GameState) -> bool {
     )
 }
 
-/// CR 601.2h + CR 605.3b + CR 608.2c + CR 616.1: once a parked counter-cost
-/// root's replacement subtree has retired, resume that root at this boundary
-/// before any further frame, liminal-entry or phase-transition work.
-fn resume_due_counter_cost_root(
+/// CR 601.2h + CR 605.3b + CR 608.2c + CR 616.1: resume a parked cost-move root
+/// at this boundary, before any further frame, liminal-entry or phase-transition
+/// work. The drain decides which roots are due here: a counter-cost root whose
+/// replacement subtree has retired, a Delve completion, or a generic
+/// `FinishPending` move whose component-order delivery returned to priority
+/// (CR 730.3a). A root still under a live replacement, or one whose replacement
+/// subtree is unfinished, is refused by the drain itself.
+fn resume_due_cost_move_root(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EngineError> {
-    if matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.counter_cost_root_is_due()
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_cost_move_resume.is_some()
+        && state.pending_replacement.is_none()
     {
         super::life_safety::observe_boundary_carrier(state);
         let _ =
@@ -10150,7 +10176,7 @@ fn resume_pending_continuation_pass(
             effects::drain_pending_continuation(state, events);
             effects::counters::resume_copy_target_entry_completions(state, events)?;
         }
-        resume_due_counter_cost_root(state, events)?;
+        resume_due_cost_move_root(state, events)?;
         if matches!(state.waiting_for, WaitingFor::Priority { .. })
             && deferred_life_boundary.is_none_or(|boundary| state.resolution_stack.len() > boundary)
         {
@@ -10165,7 +10191,7 @@ fn resume_pending_continuation_pass(
                 effects::drain_pending_continuation(state, events);
             }
         }
-        resume_due_counter_cost_root(state, events)?;
+        resume_due_cost_move_root(state, events)?;
         let mut drained_deferred_life = false;
         if matches!(state.waiting_for, WaitingFor::Priority { .. })
             && state
@@ -20313,14 +20339,15 @@ fn apply_non_priority_pass_action(
     )?
     .unwrap_or(waiting_for);
 
-    // CR 704.3 + CR 117.5 + CR 117.3c: a parked counter-cost root's subtree is
-    // finished and the root resumed before the pipeline below, so the activation
-    // is on the stack before the game checks state-based actions — no player
+    // CR 704.3 + CR 117.5 + CR 117.3c: a parked cost-move root's subtree is
+    // finished and the root resumed before the pipeline below (the drain decides
+    // which roots are due), so the activation is on the stack before the game
+    // checks state-based actions — no player
     // receives priority mid-activation (CR 602.2b + CR 601.2h), and triggers
     // those actions cause go on the stack above the activation (CR 603.3). Same
     // authority as the action boundary's call in `apply_action_boundary_core`.
     let waiting_for =
-        resume_parked_counter_cost_root_at_action_boundary(state, &waiting_for, &mut events)?
+        resume_parked_cost_move_root_at_action_boundary(state, &waiting_for, &mut events)?
             .unwrap_or(waiting_for);
 
     // Run post-action pipeline (SBAs, triggers, layers) and check for terminal states.
@@ -22860,9 +22887,8 @@ pub(super) fn handle_spend_pool_mana(
     // Owned holders so the context's borrowed slices outlive the eligibility check.
     let spell_meta;
     let activation_context;
-    let ctx = if let Some(ability_index) = activation_ability_index {
-        activation_context =
-            super::casting::activation_payment_context(state, object_id, Some(ability_index));
+    let ctx = if activation_ability_index.is_some() {
+        activation_context = casting::pending_activation_payment_context(state, pending);
         Some(activation_context.as_payment_context())
     } else {
         spell_meta = super::casting::build_spell_meta(state, player, object_id);
@@ -22923,8 +22949,7 @@ fn handle_spend_pool_mana_for_mana_ability(
     let cost = mana_abilities::pending_mana_sub_cost(state, pending)?.ok_or_else(|| {
         EngineError::InvalidAction("This mana ability has no mana cost to pay".to_string())
     })?;
-    let activation_context =
-        casting::activation_payment_context(state, pending.source_id, pending.ability_index);
+    let activation_context = casting::pending_mana_ability_payment_context(state, pending);
     ensure_pool_unit_can_pay(
         state,
         player,
@@ -22982,7 +23007,7 @@ fn mana_unit_eligible_for_cost(
     unit: &crate::types::mana::ManaShape,
     cost: &crate::types::mana::ManaCost,
     ctx: Option<&crate::types::mana::PaymentContext<'_>>,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> bool {
     use crate::types::mana::{ManaCost, ManaType};
     use mana_payment::ShardRequirement;
@@ -23013,8 +23038,9 @@ fn mana_unit_eligible_for_cost(
         // CR 107.4: a unit pays a shard if its color (or attribute, for {S}/{Z})
         // is among those the shard accepts.
         let accepts = |c: ManaType| {
-            unit.color == c
-                || mana_spend_permission.is_some_and(|permission| permission.allows_payment_as(c))
+            mana_spend_permission
+                .unwrap_or_default()
+                .accepts(unit.color, c)
         };
         match mana_payment::shard_to_mana_type(shard) {
             ShardRequirement::Single(mt) => accepts(mt),
@@ -23022,14 +23048,14 @@ fn mana_unit_eligible_for_cost(
             ShardRequirement::Phyrexian(c) => accepts(c),
             ShardRequirement::HybridPhyrexian(a, b) => accepts(a) || accepts(b),
             // {2/C} and {C/color}: payable with the color, or (for {2/C}) generic.
-            ShardRequirement::TwoGenericHybrid(c) => accepts(c),
+            ShardRequirement::TwoGenericHybrid(_) => true,
             ShardRequirement::ColorlessHybrid(c) => accepts(ManaType::Colorless) || accepts(c),
             ShardRequirement::Snow => unit.is_snow(),
             ShardRequirement::TwoOrMoreColorSource => unit.source_could_produce_two_or_more_colors,
             // {X} contributes nothing off the stack (CR 107.3); generic-payable
             // when X > 0 is already covered by the `generic` check above.
             ShardRequirement::X => false,
-            ShardRequirement::TwoGenericHybridPhyrexian(c) => accepts(c),
+            ShardRequirement::TwoGenericHybridPhyrexian(_) => true,
         }
     })
 }

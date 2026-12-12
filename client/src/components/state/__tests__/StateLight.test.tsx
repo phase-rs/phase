@@ -38,6 +38,15 @@ function declarations(selector: string): Map<string, string> {
   return rules[0];
 }
 
+/** Every rule with this exact selector that sets `property` must set it to
+ *  `expected`: a later override further down the sheet cannot change what the
+ *  replay board falls back to unseen. */
+function everyRuleSets(selector: string, property: string, expected: string) {
+  const values = declarationsOf(selector).flatMap((rule) => (rule.has(property) ? [rule.get(property)!] : []));
+  expect(values.length).toBeGreaterThan(0);
+  for (const value of values) expect(value).toBe(expected);
+}
+
 describe("StateLight", () => {
   afterEach(cleanup);
 
@@ -100,9 +109,40 @@ describe("StateLight", () => {
     // The local seat's wash grows by the room under the board row, which the
     // page publishes, so it ends at the screen's bottom edge.
     const bottom = declarations('.state-light[data-state-side="bottom"]');
-    expect(bottom.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
-    expect(bottom.get("height")).toBe("calc(50% + var(--wash-below, 0px))");
-    expect(declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]').get("height"))
-      .toBe("calc(58% + var(--wash-below, 0px))");
+    // Where nothing publishes it (the replay board), amber and rose keep their
+    // old 8% below the board.
+    expect(bottom.get("bottom")).toBe("calc(0px - var(--wash-below, 8%))");
+    expect(bottom.get("height")).toBe("calc(50% + var(--wash-below, 8%))");
+    const emerald = declarations('.state-light[data-state-tone="emerald"][data-state-side="bottom"]');
+    expect(emerald.get("bottom")).toBe("calc(0px - var(--wash-below, 0px))");
+    expect(emerald.get("height")).toBe("calc(58% + var(--wash-below, 0px))");
+    // No later rule for the same selector may change those fallbacks.
+    const bottomSelector = '.state-light[data-state-side="bottom"]';
+    const unquoted = (selector: string) => selector.replace(/["'\s]/g, "");
+    everyRuleSets(bottomSelector, "bottom", "calc(0px - var(--wash-below, 8%))");
+    everyRuleSets(bottomSelector, "height", "calc(50% + var(--wash-below, 8%))");
+    const emeraldSelector = '.state-light[data-state-tone="emerald"][data-state-side="bottom"]';
+    everyRuleSets(emeraldSelector, "bottom", "calc(0px - var(--wash-below, 0px))");
+    everyRuleSets(emeraldSelector, "height", "calc(58% + var(--wash-below, 0px))");
+    // Check .state-light rules with an explicit bottom-side equality
+    // selector after removing quotes and spaces.
+    const sheet = STYLESHEET.replace(/\/\*[\s\S]*?\*\//g, "");
+    const bottomRules = [...sheet.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((rule) => {
+      // The browser matches `[a=b]`, `[a="b"]` and `[a = b]` alike, so compare
+      // with quotes and spaces removed.
+      const selector = unquoted(rule[1].trim());
+      return selector.includes(".state-light") && selector.includes("[data-state-side=bottom]");
+    });
+    // A new matching selector must be added to the allowlist and its
+    // fallback checked here.
+    const known = new Set([unquoted(bottomSelector), unquoted(emeraldSelector)]);
+    const unknown = bottomRules.map((rule) => unquoted(rule[1].trim())).filter((selector) => !known.has(selector));
+    expect(unknown).toEqual([]);
+    for (const rule of bottomRules) {
+      const fallback = unquoted(rule[1]).includes("data-state-tone=emerald") ? "0px" : "8%";
+      for (const match of rule[2].matchAll(/(?:^|;)\s*(bottom|height)\s*:\s*([^;]+)/g)) {
+        expect(match[2].replace(/\s+/g, " ").trim(), `${rule[1].trim()} ${match[1]}`).toContain(`var(--wash-below, ${fallback})`);
+      }
+    }
   });
 });

@@ -3137,6 +3137,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         ref enter_with_counters,
         ref second_keep,
         ref prior_kept,
+        ref constraint,
     } = state.waiting_for
     {
         if !can_view_private_for_player(player) {
@@ -3186,6 +3187,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                         })
                     }),
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                    // The budget is printed on the card (public); it names no card.
+                    constraint: constraint.clone(),
                 };
             } else {
                 // CR 701.20e + CR 608.2h: private pile — every other viewer
@@ -3222,6 +3225,8 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                     enter_with_counters: enter_with_counters.clone(),
                     second_keep: None,
                     prior_kept: prior_kept.iter().map(|_| ObjectId(0)).collect(),
+                    // The budget is printed on the card (public); it names no card.
+                    constraint: constraint.clone(),
                 };
             }
         }
@@ -5602,6 +5607,7 @@ fn redact_ability_payment(
     // Cleared on every prompt-held carrier, including resolving abilities,
     // before the trigger-source payment entries below.
     ability.announced_usage_key = None;
+    ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
@@ -5674,6 +5680,7 @@ fn redact_pending_mana_ability_payment(
     // key is engine authority — never shown to a viewer. The single
     // choke point: every owner call site routes through here.
     pending.announced_usage_key = None;
+    pending.granted_activation_payment = None;
     pending.selected_taps_for_mana.clear();
     // CR 400.2 + CR 613.1f: the activation-time definition snapshot is a
     // stamped clone like the TCE grant payloads — a mana ability a hidden-zone
@@ -6865,6 +6872,9 @@ fn redact_hidden_library_identity_carriers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::effects::dig::constrained_dig_fixture::{
+        budget_dig, budget_le_4, library_card, main_phase_state, resolve_dig,
+    };
     use crate::game::engine::{apply, EngineError};
     use crate::game::merge::{merge_object_onto, MergeSide};
     use crate::game::morph::{apply_face_down_creature_characteristics, manifest};
@@ -6877,7 +6887,7 @@ mod tests {
     use crate::types::ability::{
         AbilityCost, AbilityDefinition, AbilityKind, BeholdCostAction, CostPaidObjectSnapshot,
         Effect, FaceDownProfile, QuantityExpr, ReplacementDefinition, ResolvedAbility,
-        TargetFilter,
+        TargetFilter, TypeFilter, TypedFilter,
     };
     use crate::types::ability::{EffectKind, TargetRef};
     use crate::types::actions::GameAction;
@@ -10396,6 +10406,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -12547,6 +12558,82 @@ mod tests {
             opponent_view.waiting_for,
             WaitingFor::DigBottomOrder { cards: ref c, .. } if *c == vec![ObjectId(0); 2]
         ));
+    }
+
+    /// CR 400.2 + CR 701.20e: a dig keep's budget is printed on the card, so a
+    /// viewer without private access still sees it on both rebuilt prompts —
+    /// the private pile (full pile, public count) and the pile revealed to
+    /// every seat (eligibility lengths kept) — while every card identity is
+    /// blanked.
+    #[test]
+    fn dig_budget_survives_both_non_chooser_rebuilds() {
+        let opponent_prompt = |reveal: bool| {
+            let (mut state, source) = main_phase_state();
+            for mana_value in [1, 3, 2] {
+                library_card(
+                    &mut state,
+                    ManaCost::generic(mana_value),
+                    CoreType::Artifact,
+                );
+            }
+            for _ in 0..2 {
+                library_card(&mut state, ManaCost::zero(), CoreType::Land);
+            }
+            let mut effect = budget_dig(Some(budget_le_4()));
+            let Effect::Dig {
+                filter,
+                reveal: dig_reveal,
+                ..
+            } = &mut effect
+            else {
+                unreachable!("budget_dig builds a Dig");
+            };
+            // Ao's "nonland permanent cards": three of the five looked-at cards.
+            *filter = TargetFilter::Typed(
+                TypedFilter::permanent().with_type(TypeFilter::Non(Box::new(TypeFilter::Land))),
+            );
+            *dig_reveal = reveal;
+            resolve_dig(&mut state, source, effect);
+            filter_state_for_viewer(&state, P1).waiting_for
+        };
+
+        let WaitingFor::DigChoice {
+            cards,
+            selectable_cards,
+            keep_count,
+            constraint,
+            ..
+        } = opponent_prompt(false)
+        else {
+            panic!("expected the opponent's DigChoice projection");
+        };
+        assert_eq!((cards.len(), selectable_cards.len(), keep_count), (5, 5, 5));
+        assert!(cards
+            .iter()
+            .chain(&selectable_cards)
+            .all(|id| *id == ObjectId(0)));
+        assert_eq!(constraint, Some(budget_le_4()), "private pile");
+
+        let WaitingFor::DigChoice {
+            cards,
+            selectable_cards,
+            keep_count,
+            constraint,
+            ..
+        } = opponent_prompt(true)
+        else {
+            panic!("expected the opponent's DigChoice projection");
+        };
+        assert_eq!((cards.len(), selectable_cards.len(), keep_count), (5, 3, 3));
+        assert!(cards
+            .iter()
+            .chain(&selectable_cards)
+            .all(|id| *id == ObjectId(0)));
+        assert_eq!(
+            constraint,
+            Some(budget_le_4()),
+            "pile revealed to every seat"
+        );
     }
 
     /// CR 701.25a: surveil is "look at the top N cards of your library" — the
@@ -15557,6 +15644,7 @@ mod tests {
                 ability_index: None,
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,

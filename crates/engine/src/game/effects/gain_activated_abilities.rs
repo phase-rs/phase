@@ -34,16 +34,18 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (donor_filter, recipient, scope, duration) = match &ability.effect {
+    let (donor_filter, recipient, scope, concession, duration) = match &ability.effect {
         Effect::GainActivatedAbilitiesOfTarget {
             target,
             recipient,
             scope,
+            mana_spend_concession,
             duration,
         } => (
             target.clone(),
             recipient.clone(),
             *scope,
+            *mana_spend_concession,
             duration
                 .clone()
                 .or(ability.duration.clone())
@@ -53,6 +55,7 @@ pub fn resolve(
             TargetFilter::Any,
             TargetFilter::SelfRef,
             GrantedAbilityScope::ActivatedOnly,
+            None,
             ability.duration.clone().unwrap_or(Duration::UntilEndOfTurn),
         ),
     };
@@ -102,7 +105,7 @@ pub fn resolve(
     let modifications: Vec<ContinuousModification> = state
         .objects
         .get(&donor_id)
-        .map(|donor| snapshot_granted_modifications(donor, scope))
+        .map(|donor| snapshot_granted_modifications(donor, scope, concession))
         .unwrap_or_default();
 
     // CR 611.2b: a grant that affects zero abilities (donor has none) is not an
@@ -207,6 +210,7 @@ pub fn resolve(
 fn snapshot_granted_modifications(
     donor: &GameObject,
     scope: GrantedAbilityScope,
+    concession: Option<crate::types::ability::ManaSpendConcession>,
 ) -> Vec<ContinuousModification> {
     let mut mods = Vec::new();
     for a in donor.abilities.iter() {
@@ -225,8 +229,12 @@ fn snapshot_granted_modifications(
                 }
             }
         }
+        let mut definition = a.clone();
+        // CR 609.4b: A donor's concession names the donor's instance.
+        definition.activated_ability_grant = None;
+        definition.activation_mana_spend_concession = concession;
         mods.push(ContinuousModification::GrantAbility {
-            definition: Box::new(a.clone()),
+            definition: Box::new(definition),
         });
     }
     // CR 603.1: triggered abilities live in a separate store the activated-only
@@ -356,6 +364,7 @@ mod tests {
                 target: TargetFilter::Any,
                 recipient,
                 scope: GrantedAbilityScope::ActivatedOnly,
+                mana_spend_concession: None,
                 duration,
             },
             vec![TargetRef::Object(donor_id)],
@@ -393,6 +402,7 @@ mod tests {
                 target: TargetFilter::Any,
                 recipient: TargetFilter::SelfRef,
                 scope,
+                mana_spend_concession: None,
                 duration: Some(Duration::UntilEndOfTurn),
             },
             vec![TargetRef::Object(donor_id)],
@@ -419,6 +429,7 @@ mod tests {
                 target: TargetFilter::SelfRef,
                 recipient: TargetFilter::ParentTarget,
                 scope: GrantedAbilityScope::AllOther,
+                mana_spend_concession: None,
                 duration: Some(Duration::Permanent),
             },
         )));
@@ -438,6 +449,7 @@ mod tests {
                 target: TargetFilter::SelfRef,
                 recipient: TargetFilter::ParentTarget,
                 scope: GrantedAbilityScope::AllOther,
+                mana_spend_concession: None,
                 duration: Some(Duration::Permanent),
             },
             vec![TargetRef::Object(recipient_target)],

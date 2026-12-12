@@ -2302,10 +2302,23 @@ impl RevealedCardsByPlayer {
     }
 }
 
+/// CR 602.2a + CR 609.4b: The announced grant and its bound payment terms.
+/// Spending restrictions on source characteristics use the grant's recipient
+/// incarnation at payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedActivationPaymentSnapshot {
+    pub spending: crate::types::ability::GrantedActivationManaSpending,
+    pub ability_tag: Option<crate::types::ability::AbilityTag>,
+    pub mana_color_constraint: crate::types::mana::ActivationManaColorConstraint,
+}
+
 /// Casting-time facts that flow with a spell from casting through resolution.
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 602.2a + CR 609.4b: The activated instance's payment context, captured before costs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_activation_mana_spending: Option<Box<GrantedActivationPaymentSnapshot>>,
     /// CR 608.2c: The preceding card-type choice carried across an instruction's
     /// branch prompt. Only marked branches read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

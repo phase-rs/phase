@@ -1262,7 +1262,12 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
             leaf.clear();
         }
     });
-    format!("{value:?}")
+    // CR 113.2c + CR 602.5c: Identical abilities carrying concessions from
+    // different transient modifications have independent activation budgets.
+    match definition.activated_ability_grant {
+        Some(grant) => format!("{value:?}@{}:{}", grant.transient_id, grant.mod_index),
+        None => format!("{value:?}"),
+    }
 }
 
 /// CR 602.2a: pure constructor for the per-instance usage key from an

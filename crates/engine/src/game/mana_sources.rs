@@ -3,8 +3,8 @@
 //! `ManaSourceOption` describes a single activatable mana path, annotated
 //! with a single typed `ManaSourcePenalty` that captures the full penalty
 //! axis (damage on resolution, pay-life on activation, sacrifice) plus its
-//! amount where known. Every consumer (auto-tap sort, `max_x_value`
-//! free-producer gating, `UntapLandForMana` undoability) reads the penalty
+//! amount where known. Every consumer (auto-tap sort, penalty-free
+//! shard reservation, `UntapLandForMana` undoability) reads the penalty
 //! via the enum's methods — no consumer re-inspects the underlying
 //! `AbilityDefinition`, eliminating the drift class where independent bool
 //! flags could diverge between construction and consumption.
@@ -321,8 +321,7 @@ impl ManaSourcePenalty {
         matches!(self, Self::None)
     }
 
-    /// Convenience for `max_x_value` / free-producer counting: the source
-    /// imposes no irreversible cost on activation.
+    /// True when the source imposes no irreversible cost on activation.
     pub fn is_free(self) -> bool {
         matches!(self, Self::None)
     }
@@ -356,11 +355,10 @@ pub struct ManaSourceOption {
     /// True when the source object could produce two or more colors of mana.
     /// Used for `{Z}` cost payment.
     pub source_could_produce_two_or_more_colors: bool,
-    /// CR 605.3b — classification of this activation's penalty axis.
-    /// Single source of truth for auto-tap prioritization, `max_x_value`
-    /// free-producer gating, AI life-cost scoring, and `UntapLandForMana`
-    /// undoability. Constructed by `scan_mana_abilities` via
-    /// `mana_ability_penalty`.
+    /// Engine penalty classification for this activation. Used for auto-tap
+    /// prioritization, penalty-free shard reservation, AI life-cost scoring,
+    /// and `UntapLandForMana` undoability. `scan_mana_abilities` computes it
+    /// with `object_mana_ability_penalty`.
     pub penalty: ManaSourcePenalty,
     /// CR 605.3b + CR 106.1a/b: Complete pre-chosen multi-mana sequence for a
     /// single activation. When `Some`, one activation of this ability produces
@@ -2792,16 +2790,18 @@ pub(crate) fn auto_tap_mana_options_gated(
     with_taps_for_mana_echo_options(state, controller, options, &sources)
 }
 
-/// CR 107.1b + CR 601.2f: Maximum *net* mana a single battlefield object can
-/// contribute to a cast — the largest net output of any one of its activatable
-/// `{T}` mana abilities (only one can be activated per tap), where net output
-/// is gross production minus the mana paid to activate.
+/// CR 605.1a + CR 605.3 + CR 602.2b + CR 118.3a: Maximum *net* mana a
+/// single battlefield object can contribute through one eligible tap-cost
+/// (CR 107.5) or unambiguous self-sacrifice mana ability. The estimate
+/// subtracts the activation's mana cost from gross production, floors the
+/// result at zero, and then adds any aura bonus (CR 605.1b + CR 106.12a).
 ///
-/// Lets `max_x_value` count multi-mana producers (Sol Ring, Ravnica bounce
-/// lands, `{T}: Add {C} for each ~`) at their full output instead of a flat
-/// one-mana-per-producer, which capped the X chooser below what the caster
-/// could actually pay. Netting the activation cost keeps cost-bearing sources
-/// (filter lands' `{1}, {T}: Add two mana`) from overstating affordable X.
+/// Counts multi-mana producers (Sol Ring, Ravnica bounce lands, `{T}: Add {C}
+/// for each ~`) at their full output instead of a flat one-mana-per-producer
+/// (`effect_payment_mana_capacity` and `phase-llm`'s board renderer read this
+/// bound; `max_x_value` now uses `x_ceiling_mana_capacity`). Netting the
+/// activation cost keeps cost-bearing sources (filter lands' `{1}, {T}: Add two
+/// mana`) from overstating net available mana.
 pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: PlayerId) -> u32 {
     let Some(obj) = state.objects.get(&object_id) else {
         return 0;
@@ -2834,8 +2834,9 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
             Effect::Mana { .. } => {
                 let gross = largest_sizing_resolution(state, ability, object_id, controller)
                     .map_or(0, |(_, gross)| gross);
-                // CR 605.3b: Net the mana paid to activate this ability —
-                // gross output overstates what a filter land actually adds.
+                // Engine net-yield accounting: subtract the mana activation cost
+                // paid (CR 602.2b + CR 118.3a) so cost-bearing sources such as
+                // filter lands do not overstate net mana added.
                 let activation_cost = mana_abilities::mana_sub_cost_of(&ability.cost)
                     .map_or(0, |cost| cost.mana_value());
                 Some(gross.saturating_sub(activation_cost))
@@ -2848,8 +2849,10 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
 
     match explicit_max {
         Some(amount) => amount + aura_bonus,
-        // CR 305.1: Subtype-only basic lands carry no explicit mana ability;
-        // `land_mana_options` synthesizes a single one-mana option for them.
+        // Fallback when an explicit mana ability exists in `activatable_mana_options`
+        // without a sized `Effect::Mana` upper bound (note: `activatable_mana_options`
+        // calls `scan_mana_abilities` and does not synthesize `CR 305.6` subtype-only
+        // basic-land mana the way `land_mana_options` does).
         None if !activatable_mana_options(state, object_id, controller).is_empty() => {
             1 + aura_bonus
         }
@@ -2858,7 +2861,7 @@ pub fn max_mana_yield(state: &GameState, object_id: ObjectId, controller: Player
 }
 
 /// CR 605.1b + CR 106.12a: add aura TapsForMana bonus to a land's yield
-/// so X-value choosers and castability gates account for Wild Growth etc.
+/// so `max_mana_yield` and `effect_payment_mana_capacity` account for Wild Growth etc.
 /// Each outer element of `taps_for_mana_aura_bonus` is one aura that adds
 /// exactly one mana unit; the inner vec holds the color alternatives (1 for
 /// Fixed, N for AnyOneColor) — only the count of auras matters here.
@@ -2892,7 +2895,7 @@ fn land_tap_aura_bonus(
 /// The result is the larger of the feasible-capacity branch (adds non-tap
 /// sources such as Treasure / KCI and colour-dependent sources, with the aura
 /// bonus gated on the land's own usable capacity) and [`max_mana_yield`]
-/// (covers subtype-only basics that carry no explicit mana ability).
+/// (includes its `activatable_mana_options` fallback and aura bonus).
 pub(crate) fn effect_payment_mana_capacity(
     state: &GameState,
     object_id: ObjectId,
@@ -5293,16 +5296,16 @@ pub(crate) fn taps_for_mana_trigger_sources(state: &GameState) -> Vec<ObjectId> 
 /// when `tapped_id` is tapped for mana by `controller`, through the card and
 /// player matcher authorities the trigger resolver uses, so planning and firing
 /// cannot drift.
-fn firing_taps_for_mana_triggers<'a>(
+pub(super) fn firing_taps_for_mana_triggers<'a>(
     state: &'a GameState,
     obj: &'a crate::game::game_object::GameObject,
     tapped_id: ObjectId,
     controller: PlayerId,
-) -> Vec<(TriggerDefinitionRef, &'a TriggerDefinition)> {
+) -> impl Iterator<Item = (TriggerDefinitionRef, &'a TriggerDefinition)> {
     let source_context = trigger_source_context_for_latch(state, obj);
     super::functioning_abilities::active_trigger_definitions(state, obj)
         .filter(|active| active.definition.mode == TriggerMode::TapsForMana)
-        .filter(|active| {
+        .filter(move |active| {
             super::trigger_matchers::taps_for_mana_card_matches(
                 active.definition,
                 state,
@@ -5316,7 +5319,6 @@ fn firing_taps_for_mana_triggers<'a>(
             )
         })
         .map(|active| (active.definition_ref, active.definition))
-        .collect()
 }
 
 fn is_repeated_type_mana_trigger(trigger: &TriggerDefinition) -> bool {
@@ -5709,9 +5711,9 @@ mod tests {
         max_mana_yield(&state, id, PlayerId(0))
     }
 
-    /// CR 107.1b: `max_mana_yield` reports a producer's full mana output, not a
-    /// flat 1 — so the `max_x_value` X-chooser bound reflects multi-mana
-    /// sources (Sol Ring, bounce lands) instead of capping below affordability.
+    /// `max_mana_yield` reports a producer's full mana output, not a flat 1,
+    /// so reported capacity reflects multi-mana sources (Sol Ring, bounce
+    /// lands) instead of capping at one per permanent.
     #[test]
     fn max_mana_yield_counts_full_output_of_multi_mana_producers() {
         // Basic-land shape: one colored mana.
@@ -5739,9 +5741,10 @@ mod tests {
         );
     }
 
-    /// CR 605.3a: A single `{T}` pays for only one mana ability — an object
-    /// with several mana abilities yields the largest, never their sum. A
-    /// tapped object can activate none of them.
+    /// CR 107.5: A single `{T}` pays for only one mana ability because an
+    /// already-tapped permanent cannot be tapped again — an object with several
+    /// mana abilities yields the largest, never their sum, and a tapped object
+    /// can activate none of them.
     #[test]
     fn max_mana_yield_takes_best_ability_and_respects_tapped() {
         let mut state = GameState::new_two_player(42);
@@ -5780,8 +5783,9 @@ mod tests {
         assert_eq!(max_mana_yield(&state, id, PlayerId(0)), 0);
     }
 
-    /// CR 605.3b: A filter land (`{1}, {T}: Add two mana`) nets one mana — its
-    /// gross output of two must not overstate the X a caster can afford.
+    /// A filter land (`{1}, {T}: Add two mana`) nets one mana after paying its
+    /// activation cost (CR 602.2b + CR 118.3a) — its gross output of two must not
+    /// overstate net available mana.
     #[test]
     fn max_mana_yield_nets_out_activation_cost() {
         use crate::types::mana::{ManaCost, ManaUnit};
@@ -7667,8 +7671,8 @@ mod tests {
         );
     }
 
-    /// Issue #4265: `max_mana_yield` counts the aura bonus so X-value
-    /// choosers know the enchanted land produces 2, not 1.
+    /// Issue #4265: `max_mana_yield` counts the `TapsForMana` aura bonus so capacity
+    /// callers know the enchanted land produces 2, not 1.
     ///
     /// `max_mana_yield` uses `activatable_mana_options` for its subtype-only
     /// fallback, which does NOT include the basic-subtype synthesised option
