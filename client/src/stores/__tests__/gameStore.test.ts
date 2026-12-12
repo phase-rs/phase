@@ -7,7 +7,8 @@ import { loadCheckpoints, saveAuthoritativeGame, saveAuthoritativeGameStrict, sa
 import { useAppNotificationStore } from "../../stores/appToastStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildEngineAdapterMock, mockLocalPosition } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, mockLocalPosition, setMockUndoWindow } from "../../test/factories/engineAdapterFactory";
+import { MAX_UNDO_STEPS } from "../../constants/game";
 import {
   buildGameState,
   buildStackEntry,
@@ -19,6 +20,7 @@ import {
   canExportAuthoritativeState,
   getLocalGameBinding,
   hasRemoteHumans,
+  hasUndoableHistory,
   isAuthorityRemote,
   submitLocalMutation,
   useGameStore,
@@ -336,7 +338,7 @@ describe("gameStore", () => {
       adapter.submitAction.mock.invocationCallOrder[0],
     );
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
-    expect(useGameStore.getState().stateHistory[0]).toEqual({ state: envelope, scope: mockLocalPosition(state1).scope, logSeq: 0 });
+    expect(useGameStore.getState().stateHistory[0]).toEqual({ state: envelope, scope: mockLocalPosition(state1).scope, undoWindow: 0, logSeq: 0 });
   });
 
   it("drops the old board and checkpoint when the session turns over mid-flight", async () => {
@@ -420,11 +422,9 @@ describe("gameStore", () => {
     expect(useGameStore.getState().adapter).toBe(replacement);
   });
 
-  it("dispatch does not push to stateHistory when the stack is non-empty", async () => {
-    // Even an undoable action like PassPriority must skip the checkpoint
-    // while something is mid-resolution. Otherwise undoing later would
-    // land the player back on a stack-with-stuff state instead of a clean
-    // pre-trigger boundary.
+  it("dispatch keeps a step taken with the stack non-empty while the Undo window stays open", async () => {
+    // Whether a step can be undone is the engine's call (its Undo window), not
+    // the stack's: tapping a land in response to a trigger is reversible.
     const triggerOnStack = buildStackEntry({
       id: 100,
       kind: {
@@ -436,35 +436,109 @@ describe("gameStore", () => {
       },
     });
     const state1 = buildGameState({ turn_number: 1, stack: [triggerOnStack] });
-    const state2 = buildGameState({ turn_number: 2 });
-    const exportPersistenceState = vi.fn().mockResolvedValue("{}");
+    const state2 = buildGameState({ turn_number: 1, stack: [triggerOnStack] });
+    const exportPersistenceState = vi.fn().mockResolvedValue(
+      JSON.stringify({ state: state1, precast_shortcut_runtime: null }),
+    );
     const adapter = buildEngineAdapterMock(state1, { exportPersistenceState });
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
 
-    await act(() => useGameStore.getState().dispatch({ type: "PassPriority" }));
+    await act(() => useGameStore.getState().dispatch({ type: "UntapLandForMana", data: { object_id: 10 } }));
 
-    expect(useGameStore.getState().stateHistory).toHaveLength(0);
-    expect(exportPersistenceState).not.toHaveBeenCalled();
+    expect(exportPersistenceState).toHaveBeenCalledOnce();
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+    expect(hasUndoableHistory(useGameStore.getState())).toBe(true);
   });
 
-  it("dispatch does not push to stateHistory for revealed-info actions", async () => {
-    const state1 = buildGameState();
-    const state2 = buildGameState({ turn_number: 2 });
-    const exportPersistenceState = vi.fn().mockResolvedValue("{}");
+  it("drops every step once an action closes the engine's Undo window", async () => {
+    // Playing a land moves a card out of a hidden zone: the engine closes the
+    // window, so neither this step nor any earlier one can be undone.
+    const state1 = buildGameState({ turn_number: 1 });
+    const state2 = buildGameState({ turn_number: 1 });
+    const state3 = setMockUndoWindow(buildGameState({ turn_number: 1 }), 1);
+    const exportPersistenceState = vi.fn().mockResolvedValue(
+      JSON.stringify({ state: state1, precast_shortcut_runtime: null }),
+    );
     const adapter = buildEngineAdapterMock(state1, { exportPersistenceState });
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     adapter.getState.mockResolvedValue(state2);
+    await act(() => useGameStore.getState().dispatch({ type: "UntapLandForMana", data: { object_id: 10 } }));
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // PlayLand is NOT in UNDOABLE_ACTIONS
+    adapter.getState.mockResolvedValue(state3);
     await act(() =>
       useGameStore.getState().dispatch({ type: "PlayLand", data: { object_id: 10, card_id: 1 } }),
     );
 
-    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+    expect(exportPersistenceState).toHaveBeenCalledTimes(2);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(hasUndoableHistory(useGameStore.getState())).toBe(false);
+  });
+
+  it("a preference write is not an Undo step", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const exportPersistenceState = vi.fn().mockResolvedValue("{}");
+    const adapter = buildEngineAdapterMock(state1, { exportPersistenceState });
+
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    await act(() => useGameStore.getState().dispatch({ type: "ReorderHand", data: { order: [] } }));
+
     expect(exportPersistenceState).not.toHaveBeenCalled();
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+  });
+
+  it("consecutive undos step back one reversible action at a time", async () => {
+    const states = [1, 2, 3].map((step) => buildGameState({ turn_number: 1, priority_pass_count: step }));
+    let current = states[0];
+    const adapter = buildEngineAdapterMock(states[0], {
+      exportPersistenceState: vi.fn(async () => JSON.stringify({ state: current, precast_shortcut_runtime: null })),
+    });
+    adapter.getState.mockImplementation(async () => current);
+    adapter.restoreState.mockImplementation((restored: PersistedGameState) => {
+      current = persistedGameStateView(restored);
+    });
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+
+    for (const next of states.slice(1)) {
+      adapter.submitAction.mockImplementationOnce(async () => {
+        current = next;
+        return { events: [] };
+      });
+      await act(() => useGameStore.getState().dispatch({ type: "UntapLandForMana", data: { object_id: 10 } }));
+    }
+    expect(useGameStore.getState().stateHistory).toHaveLength(2);
+
+    await act(() => undoLastAction());
+    expect(useGameStore.getState().gameState?.priority_pass_count).toBe(2);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
+    await act(() => undoLastAction());
+    expect(useGameStore.getState().gameState?.priority_pass_count).toBe(1);
+    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+    expect(hasUndoableHistory(useGameStore.getState())).toBe(false);
+  });
+
+  it("an undo the engine refuses for a closed window clears the ring and keeps the game", async () => {
+    const state1 = buildGameState({ turn_number: 1 });
+    const adapter = buildEngineAdapterMock(state1, {
+      undoToCheckpoint: vi.fn().mockResolvedValue({ status: "windowClosed" }),
+    });
+    await act(() => useGameStore.getState().initGame("test-id", adapter));
+    act(() => {
+      useGameStore.setState({
+        stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, undoWindow: 0, logSeq: 0 }],
+      });
+    });
+
+    await act(() => undoLastAction());
+
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    expect(adapter.restoreState).not.toHaveBeenCalled();
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(useGameStore.getState().gameState).toBe(state1);
   });
 
   it("undo restores previous state from stateHistory", async () => {
@@ -539,7 +613,7 @@ describe("gameStore", () => {
     expect(useGameStore.getState().waitingFor?.type).toBe("GameOver");
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     // Even a retained old ring must not make the finished scope undoable.
-    useGameStore.setState({ stateHistory: [{ state: envelope, scope: mockLocalPosition(state1).scope!, logSeq: 0 }] });
+    useGameStore.setState({ stateHistory: [{ state: envelope, scope: mockLocalPosition(state1).scope!, undoWindow: 0, logSeq: 0 }] });
 
     await act(() => undoLastAction());
 
@@ -551,7 +625,7 @@ describe("gameStore", () => {
     // Set stateHistory but no adapter
     act(() => {
       useGameStore.setState({
-        stateHistory: [{ state: buildGameState(), scope: "test-scope", logSeq: 0 }],
+        stateHistory: [{ state: buildGameState(), scope: "test-scope", undoWindow: 0, logSeq: 0 }],
         adapter: null,
       });
     });
@@ -569,9 +643,9 @@ describe("gameStore", () => {
     expect(adapter.restoreState).not.toHaveBeenCalled();
   });
 
-  it("limits stateHistory to MAX_UNDO_HISTORY entries", async () => {
-    const states = Array.from({ length: 7 }, (_, i) =>
-      buildGameState({ turn_number: i }),
+  it("limits stateHistory to MAX_UNDO_STEPS entries", async () => {
+    const states = Array.from({ length: MAX_UNDO_STEPS + 2 }, (_, i) =>
+      buildGameState({ turn_number: 1, priority_pass_count: i }),
     );
     const adapter = buildEngineAdapterMock(states[0], {
       exportPersistenceState: vi.fn().mockResolvedValue(
@@ -584,12 +658,11 @@ describe("gameStore", () => {
     for (let i = 1; i < states.length; i++) {
       adapter.getState.mockResolvedValue(states[i]);
       await act(() =>
-        useGameStore.getState().dispatch({ type: "PassPriority" }),
+        useGameStore.getState().dispatch({ type: "UntapLandForMana", data: { object_id: 10 } }),
       );
     }
 
-    // Should be capped at 5
-    expect(useGameStore.getState().stateHistory).toHaveLength(5);
+    expect(useGameStore.getState().stateHistory).toHaveLength(MAX_UNDO_STEPS);
   });
 
   it("dispatch does not push to stateHistory in multiplayer", async () => {
@@ -618,7 +691,7 @@ describe("gameStore", () => {
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     act(() => {
-      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, logSeq: 0 }], gameMode: "p2p-host" });
+      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, undoWindow: 0, logSeq: 0 }], gameMode: "p2p-host" });
     });
 
     await act(() => undoLastAction());
@@ -638,7 +711,7 @@ describe("gameStore", () => {
 
     await act(() => useGameStore.getState().initGame("test-id", adapter));
     act(() => {
-      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, logSeq: 0 }], gameMode: "native-ai" });
+      useGameStore.setState({ stateHistory: [{ state: state1, scope: mockLocalPosition(state1).scope!, undoWindow: 0, logSeq: 0 }], gameMode: "native-ai" });
     });
 
     await act(() => undoLastAction());
@@ -855,7 +928,7 @@ describe("proved ordinary local delivery", () => {
       seq: 0, turn: 1, phase: "PreCombatMain", category: "Stack", segments: [{ type: "Text", value }],
       presentation: { importance: "Essential", tone: "Neutral", boundary: "None", visibility: "Public" },
     });
-    const checkpoint = { scope: before.scope, state: { state: initial } };
+    const checkpoint = { scope: before.scope, state: { state: initial }, undoWindow: 0 };
     const legalResult = await adapter.getLegalActions();
     const pair = { state: initial, localPosition: final, legalResult, seq: nextSnapshotSeq() };
     const firstLog = log("preceding action in the same delivery");

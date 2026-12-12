@@ -138,8 +138,9 @@ function startAtFirstMain(): number {
 
 /**
  * Present the installed game in a solo AI game's store, then pass P0's
- * priority through the dispatch pipeline, which checkpoints that pass: P1
- * holds priority with one checkpoint on the undo ring.
+ * priority through the dispatch pipeline. A priority pass is an irreversible
+ * boundary, so no checkpoint is captured: P1 holds priority with an empty
+ * undo ring.
  */
 async function present(): Promise<void> {
   vi.useFakeTimers();
@@ -155,7 +156,8 @@ async function present(): Promise<void> {
   const pass = dispatchAction({ type: "PassPriority" }, 0);
   await vi.advanceTimersByTimeAsync(30_000);
   await pass;
-  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+  // Priority pass closes the Undo window; no checkpoint is captured.
+  expect(useGameStore.getState().stateHistory).toHaveLength(0);
   expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
 }
 
@@ -249,6 +251,12 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
 it("restores the checkpoint of a game in progress", async () => {
   startAtFirstMain();
   await present();
+  // No checkpoint after priority pass. Perform a reversible action (tap land)
+  // to generate a checkpoint.
+  const forest = engine().battlefield.find((id) => engine().objects[id].name === "Forest")!;
+  act({ type: "UntapLandForMana", data: { object_id: forest } }, 0);
+  expect(useGameStore.getState().stateHistory).toHaveLength(1);
+
   const checkpoint = persistedGameStateView(useGameStore.getState().stateHistory[0].state);
   expect(engine().waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
 

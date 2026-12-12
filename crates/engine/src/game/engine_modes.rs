@@ -987,10 +987,10 @@ fn handle_triggered_mode_choice(
             // priority instead of panicking (re-normalized next pass; CR 117.3b
             // would give the active player).
             triggers::abandon_ceased_pending_trigger(state, &trigger.ability);
-            priority::clear_priority_passes(state);
+            priority::clear_priority_passes(state, false);
             return Ok(WaitingFor::Priority { player });
         }
-        priority::clear_priority_passes(state);
+        priority::clear_priority_passes(state, false);
         // CR 603.3c: no mode needs a
         // target, so the entry is complete and the dilemma is faced now, inside
         // the finisher's own span: an observer that triggers on it is matched

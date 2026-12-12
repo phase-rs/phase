@@ -267,8 +267,15 @@ fn assert_equals_sequential(row: &str, bulk: &Drive, reference: &Drive) {
         presented_readings(&reference.events),
         "{row}: ordered occurrence readings differ"
     );
-    let bulk_state = serde_json::to_value(&bulk.state).expect("state serializes");
-    let reference_state = serde_json::to_value(&reference.state).expect("state serializes");
+    // The local Undo's window counts the actions that closed it: one bulk run against the many
+    // sequential ones it stands for. It is not rules state (`GameState::undo_window`).
+    let without_undo_window = |state: &GameState| {
+        let mut state = state.clone();
+        state.undo_window = 0;
+        serde_json::to_value(&state).expect("state serializes")
+    };
+    let bulk_state = without_undo_window(&bulk.state);
+    let reference_state = without_undo_window(&reference.state);
     let bulk_map = bulk_state.as_object().expect("state is an object");
     let reference_map = reference_state.as_object().expect("state is an object");
     let differing: BTreeSet<&String> = bulk_map

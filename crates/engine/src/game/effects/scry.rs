@@ -7,6 +7,9 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::proposed_event::ProposedEvent;
+use crate::types::resolved_commands::{
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+};
 
 /// CR 701.22a: Scry N — look at top N, put any number on bottom in any order, rest on top in any order.
 ///
@@ -210,6 +213,15 @@ fn apply_scry_after_replacement_without_draw(
         .take(count)
         .copied()
         .collect::<Vec<_>>();
+
+    // CR 701.22a: The scry look discloses library cards to the controller.
+    // Journal this as a private reveal so Undo cannot step back past it.
+    let _ = state.resolve_and_apply_information(
+        &cards,
+        ResolvedInformationAudience::Controller(player_id),
+        ResolvedInformationLifetime::UntilActionBoundary,
+        ResolvedInformationEdit::Reveal,
+    );
 
     state.waiting_for = WaitingFor::ScryChoice {
         player: player_id,

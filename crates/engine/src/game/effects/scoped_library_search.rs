@@ -14,6 +14,9 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::SearchFoundDisposition;
+use crate::types::resolved_commands::{
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+};
 use crate::types::zones::Zone;
 
 /// CR 101.4 + CR 701.23i: A scoped self-library search can use the simultaneous
@@ -795,6 +798,16 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
         .filter(|identity| prepared_candidate_is_live(state, &choice, identity))
         .map(|identity| identity.object_id)
         .collect();
+
+    // CR 701.23a: A player searching a hidden zone looks at the cards in that zone.
+    // Journal this as a private reveal so Undo cannot step back past it.
+    let _ = state.resolve_and_apply_information(
+        &cards,
+        ResolvedInformationAudience::Controller(choice.player),
+        ResolvedInformationLifetime::UntilActionBoundary,
+        ResolvedInformationEdit::Reveal,
+    );
+
     let pending = state
         .pending_scoped_library_search
         .as_mut()

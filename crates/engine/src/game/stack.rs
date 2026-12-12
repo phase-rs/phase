@@ -187,7 +187,7 @@ pub(super) fn abandon_active_resolution_carrier(
     state: &mut GameState,
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) {
-    super::priority::clear_priority_passes(state);
+    super::priority::clear_priority_passes(state, false);
     let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     // An owner drain whose chain raised no child is the active frame at its own
     // prompt.

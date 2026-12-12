@@ -13,9 +13,9 @@ import { director } from "../animation/director";
 import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { audioManager } from "../audio/AudioManager";
-import { UNDOABLE_ACTIONS } from "../constants/game";
 import { debugLog } from "./debugLog";
 import { presentBatchOnce } from "./batchPresentation";
+import { isUndoStepAction } from "./undoSteps";
 import i18n from "../i18n";
 import { useAnimationStore } from "../stores/animationStore";
 import { useAppNotificationStore } from "../stores/appToastStore";
@@ -721,26 +721,28 @@ async function runAction(
   const snapshot = useAnimationStore.getState().captureSnapshot();
   currentSnapshot = snapshot;
 
-  // 2. Save undo history if applicable. Five conditions must hold:
-  //    a) Action is unrevealed-information (UNDOABLE_ACTIONS).
+  // 2. Save undo history if applicable. Every conditions must hold:
+  //    a) The action is an Undo step: a game action, not a preference write.
+  //       Whether it stays undoable is the engine's call — an irreversible
+  //       action (a pass, a new step, a spell or ability committed to the
+  //       stack, hidden information revealed) closes the Undo window, and the
+  //       commit drops every checkpoint of the closed window.
   //    b) Single-player — rewinding one client desyncs multiplayer.
-  //    c) Stack is currently empty. Checkpoints exist only at stack-empty
-  //       boundaries so undo always lands before the activation/trigger
-  //       sequence that put things on the stack, never mid-resolution.
-  //    d) Actor is not an AI seat — machine passes would fill the ring with
-  //       states the AI loop instantly re-applies, so undo would land nowhere.
-  //    e) Not loop-automated (auto-pass) — same re-application one beat later.
+  //    c) Actor is not an AI seat, and the action is no AI proposal — the
+  //       player undoes their own actions.
+  //    d) Not loop-automated (auto-pass) — an automatic pass is irreversible.
   const { gameMode, aiSeatIds } = useGameStore.getState();
   const shouldSaveHistory =
-    UNDOABLE_ACTIONS.has(action.type) &&
+    (action.type === "PassTurnInteraction" || isUndoStepAction(action)) &&
     !isAuthorityRemote(gameMode) &&
     !aiSeatIds.includes(actor) &&
+    !proposal &&
     !automated;
 
   const binding = getLocalGameBinding();
   if (!binding && adapter.mutateLocal && !isAuthorityRemote(gameMode)) return lost();
   if (binding && useGameStore.getState().pendingUndoId !== null) return decide({ status: "superseded", cause: "undo" });
-  const checkpointPromise = !binding && shouldSaveHistory && gameState.stack.length === 0
+  const checkpointPromise = !binding && shouldSaveHistory
     ? capturePlayableCheckpoint(adapter).catch(() => undefined)
     : null;
   let receipt: Extract<LocalMutationResult, { kind: "completed" }> | undefined;
@@ -1487,7 +1489,9 @@ export async function dispatchInteraction(
     const before = binding.position ?? undefined;
     const witness: LocalMutationWitness = {};
     try {
-      const receipt = await submitLocalMutation(binding, { kind: "interaction", actor, submission }, false, undefined, witness);
+      // A response to a prompt is an Undo step like any other action of the player's.
+      const captureBefore = !useGameStore.getState().aiSeatIds.includes(actor);
+      const receipt = await submitLocalMutation(binding, { kind: "interaction", actor, submission }, captureBefore, undefined, witness);
       if (receipt.kind === "notApplied" && receipt.disposition === "lost" && witness.sentClaim !== undefined) {
         await handleOwnedLocalEngineFailure(localMutationRejection(receipt), binding, "interaction",
           false, witness.sentClaim, abandonForRecovery);
@@ -1935,6 +1939,9 @@ async function restoreGameStateInternal(
         const outcome = await adapter.undoToCheckpoint!(checkpoint);
         if (!stillOwnsRestore()) return restoreSuperseded;
         if (outcome.status === "gameEnded") return refusal();
+        // An irreversible boundary closed the checkpoint's Undo window.
+        // The engine kept the current game; the debug restore must not proceed.
+        if (outcome.status === "windowClosed") return refusal();
         restoredCheckpoint = true;
       } else {
         if ("scope" in state) throw new Error("Expected saved game state");
@@ -2114,6 +2121,13 @@ export async function undoLastAction(): Promise<void> {
     // The game has ended, and the engine kept it: leave the work in flight to
     // commit it.
     if (outcome.status === "gameEnded") return;
+    // An irreversible action closed the checkpoint's Undo window, so every
+    // older step's is closed too: the engine kept its game, and nothing is
+    // left to step back to.
+    if (outcome.status === "windowClosed") {
+      if (stillOwnsUndo()) useGameStore.setState({ stateHistory: [] });
+      return;
+    }
     // As above: a restore answered after its game was torn down or replaced
     // must not cancel the work of the game that replaced it.
     if (!stillOwnsUndo()) return;

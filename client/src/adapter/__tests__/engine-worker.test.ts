@@ -72,7 +72,7 @@ describe("engine worker — requests", () => {
     const state = { turn: 1 };
     const localPosition: LocalGamePosition = {
       installation: "installation-1", position: "position-5", scope: "scope-1",
-      resumable: true, gameNumber: 1, turnNumber: 1,
+      resumable: true, gameNumber: 1, turnNumber: 1, undoWindow: 0,
     };
     const presentation = { restored: true };
     const legalResult = { viewer: 3 };

@@ -67,7 +67,7 @@ describe("undo checkpoints", () => {
     expect(exportPersistenceState.mock.invocationCallOrder[0]).toBeLessThan(
       adapter.submitAction.mock.invocationCallOrder[0],
     );
-    expect(useGameStore.getState().stateHistory).toEqual([{ state: envelope, scope: mockLocalPosition(state).scope, logSeq: 0 }]);
+    expect(useGameStore.getState().stateHistory).toEqual([{ state: envelope, scope: mockLocalPosition(state).scope, undoWindow: 0, logSeq: 0 }]);
   });
 
   it("AI-seat dispatch pushes no checkpoint but still applies", async () => {
@@ -192,7 +192,7 @@ describe("undo checkpoints", () => {
       await expect(replacement).resolves.toEqual({ status: "applied" });
       await flushDispatchContinuations();
       expect(commit).toHaveBeenCalledExactlyOnceWith(replacementSnapshot, expect.objectContaining({
-        undoCheckpoint: { state: replacementEnvelope, scope: mockLocalPosition(choiceState).scope },
+        undoCheckpoint: { state: replacementEnvelope, scope: mockLocalPosition(choiceState).scope, undoWindow: 0 },
       }));
       expect(adapter.getSnapshot).toHaveBeenCalledTimes(2);
       expect(settled).toHaveBeenCalledExactlyOnceWith({ status: "superseded", cause });

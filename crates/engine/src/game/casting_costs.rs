@@ -11858,7 +11858,7 @@ pub(super) fn push_activated_ability_to_stack(
         super::effects::grant_permission::resolve(state, &resolved, events).map_err(|error| {
             EngineError::ActionNotAllowed(format!("plot special action failed: {error}"))
         })?;
-        priority::clear_priority_passes(state);
+        priority::clear_priority_passes(state, false);
         return Ok(WaitingFor::Priority { player });
     }
 
@@ -12206,7 +12206,7 @@ pub(super) fn push_ability_entry(
         activation_trigger_collection,
         events,
     );
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
 
     Ok(WaitingFor::Priority { player })
 }
@@ -19090,7 +19090,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
         super::commander::record_commander_cast(state, object_id);
     }
 
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
 
     if state
         .spell_cast_reversal
@@ -19988,7 +19988,7 @@ fn handle_resolution_cast_rejection(
     }
 
     // CR 601.2a: Priority returns to the would-be caster.
-    priority::clear_priority_passes(state);
+    priority::clear_priority_passes(state, false);
     Ok(WaitingFor::Priority { player })
 }
 

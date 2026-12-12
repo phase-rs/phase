@@ -512,50 +512,13 @@ fn restore_sparse_cast_fields(
 }
 
 fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
+    use super::undo_window::{is_reversal_barrier, HiddenZoneScope};
     state
         .resolved_rules_journal
         .entries_since(journal_start)
         .iter()
-        .any(|entry| match entry.command.as_ref() {
-            Some(crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(_)) => true,
-            Some(crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(change)) => {
-                change.to == Zone::Library
-                    || (change.from == Zone::Library && change.to != Zone::Stack)
-            }
-            Some(crate::types::resolved_commands::ResolvedRulesCommand::Information(info)) => {
-                info.edit == crate::types::resolved_commands::ResolvedInformationEdit::Reveal
-                    && info.occurrences.iter().any(|occurrence| {
-                        state
-                            .objects
-                            .get(&occurrence.object_id)
-                            .is_some_and(|object| object.zone == Zone::Library)
-                    })
-            }
-            None | Some(
-                crate::types::resolved_commands::ResolvedRulesCommand::ManaInsert(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ManaSpend(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::PlayerEdit(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectStatus(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCounter(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectTransform(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::Attachment(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::DelayedTriggerInstall(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ContinuousEffect(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::CombatMembership(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ControllerOverride(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::EntryProvenance(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCease(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::PlayerLeave(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::FrameTransition(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::TriggerCollection(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::StackPush(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryFinalize(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::StackRemoval(_)
-            ) => false,
-        })
+        .filter_map(|entry| entry.command.as_ref())
+        .any(|command| is_reversal_barrier(state, command, HiddenZoneScope::Library))
 }
 
 /// CR 733.1: record the inverse of one admitted action using its existing
@@ -1296,6 +1259,8 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
 fn cast_undo_preserves(field: &str) -> bool {
     [
         "state_revision",
+        // A cast reversal never reopens an Undo window a boundary closed during the cast.
+        "undo_window",
         "rng_word_pos",
         "rng_seed",
         "play_trace",

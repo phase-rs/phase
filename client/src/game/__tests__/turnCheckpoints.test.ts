@@ -68,7 +68,7 @@ describe("turn checkpoints", () => {
     const [submit] = submitAction.mock.invocationCallOrder;
     expect(undoCapture).toBeLessThan(submit);
     expect(submit).toBeLessThan(turnCapture);
-    expect(useGameStore.getState().stateHistory).toEqual([{ state: undoEnvelope, scope: mockLocalPosition(preState).scope, logSeq: 0 }]);
+    expect(useGameStore.getState().stateHistory).toEqual([{ state: undoEnvelope, scope: mockLocalPosition(preState).scope, undoWindow: 0, logSeq: 0 }]);
     expect(useGameStore.getState().turnCheckpoints).toEqual([{ state: turnEnvelope, scope: mockLocalPosition(postState).scope }]);
   });
 

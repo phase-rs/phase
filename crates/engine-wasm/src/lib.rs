@@ -32,6 +32,7 @@ use engine::game::takeback::{
     admit_rewind, RewindRefusal, RewindTarget, TakebackCapture, TakebackLedger, TakebackOutcome,
     TakebackResolution, TakebackVote,
 };
+use engine::game::undo_window::{admit_undo_checkpoint, UndoCheckpointRefusal};
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
 use engine::game::deck_validation::{
@@ -4851,6 +4852,9 @@ struct LocalGamePosition {
     resumable: bool,
     game_number: u8,
     turn_number: u32,
+    /// The game's Undo window (`GameState::undo_window`): a checkpoint captured
+    /// in another window is not restorable by Undo.
+    undo_window: u64,
 }
 
 fn describe_local_game(state: &GameState) -> Result<LocalGamePosition, String> {
@@ -4868,6 +4872,7 @@ fn describe_local_game(state: &GameState) -> Result<LocalGamePosition, String> {
         resumable: boundary.resumable,
         game_number: boundary.game_number,
         turn_number: boundary.turn_number,
+        undo_window: boundary.undo_window,
     })
 }
 
@@ -5185,10 +5190,14 @@ enum UndoOutcome {
     Restored,
     /// The installed game has ended and was left as it is, its replay recording included.
     GameEnded,
+    /// An irreversible boundary (`engine::game::undo_window`) lies between the
+    /// checkpoint and the installed game, which was left as it is.
+    WindowClosed,
 }
 
 /// Undo: put a checkpoint back over the installed game, unless that game has
-/// ended. Admission is the engine's `admit_rewind`, the rule
+/// ended or has since crossed an irreversible boundary (the checkpoint's Undo
+/// window is no longer the game's). Admission is the engine's `admit_rewind`, the rule
 /// `TakebackLedger::request` shares. It reads the game this call would
 /// replace, in the same call, so an action that ends the game cannot land
 /// between the check and the restore, whatever board the client is still
@@ -5221,16 +5230,29 @@ fn undo_to_checkpoint_inner(json_str: &str, expected_scope: &str) -> Result<Undo
     if context.scope.as_deref() != Some(expected_scope) {
         return Err(STALE_GAME_CHECKPOINT.into());
     }
-    restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
-        let boundary = checkpoint.local_checkpoint_boundary();
-        if boundary.playable && boundary.game_number == context.game_number {
-            Ok(())
-        } else {
-            Err(STALE_GAME_CHECKPOINT.into())
-        }
-    })?;
-    Ok(UndoOutcome::Restored)
+    let installed = with_installed_state(GameState::local_checkpoint_boundary)
+        .map_err(|_| STALE_GAME_CHECKPOINT.to_string())?;
+    let mut window_closed = false;
+    let restored =
+        restore_local_game_state_with_intent(json_str, LocalInstall::Rewind, |checkpoint| {
+            match admit_undo_checkpoint(&installed, &checkpoint.local_checkpoint_boundary()) {
+                Ok(()) => Ok(()),
+                Err(UndoCheckpointRefusal::OutsideGame) => Err(STALE_GAME_CHECKPOINT.into()),
+                Err(UndoCheckpointRefusal::WindowClosed) => {
+                    window_closed = true;
+                    Err(UNDO_WINDOW_CLOSED.into())
+                }
+            }
+        });
+    match restored {
+        Ok(()) => Ok(UndoOutcome::Restored),
+        Err(_) if window_closed => Ok(UndoOutcome::WindowClosed),
+        Err(error) => Err(error),
+    }
 }
+
+const UNDO_WINDOW_CLOSED: &str =
+    "undo_to_checkpoint refused: an irreversible action separates the checkpoint from the game";
 
 /// Explicitly drive any persisted stack automation after a successful restore.
 ///
@@ -5640,6 +5662,46 @@ mod restored_card_db_requirements_tests {
         assert!(
             !has_replay_recording(),
             "the rewound game's replay no longer matches it"
+        );
+        clear_game_state();
+    }
+
+    /// Undo steps back only within the installed game's Undo window: a
+    /// checkpoint captured before an irreversible boundary is refused and the
+    /// game, its replay recording included, is left as it is.
+    #[test]
+    fn undo_refuses_a_checkpoint_from_a_closed_undo_window() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.undo_window = 4;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = GameState::new_two_player(17);
+        live.undo_window = 5;
+        live.state_revision = 41;
+        install_recorded_game(live);
+
+        let position = local_game_position_inner().unwrap().unwrap();
+        assert_eq!(position.undo_window, 5);
+        let scope = position.scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::WindowClosed)
+        );
+        assert_eq!(
+            with_state(|state| (state.undo_window, state.state_revision)).unwrap(),
+            (5, 41),
+            "a refused undo leaves the installed game alone"
+        );
+        assert!(has_replay_recording(), "the game's replay still matches it");
+
+        // Reach: the same checkpoint in the game's own window is restored.
+        checkpoint_state.undo_window = 5;
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
         );
         clear_game_state();
     }

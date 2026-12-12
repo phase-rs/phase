@@ -18,6 +18,9 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::player::PlayerId;
+use crate::types::resolved_commands::{
+    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
+};
 use crate::types::statics::{SearchProhibitionSubject, StaticMode};
 use crate::types::zones::Zone;
 
@@ -910,14 +913,25 @@ pub fn resolve(
         state.active_library_searches.remove(&prepared.searcher);
         return Ok(());
     }
+    let candidate_ids: Vec<_> = prepared
+        .candidates
+        .iter()
+        .map(|identity| identity.object_id)
+        .collect();
+
+    // CR 701.23a: A player searching a hidden zone looks at the cards in that zone.
+    // Journal this as a private reveal so Undo cannot step back past it.
+    let _ = state.resolve_and_apply_information(
+        &candidate_ids,
+        ResolvedInformationAudience::Controller(prepared.searcher),
+        ResolvedInformationLifetime::UntilActionBoundary,
+        ResolvedInformationEdit::Reveal,
+    );
+
     state.waiting_for = WaitingFor::SearchChoice {
         player: prepared.searcher,
         library_owner: prepared.effective_library_owner,
-        cards: prepared
-            .candidates
-            .iter()
-            .map(|identity| identity.object_id)
-            .collect(),
+        cards: candidate_ids,
         count: prepared.count.min(prepared.candidates.len()),
         reveal: prepared.reveal,
         up_to: prepared.up_to,

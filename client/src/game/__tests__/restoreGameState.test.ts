@@ -107,7 +107,7 @@ describe("restoreGameState", () => {
         // rows authored before presentation metadata existed.
       }],
       nextLogSeq: 1,
-      stateHistory: [{ state: oldState, scope: mockLocalPosition(oldState).scope!, logSeq: 1 }],
+      stateHistory: [{ state: oldState, scope: mockLocalPosition(oldState).scope!, undoWindow: 0, logSeq: 1 }],
       turnCheckpoints: [{ state: oldState, scope: mockLocalPosition(oldState).scope! }],
     });
 

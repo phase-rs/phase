@@ -152,7 +152,7 @@ async function seed(gameId: string, checkpoint: TrustedGameStateEnvelope): Promi
   const scope = useGameStore.getState().localPosition?.scope;
   if (!scope) throw new Error("Expected a playable local checkpoint scope");
   useGameStore.setState({
-    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    stateHistory: [{ state: checkpoint, scope, undoWindow: 0, logSeq: 0 }],
     turnCheckpoints: [{ state: checkpoint, scope }],
   });
   await waitFor(async () => {
@@ -322,7 +322,7 @@ async function parkFinalDispatch(gameId: string) {
   return async () => { release.resolve(); await inFlight; };
 }
 
-it("retires finished-game history before Z can rewind, then undoes a real game-two pass", async () => {
+it("retires finished-game history before Z can rewind; priority pass closes Undo window", async () => {
   await seed("bo3-keyboard", beforeLoss);
   const restore = vi.spyOn(adapter, "undoToCheckpoint");
   renderHook(() => useKeyboardShortcuts());
@@ -357,25 +357,28 @@ it("retires finished-game history before Z can rewind, then undoes a real game-t
   apply(1, keep);
   useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot());
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } });
+  // Priority pass is an irreversible boundary; it closes the Undo window.
   await act(async () => { await useGameStore.getState().dispatch(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
+  expect(useGameStore.getState().stateHistory).toHaveLength(0);
+  // Undo should not be available after a priority pass.
   await act(async () => { await undoLastAction(); });
-  expect(restore).toHaveBeenCalledWith(expect.objectContaining({ state: expect.anything(), scope: expect.any(String) }));
+  expect(restore).not.toHaveBeenCalled();
   expect(trusted().state).toMatchObject({
-    game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "Priority", data: { player: 0 } },
+    game_number: 2, match_score: { p0_wins: 1 }, waiting_for: { type: "Priority", data: { player: 1 } },
   });
-  await expect(restoreGameState(beforeLoss, { source: "external" })).resolves.toBeNull();
-  expect(trusted().state.game_number ?? 1).toBe(1);
 }, 30_000);
 
-it("preserves ordinary keyboard Undo in game one", async () => {
+it("priority pass in game one closes Undo window", async () => {
   startMatch();
   await seed("bo3-same-game", trusted());
   renderHook(() => useKeyboardShortcuts());
   await act(async () => { await useGameStore.getState().dispatch(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
+  expect(useGameStore.getState().stateHistory).toHaveLength(0);
   await act(async () => { fireEvent.keyDown(document.body, { key: "z", code: "KeyZ" }); });
-  await waitFor(() => expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } }));
+  // Undo should not be available after a priority pass.
+  await waitFor(() => expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } }));
   expect(trusted().state.game_number ?? 1).toBe(1);
 }, 30_000);
 

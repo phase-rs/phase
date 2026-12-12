@@ -4,6 +4,19 @@ import type { EngineAdapter, EngineSnapshot, GameState, LocalCheckpoint, LocalGa
 import { nextSnapshotSeq, persistedGameStateView } from "../../adapter/types.ts";
 import { buildGameState, buildLegalActionsResult } from "./gameStateFactory.ts";
 
+const mockUndoWindows = new WeakMap<GameState, number>();
+
+/**
+ * Put `state` in the engine Undo window `undoWindow`, as if an irreversible
+ * action had closed the earlier ones. The engine's window
+ * (`GameState::undo_window`) is not part of the client's game state, so the
+ * double keeps every other state in one open window, 0.
+ */
+export function setMockUndoWindow(state: GameState, undoWindow: number): GameState {
+  mockUndoWindows.set(state, undoWindow);
+  return state;
+}
+
 /** Test double for metadata supplied by the local WASM authority. */
 export function mockLocalPosition(state: GameState, installation = "test-engine"): LocalGamePosition {
   const gameNumber = state.game_number ?? 1;
@@ -17,6 +30,7 @@ export function mockLocalPosition(state: GameState, installation = "test-engine"
     position: [installation, gameNumber, turnNumber, state.derived?.state_revision ?? 0].join(":"),
     scope: playable ? installation + ":" + gameNumber : null,
     resumable: state.match_phase !== "Completed" && state.waiting_for.type !== "GameOver",
+    undoWindow: mockUndoWindows.get(state) ?? 0,
   };
 }
 
