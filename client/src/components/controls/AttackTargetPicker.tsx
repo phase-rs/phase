@@ -28,6 +28,7 @@ import {
 } from "../../utils/combat.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { PeekTab } from "../modal/DialogShell.tsx";
+import { PEEK_RESTORE_TAB_HIT } from "../modal/peekTabGeometry.ts";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import type { TooltipTouch } from "../ui/GameplayTooltip.tsx";
 
@@ -88,7 +89,7 @@ const TARGET_SIZE = "pointer-coarse:min-h-11";
  * Layout mirrors {@link DialogShell}: a `relative` wrapper hosts the `PeekTab`
  * as a sibling OUTSIDE the `overflow-hidden` card, and the card is a flex column
  * with a pinned header, a single scrollable body, and a pinned footer. Keeping
- * the tab out of the scroll container is what stops its ~12px `translate-x-1/3`
+ * the tab out of the scroll container is what stops its ~12px
  * overhang from forcing a stray horizontal scrollbar; making the body the only
  * scroll region keeps the actions on-screen and any needed scrollbar thin.
  *
@@ -431,7 +432,7 @@ export function AttackTargetPicker({
       >
         {/* Wrapper: positioning context for the PeekTab, which sits at the
             wrapper's right edge OUTSIDE the card. The card clips its own overflow
-            (overflow-hidden), so the tab's ~12px `translate-x-1/3` overhang no
+            (overflow-hidden), so the tab's ~12px overhang no
             longer forces a stray horizontal scrollbar the way it did when the tab
             lived inside the scroll container. Mirrors DialogShell, including
             being the dialog boundary, so useKeyboardShortcuts leaves Enter/Space
@@ -786,7 +787,7 @@ export function AttackTargetPicker({
               </button>
             </div>
           </div>
-          <PeekTab onClick={() => setPeeked(true)} />
+          <PeekTab onClick={() => setPeeked(true)} placement="tight" />
         </div>
       </motion.div>
       {peeked && <RestoreTab onClick={() => setPeeked(false)} />}
@@ -825,7 +826,7 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         scale: { delay: 0.1, duration: 0.2 },
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
-      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl ${PEEK_RESTORE_TAB_HIT} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

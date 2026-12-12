@@ -170,14 +170,17 @@ export function ChoiceOverlay({
               </>
             )}
           </div>
-          {/* When the peek tab is mounted it overlaps the card's right edge (~24px),
-              so reserve right clearance to keep edge-aligned interactive content
-              (e.g. the rightmost color symbol) selectable instead of under the tab. */}
+          {/* When the peek tab is mounted it covers the card's right edge: 24px
+              from `lg` up, where it hangs 12px into the gutter; below it, 36px
+              less the 12px it hangs into any gutter, and the 8px its touch box
+              adds inward when the card reaches the screen edge. Reserve the
+              worst case (36 + 8) so edge-aligned interactive content (e.g. the
+              rightmost color symbol) stays selectable instead of under the tab. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={contentRef}
               className={`thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pl-2 pt-3 pb-2 lg:pl-5 lg:pt-5 lg:pb-5 ${
-                peek ? "pr-10 lg:pr-12" : "pr-2 lg:pr-5"
+                peek ? "pr-11 lg:pr-12" : "pr-2 lg:pr-5"
               }`}
             >
               {children}
@@ -190,7 +193,7 @@ export function ChoiceOverlay({
             </div>
           )}
         </motion.div>
-        {peek ? <PeekButton onClick={peek.togglePeek} /> : null}
+        {peek ? <PeekButton onClick={peek.togglePeek} placement="choice" /> : null}
       </div>
     </div>
   );

@@ -1,0 +1,478 @@
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import { expect, test, type Page } from "@playwright/test";
+
+import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
+
+// The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
+// drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
+// reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
+// The open tab hangs past its dialog, so a dialog
+// that fills the width must not push it off the screen, and on every scene here its added reach
+// must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
+// toward the board, and its inner strip can lie over the board's rightmost column at its height;
+// that is the accepted trade for a 44px target, and the scenes below assert no control there. Real
+// WASM adapter, real layout, real pointer hit testing, four surfaces: the Aura dialog
+// (DialogShell, a centred card), a nine-card discard choice (ChoiceOverlay, full-bleed below
+// 1024px), a named choice (ChoiceOverlay: a w-fit column, or a full-bleed grid of options) and
+// the attack target picker (a centred `max-w` card in a 12px-padded overlay). On these surfaces
+// the open tab hangs 12px past its card wherever the screen gutter holds it and moves inward
+// only where the edge would clip it, so the discard choice's full-bleed card leaves its tab
+// flush.
+const auraState = readFileSync(new URL("./auraCopyChoiceControl.state.json", import.meta.url), "utf8");
+const auraCards: unknown = JSON.parse(readFileSync(new URL("./auraCopyChoiceControl.cards.json", import.meta.url), "utf8"));
+const envelope = JSON.parse(readFileSync(new URL("../../fixtures/adapter-contract/state_update.json", import.meta.url), "utf8")) as { data: { state: object } };
+const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+const basicCards = Object.fromEntries(BASICS.map((name) => {
+  const key = name.toLowerCase();
+  const entry = JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+    .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as { card: unknown };
+  return [key, entry.card];
+}));
+
+function discardState(count: number, seats: number) {
+  const cards = Array.from({ length: count }, (_, index) => {
+    const name = BASICS[index % BASICS.length];
+    return gameObjectFactory.land().inHand().ownedBy(0).named(name).withId(10 + index).params({
+      card_id: index + 1, card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
+    }).build();
+  });
+  const ids = cards.map((card) => card.id);
+  const opponents = Array.from({ length: seats - 1 }, (_, index) => index + 1);
+  return JSON.stringify({
+    ...envelope.data.state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: ids }, ...opponents)
+      .withObjects(...cards)
+      .params({ phase: "Cleanup" })
+      .waitingFor({ type: "DiscardToHandSize", data: { player: 0, count: count - 7, cards: ids } })
+      .build(),
+  });
+}
+
+/** A combat state the attack target picker opens from: one creature the player may declare as
+ * an attacker and two opponent seats, so `valid_attack_targets` has two entries and
+ * `hasMultipleAttackTargets` sends Confirm through the picker instead of straight to the engine. */
+function attackState() {
+  // `creature()` alone leaves `card_types` with only `core_types`; the board reads all three
+  // lists, so the complete type is set here (the same shape the board's own grouping expects).
+  const attacker = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(0).named("Bear").withId(101)
+    .params({ card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] } })
+    .build();
+  return JSON.stringify({
+    ...envelope.data.state,
+    ...gameStateFactory.withPlayers({ id: 0 }, 1, 2)
+      .withObjects(attacker)
+      // The engine rejects a declare-attackers prompt outside its own step.
+      .params({ phase: "DeclareAttackers" })
+      .declareAttackers({
+        player: 0,
+        valid_attacker_ids: [101],
+        valid_attack_targets: [{ type: "Player", data: 1 }, { type: "Player", data: 2 }],
+      })
+      .build(),
+  });
+}
+
+const PEEK = "Move dialog out of the way";
+const RESTORE = "Restore dialog";
+
+type Scene = {
+  key: "aura" | "discard" | "named4" | "named40" | "attack";
+  seats: number;
+  database: unknown;
+  save: string;
+  open: (page: Page) => Promise<void>;
+  /** The open tab turns into a 36px square on a narrow viewport only where the surface passes a
+   * direction; ChoiceOverlay always draws the tall right-hand tab. */
+  narrowOpenIsSquare: boolean;
+  /** The open tab's touch box grows inward only below `lg`: the choice placement, whose card may
+   * reach the screen edge. */
+  openHitInwardOnly: boolean;
+  /** How far the open tab's drawn right edge sits past its card's right edge, by viewport width
+   * and pointer kind: 12px wherever the screen gutter holds it, less where it does not. On the
+   * dialog and picker scenes a coarse pointer, which also fits a 4px outer touch band, moves in
+   * 4px sooner; below `lg` the choice scenes' band grows inward only. */
+  hang: (width: number, touch: boolean) => number;
+  /** The open tab's drawn right edge lands on the screen edge: a card that fills the screen. */
+  flushOpenTab?: boolean;
+};
+const aura: Scene = {
+  key: "aura", seats: 3, database: auraCards, save: auraState, narrowOpenIsSquare: true,
+  // A `lg` DialogShell card is up to 768px wide inside 8px gutters: at 744 it fills them, so a
+  // coarse pointer's tab, which also fits a +4px outer touch band, hangs 4px and keeps the band
+  // on screen. A mouse has no band, so it hangs all 8px, flush with the screen edge. A wider
+  // screen leaves more gutter, and from 800px it holds the full 12px for either pointer.
+  openHitInwardOnly: false,
+  hang: (width, touch) => (width < 1024
+    ? Math.min(12, Math.max(8, (width - 768) / 2) - (touch ? 4 : 0))
+    : 12),
+  open: async (page) => {
+    await expect(page.getByText("Choose a permanent to copy", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "1 enchantment on this player", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "You", exact: true })).toBeVisible();
+  },
+};
+const discard = (seats: number): Scene => ({
+  key: "discard", seats, database: basicCards, save: discardState(9, seats), narrowOpenIsSquare: false,
+  // A full-bleed card below `lg` leaves no gutter, so the tab sits flush; from `lg` the
+  // overlay leaves 16px and it hangs main's 12px.
+  openHitInwardOnly: true, hang: (width) => (width < 1024 ? 0 : 12),
+  open: async (page) => {
+    await expect(page.getByRole("dialog").locator(".grid > button")).toHaveCount(9);
+  },
+});
+
+// A named choice's card follows its options: four leave a w-fit column that keeps the 12px
+// hang, forty fill the screen (their max-content is wider than every viewport here) and leave
+// the tab nowhere to hang. Heading and option buttons come from the modal's own rendering of
+// `choice_type: "CreatureType"`.
+const CREATURE_TYPES = [
+  "Human", "Elf", "Goblin", "Merfolk", "Zombie", "Vampire", "Dragon", "Angel",
+  "Demon", "Beast", "Bird", "Cat", "Dog", "Elemental", "Giant", "Dwarf",
+  "Orc", "Ogre", "Troll", "Faerie", "Kithkin", "Kor", "Vedalken", "Sphinx",
+  "Hydra", "Wurm", "Sliver", "Myr", "Golem", "Construct", "Spirit", "Cleric",
+  "Wizard", "Warrior", "Soldier", "Knight", "Rogue", "Shaman", "Druid", "Warlock",
+];
+
+function namedChoiceState(options: string[]) {
+  return JSON.stringify({
+    ...envelope.data.state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [] }, 1)
+      .waitingFor({ type: "NamedChoice", data: { player: 0, choice_type: "CreatureType", options } })
+      .build(),
+  });
+}
+
+const namedChoice = (key: "named4" | "named40", options: string[], hang: number): Scene => ({
+  key, seats: 2, database: basicCards, save: namedChoiceState(options), narrowOpenIsSquare: false,
+  openHitInwardOnly: true, hang: () => hang,
+  open: async (page) => {
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByText("Choose a Creature Type", { exact: true })).toBeVisible();
+    // The last option rendering with the heading is what says all of them did.
+    await expect(dialog.getByRole("button", { name: options[options.length - 1]!, exact: true })).toBeVisible();
+  },
+});
+const named4 = namedChoice("named4", CREATURE_TYPES.slice(0, 4), 12);
+// Forty options fill the screen: the tab is flush and its drawn right edge is the screen edge.
+const named40: Scene = { ...namedChoice("named40", CREATURE_TYPES, 0), flushOpenTab: true };
+// The picker opens in Attack All, whose card is `max-w-[420px]`, centred in an overlay with 12px
+// padding: the gutter is `(width - 420) / 2`, 162px at 744 and 380px at 1180, so a coarse
+// pointer hangs the full 12px. (Its Distribute card would
+// leave exactly 12px at 744, but that mode's 24px side padding is narrower than the 32px the
+// tab's inner 4px band reaches into the card, so the band would sit over the mobile accordion
+// row; the default mode is the one whose padding clears it.)
+const attack: Scene = {
+  key: "attack", seats: 3, database: basicCards, save: attackState(), narrowOpenIsSquare: false,
+  openHitInwardOnly: false,
+  hang: (width, touch) => {
+    const gutter = (width - Math.min(420, width - 24)) / 2;
+    return Math.min(12, Math.max(0, gutter - (touch ? 4 : 0)));
+  },
+  open: async (page) => {
+    await page.getByRole("button", { name: "Attack with All", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm Attackers (1)", exact: true }).click();
+    await expect(
+      page.getByRole("dialog", { name: "Choose Attack Target", exact: true }),
+    ).toBeVisible();
+  },
+};
+
+/** Loads the scene and returns the engine's panic messages, which keep arriving while the page
+ * runs: an engine panic can leave the dialog drawn and its tabs placed, so the tests fail on one. */
+async function load(page: Page, scene: Scene): Promise<string[]> {
+  const panics: string[] = [];
+  page.on("console", (message) => {
+    if (message.text().startsWith("panicked at")) panics.push(message.text());
+  });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: scene.database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0,
+        priorityPassingMode: "Standard", cardPreviewMode: "side", boardBackground: "none",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(scene.save);
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await scene.open(page);
+  // Let the entrance settle so the box measured is the resting one.
+  await page.waitForTimeout(400);
+  return panics;
+}
+
+type Probe = {
+  drawn: { left: number; right: number; top: number; bottom: number; w: number; h: number };
+  /** The card the tab is positioned against; null for the restore tab, which sits on its own. */
+  panel: { left: number; right: number; w: number } | null;
+  viewportW: number;
+  viewportH: number;
+  /** The span of the centre row that lands on the tab (drawn box plus the invisible area). */
+  reach: { left: number; right: number; w: number };
+  pseudo: string;
+  /** The box's width from layout, not from sampling: the tab's own border box minus its borders,
+   * plus what the `::before` box adds on each side (its `left` and `right` are negative). */
+  exactReach: number;
+  /** How far the `::before` box reaches past the tab's border box on each side. */
+  ext: { left: number; right: number };
+  /** Pixel columns between the reach's ends, on its centre row, that do not land on the tab. */
+  gaps: number[];
+  /** Which of the pixel columns from 12px left of the tab to 12px right of it land on the tab. */
+  columns: string;
+  /** Controls found under the part of the reach that lies outside the drawn box. */
+  stolen: string[];
+  /** How many points under that part were probed: a zero means the check looked at nothing. */
+  probed: number;
+};
+
+/** Measure the tab by real hit testing. `stolen` lists what a tap on the added area would have
+ * reached without the tab: found by switching the tab's pointer events off and asking again. */
+async function probe(page: Page, label: string): Promise<Probe> {
+  return page.evaluate((name) => {
+    const tab = document.querySelector<HTMLElement>(`[aria-label="${name}"]`);
+    if (!tab) throw new Error(`no tab named ${name}`);
+    const rect = tab.getBoundingClientRect();
+    // The open tab is positioned against the card's wrapper (`role="dialog"`); the restore tab
+    // is not inside one.
+    const panelRect = tab.closest<HTMLElement>('[role="dialog"]')?.getBoundingClientRect() ?? null;
+    const cy = rect.top + rect.height / 2;
+    const isTab = (x: number, y: number) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && (hit === tab || tab.contains(hit));
+    };
+    let left = Infinity, right = -Infinity;
+    for (let x = Math.floor(rect.left) - 24; x <= Math.ceil(rect.right) + 24; x += 1) {
+      if (x < 0 || x >= innerWidth || !isTab(x + 0.5, cy)) continue;
+      left = Math.min(left, x); right = Math.max(right, x + 1);
+    }
+    const gaps: number[] = [];
+    for (let x = Math.ceil(left); x < Math.floor(right); x += 1) if (!isTab(x + 0.5, cy)) gaps.push(x);
+    let columns = "";
+    for (let x = Math.floor(rect.left) - 12; x < Math.ceil(rect.right) + 12; x += 1) columns += x < 0 || x >= innerWidth ? "." : isTab(x + 0.5, cy) ? "#" : "-";
+    const added: Array<[number, number]> = [];
+    for (let y = Math.ceil(rect.top) + 1; y < rect.bottom - 1; y += 6) {
+      for (let x = Math.floor(left); x < Math.ceil(right); x += 1) {
+        if ((x + 0.5 < rect.left || x + 0.5 > rect.right) && x >= 0 && x < innerWidth && isTab(x + 0.5, y + 0.5)) added.push([x + 0.5, y + 0.5]);
+      }
+    }
+    const control = "button, a[href], input, select, textarea, summary, [role=button], [role=checkbox], [role=radio], [data-object-id]";
+    tab.style.pointerEvents = "none";
+    const stolen = new Set<string>();
+    for (const [x, y] of added) {
+      const under = document.elementFromPoint(x, y)?.closest(control);
+      if (under && under !== tab) stolen.add(`${under.getAttribute("aria-label") ?? under.getAttribute("data-object-id") ?? under.textContent?.trim().slice(0, 24) ?? under.tagName} @${Math.round(x)}`);
+    }
+    tab.style.pointerEvents = "";
+    return {
+      drawn: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, w: rect.width, h: rect.height },
+      panel: panelRect && { left: panelRect.left, right: panelRect.right, w: panelRect.width },
+      viewportW: innerWidth, viewportH: innerHeight,
+      reach: { left, right, w: right - left },
+      pseudo: getComputedStyle(tab, "::before").content,
+      ext: (() => {
+        const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
+        if (area.content === "none") return { left: 0, right: 0 };
+        const px = (value: string) => parseFloat(value) || 0;
+        return { left: -px(area.left) - px(own.borderLeftWidth), right: -px(area.right) - px(own.borderRightWidth) };
+      })(),
+      exactReach: (() => {
+        const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
+        if (area.content === "none") return rect.width;
+        const px = (value: string) => parseFloat(value) || 0;
+        return rect.width - px(own.borderLeftWidth) - px(own.borderRightWidth) - px(area.left) - px(area.right);
+      })(),
+      gaps, columns: `from x=${Math.floor(rect.left) - 12}: ${columns}`,
+      stolen: [...stolen], probed: added.length,
+    };
+  }, label);
+}
+
+const TABLETS = [
+  { width: 744, height: 1133 }, { width: 820, height: 1180 }, { width: 1180, height: 820 },
+  { width: 1366, height: 1024 }, { width: 3840, height: 2160 },
+];
+// Both are `lg` or wider, so the `lg` overrides are what run there; the mouse case below `lg` is
+// the single 744px describe that follows.
+const MICE = [{ width: 1024, height: 768 }, { width: 1920, height: 1080 }];
+const PHONES = [
+  { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 812, height: 375 }, { width: 568, height: 320 },
+];
+
+/** Both tabs of one scene at one viewport; `touch` says whether the pointer is coarse. */
+function checkTabs(scene: Scene, viewport: { width: number; height: number }, touch: boolean) {
+  const narrow = viewport.width < 640;
+  const openSquare = narrow && scene.narrowOpenIsSquare;
+  const restoreSquare = narrow;
+  test(`${scene.key} ${scene.seats}p ${viewport.width}x${viewport.height} ${touch ? "touch" : "mouse"}: tabs keep their drawn size, stay on screen, reach 44px by touch and take no control's tap`, async ({ page }) => {
+    const panics = await load(page, scene);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
+
+    for (const [state, label, square] of [["open", PEEK, openSquare], ["peeked", RESTORE, restoreSquare]] as const) {
+      if (state === "peeked") {
+        await page.getByLabel(PEEK).click();
+        await expect(page.getByLabel(RESTORE)).toBeVisible();
+        await page.waitForTimeout(500);
+      }
+      const at = `${state} tab`;
+      const m = await probe(page, label);
+      // Drawn size is main's: 36 x 96, or the 36px square a narrow viewport draws.
+      expect(m.drawn.w, `${at} width`).toBeCloseTo(36, 0);
+      expect(m.drawn.h, `${at} height`).toBeCloseTo(square ? 36 : 96, 0);
+      // The whole drawn box is on screen: a screen edge must not clip the tab.
+      expect(m.drawn.left, `${at} left edge on screen`).toBeGreaterThanOrEqual(0);
+      expect(m.drawn.right, `${at} right edge on screen`).toBeLessThanOrEqual(m.viewportW);
+      expect(m.drawn.top, `${at} top edge on screen`).toBeGreaterThanOrEqual(0);
+      expect(m.drawn.bottom, `${at} bottom edge on screen`).toBeLessThanOrEqual(m.viewportH);
+      if (state === "open" && !square) {
+        // Main's 12px hang, less where the card's gutter is too narrow to hold it and the
+        // screen edge would clip the tab. The square top-corner tab does not hang.
+        const panel = m.panel;
+        expect(panel, `${at} sits against its card`).not.toBeNull();
+        if (panel) {
+          expect(m.drawn.right - panel.right, `${at} hang`).toBeCloseTo(scene.hang(viewport.width, touch), 0);
+          if (scene.flushOpenTab) {
+            expect(m.drawn.right, `${at} drawn right at the screen edge`).toBeCloseTo(m.viewportW, 0);
+          }
+        }
+      }
+      if (touch && !square) {
+        // 44px reach, wholly on screen, with nothing else under the added area.
+        expect(m.reach.w, `${at} reach`).toBeGreaterThanOrEqual(43.5);
+        // The box's exact width, from layout, is 44px. The sampled span below is read in whole
+        // pixels, so it can come out up to a pixel wider than the box it samples.
+        expect(m.exactReach, `${at} exact reach is 44px`).toBeCloseTo(44, 1);
+        // Where the 44px comes from: 4px each side, or 8px toward the dialog alone for the choice
+        // placement below `lg` (its card may reach the screen edge, so the outer side is never
+        // assumed to have a gutter) and for the restore tab, which grows toward the board and
+        // never toward the screen edge.
+        const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
+        expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? { left: 8, right: 0 } : { left: 4, right: 4 });
+        expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
+        expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
+        expect(m.reach.right, `${at} reach right on screen`).toBeLessThanOrEqual(m.viewportW);
+        expect(m.probed, `${at} the added area was probed`).toBeGreaterThan(0);
+        expect(m.stolen, `${at} added area covers no control`).toEqual([]);
+        // One unbroken span: every pixel column between the first and the last the tab answers to lands
+        // on it. (The shared `expectReach44` helper rejected a box that ends at the screen edge, though
+        // its layout width is 44px: sampled hit columns come out a column left of the layout box.)
+        expect(m.gaps, `${at} columns inside the reach that do not land on the tab; measured ${JSON.stringify(m)}`).toEqual([]);
+      } else {
+        // A mouse, or a narrow phone's square tab: the reach is the drawn box.
+        expect(m.pseudo, `${at} has no invisible area`).toBe("none");
+        expect(m.reach.w, `${at} reach is the drawn width`).toBeLessThanOrEqual(m.drawn.w + 1);
+      }
+    }
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+}
+
+for (const viewport of TABLETS) {
+  test.describe(`coarse tablet ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport, hasTouch: true });
+    checkTabs(aura, viewport, true);
+    // Every seat count: the board behind the restore tab differs, the dialog does not.
+    for (const seats of viewport.width <= 1180 ? [2, 3, 4] : [2]) checkTabs(discard(seats), viewport, true);
+  });
+}
+// The attack picker's `tight` placement: its card is centred, so even at 744 the gutter is 162px
+// and the coarse pointer must hang the full 12px.
+for (const viewport of [{ width: 1180, height: 820 }, { width: 744, height: 1133 }]) {
+  test.describe(`coarse tablet ${viewport.width}x${viewport.height} attack picker`, () => {
+    test.use({ viewport, hasTouch: true });
+    checkTabs(attack, viewport, true);
+  });
+}
+for (const viewport of MICE) {
+  test.describe(`mouse ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport, hasTouch: false });
+    checkTabs(aura, viewport, false);
+    checkTabs(discard(2), viewport, false);
+  });
+}
+// A mouse has no touch band, so below `lg` it keeps main's hang until the drawn box itself would
+// clip; at 744 the Aura card fills the 8px gutter and the tab hangs all 8px, flush with the edge.
+test.describe("mouse 744x1133", () => {
+  test.use({ viewport: { width: 744, height: 1133 }, hasTouch: false });
+  checkTabs(aura, { width: 744, height: 1133 }, false);
+});
+for (const viewport of PHONES) {
+  test.describe(`phone ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport, hasTouch: true });
+    checkTabs(aura, viewport, true);
+    checkTabs(discard(2), viewport, true);
+  });
+}
+
+// The named choice's two card widths, below `lg` so the new `right` is what is measured.
+for (const viewport of [{ width: 744, height: 1133 }, { width: 820, height: 1180 }]) {
+  test.describe(`coarse tablet ${viewport.width}x${viewport.height} named choice`, () => {
+    test.use({ viewport, hasTouch: true });
+    checkTabs(named4, viewport, true);
+    // Forty options overflow the card's 768px cap, but 744px is narrower than that cap, so the
+    // card fills the screen whether or not `max-w-full` overrides the cap: the tab must sit
+    // flush. At 820 the cap could leave a 26px gutter, so only the w-fit scene runs there.
+    if (viewport.width === 744) checkTabs(named40, viewport, true);
+  });
+}
+
+// A tap in the area the touch box adds must work the tab, and one past it must not.
+for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820 }]) {
+  test.describe(`taps on the added area, coarse tablet ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport, hasTouch: true });
+    for (const scene of [aura, discard(2)]) {
+      test(`${scene.key}: a tap just inside each edge of the 44px reach works the tab; one just past it does not`, async ({ page }) => {
+        const panics = await load(page, scene);
+        const open = await probe(page, PEEK);
+        const cy = open.drawn.top + open.drawn.h / 2;
+        // Open tab: a tap 1.5px inside the outer end of each added band peeks the dialog. (Hit testing in
+        // this browser sits within one pixel of the layout box: the sampled hit columns come out a
+        // column left of the box, the screen's last column answers to no element, and the layout width
+        // itself is asserted exactly above. So the taps stay one pixel clear of the box's very end.)
+        expect(open.reach.left, "the open tab adds area on its inner side").toBeLessThan(open.drawn.left - 1);
+        const outerTaps = [
+          ...(open.ext.left > 0 ? [open.drawn.left - open.ext.left + 1.5] : []),
+          ...(open.ext.right > 0 ? [open.drawn.right + open.ext.right - 1.5] : []),
+        ];
+        expect(outerTaps.length, "the open tab has an added band to tap").toBeGreaterThan(0);
+        for (const x of outerTaps) {
+          await page.touchscreen.tap(x, cy);
+          await expect(page.getByLabel(RESTORE), `a tap at x=${x} (1.5px inside the outer end of an added band) peeks the dialog`).toBeVisible();
+          await page.waitForTimeout(400);
+          await page.getByLabel(RESTORE).click();
+          // The open tab stays mounted, off screen, while peeked; the restore tab is what goes away.
+          await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+          await page.waitForTimeout(400);
+        }
+        await page.touchscreen.tap(open.reach.left + 1, cy);
+        await expect(page.getByLabel(RESTORE), "a tap in the open tab's added area peeks the dialog").toBeVisible();
+        await page.waitForTimeout(500);
+
+        const restore = await probe(page, RESTORE);
+        const ry = restore.drawn.top + restore.drawn.h / 2;
+        // A tap just past the reach, on either side, leaves the dialog peeked.
+        await page.touchscreen.tap(restore.reach.left - 3, ry);
+        await page.waitForTimeout(300);
+        await expect(page.getByLabel(RESTORE), "a tap past the restore tab's reach leaves it peeked").toBeVisible();
+        if (restore.reach.right + 3 < restore.viewportW) {
+          await page.touchscreen.tap(restore.reach.right + 3, ry);
+          await page.waitForTimeout(300);
+          await expect(page.getByLabel(RESTORE), "a tap past the restore tab's right reach leaves it peeked").toBeVisible();
+        }
+        // A tap at the restore tab's added inner edge restores the dialog.
+        expect(restore.reach.left, "the restore tab adds area toward the board").toBeLessThan(restore.drawn.left - 1);
+        await page.touchscreen.tap(restore.reach.left + 1, ry);
+        await expect(page.getByLabel(RESTORE), "a tap in the restore tab's added area restores the dialog").toHaveCount(0);
+        expect(panics, "the engine accepts the scene's state").toEqual([]);
+      });
+    }
+  });
+}

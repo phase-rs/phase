@@ -16,6 +16,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
+import { PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
 
 interface DialogShellProps {
   eyebrow?: ReactNode;
@@ -261,6 +262,7 @@ export function DialogShell({
             <PeekTab
               onClick={peek.togglePeek}
               direction={isNarrow ? "bottom" : "right"}
+              placement="dialog"
             />
           ) : null}
         </motion.div>
@@ -342,9 +344,12 @@ export function DialogHeader({
 export function PeekTab({
   onClick,
   direction = "right",
+  placement = "centred",
 }: {
   onClick: () => void;
   direction?: "right" | "bottom";
+  /** The gutter the tab hangs into beside its dialog; see `peekTabGeometry`. */
+  placement?: PeekTabPlacement;
 }) {
   const { t } = useTranslation("game");
   const shouldReduceMotion = useReducedMotion();
@@ -362,7 +367,7 @@ export function PeekTab({
 
   const positionClass =
     direction === "right"
-      ? "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3"
+      ? `top-1/2 h-24 w-9 -translate-y-1/2 ${PEEK_TAB_PLACEMENT[placement]}`
       : "right-3 top-1 h-9 w-9 -translate-y-1/3";
 
   // The chevron points the way the modal exits: right as-is, down when rotated.

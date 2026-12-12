@@ -1,0 +1,108 @@
+/**
+ * Geometry of the right-hand peek tab ("Move dialog out of the way") and its
+ * restore tab ("Restore dialog"): one place for the invisible touch area and
+ * for how far the open tab hangs past its dialog.
+ *
+ * Both tabs are drawn 36px wide and stay that way. On a coarse pointer an
+ * invisible `::before` box widens what a touch reaches to 44px, the width of a
+ * tap target; a mouse gets exactly the drawn box. The added area is small and
+ * sits where it takes least:
+ *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog's
+ *     own right edge, next to the 24-32px the drawn tab already covers (the
+ *     placement below sets how far it hangs); its outer 4px lie in the gutter
+ *     beside the dialog. A full-bleed `choice` card leaves no such gutter, so
+ *     that placement grows 8px inward instead, and `ChoiceOverlay` reserves room
+ *     for it;
+ *   - the restore tab grows 8px toward the board, never toward the screen edge:
+ *     a dialog that fills the width leaves its first card tile peeking out beside
+ *     the tab there, and a tap on that tile must stay a tap on the tile. The
+ *     board's own right margin is 12px, so a permanent drawn in the rightmost
+ *     column at the tab's height can sit under this strip; that is the trade for
+ *     a 44px target and is listed in the pull request.
+ *
+ * The open tab hangs past the dialog's right edge so it reads as attached to it.
+ * That overhang must fit in the screen gutter beside the dialog, or the screen
+ * edge clips the drawn tab. On a coarse pointer the 4px its hit area adds must
+ * fit too, since a clipped band is lost reach. From `lg` up every surface
+ * leaves room, so the tab hangs a fixed 12px there. Below it a `dialog` or
+ * `choice` card can leave as little as its own 4px or 8px gutter, and the
+ * picker's `tight` card 12px at its narrowest, so those placements compute
+ * `right` from the card's distance to the screen edge. A mouse has no band to
+ * fit, so it keeps the same 12px until the drawn box itself would clip and then
+ * moves inward only that far: a `dialog` card that fills its 8px gutter on a
+ * 744px screen hangs all 8px, its edge flush with the screen. Only a coarse
+ * pointer also pays for its 4px outer band, so only `pointer-coarse:` adds it,
+ * and the same calculation then moves 4px further in. `choice` pays for nothing
+ * below `lg`, because its band grows inward, never toward the edge. The gutter
+ * differs by surface, so each surface names its own placement. Class names are
+ * written out whole so Tailwind can find them.
+ *
+ * Tailwind (v4 `compile.ts`) sorts a candidate by a bitmask with one bit per
+ * variant, compared numerically, so stacking variants always outranks every
+ * subset of them. That is why the coarse `right` also carries a stacked
+ * `lg:pointer-coarse:right-0`: `lg:right-0` alone cannot be relied on to outrank
+ * `pointer-coarse:right-[...]` (which of the two holds the higher bit follows
+ * the variant order), while the stacked form holds both bits and sorts last
+ * whatever that order is. Below `lg` the only remaining pair is a base utility
+ * against one variant, and the base utility always holds the empty mask.
+ */
+
+/** `border-box + 1px`: the pseudo-element is positioned from the padding box, so
+ * each side adds the 1px border to the extension it means. */
+const HIT_BOTH_SIDES =
+  "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[5px] pointer-coarse:before:-right-[5px] pointer-coarse:before:content-['']";
+const HIT_INWARD =
+  "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[9px] pointer-coarse:before:-right-px pointer-coarse:before:content-['']";
+
+/** Where the open tab sits against its dialog, by the gutter beside the dialog:
+ *  - `centred`: the dialog leaves room at its side (a small centred panel); the
+ *    tab hangs 12px, a third of its width.
+ *  - `dialog`: `DialogShell`'s overlay leaves `max(safe-area inset, 8px)` on each
+ *    side below `lg` and 16px from `lg`, and the card is centred in what is
+ *    left. Below `lg` the tab's `right` is the larger of -12px and the negative
+ *    of the card's right gutter, so it hangs 12px where that gutter holds the
+ *    hang and the whole gutter where it does not. The coarse form's `+ 4px`
+ *    shortens the hang by 4px so the outer touch band stays on screen: a
+ *    centred panel keeps the 12px hang, a mouse's tab on a card that fills the
+ *    overlay's 8px gutter hangs all 8px and is flush, a coarse pointer's hangs
+ *    4px.
+ *  - `choice`: a `ChoiceOverlay` card may reach the screen edge below `lg`
+ *    (`w-full`, or a `w-fit` card whose options fill the width), so the tab's
+ *    `right` there is the larger of -12px and the negative of the card's
+ *    distance to the screen edge: a 12px hang where a narrower card leaves a
+ *    gutter, flush where the card fills the screen. Its hit area grows inward
+ *    only, into the strip `ChoiceOverlay` reserves for it. From `lg` the overlay
+ *    leaves 16px.
+ *  - `tight`: the attack picker's card is `max-w-[420px]` (Attack All) or
+ *    `max-w-[760px]` (Distribute), centred in an overlay on the board column
+ *    that paints nothing past its own edge. The overlay is a size container
+ *    padded by `max(safe-area inset, 0.75rem)`, so the gutter to its right edge
+ *    is that padding plus `(100cqw - card) / 2`: wide on a tablet, 12px where
+ *    the card fills the padded width. `100cqw`, unlike `100vw`, follows the
+ *    column beside a docked game log and the column's zoom. Its `right` is that
+ *    gutter, plus the coarse pointer's 4px.
+ *
+ * `right-0` lives in these strings rather than beside them in `PeekTab`: below
+ * `lg` the edge-aware placements set `right` themselves, and two `right-*`
+ * utilities of equal specificity would fight over which wins. */
+export type PeekTabPlacement = "centred" | "dialog" | "choice" | "tight";
+
+export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
+  centred: `right-0 translate-x-1/3 ${HIT_BOTH_SIDES}`,
+  // `100%` is the card's width and `100vw` the screen, so the calc is exactly
+  // the negative of the card's right gutter, whatever the two safe-area insets
+  // are. Only the coarse form's `+ 4px` hands the outer touch band its screen
+  // room; a mouse has no band and keeps the calc without it. From `lg` the
+  // stacked `lg:pointer-coarse:right-0` overrides the coarse form by holding
+  // both variant bits, so it outranks it whatever order the bits have.
+  dialog: `right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2))] pointer-coarse:right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2_+_4px))] lg:right-0 lg:pointer-coarse:right-0 lg:translate-x-1/3 ${HIT_BOTH_SIDES}`,
+  choice: `right-[max(-12px,calc(100%_-_100vw))] lg:right-0 lg:translate-x-1/3 ${HIT_INWARD} lg:pointer-coarse:before:-left-[5px] lg:pointer-coarse:before:-right-[5px]`,
+  // `100%` is the card's width and `100cqw` the overlay's content box. No `lg`
+  // override is needed: the calc reaches its -12px cap once the gutter is 16px
+  // or more.
+  tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
+};
+
+/** The restore tab is a fixed 12px from the screen edge, whatever dialog it
+ * restores. */
+export const PEEK_RESTORE_TAB_HIT = HIT_INWARD;
