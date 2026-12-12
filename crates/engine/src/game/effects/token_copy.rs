@@ -536,7 +536,7 @@ fn immediate_printed_arrival<'a>(
     })
 }
 
-fn last_known_copiable_values(
+pub(crate) fn last_known_copiable_values(
     state: &GameState,
     incarnation: ObjectIncarnationRef,
 ) -> Option<&CopiableValues> {

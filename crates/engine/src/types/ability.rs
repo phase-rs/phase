@@ -2709,6 +2709,13 @@ pub struct SpellContext {
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
+    /// CR 602.2a + CR 707.9a: the "this ability" text bound at this
+    /// activation's announcement (`casting::record_activation_announcement`),
+    /// on every node of an activation whose copy effect keeps it, and on every
+    /// copy of it (CR 707.10). `None` on every other ability. Not redacted from
+    /// viewer states: it is the ability's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced_this_ability: Option<AnnouncedThisAbility>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -2772,6 +2779,21 @@ pub struct SpellContext {
 pub struct ObjectPlayerAssignment {
     pub object: ObjectId,
     pub player: PlayerId,
+}
+
+/// CR 602.2a + CR 707.9a: "this ability" for an activated ability whose copy
+/// effect keeps it, bound at the activation's announcement
+/// (`effects::become_copy::bind_announced_this_ability`) from the
+/// characteristic set or donor the announced slot names. The stack object has
+/// the text of the ability that created it, so it is never re-read: an effect
+/// that ends in response (an Aura's copy effect, a grant) cannot change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum AnnouncedThisAbility {
+    /// The text the copy gains (CR 707.9a), without a granter stamp or lineage.
+    Definition(Box<AbilityDefinition>),
+    /// The announced slot named no definition: the copy keeps nothing (fail closed).
+    Unnamed,
 }
 
 impl SpellContext {
@@ -6291,6 +6313,18 @@ impl ResolvedAbility {
         self.context.source_ability_provenance = provenance;
         for (_, child) in self.child_links_mut() {
             child.set_source_ability_provenance_recursive(provenance);
+        }
+    }
+
+    /// CR 602.2a + CR 707.9a: propagate the "this ability" text bound at an
+    /// activation's announcement through every branch of the ability.
+    pub fn set_announced_this_ability_recursive(
+        &mut self,
+        this_ability: Option<AnnouncedThisAbility>,
+    ) {
+        self.context.announced_this_ability = this_ability.clone();
+        for (_, child) in self.child_links_mut() {
+            child.set_announced_this_ability_recursive(this_ability.clone());
         }
     }
 

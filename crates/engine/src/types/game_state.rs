@@ -15866,6 +15866,18 @@ impl GameState {
     }
 }
 
+/// CR 601.2b + CR 602.2a: whether a prompt can hold an activation root that
+/// has not been announced yet. Derived from `casting::activate_with_cost_carrier`,
+/// the only place a root is parked before `record_activation_announcement`: in
+/// `ActivationCostOneOfChoice`, in `pending_cast` under `PhyrexianPayment`, or in
+/// `OrderCostReductions`. Those three are also raised after an announcement.
+/// Every other prompt is raised after the announcement or holds no activation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ActivationAnnouncementStage {
+    MayPrecedeAnnouncement,
+    FollowsAnnouncement,
+}
+
 /// Where an announced cast is, in the order the engine raises its prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PendingCastStage {
@@ -24818,21 +24830,11 @@ impl GameState {
     fn refuse_unresolvable_persisted_stack(&self) -> Result<(), PersistedRestoreError> {
         use super::identifiers::LEGACY_INCARNATION;
 
-        let staged_entries = self
-            .resolution_stack
-            .iter()
-            .flat_map(|frame| match frame {
-                ResolutionFrame::RepeatFor(repeat) => {
-                    repeat.staged_copies.as_deref().unwrap_or_default()
-                }
-                _ => &[],
-            })
-            .map(|copy| &copy.entry);
         for entry in self
             .stack
             .iter()
             .chain(&self.resolving_stack_entry)
-            .chain(staged_entries)
+            .chain(self.persisted_staged_copy_entries())
         {
             let reason = match &entry.kind {
                 StackEntryKind::CombatDamage { .. } => {
@@ -24854,6 +24856,141 @@ impl GameState {
             return Err(PersistedRestoreError::UnsupportedStackObject(reason));
         }
 
+        Ok(())
+    }
+
+    /// The stack entries of `RepeatFor` staged copies (CR 707.10), which are
+    /// not yet on the stack.
+    fn persisted_staged_copy_entries(&self) -> impl Iterator<Item = &StackEntry> + '_ {
+        self.resolution_stack
+            .iter()
+            .flat_map(|frame| match frame {
+                ResolutionFrame::RepeatFor(repeat) => {
+                    repeat.staged_copies.as_deref().unwrap_or_default()
+                }
+                _ => &[],
+            })
+            .map(|copy| &copy.entry)
+    }
+
+    /// CR 602.2a + CR 707.9a: refuse a save written before activations bound
+    /// "this ability" at announcement (`SpellContext::announced_this_ability`).
+    /// Every activated ability on the stack, resolving, staged as a copy or
+    /// departed was announced, or is a copy of one that was and carries its
+    /// binding (CR 707.10), so one whose copy effect keeps "this ability" and
+    /// lacks the text is refused whatever its usage key says (a save from
+    /// before the key has none). An in-flight activation is refused once its
+    /// announcement record or key, or the prompt it is parked at, shows it was
+    /// announced; only a root parked before its announcement is admitted, and
+    /// answering its prompt announces and binds a fresh chain. Never
+    /// re-derived from the board.
+    fn refuse_unbound_announced_this_ability(&self) -> Result<(), PersistedRestoreError> {
+        use crate::game::effects::become_copy::chain_retains_activated_this_ability;
+
+        let unbound = |ability: &ResolvedAbility| {
+            ability.context.announced_this_ability.is_none()
+                && chain_retains_activated_this_ability(ability)
+        };
+        let announced = self
+            .stack
+            .iter()
+            .chain(&self.resolving_stack_entry)
+            .chain(self.persisted_staged_copy_entries())
+            .chain(self.departed_activated_abilities.values())
+            .filter_map(|entry| match &entry.kind {
+                StackEntryKind::ActivatedAbility { ability, .. } => Some(ability.as_ref()),
+                StackEntryKind::Spell { .. }
+                | StackEntryKind::TriggeredAbility { .. }
+                | StackEntryKind::KeywordAction { .. }
+                | StackEntryKind::CombatDamage { .. } => None,
+            });
+        // CR 601.2b + CR 602.2a: an in-flight root was announced when it carries
+        // the announcement's record or key, or when the prompt it is parked at
+        // is only ever raised after the announcement.
+        let in_flight = self
+            .in_flight_activation_roots()
+            .filter(|(pending, stage)| {
+                pending.activation_ability_index.is_some()
+                    && (pending.ability.activation_record.is_some()
+                        || pending.ability.announced_usage_key.is_some()
+                        || *stage == ActivationAnnouncementStage::FollowsAnnouncement)
+            })
+            .map(|(pending, _)| pending.ability.as_ref());
+        if announced.chain(in_flight).any(unbound) {
+            return Err(PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable);
+        }
+        Ok(())
+    }
+
+    /// Every in-flight cast or activation root with the prompt it is parked at
+    /// (the carrier set of `restore_or_refuse_legacy_face_down_pending_casts`).
+    fn in_flight_activation_roots(
+        &self,
+    ) -> impl Iterator<Item = (&PendingCast, ActivationAnnouncementStage)> + '_ {
+        let live = PendingCastOwner::ALL.into_iter().filter_map(move |owner| {
+            let stage = match owner {
+                PendingCastOwner::External | PendingCastOwner::Prompt => {
+                    self.waiting_for.activation_announcement_stage()
+                }
+                // CR 601.2h: a cost paused mid-payment follows the announcement.
+                PendingCastOwner::DeferredLifeCost
+                | PendingCastOwner::CostMove
+                | PendingCastOwner::DiscardForCost => {
+                    ActivationAnnouncementStage::FollowsAnnouncement
+                }
+            };
+            self.pending_cast_at(owner).map(|pending| (pending, stage))
+        });
+        let stored = self
+            .pending_trigger_order
+            .as_ref()
+            .and_then(|order| order.resume_after_ordering.as_deref())
+            .into_iter()
+            .chain(
+                self.payment_transaction
+                    .as_deref()
+                    .map(|transaction| &transaction.base_waiting_for),
+            )
+            .filter_map(|prompt| {
+                prompt
+                    .pending_cast_ref()
+                    .map(|pending| (pending, prompt.activation_announcement_stage()))
+            });
+        live.chain(stored)
+    }
+
+    /// CR 611.2c + CR 707.2 + CR 400.7: refuse a save written before step
+    /// transitions kept the donor values a live grant names
+    /// (`retain_readable_lki_at_step_change`). A live grant of an ability whose
+    /// copy effect keeps "this ability" needs, at announcement, the copiable
+    /// values of an incarnation its stamps name (`become_copy::granted_definition`).
+    /// A current state keeps them from each named donor's departure on, so a
+    /// grant any of whose stamps is neither the live object nor has last-known
+    /// values is a save from before that (the stamp that lost its values may be
+    /// the only one whose values hold the text). Never re-derived from the board.
+    fn refuse_unreadable_granted_ability_donor(&self) -> Result<(), PersistedRestoreError> {
+        use crate::game::effects::become_copy::definition_retains_activated_this_ability;
+        use crate::game::effects::token_copy::last_known_copiable_values;
+
+        let answerable = |stamp: ObjectIncarnationRef| {
+            self.objects
+                .get(&stamp.object_id)
+                .is_some_and(|object| object.incarnation == stamp.incarnation)
+                || last_known_copiable_values(self, stamp).is_some()
+        };
+        let unreadable = self
+            .granted_ability_definitions()
+            .filter(|definition| definition_retains_activated_this_ability(definition))
+            .any(|definition| {
+                definition
+                    .granting_object
+                    .into_iter()
+                    .chain(definition.grant_chain.iter().copied())
+                    .any(|stamp| !answerable(stamp))
+            });
+        if unreadable {
+            return Err(PersistedRestoreError::LegacyGrantedAbilityDonorValuesNotRestorable);
+        }
         Ok(())
     }
 
@@ -25379,6 +25516,19 @@ pub enum PersistedRestoreError {
     /// could not be kept together as the one simultaneous discard they are.
     #[error("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE: This saved game was paused while a player chose cards to discard, and it was made by an earlier version of the game that did not record which discards belong together. Their triggers cannot be rebuilt as the rules require, so it cannot be continued. Load a save from before the discard or start a new game.")]
     LegacyDiscardChoiceOccurrenceNotRestorable,
+    /// CR 602.2a + CR 707.9a: a save written before activations bound "this
+    /// ability" at announcement holds an announced activation whose copy
+    /// effect keeps it, without that text. The text is never re-derived from
+    /// the restored board: the copy effect or donor that held it may be gone.
+    #[error("RESTORE_INCOMPATIBLE_ANNOUNCED_THIS_ABILITY: This saved game contains an activated ability whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the text announced for it. It cannot be continued. Load a current save or start a new game.")]
+    LegacyAnnouncedThisAbilityNotRestorable,
+    /// CR 611.2c + CR 707.2 + CR 400.7: a save written before step transitions
+    /// kept a granted ability's departed donor's last-known copiable values holds
+    /// a live grant of an ability whose copy effect keeps "this ability", and an
+    /// incarnation the grant names no longer answers for its text. The text is
+    /// never re-derived from the restored board.
+    #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the text of the permanent it was gained from. It cannot be continued. Load a current save or start a new game.")]
+    LegacyGrantedAbilityDonorValuesNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
     AmbiguousLegacyHandSizeOrder { emblem: ObjectId },
@@ -25867,6 +26017,8 @@ impl PersistedGameState {
             .map_err(PersistedRestoreError::UnsupportedFormat)?;
         // Check pending work before terminal-rest recovery can consume it.
         state.refuse_unresolvable_persisted_stack()?;
+        state.refuse_unbound_announced_this_ability()?;
+        state.refuse_unreadable_granted_ability_donor()?;
         refuse_incomplete_departed_attachment_copies(&state)?;
         if let Some(checkpoint) = state
             .payment_transaction
@@ -25874,6 +26026,8 @@ impl PersistedGameState {
             .and_then(|transaction| transaction.recovered.as_deref())
         {
             refuse_incomplete_departed_attachment_copies(&checkpoint.state)?;
+            checkpoint.state.refuse_unbound_announced_this_ability()?;
+            checkpoint.state.refuse_unreadable_granted_ability_donor()?;
         }
         if let Some(member) = state.resolution_stack.unresumable_shared_batch_pause() {
             return Err(PersistedRestoreError::UnresumableSharedBatchPause { member });
@@ -30556,6 +30710,170 @@ impl WaitingFor {
                 | CollectEvidenceResume::ManaAbility { .. } => None,
             },
             _ => None,
+        }
+    }
+
+    /// CR 601.2b + CR 602.2a: whether this prompt can hold an activation root
+    /// that has not been announced yet (see [`ActivationAnnouncementStage`]).
+    /// Listed exhaustively so a new prompt must be classified.
+    pub(crate) fn activation_announcement_stage(&self) -> ActivationAnnouncementStage {
+        match self {
+            WaitingFor::ActivationCostOneOfChoice { .. }
+            | WaitingFor::PhyrexianPayment { .. }
+            | WaitingFor::OrderCostReductions { .. } => {
+                ActivationAnnouncementStage::MayPrecedeAnnouncement
+            }
+            WaitingFor::Priority { .. }
+            | WaitingFor::ResolveAllConsent { .. }
+            | WaitingFor::ResolveAllReady { .. }
+            | WaitingFor::MeldPairChoice { .. }
+            | WaitingFor::MeldAttackTargetChoice { .. }
+            | WaitingFor::EntryAttackTargetChoice { .. }
+            | WaitingFor::MulliganDecision { .. }
+            | WaitingFor::OpeningHandBottomCards { .. }
+            | WaitingFor::ManaPayment { .. }
+            | WaitingFor::ManaSourceSelection { .. }
+            | WaitingFor::AssistChoosePlayer { .. }
+            | WaitingFor::AssistPayment { .. }
+            | WaitingFor::ChooseXValue { .. }
+            | WaitingFor::TargetSelection { .. }
+            | WaitingFor::DeclareAttackers { .. }
+            | WaitingFor::DeclareBlockers { .. }
+            | WaitingFor::UntapChoice { .. }
+            | WaitingFor::ChooseUntapSubset { .. }
+            | WaitingFor::ExertChoice { .. }
+            | WaitingFor::EnlistChoice { .. }
+            | WaitingFor::GameOver { .. }
+            | WaitingFor::ReplacementChoice { .. }
+            | WaitingFor::ReplacementDecisionOrder { .. }
+            | WaitingFor::EntryControllerChoice { .. }
+            | WaitingFor::OrderTriggers { .. }
+            | WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::ExploreChoice { .. }
+            | WaitingFor::ReturnAsAuraTarget { .. }
+            | WaitingFor::ChooseTokenHost { .. }
+            | WaitingFor::EquipTarget { .. }
+            | WaitingFor::CrewVehicle { .. }
+            | WaitingFor::StationTarget { .. }
+            | WaitingFor::SaddleMount { .. }
+            | WaitingFor::LibraryTopArrangement { .. }
+            | WaitingFor::ScryChoice { .. }
+            | WaitingFor::RippleRevealChoice { .. }
+            | WaitingFor::RippleBottomOrder { .. }
+            | WaitingFor::RevealUntilBottomOrder { .. }
+            | WaitingFor::DigBottomOrder { .. }
+            | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+            | WaitingFor::RedistributeLifeTotals { .. }
+            | WaitingFor::CoinFlipKeepChoice { .. }
+            | WaitingFor::DieKeepChoice { .. }
+            | WaitingFor::DigChoice { .. }
+            | WaitingFor::DigRestSplitChoice { .. }
+            | WaitingFor::SurveilChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::SearchChoice { .. }
+            | WaitingFor::SearchPartitionChoice { .. }
+            | WaitingFor::OutsideGameChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::BeholdChoice { .. }
+            | WaitingFor::EmpowerJaceChoice { .. }
+            | WaitingFor::MemberOrderChoice { .. }
+            | WaitingFor::ChooseOneOfBranch { .. }
+            | WaitingFor::ConniveDiscard { .. }
+            | WaitingFor::DiscardChoice { .. }
+            | WaitingFor::HeroEventChoice { .. }
+            | WaitingFor::EffectZoneChoice { .. }
+            | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+            | WaitingFor::LearnChoice { .. }
+            | WaitingFor::ManifestDreadChoice { .. }
+            | WaitingFor::TriggerTargetSelection { .. }
+            | WaitingFor::BetweenGamesSideboard { .. }
+            | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+            | WaitingFor::ChooseStartingPlayer { .. }
+            | WaitingFor::ChooseDrawStepOrder { .. }
+            | WaitingFor::NamedChoice { .. }
+            | WaitingFor::OpponentGuess { .. }
+            | WaitingFor::SpellbookDraft { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::ModeChoice { .. }
+            | WaitingFor::DiscardToHandSize { .. }
+            | WaitingFor::OptionalCostChoice { .. }
+            | WaitingFor::ChooseGiftRecipient { .. }
+            | WaitingFor::SpliceOffer { .. }
+            | WaitingFor::DefilerPayment { .. }
+            | WaitingFor::CastOffer { .. }
+            | WaitingFor::ModalFaceChoice { .. }
+            | WaitingFor::AlternativeCastChoice { .. }
+            | WaitingFor::MutateMergeChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::CastingVariantChoice { .. }
+            | WaitingFor::ChoosePermanentTypeSlot { .. }
+            | WaitingFor::MultiTargetSelection { .. }
+            | WaitingFor::AbilityModeChoice { .. }
+            | WaitingFor::OptionalEffectChoice { .. }
+            | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::TributeChoice { .. }
+            | WaitingFor::MiracleReveal { .. }
+            | WaitingFor::OpponentMayChoice { .. }
+            | WaitingFor::LoopShortcut { .. }
+            | WaitingFor::RespondToShortcut { .. }
+            | WaitingFor::PrecastCopyShortcutOffer { .. }
+            | WaitingFor::RespondToPrecastCopyShortcut { .. }
+            | WaitingFor::UnlessPayment { .. }
+            | WaitingFor::UnlessPaymentChooseCost { .. }
+            | WaitingFor::WardDiscardChoice { .. }
+            | WaitingFor::UnlessBlightChoice { .. }
+            | WaitingFor::WardSacrificeChoice { .. }
+            | WaitingFor::UnlessBounceChoice { .. }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::ChooseRoomDoor { .. }
+            | WaitingFor::ChooseDungeon { .. }
+            | WaitingFor::ChooseDungeonRoom { .. }
+            | WaitingFor::SpecializeColor { .. }
+            | WaitingFor::PayCost { .. }
+            | WaitingFor::CostTypeChoice { .. }
+            | WaitingFor::BlightChoice { .. }
+            | WaitingFor::PayManaAbilityMana { .. }
+            | WaitingFor::ManaAbilityManaPayment { .. }
+            | WaitingFor::ChooseManaColor { .. }
+            | WaitingFor::CollectEvidenceChoice { .. }
+            | WaitingFor::HarmonizeTapChoice { .. }
+            | WaitingFor::RevealUntilKeptChoice { .. }
+            | WaitingFor::RepeatDecision { .. }
+            | WaitingFor::TopOrBottomChoice { .. }
+            | WaitingFor::PopulateChoice { .. }
+            | WaitingFor::ClashChooseOpponent { .. }
+            | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+            | WaitingFor::ChooseAnnouncingOpponent { .. }
+            | WaitingFor::ClashCardPlacement { .. }
+            | WaitingFor::PhysicalContest { .. }
+            | WaitingFor::VoteChoice { .. }
+            | WaitingFor::SeparatePilesChooseOpponent { .. }
+            | WaitingFor::SeparatePilesPartition { .. }
+            | WaitingFor::SeparatePilesChoice { .. }
+            | WaitingFor::SecretAgendaChoice { .. }
+            | WaitingFor::CompanionReveal { .. }
+            | WaitingFor::ChooseLegend { .. }
+            | WaitingFor::CommanderZoneChoice { .. }
+            | WaitingFor::BattleProtectorChoice { .. }
+            | WaitingFor::ProliferateChoice { .. }
+            | WaitingFor::TimeTravelChoice { .. }
+            | WaitingFor::ChooseObjectsSelection { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::EachPlayerCopyChosenSelection { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CopyRetarget { .. }
+            | WaitingFor::AssignCombatDamage { .. }
+            | WaitingFor::AssignBlockerDamage { .. }
+            | WaitingFor::DistributeAmong { .. }
+            | WaitingFor::MoveCountersDistribution { .. }
+            | WaitingFor::RemoveCountersChoice { .. }
+            | WaitingFor::PayAmountChoice { .. }
+            | WaitingFor::RetargetChoice { .. }
+            | WaitingFor::CombatTaxPayment { .. } => {
+                ActivationAnnouncementStage::FollowsAnnouncement
+            }
         }
     }
 
@@ -48647,19 +48965,70 @@ impl GameState {
         );
     }
 
+    /// CR 613.1f + CR 611.2c: every ability definition a live transient
+    /// continuous effect grants. A resolved grant (Quicksilver Elemental's
+    /// "gains all activated abilities of target creature") snapshots the donor's
+    /// definitions verbatim, granter stamp and lineage included
+    /// (`gain_activated_abilities::snapshot_granted_modifications`).
+    fn granted_ability_definitions(&self) -> impl Iterator<Item = &AbilityDefinition> + '_ {
+        self.transient_continuous_effects
+            .iter()
+            .flat_map(|effect| effect.modifications.iter())
+            .filter_map(|modification| {
+                if let ContinuousModification::GrantAbility { definition } = modification {
+                    Some(definition.as_ref())
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// CR 611.2c + CR 707.2 + CR 400.7: every donor incarnation a live grant
+    /// names (the head stamp and the re-donation lineage of each granted
+    /// definition). "This ability" of a granted activated ability is read from
+    /// that donor's copiable values when the ability is announced
+    /// (`become_copy::granted_definition`), the last-known ones once it has left,
+    /// for as long as the grant gives the ability.
+    fn granted_ability_donor_incarnations(
+        &self,
+    ) -> impl Iterator<Item = ObjectIncarnationRef> + '_ {
+        self.granted_ability_definitions().flat_map(|definition| {
+            definition
+                .granting_object
+                .into_iter()
+                .chain(definition.grant_chain.iter().copied())
+        })
+    }
+
     /// CR 608.2h + CR 707.2: the step-transition prune of the incarnation-keyed
     /// LKI. A pending copy of its own departed source reads both that
     /// incarnation's last-known copiable values and its departure snapshot
     /// (`token_copy::CopySource::last_known` takes the token image from
-    /// `lki_by_incarnation`), so both tables keep exactly the incarnations in
-    /// `sources` and drop the rest as history. This symmetry holds for the
-    /// step clear only: the loop-normalisation clone prunes `lki_by_incarnation`
-    /// by `retain_carrier_referenced_lki` instead (comparison only, so the
-    /// dropped display data has no behavioural effect).
-    pub(crate) fn retain_own_copy_source_lki(&mut self, sources: &HashSet<ObjectIncarnationRef>) {
-        self.retain_own_copy_source_values(sources);
-        self.lki_by_incarnation =
-            retain_named_incarnations(std::mem::take(&mut self.lki_by_incarnation), sources);
+    /// `lki_by_incarnation`), so both tables keep the incarnations in
+    /// `own_copy_sources`. CR 611.2c + CR 400.7: a live grant still gives its
+    /// holder an ability whose "this ability" text is read from the stamped
+    /// donor's copiable values at announcement, so the copiable-values table
+    /// also keeps every donor incarnation a live grant names, until the first
+    /// step transition after the grant ends. Everything else is history. The
+    /// loop-normalisation clone prunes the values table by
+    /// `retain_own_copy_source_values` alone and `lki_by_incarnation` by
+    /// `retain_carrier_referenced_lki` (comparison only: the donor's values are
+    /// fixed by the compared grant stamp, and the dropped display data has no
+    /// behavioural effect).
+    pub(crate) fn retain_readable_lki_at_step_change(
+        &mut self,
+        own_copy_sources: &HashSet<ObjectIncarnationRef>,
+    ) {
+        let readable_values: HashSet<ObjectIncarnationRef> = own_copy_sources
+            .iter()
+            .copied()
+            .chain(self.granted_ability_donor_incarnations())
+            .collect();
+        self.retain_own_copy_source_values(&readable_values);
+        self.lki_by_incarnation = retain_named_incarnations(
+            std::mem::take(&mut self.lki_by_incarnation),
+            own_copy_sources,
+        );
     }
 
     /// CR 701.14a + CR 400.7: a fight entry is read only for the live object at the incarnation
@@ -56523,6 +56892,462 @@ mod tests {
         assert!(
             error.contains(LEGACY_DEFERRED_SPELL_DELIVERY_ERROR),
             "{error}"
+        );
+    }
+
+    /// CR 707.9a: an activated copy effect that keeps "this ability"
+    /// (`RetainPrintedAbilityFromSource`), with no usage key, no announcement
+    /// record and no bound text: the shape a save written before the binding holds.
+    fn unbound_retaining_activation(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::BecomeCopy {
+                recipient: crate::types::ability::CopyRecipient::Source,
+                target: TargetFilter::Any,
+                duration: None,
+                mana_value_limit: None,
+                additional_modifications: vec![
+                    ContinuousModification::RetainPrintedAbilityFromSource {
+                        source_ability_index: 0,
+                    },
+                ],
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        )
+    }
+
+    fn activation_root(ability: ResolvedAbility, source: ObjectId) -> PendingCast {
+        PendingCast::for_activation(
+            source,
+            ability,
+            crate::types::mana::ManaCost::NoCost,
+            0,
+            None,
+            CastPaymentMode::Auto,
+        )
+    }
+
+    fn activated_stack_entry(ability: ResolvedAbility, source: ObjectId) -> StackEntry {
+        StackEntry {
+            id: ObjectId(900),
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: source,
+                ability: Box::new(ability),
+            },
+        }
+    }
+
+    /// CR 602.2a + CR 707.9a + house rule (old saves are refused, never
+    /// rescued): the owner check refuses exactly an announced activation whose
+    /// copy effect keeps "this ability" and that carries no bound text: on the
+    /// stack, resolving or departed whatever its key says, and in flight once
+    /// its record, key or parking prompt shows it was announced. A root parked
+    /// at a prompt that may precede the announcement is admitted.
+    #[test]
+    fn an_announced_activation_without_its_this_ability_text_is_refused_by_owner() {
+        use crate::types::events::BoundActivationCost;
+
+        let refused = Err(PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable);
+        let fresh = || {
+            let mut state = GameState::new_two_player(42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Shapeshifter".to_string(),
+                Zone::Battlefield,
+            );
+            (state, source)
+        };
+
+        // (g) on the stack: refused, and the message carries the stable prefix.
+        let (mut state, source) = fresh();
+        state.stack.push_back(activated_stack_entry(
+            unbound_retaining_activation(source),
+            source,
+        ));
+        let error = state
+            .refuse_unbound_announced_this_ability()
+            .expect_err("(g) an unbound retaining activation on the stack is refused");
+        assert_eq!(
+            error,
+            PersistedRestoreError::LegacyAnnouncedThisAbilityNotRestorable
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_ANNOUNCED_THIS_ABILITY:"),
+            "{error}"
+        );
+
+        // (h) the same entry with an `Unnamed` binding: a current save.
+        let (mut state, source) = fresh();
+        let mut bound = unbound_retaining_activation(source);
+        bound.set_announced_this_ability_recursive(Some(
+            crate::types::ability::AnnouncedThisAbility::Unnamed,
+        ));
+        state.stack.push_back(activated_stack_entry(bound, source));
+        assert_eq!(state.refuse_unbound_announced_this_ability(), Ok(()), "(h)");
+
+        // (i) a copy effect that keeps nothing is not affected.
+        let (mut state, source) = fresh();
+        let mut plain = unbound_retaining_activation(source);
+        if let Effect::BecomeCopy {
+            additional_modifications,
+            ..
+        } = &mut plain.effect
+        {
+            additional_modifications.clear();
+        }
+        state.stack.push_back(activated_stack_entry(plain, source));
+        assert_eq!(state.refuse_unbound_announced_this_ability(), Ok(()), "(i)");
+
+        // (k) resolving.
+        let (mut state, source) = fresh();
+        state.resolving_stack_entry = Some(activated_stack_entry(
+            unbound_retaining_activation(source),
+            source,
+        ));
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(k)"
+        );
+
+        // (l) departed.
+        let (mut state, source) = fresh();
+        state.departed_activated_abilities.insert(
+            ObjectId(900),
+            activated_stack_entry(unbound_retaining_activation(source), source),
+        );
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(l)"
+        );
+
+        // (m) in flight with its announcement record: refused whatever the prompt.
+        let (mut state, source) = fresh();
+        let mut recorded = unbound_retaining_activation(source);
+        recorded.activation_record = Some(Box::new(AbilityActivationRecord {
+            activator: PlayerId(0),
+            source,
+            source_lki: state.objects[&source].snapshot_public_characteristics(),
+            source_zone: Zone::Battlefield,
+            ability_tag: None,
+            is_loyalty_ability: false,
+            activation_cost: BoundActivationCost::Unknown,
+            targets: Vec::new(),
+        }));
+        state.pending_cast = Some(Box::new(activation_root(recorded, source)));
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(m)"
+        );
+
+        // (n) a triggered entry is not an activation owner.
+        let (mut state, source) = fresh();
+        state.stack.push_back(StackEntry {
+            id: ObjectId(900),
+            source_id: source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: source,
+                ability: Box::new(unbound_retaining_activation(source)),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        assert_eq!(state.refuse_unbound_announced_this_ability(), Ok(()), "(n)");
+
+        // (o) a record-less, key-less root parked under a prompt that only
+        // follows the announcement.
+        let (mut state, source) = fresh();
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.pending_cast = Some(Box::new(activation_root(
+            unbound_retaining_activation(source),
+            source,
+        )));
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(o)"
+        );
+
+        // (q) the same root paused mid-payment (CR 601.2h).
+        let (mut state, source) = fresh();
+        state.pending_deferred_life_cost_resume = Some(DeferredLifeCostResume::Cast {
+            player: PlayerId(0),
+            pending: Some(Box::new(activation_root(
+                unbound_retaining_activation(source),
+                source,
+            ))),
+            remaining_life_payments: vec![],
+            resume_at_resolution_depth: 0,
+        });
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(q)"
+        );
+
+        // (j) the same root parked before its announcement: admitted.
+        let (mut state, source) = fresh();
+        state.waiting_for = WaitingFor::OrderCostReductions {
+            player: PlayerId(0),
+            reductions: vec![],
+            hybrid_symbols: vec![],
+            outcomes: vec![],
+            pending_cast: Box::new(activation_root(
+                unbound_retaining_activation(source),
+                source,
+            )),
+        };
+        assert_eq!(state.refuse_unbound_announced_this_ability(), Ok(()), "(j)");
+
+        // (p) the same root in `pending_cast` under a Phyrexian announcement.
+        let (mut state, source) = fresh();
+        state.waiting_for = WaitingFor::PhyrexianPayment {
+            player: PlayerId(0),
+            spell_object: source,
+            shards: vec![],
+        };
+        state.pending_cast = Some(Box::new(activation_root(
+            unbound_retaining_activation(source),
+            source,
+        )));
+        assert_eq!(state.refuse_unbound_announced_this_ability(), Ok(()), "(p)");
+
+        // (r) a record-less root that carries a usage key was announced.
+        let (mut state, source) = fresh();
+        let mut keyed = unbound_retaining_activation(source);
+        keyed.announced_usage_key = Some(Box::new(AbilityUsageKey {
+            source: ObjectId(1),
+            provenance: None,
+            description: None,
+            fingerprint: String::new(),
+            grant_chain: vec![],
+        }));
+        state.waiting_for = WaitingFor::OrderCostReductions {
+            player: PlayerId(0),
+            reductions: vec![],
+            hybrid_symbols: vec![],
+            outcomes: vec![],
+            pending_cast: Box::new(activation_root(keyed, source)),
+        };
+        assert_eq!(
+            state.refuse_unbound_announced_this_ability(),
+            refused,
+            "(r)"
+        );
+    }
+
+    /// CR 707.9a: an activated ability whose copy effect keeps "this ability",
+    /// as a grant carries it, stamped with `head` and `lineage`.
+    fn retaining_grant(
+        head: Option<ObjectIncarnationRef>,
+        lineage: Vec<ObjectIncarnationRef>,
+    ) -> AbilityDefinition {
+        let mut definition = AbilityDefinition::new(
+            AbilityKind::Activated,
+            unbound_retaining_activation(ObjectId(1)).effect,
+        );
+        definition.granting_object = head;
+        definition.grant_chain = lineage;
+        definition
+    }
+
+    /// A two-player state with one live holder object, and `definition`
+    /// granted by one live transient continuous effect.
+    fn state_with_live_grant(
+        definition: impl FnOnce(ObjectIncarnationRef) -> AbilityDefinition,
+    ) -> (GameState, ObjectId) {
+        let mut state = GameState::new_two_player(42);
+        let holder = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Holder".to_string(),
+            Zone::Battlefield,
+        );
+        let live = ObjectIncarnationRef::of(holder, state.objects[&holder].incarnation);
+        state
+            .add_transient_continuous_effect(
+                holder,
+                PlayerId(0),
+                Duration::UntilEndOfTurn,
+                TargetFilter::SpecificObject { id: holder },
+                vec![ContinuousModification::GrantAbility {
+                    definition: Box::new(definition(live)),
+                }],
+                None,
+            )
+            .expect("the grant begins");
+        (state, holder)
+    }
+
+    fn insert_values(state: &mut GameState, holder: ObjectId, stamp: ObjectIncarnationRef) {
+        let values = intrinsic_copiable_values(&state.objects[&holder]);
+        state
+            .lki_copiable_values_by_incarnation
+            .entry(stamp.object_id)
+            .or_default()
+            .insert(stamp.incarnation, values);
+    }
+
+    /// CR 611.2c + CR 400.7 + CR 707.2: the step prune keeps the last-known
+    /// copiable values of every incarnation a live grant names, head and
+    /// lineage, in the copiable-values table only, and drops them at the first
+    /// prune after the grant is gone.
+    #[test]
+    fn the_step_prune_keeps_the_values_a_live_grant_names() {
+        let a = ObjectIncarnationRef::of(ObjectId(901), 1);
+        let b = ObjectIncarnationRef::of(ObjectId(902), 2);
+        let c = ObjectIncarnationRef::of(ObjectId(903), 3);
+        let (mut state, holder) = state_with_live_grant(|_| retaining_grant(Some(a), vec![b]));
+        for stamp in [a, b, c] {
+            insert_values(&mut state, holder, stamp);
+        }
+        let snapshot = state.objects[&holder].snapshot_public_characteristics();
+        state
+            .lki_by_incarnation
+            .entry(a.object_id)
+            .or_default()
+            .insert(a.incarnation, snapshot);
+        let has_values = |state: &GameState, stamp: ObjectIncarnationRef| {
+            crate::game::effects::token_copy::last_known_copiable_values(state, stamp).is_some()
+        };
+
+        state.retain_readable_lki_at_step_change(&HashSet::new());
+        assert!(has_values(&state, a), "the head stamp's values are kept");
+        assert!(has_values(&state, b), "the lineage stamp's values are kept");
+        assert!(
+            !has_values(&state, c),
+            "an incarnation no grant names is history (the prune ran)"
+        );
+        assert!(
+            !state.lki_by_incarnation.contains_key(&a.object_id),
+            "only the copiable-values table keeps grant donors"
+        );
+
+        // CR 514.2: the grant ends; the next prune drops its donors.
+        state.transient_continuous_effects.clear();
+        state.retain_readable_lki_at_step_change(&HashSet::new());
+        assert!(
+            !has_values(&state, a),
+            "the head's values go once the grant has ended"
+        );
+        assert!(
+            !has_values(&state, b),
+            "the lineage's values go once the grant has ended"
+        );
+    }
+
+    /// CR 611.2c + CR 707.2 + CR 400.7 + house rule (old saves are refused,
+    /// never rescued): a live grant of an ability whose copy effect keeps
+    /// "this ability" is refused when any stamp it names is neither the live
+    /// object at that incarnation nor has last-known copiable values.
+    #[test]
+    fn a_live_grant_whose_donor_values_were_dropped_is_refused() {
+        let refused = Err(PersistedRestoreError::LegacyGrantedAbilityDonorValuesNotRestorable);
+        let departed_head = ObjectIncarnationRef::of(ObjectId(901), 7);
+        let departed_lineage = ObjectIncarnationRef::of(ObjectId(902), 3);
+
+        // (s) a departed head without values: refused, with the stable prefix.
+        let (state, _) = state_with_live_grant(|_| retaining_grant(Some(departed_head), vec![]));
+        let error = state
+            .refuse_unreadable_granted_ability_donor()
+            .expect_err("(s) the donor's values were dropped");
+        assert_eq!(
+            error,
+            PersistedRestoreError::LegacyGrantedAbilityDonorValuesNotRestorable
+        );
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES:"),
+            "{error}"
+        );
+
+        // (t) (s) with the head's last-known values.
+        let (mut state, holder) =
+            state_with_live_grant(|_| retaining_grant(Some(departed_head), vec![]));
+        insert_values(&mut state, holder, departed_head);
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            Ok(()),
+            "(t)"
+        );
+
+        // (u) the head names the live object at its current incarnation.
+        let (state, _) = state_with_live_grant(|live| retaining_grant(Some(live), vec![]));
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            Ok(()),
+            "(u)"
+        );
+
+        // (v) (s) with a lineage stamp that has values: the head lost its values.
+        let (mut state, holder) =
+            state_with_live_grant(|_| retaining_grant(Some(departed_head), vec![departed_lineage]));
+        insert_values(&mut state, holder, departed_lineage);
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            refused,
+            "(v)"
+        );
+
+        // (w) (s) with an ability that keeps nothing.
+        let (state, _) = state_with_live_grant(|_| {
+            let mut definition = AbilityDefinition::new(AbilityKind::Activated, Effect::NoOp);
+            definition.granting_object = Some(departed_head);
+            definition
+        });
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            Ok(()),
+            "(w)"
+        );
+
+        // (x) (s) without a head stamp: the holder's own text, no donor.
+        let (state, _) = state_with_live_grant(|_| retaining_grant(None, vec![]));
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            Ok(()),
+            "(x)"
+        );
+
+        // (y) a live head does not answer for a departed lineage stamp without
+        // values (Necrotic Ooze's graveyard Doppelganger re-donated through
+        // Experiment Kraj: the live Ooze's copiable values hold no granted ability).
+        let (state, _) =
+            state_with_live_grant(|live| retaining_grant(Some(live), vec![departed_lineage]));
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            refused,
+            "(y)"
+        );
+
+        // (z) (y) with the lineage stamp's last-known values.
+        let (mut state, holder) =
+            state_with_live_grant(|live| retaining_grant(Some(live), vec![departed_lineage]));
+        insert_values(&mut state, holder, departed_lineage);
+        assert_eq!(
+            state.refuse_unreadable_granted_ability_donor(),
+            Ok(()),
+            "(z)"
         );
     }
 

@@ -37918,8 +37918,9 @@ fn bind_activation_provenance(
 /// takes from its announcement — the journal record and whether the
 /// announced slot is a characteristic ability of its source (and of which
 /// copiable set) — while `ability_index` and the definition are bound to the
-/// same live `abilities`. Both ride `ability` to the stack; later cost
-/// payment cannot change them.
+/// same live `abilities`, and, for an activation whose copy effect keeps
+/// "this ability", that ability's text. They ride `ability` to the stack;
+/// later cost payment cannot change them.
 pub(crate) fn record_activation_announcement(
     state: &GameState,
     player: PlayerId,
@@ -37981,6 +37982,12 @@ pub(crate) fn record_activation_announcement(
             ));
         }
     }
+    // CR 602.2a + CR 707.9a: the ability on the stack has the text of the
+    // ability that created it. When its copy effect keeps "this ability", bind
+    // that text now, from the characteristic set or donor the announced slot
+    // names; an effect that ends in response (an Aura's copy effect, a grant)
+    // cannot change it. Needs the key and provenance above.
+    super::effects::become_copy::bind_announced_this_ability(state, ability);
 }
 
 /// [`capture_activation_record`] from an ability definition and its committed
