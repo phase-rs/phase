@@ -1,15 +1,12 @@
 //! The local Undo's window: which applied actions a player may step back.
 //!
-//! Undo is product policy, not a rule — the Comprehensive Rules have no
-//! "undo". It steps back one action at a time, and only across actions the
-//! rules would let a player reverse without anyone having gained anything from
-//! them: a mana ability activated while holding priority or paying a cost
-//! (CR 605.3a), and the announcement choices of a spell or ability not yet
-//! cast or activated, which CR 733.1 lets a player back out of. An action that
-//! hands the game on is an irreversible boundary: it ends a turn, phase or step,
-//! passes priority, hands the decision to another player, commits an object to
-//! the stack or resolves one, discloses hidden information or a random outcome,
-//! or removes a player from the game.
+//! Local Undo is a product feature that restores one checkpoint at a time.
+//! A mana ability, announcement choice, or same-player resolution answer
+//! can remain undoable while the window is open. Turn, priority, decision,
+//! stack, information, randomness, and player-leave boundaries belong to that
+//! product policy, including disclosures from private looks.
+//! CR 733.1 governs the separate procedure for reversing an illegal action
+//! or an action that cannot be completed legally.
 //!
 //! The engine keeps that boundary as a monotone counter,
 //! [`GameState::undo_window`]. Every applied action that crosses a boundary
@@ -38,9 +35,9 @@ pub enum UndoBoundary {
     /// the stack, or left it. A spell still being announced (CR 601.2a) is not
     /// committed: backing out of it removes it again (CR 733.1).
     StackCommitted,
-    /// CR 400.2 + CR 733.1: a card left a hidden zone for a zone other than the
-    /// stack, a card was put into a library, a library was shuffled, or a card
-    /// in a hidden zone was revealed or looked at.
+    /// The journal check guards qualifying moves or reveals in hidden zones
+    /// (CR 400.2) and library shuffles. A prompt such as scry can disclose
+    /// private card identities without a matching journal entry.
     HiddenInformation,
     /// CR 705.1 + CR 706.1 + CR 701.24a: a random outcome (a coin flip, a die
     /// roll, a shuffle or a random choice) was decided.
@@ -170,10 +167,10 @@ impl HiddenZoneScope {
     }
 }
 
-/// CR 733.1: whether a journaled command is one a player may not reverse — it
-/// moved a card to a library, moved a card from a guarded hidden zone to any
-/// zone other than the stack, shuffled a library, or revealed a card in a
-/// guarded hidden zone. `state` is the state after the command.
+/// A journal command that bars reversal in the selected scope. The library
+/// scope covers the library exceptions in CR 733.1. Local Undo's wider scope
+/// also guards hand disclosures as product policy. `state` is the state
+/// after the command.
 pub(crate) fn is_reversal_barrier(
     state: &GameState,
     command: &ResolvedRulesCommand,
