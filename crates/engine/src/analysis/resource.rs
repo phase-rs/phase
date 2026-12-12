@@ -9304,6 +9304,9 @@ fn project_out_player_consumables(p: &mut Player) {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        // Product state (the Auto-pass expiry count): `normalize_for_loop_sample`
+        // zeroes it before any projection, since it advances at every turn start.
+        auto_pass_boundary: _,
         sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     // CR 119: life is monotone in a drain/lifegain loop.
@@ -9923,6 +9926,9 @@ fn projected_player_axes(p: &Player) -> Vec<i64> {
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        // Product state (the Auto-pass expiry count): `normalize_for_loop_sample`
+        // zeroes it before any projection, since it advances at every turn start.
+        auto_pass_boundary: _,
         sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![
@@ -9989,6 +9995,9 @@ fn projected_player_maps(
         can_look_at_top_of_library: _,
         commander_color_identity: _,
         starting_deck_size: _,
+        // Product state (the Auto-pass expiry count): `normalize_for_loop_sample`
+        // zeroes it before any projection, since it advances at every turn start.
+        auto_pass_boundary: _,
         sleeve: _, // DisplayOnly values have no rules identity.
     } = p;
     vec![player_counters]

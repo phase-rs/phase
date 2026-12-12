@@ -4576,6 +4576,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("Standard preference route");
@@ -4589,6 +4590,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::SkipLowUseWindows,
+                    boundary: None,
                 },
             )
             .expect("low-use-window preference route");
@@ -4609,6 +4611,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("return to sparse Standard");
@@ -4638,15 +4641,14 @@ mod tests {
         session.state.priority_player = P1;
         session.state.waiting_for = WaitingFor::Priority { player: P1 };
         bind_fresh_interaction_session(&mut session.state, &code);
-        for (token, mode) in [
-            (&host, FullControl),
-            (&host, AutoPass),
-            (&guest, SkipLowUseWindows),
-            (&guest, AutoPass),
+        for (token, seat, mode) in [
+            (&host, P0, FullControl),
+            (&host, P0, AutoPass),
+            (&guest, P1, SkipLowUseWindows),
+            (&guest, P1, AutoPass),
         ] {
-            session
-                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
-                .unwrap();
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
         }
 
         // The guest passes its end step; the host's standing pass closes it.
@@ -4811,14 +4813,13 @@ mod tests {
         session.state.priority_player = P1;
         session.state.waiting_for = WaitingFor::Priority { player: P1 };
         bind_fresh_interaction_session(&mut session.state, &code);
-        for (token, mode) in [
-            (&host, PriorityPassingMode::FullControl),
-            (&guest, PriorityPassingMode::SkipLowUseWindows),
-            (&guest, PriorityPassingMode::AutoPass),
+        for (token, seat, mode) in [
+            (&host, P0, PriorityPassingMode::FullControl),
+            (&guest, P1, PriorityPassingMode::SkipLowUseWindows),
+            (&guest, P1, PriorityPassingMode::AutoPass),
         ] {
-            session
-                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
-                .unwrap();
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
         }
         let view = |state: &GameState, seat| {
             derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
@@ -4906,14 +4907,12 @@ mod tests {
             session.state.auto_pass.is_empty() && session.state.stack_resolution_session.is_none()
         );
         // Chosen again by the seat that does not start, so it lasts into turn 1.
-        session
-            .handle_action(
-                &guest,
-                GameAction::SetPriorityPassingMode {
-                    mode: PriorityPassingMode::AutoPass,
-                },
-            )
-            .unwrap();
+        let pick = GameAction::pick_priority_passing_mode(
+            &session.state,
+            P1,
+            PriorityPassingMode::AutoPass,
+        );
+        session.handle_action(&guest, pick).unwrap();
         for token in [&host, &guest] {
             session
                 .handle_action(

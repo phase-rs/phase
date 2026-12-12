@@ -629,6 +629,16 @@ fn restart_between_games_with_starting_player(
     for seat in seats {
         state.end_standing_auto_pass(seat);
     }
+    // The end of the game is an expiry boundary for every seat, and the count
+    // carries on, so an Auto-pass pick made in the replaced game can never match
+    // the next game's count.
+    let everyone: Vec<PlayerId> = state.players.iter().map(|player| player.id).collect();
+    for seat in everyone {
+        state.cross_auto_pass_boundary(seat);
+    }
+    for (next, current) in next_state.players.iter_mut().zip(&state.players) {
+        next.auto_pass_boundary = current.auto_pass_boundary;
+    }
     next_state.priority_passing_modes = std::mem::take(&mut state.priority_passing_modes);
     next_state.phase_stops = std::mem::take(&mut state.phase_stops);
     let start = super::engine::start_game_with_starting_player(&mut next_state, starting_player);
@@ -1727,12 +1737,8 @@ mod tests {
             PriorityPassingMode::FullControl,
             PriorityPassingMode::AutoPass,
         ] {
-            apply(
-                &mut state,
-                PlayerId(0),
-                GameAction::SetPriorityPassingMode { mode },
-            )
-            .unwrap();
+            crate::game::engine::select_priority_passing_mode(&mut state, PlayerId(0), mode)
+                .unwrap();
         }
         assert_eq!(
             state.priority_passing_mode(PlayerId(0)),
@@ -1743,10 +1749,23 @@ mod tests {
             .insert(PlayerId(1), PriorityPassingMode::FullControl);
         state.phase_stops.insert(PlayerId(1), stops.clone());
         state.priority_passing_interrupted.insert(PlayerId(0));
+        // An Auto-pass pick made on the replaced game's board.
+        let stale = GameAction::pick_priority_passing_mode(
+            &state,
+            PlayerId(0),
+            PriorityPassingMode::AutoPass,
+        );
 
         submit_supplementary_match_sideboards(&mut state, 2, 40);
 
         assert_eq!(state.game_number, 2);
+        crate::game::engine::apply(&mut state, PlayerId(0), stale)
+            .expect("a stale pick is dropped, not refused");
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::FullControl,
+            "an Auto-pass pick from the replaced game must not start in the next one"
+        );
         assert_eq!(
             state.priority_passing_mode(PlayerId(0)),
             PriorityPassingMode::FullControl

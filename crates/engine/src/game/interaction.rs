@@ -13846,6 +13846,7 @@ mod continuity_tests {
             GameAction::SetPhaseStops { stops: Vec::new() },
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
             GameAction::SetPriorityYield {
                 op: PriorityYieldOp::ClearAll,

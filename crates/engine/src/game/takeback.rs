@@ -1308,7 +1308,10 @@ mod tests {
 
         let (mut table, _) = duel([20, 20], 1, add_bolt);
         for mode in [FullControl, AutoPass] {
-            table.act(P0, GameAction::SetPriorityPassingMode { mode });
+            table.act(
+                P0,
+                GameAction::pick_priority_passing_mode(&table.state, P0, mode),
+            );
         }
         table.pass(P0);
         assert_eq!(
@@ -1345,16 +1348,26 @@ mod tests {
         let mut runner = scenario.build();
         hand_turn_to(&mut runner, P1);
         let mut table = Table::new(runner.state().clone(), &[]);
-        table.act(P1, GameAction::SetPriorityPassingMode { mode: FullControl });
+        table.act(
+            P1,
+            GameAction::SetPriorityPassingMode {
+                mode: FullControl,
+                boundary: None,
+            },
+        );
         table.act(
             P2,
             GameAction::SetPriorityPassingMode {
                 mode: SkipLowUseWindows,
+                boundary: None,
             },
         );
         table.pass(P1);
         for mode in [FullControl, AutoPass] {
-            table.act(P0, GameAction::SetPriorityPassingMode { mode });
+            table.act(
+                P0,
+                GameAction::pick_priority_passing_mode(&table.state, P0, mode),
+            );
         }
         assert_eq!(
             table.state.waiting_for,

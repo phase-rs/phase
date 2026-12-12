@@ -1,4 +1,4 @@
-import type { PriorityPassingMode } from "../adapter/types";
+import type { PriorityPassingMode, StandingPriorityMode } from "../adapter/types";
 import { getPlayerId, usePlayerId } from "../hooks/usePlayerId";
 import { useGameStore } from "./gameStore";
 import { usePreferencesStore } from "./preferencesStore";
@@ -24,21 +24,42 @@ export function effectivePriorityPassingMode(): PriorityPassingMode {
 }
 
 /**
- * Whether an Auto-pass pick has outlived the turn it was made on. The pick lasts
- * until its owner's next turn begins, so when the board has moved to another turn
- * that is the owner's own (the last pass before it was in flight) the boundary it
- * was made for has already been crossed, and it must not be installed after that
- * turn's expiry. A move to an opponent's turn crosses no boundary: the pick is
- * installed and lasts through that turn. A pick whose turn is unknown, or that is
- * not Auto-pass, never has.
+ * The viewer's expiry boundary on the board shown: how many times the engine has
+ * given its standing Auto-pass a boundary (its owner's turn began, or the opening
+ * mulligans or begin-game abilities ended). The engine publishes it; no turn
+ * number or seat is compared here.
  */
-export function autoPassPickOutlivedItsTurn(): boolean {
-  const { priorityModeRequest, gameState } = useGameStore.getState();
-  return priorityModeRequest?.mode === "AutoPass"
-    && priorityModeRequest.turn !== undefined
-    && gameState !== null
-    && gameState.turn_number !== priorityModeRequest.turn
-    && gameState.active_player === getPlayerId();
+export function currentAutoPassBoundary(): number {
+  const seat = getPlayerId();
+  return useGameStore.getState().gameState?.players.find((player) => player.id === seat)?.auto_pass_boundary ?? 0;
+}
+
+/**
+ * Whether an Auto-pass pick that names `boundary` has crossed one: the board shows
+ * a later boundary than the one it was made on, so the mode it would start was due
+ * to end already. A pick made on an opponent's turn crosses nothing until its
+ * owner's own turn begins. The engine takes the same number when it accepts the
+ * pick, so the answer cannot differ from the authority's for the board shown; this
+ * only spares a pick that is already known to be stale the trip. A pick that names
+ * none has nothing to cross.
+ */
+export function autoPassBoundaryCrossed(boundary: number | undefined): boolean {
+  return boundary !== undefined && boundary !== currentAutoPassBoundary();
+}
+
+/**
+ * The base mode the player picked most recently in this game, when the engine
+ * still shows a live Auto-pass: an explicit exit it has not taken. The preference
+ * sync makes it good. Absent when the newest pick was Auto-pass (the engine's
+ * Auto-pass is then the player's), when the player picked nothing in this game (an
+ * Auto-pass restored with a saved game stays), and in any other game.
+ */
+export function unmetAutoPassExit(): StandingPriorityMode | null {
+  const { priorityPick, gameState, gameId } = useGameStore.getState();
+  if (!priorityPick || priorityPick.mode === "AutoPass" || !gameState) return null;
+  if (gameState.priority_passing_modes?.[getPlayerId()] !== "AutoPass") return null;
+  if (priorityPick.gameId !== gameId || priorityPick.gameNumber !== (gameState.game_number ?? 1)) return null;
+  return priorityPick.mode;
 }
 
 /** React form of {@link effectivePriorityPassingMode}. */
@@ -66,8 +87,17 @@ export function useEffectivePriorityPassingMode(): PriorityPassingMode {
  * the engine ended it at this player's turn start and arm it again.
  */
 export function selectPriorityMode(mode: PriorityPassingMode): void {
-  if (mode === "AutoPass" && effectivePriorityPassingMode() === "AutoPass") return;
-  const { priorityModeRequest, gameSessionGeneration, gameState } = useGameStore.getState();
+  const { priorityModeRequest, gameSessionGeneration, gameState, gameId } = useGameStore.getState();
+  // Whatever it sends, the pick is the player's newest word on the mode: an
+  // Auto-pass picked again over one the engine still shows is the player's own.
+  // It is stored together with the request it carries, in one write: the preference
+  // sync reads both, and a pick it saw without its request would make good an exit
+  // that this very call is about to send.
+  const priorityPick = gameState ? { mode, gameId, gameNumber: gameState.game_number ?? 1 } : null;
+  if (mode === "AutoPass" && effectivePriorityPassingMode() === "AutoPass") {
+    if (priorityPick) useGameStore.setState({ priorityPick });
+    return;
+  }
   // Re-picking the saved mode is asked of the engine too: the preference sync skips a
   // write it believes is already there, but the last board can lag an Auto-pass the
   // engine has accepted, and an explicit pick must end it. The re-send is idempotent.
@@ -77,17 +107,22 @@ export function selectPriorityMode(mode: PriorityPassingMode): void {
     || gameState?.priority_passing_modes?.[getPlayerId()] === "AutoPass"
     || Boolean(priorityModeRequest && priorityModeRequest.generation === gameSessionGeneration);
   if (mode !== "AutoPass") usePreferencesStore.getState().setPriorityPassingMode(mode);
-  if (request) {
-    useGameStore.setState({
-      priorityModeRequest: {
-        mode,
-        generation: gameSessionGeneration,
-        sent: false,
-        turn: gameState?.turn_number,
-        // The base mode the pick is made on top of, so a base pick made just
-        // before it (still unsent) is what the engine returns to.
-        ...(mode === "AutoPass" ? { base: usePreferencesStore.getState().priorityPassingMode } : {}),
-      },
-    });
-  }
+  useGameStore.setState({
+    ...(priorityPick ? { priorityPick } : {}),
+    ...(request
+      ? {
+        priorityModeRequest: {
+          mode,
+          generation: gameSessionGeneration,
+          sent: false,
+          // The base mode the pick is made on top of, so a base pick made just
+          // before it (still unsent) is what the engine returns to.
+          ...(mode === "AutoPass" ? { base: usePreferencesStore.getState().priorityPassingMode } : {}),
+          // The expiry boundary of the board the pick is made on: the engine takes
+          // the pick only while it is still the viewer's latest.
+          ...(mode === "AutoPass" ? { boundary: currentAutoPassBoundary() } : {}),
+        },
+      }
+      : {}),
+  });
 }

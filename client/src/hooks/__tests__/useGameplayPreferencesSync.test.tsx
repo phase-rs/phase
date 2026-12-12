@@ -21,7 +21,11 @@ const adapter = {} as EngineAdapter;
 const gameState = {} as GameState;
 
 const engineState = (modes?: GameState["priority_passing_modes"], board: Partial<GameState> = {}) =>
-  ({ priority_passing_modes: modes, ...board }) as GameState;
+  ({ priority_passing_modes: modes, players: [], ...board }) as GameState;
+
+/** P0's seat at expiry boundary `count`. */
+const atBoundary = (count: number) =>
+  [{ id: 0, auto_pass_boundary: count }] as unknown as GameState["players"];
 
 /** The priority modes sent, in order. */
 const modeSends = () =>
@@ -50,6 +54,8 @@ describe("useGameplayPreferencesSync", () => {
       viewerInteraction: null,
       gameMode: null,
       priorityModeRequest: null,
+      priorityPick: null,
+      gameId: null,
     });
   });
 
@@ -563,9 +569,9 @@ describe("useGameplayPreferencesSync", () => {
     expect(useGameStore.getState().priorityModeRequest).toBeNull();
   });
 
-  it("stamps an Auto-pass pick with the turn it was made on and the base mode saved then", async () => {
+  it("stamps an Auto-pass pick with the expiry boundary it was made on and the base mode saved then", async () => {
     await connect("FullControl");
-    act(() => useGameStore.setState({ gameState: engineState(undefined, { turn_number: 5, active_player: 1 }) }));
+    act(() => useGameStore.setState({ gameState: engineState(undefined, { players: atBoundary(2) }) }));
     let finishSend!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
       () => new Promise<boolean>((resolve) => { finishSend = () => resolve(true); }),
@@ -574,16 +580,21 @@ describe("useGameplayPreferencesSync", () => {
     await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toMatchObject({
       mode: "AutoPass",
       sent: true,
-      turn: 5,
+      boundary: 2,
       base: "FullControl",
     }));
+    // The boundary travels with the action, for the engine to check.
+    expect(vi.mocked(dispatchActionForGameSession).mock.lastCall?.[0]).toEqual({
+      type: "SetPriorityPassingMode",
+      data: { mode: "AutoPass", boundary: 2 },
+    });
     await act(async () => finishSend());
     await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
   });
 
-  it("does not send an Auto-pass pick once the owner's next turn began while the sync was busy", async () => {
+  it("does not send an Auto-pass pick once its owner's boundary passed while the sync was busy", async () => {
     await connect("Standard");
-    act(() => useGameStore.setState({ gameState: engineState(undefined, { turn_number: 2, active_player: 1 }) }));
+    act(() => useGameStore.setState({ gameState: engineState(undefined, { players: atBoundary(1) }) }));
     let finishWrite!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
       () => new Promise<boolean>((resolve) => { finishWrite = () => resolve(true); }),
@@ -591,18 +602,40 @@ describe("useGameplayPreferencesSync", () => {
     act(() => usePreferencesStore.getState().setPhaseStops([{ phase: "End", scope: "AllTurns" }]));
     await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
     act(() => selectPriorityMode("AutoPass"));
-    // The last pass of the opponent's turn lands: the owner's turn 3 has begun.
-    act(() => useGameStore.setState({ gameState: engineState(undefined, { turn_number: 3, active_player: 0 }) }));
+    // The last pass of the opponent's turn lands: the owner's turn has begun, and
+    // the engine counts it, whatever turn the board shows by now.
+    act(() => useGameStore.setState({ gameState: engineState(undefined, { players: atBoundary(2) }) }));
     await act(async () => finishWrite());
 
     await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
     expect(modeSends()).toEqual(["Standard"]);
   });
 
-  it("does not install an Auto-pass after its base write waited through the owner's next turn", async () => {
+  it("sends an Auto-pass pick when only an opponent's turn began while the sync was busy", async () => {
     await connect("Standard");
     act(() => useGameStore.setState({
-      gameState: engineState({ 0: "AutoPass" }, { turn_number: 2, active_player: 1 }),
+      gameState: engineState(undefined, { players: atBoundary(1), turn_number: 3, active_player: 0 }),
+    }));
+    let finishWrite!: () => void;
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { finishWrite = () => resolve(true); }),
+    );
+    act(() => usePreferencesStore.getState().setPhaseStops([{ phase: "End", scope: "AllTurns" }]));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+    act(() => selectPriorityMode("AutoPass"));
+    act(() => useGameStore.setState({
+      gameState: engineState(undefined, { players: atBoundary(1), turn_number: 4, active_player: 1 }),
+    }));
+    await act(async () => finishWrite());
+
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+    expect(modeSends()).toEqual(["Standard", "AutoPass"]);
+  });
+
+  it("does not install an Auto-pass after its base write waited through the owner's boundary", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({
+      gameState: engineState({ 0: "AutoPass" }, { players: atBoundary(1) }),
       engineCommitEpoch: 2,
     }));
     await act(async () => {});
@@ -617,7 +650,7 @@ describe("useGameplayPreferencesSync", () => {
     // The base write waits behind a pass: when it lands the owner's turn has begun.
     vi.mocked(dispatchActionForGameSession).mockImplementation(async (action) => {
       if (action.type === "SetPriorityPassingMode" && action.data.mode === "FullControl") {
-        useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }, { turn_number: 3, active_player: 0 }) });
+        useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }, { players: atBoundary(2) }) });
       }
       return true;
     });
@@ -625,5 +658,246 @@ describe("useGameplayPreferencesSync", () => {
 
     await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
     expect(modeSends()).toEqual(["Standard", "FullControl"]);
+  });
+
+  it("does not install an Auto-pass whose request was replaced while its base write waited", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+    let finishWrite!: () => void;
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { finishWrite = () => resolve(true); }),
+    );
+    act(() => usePreferencesStore.getState().setPhaseStops([{ phase: "End", scope: "AllTurns" }]));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
+    act(() => selectPriorityMode("FullControl"));
+    act(() => selectPriorityMode("AutoPass"));
+    // The base write is handed off, then the player picks Normal: that request
+    // replaces the Auto-pass, which must never reach the engine.
+    vi.mocked(dispatchActionForGameSession).mockImplementation(async (action) => {
+      if (action.type === "SetPriorityPassingMode" && action.data.mode === "FullControl") {
+        selectPriorityMode("Standard");
+      }
+      return true;
+    });
+    await act(async () => finishWrite());
+
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+    expect(modeSends()).not.toContain("AutoPass");
+    expect(modeSends().at(-1)).toBe("Standard");
+  });
+
+  it("hands the queue a check that the pick is still its request's", async () => {
+    await connect("Standard");
+    let finishSend!: () => void;
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(
+      () => new Promise<boolean>((resolve) => { finishSend = () => resolve(true); }),
+    );
+    act(() => selectPriorityMode("AutoPass"));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toMatchObject({ sent: true }));
+    const stillWanted = vi.mocked(dispatchActionForGameSession).mock.lastCall?.[4];
+    expect(stillWanted?.()).toBe(true);
+
+    // Replaced by another pick: the queued pick is no longer wanted.
+    const handedOff = useGameStore.getState().priorityModeRequest;
+    useGameStore.setState({
+      priorityModeRequest: {
+        mode: "Standard",
+        generation: useGameStore.getState().gameSessionGeneration,
+        sent: false,
+      },
+    });
+    expect(stillWanted?.()).toBe(false);
+    // Put back, it is wanted again; with its boundary crossed it is not.
+    useGameStore.setState({ priorityModeRequest: handedOff });
+    expect(stillWanted?.()).toBe(true);
+    useGameStore.setState({ gameState: engineState(undefined, { players: atBoundary(1) }) });
+    expect(stillWanted?.()).toBe(false);
+    await act(async () => finishSend());
+  });
+
+  /** The engine failed under the send: a recovery restores `restored` in a new session. */
+  const recoversWith = (restored: GameState) => async () => {
+    useGameStore.setState({
+      gameSessionGeneration: nextGameSessionGeneration(),
+      gameState: restored,
+      engineCommitEpoch: useGameStore.getState().engineCommitEpoch + 1,
+    });
+    return false;
+  };
+
+  it("makes a Normal pick good after a recovery restored a board that still holds the Auto-pass it ended", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+    expect(modeSends()).toEqual(["Standard"]);
+
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(recoversWith(engineState({ 0: "AutoPass" })));
+    act(() => selectPriorityMode("Standard"));
+
+    // The lost send and, on the restored board, the same pick again without another click.
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+    // Once: a board that keeps showing the Auto-pass does not draw it again.
+    act(() => useGameStore.setState({ engineCommitEpoch: 9 }));
+    await act(async () => {});
+    expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]);
+  });
+
+  it("makes a Full Control pick good after a recovery, and returns to it", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(recoversWith(engineState({ 0: "AutoPass" })));
+    act(() => selectPriorityMode("FullControl"));
+
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "FullControl", "FullControl"]));
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+  });
+
+  it("makes a Normal pick good once a shortcut offer that refused it closes", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+
+    // The offer opens after the hand-off: the engine refuses the write.
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(async () => {
+      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: 3 });
+      return false;
+    });
+    act(() => selectPriorityMode("Standard"));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard"]));
+    await act(async () => {});
+    // Frozen: nothing more is sent while the offer is open.
+    expect(modeSends()).toEqual(["Standard", "Standard"]);
+
+    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 4 }));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
+  });
+
+  it("keeps making a Normal pick good when a shortcut offer refuses the resend too", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+
+    // An offer opens after each of the first two hand-offs and refuses the write.
+    const refusedByAnOffer = (epoch: number) => async () => {
+      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: epoch });
+      return false;
+    };
+    vi.mocked(dispatchActionForGameSession)
+      .mockImplementationOnce(refusedByAnOffer(3))
+      .mockImplementationOnce(refusedByAnOffer(5));
+    act(() => selectPriorityMode("Standard"));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard"]));
+
+    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 4 }));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
+    await act(async () => {});
+    expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]);
+
+    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 6 }));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard", "Standard"]));
+  });
+
+  it("makes a later Normal pick good although an earlier exit was taken in the same session", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+
+    // The first exit from Auto-pass is taken by the engine.
+    act(() => selectPriorityMode("Standard"));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard"]));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+
+    // A board that holds an Auto-pass again, as a restored checkpoint can: the exit already
+    // taken for that pick is not sent a second time.
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 3 }));
+    await act(async () => {});
+    expect(modeSends()).toEqual(["Standard", "Standard"]);
+
+    // Leaving it with a new pick is refused by a shortcut offer that opens after the hand-off.
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(async () => {
+      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: 4 });
+      return false;
+    });
+    act(() => selectPriorityMode("Standard"));
+    await waitFor(() => expect(modeSends()).toHaveLength(3));
+    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 5 }));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard", "Standard"]));
+  });
+
+  it("stops sending an unmet exit that the engine keeps refusing", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+    vi.mocked(dispatchActionForGameSession).mockImplementation(async () => false);
+    act(() => selectPriorityMode("Standard"));
+    for (let epoch = 3; epoch < 15; epoch += 1) {
+      act(() => useGameStore.setState({ engineCommitEpoch: epoch }));
+      await act(async () => {});
+    }
+    // The connect write, the pick, then three more sends, and no more.
+    expect(modeSends()).toEqual(["Standard", "Standard", "Standard", "Standard", "Standard"]);
+  });
+
+  it("does not end an Auto-pass the player picked after a base mode, when a recovery restores it", async () => {
+    await connect("Standard");
+    act(() => selectPriorityMode("FullControl"));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "FullControl"]));
+    act(() => selectPriorityMode("AutoPass"));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "FullControl", "AutoPass"]));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+
+    // A recovery restores a board that holds the Auto-pass: it is the player's.
+    act(() => useGameStore.setState({
+      gameSessionGeneration: nextGameSessionGeneration(),
+      gameState: engineState({ 0: "AutoPass" }),
+      engineCommitEpoch: 5,
+    }));
+    await act(async () => {});
+    expect(modeSends().slice(3)).toEqual([]);
+  });
+
+  it("does not arm a lost Auto-pass pick again after a recovery", async () => {
+    await connect("Standard");
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(recoversWith(engineState()));
+    act(() => selectPriorityMode("AutoPass"));
+
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
+    await act(async () => {});
+    expect(modeSends().filter((mode) => mode === "AutoPass")).toEqual(["AutoPass"]);
+  });
+
+  it("leaves an Auto-pass a saved game holds when the player has picked nothing", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({
+      gameSessionGeneration: nextGameSessionGeneration(),
+      gameState: engineState({ 0: "AutoPass" }),
+      engineCommitEpoch: 2,
+    }));
+    await act(async () => {});
+    expect(modeSends()).toEqual(["Standard"]);
+  });
+
+  it("does not carry a pick into another game", async () => {
+    await connect("Standard");
+    act(() => useGameStore.setState({ gameId: "first", gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(recoversWith(engineState({ 0: "AutoPass" })));
+    act(() => selectPriorityMode("Standard"));
+    await waitFor(() => expect(modeSends().length).toBeGreaterThanOrEqual(3));
+    const sent = modeSends().length;
+
+    // Another game whose saved state holds an Auto-pass: the earlier pick is not its player's word.
+    act(() => useGameStore.setState({
+      gameId: "second",
+      gameSessionGeneration: nextGameSessionGeneration(),
+      gameState: engineState({ 0: "AutoPass" }),
+      engineCommitEpoch: 20,
+    }));
+    await act(async () => {});
+    expect(modeSends()).toHaveLength(sent);
   });
 });

@@ -540,7 +540,8 @@ fn reject_pre_auto_pass_expiry_recording(log: &ReplayLog, version: u32) -> Resul
         matches!(
             recorded.action,
             GameAction::SetPriorityPassingMode {
-                mode: PriorityPassingMode::AutoPass
+                mode: PriorityPassingMode::AutoPass,
+                ..
             }
         )
     });
@@ -1338,7 +1339,11 @@ mod tests {
             log.actions.push(crate::types::replay::RecordedAction {
                 seq: 0,
                 actor: PlayerId(0),
-                action: crate::types::actions::GameAction::SetPriorityPassingMode { mode },
+                action: crate::types::actions::GameAction::SetPriorityPassingMode {
+                    mode,
+                    boundary: (mode == crate::types::game_state::PriorityPassingMode::AutoPass)
+                        .then_some(0),
+                },
                 kind: Default::default(),
             });
             ReplayPlayer::load(log, None, &ComboTable::default())
@@ -1356,14 +1361,22 @@ mod tests {
         log(REPLAY_FORMAT_VERSION, AutoPass).expect("a current recording loads");
     }
 
-    /// A format 10 recording of a real Auto-pass window: P0 picks Full control and
-    /// then Auto-pass, the table passes through P1's turn, and P0's next turn
-    /// begins. Each action is applied to a live game and recorded with its actor,
-    /// so the log is what a writer produces; every replayed index must equal the
-    /// live state at that index, and the playback must show the Auto-pass window
-    /// as it was lived and the restored mode at the action that began P0's turn.
+    /// A card database holding only the printed Forest.
+    fn forest_replay_db() -> Arc<CardDatabase> {
+        let names = ["Forest"].map(str::to_owned).into_iter().collect();
+        Arc::new(CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names)).unwrap())
+    }
+
+    /// A format 10 recording of a real game with an Auto-pass window: two players
+    /// with sixty-Forest decks, started from a replayable header, both keep their
+    /// hands, and P0 picks Full control and then Auto-pass. Every action is applied
+    /// to the live game and recorded with its actor, then the log is written out,
+    /// read back and loaded; every checkpoint below is read from that one loaded
+    /// player. It must show the Auto-pass window as it was lived, through P1's
+    /// turn, and hand P0 its mode and the first window when its next turn begins.
     #[test]
     fn a_format_10_recording_replays_the_auto_pass_window_and_its_expiry() {
+        use crate::types::actions::MulliganChoice;
         use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
 
         fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
@@ -1372,34 +1385,62 @@ mod tests {
         }
 
         let (p0, p1) = (PlayerId(0), PlayerId(1));
-        let mut scenario = GameScenario::new_n_player(2, 42);
-        scenario.at_phase(Phase::PreCombatMain);
-        for seat in [p0, p1] {
-            for _ in 0..12 {
-                scenario.add_card_to_library_top(seat, "Forest");
-            }
-        }
-        let initial = scenario.build().state().clone();
+        let db = forest_replay_db();
+        let combos = ComboTable::default();
+        let forests = || PlayerDeckList {
+            main_deck: vec!["Forest".to_owned(); 60],
+            ..Default::default()
+        };
+        let header = ReplayHeader {
+            deck_data: Some(DeckList {
+                player: forests(),
+                opponent: forests(),
+                ..Default::default()
+            }),
+            ..two_player_header(42)
+        };
 
-        let mut log = ReplayLog::new(two_player_header(42));
+        // The game a client starts from this header: the decks are loaded and
+        // the game begins with P0 playing first, at the mulligan decisions.
+        let mut live = reconstruct_initial_state_for_version(
+            &header,
+            Some(&db),
+            &combos,
+            REPLAY_FORMAT_VERSION,
+        )
+        .expect("the header starts a game");
+        let mut log = ReplayLog::new(header);
         assert_eq!(
             log.format_version,
             Some(REPLAY_FORMAT_VERSION),
             "reach guard: the recording is written at the current format"
         );
-        let mut live = initial.clone();
-        record(
-            &mut live,
-            &mut log,
-            p0,
-            GameAction::SetPriorityPassingMode { mode: FullControl },
+        assert!(
+            matches!(live.waiting_for, WaitingFor::MulliganDecision { .. }),
+            "reach guard: the game opens at the mulligans, got {:?}",
+            live.waiting_for
         );
-        record(
-            &mut live,
-            &mut log,
-            p0,
-            GameAction::SetPriorityPassingMode { mode: AutoPass },
+        while let WaitingFor::MulliganDecision { pending, .. } = &live.waiting_for {
+            let seat = pending.first().expect("a pending decision").player;
+            record(
+                &mut live,
+                &mut log,
+                seat,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            );
+        }
+        assert_eq!(
+            (live.turn_number, priority_window_holder(&live)),
+            (1, Some(p0)),
+            "reach guard: P0 holds the first window of turn one"
         );
+
+        for mode in [FullControl, AutoPass] {
+            let pick = GameAction::pick_priority_passing_mode(&live, p0, mode);
+            record(&mut live, &mut log, p0, pick);
+        }
         let selected_at = log.actions.len() as u32;
         let selected = live.clone();
         assert_eq!(
@@ -1409,25 +1450,34 @@ mod tests {
         );
 
         // P0's own held window is passed by its client; after that the standing
-        // pass takes every window P0 would hold, through P1's whole turn.
-        assert_eq!(
-            priority_window_holder(&live),
-            Some(p0),
-            "reach guard: P0 holds the window it picked Auto-pass in"
-        );
+        // pass takes every window P0 would hold, through P1's whole turn. P1's
+        // eighth card is discarded at its cleanup step, as a player would.
         record(&mut live, &mut log, p0, GameAction::PassPriority);
         let mut opposing_turn = None;
         for _ in 0..200 {
-            if live.turn_number >= 4 {
+            if live.turn_number >= 3 {
                 break;
             }
-            let actor = priority_window_holder(&live).expect("a priority window is open");
+            let (actor, action) = match live.waiting_for.clone() {
+                WaitingFor::Priority { player } => (player, GameAction::PassPriority),
+                WaitingFor::DiscardToHandSize {
+                    player,
+                    count,
+                    cards,
+                } => (
+                    player,
+                    GameAction::SelectCards {
+                        cards: cards.into_iter().take(count).collect(),
+                    },
+                ),
+                other => panic!("unexpected decision in the recorded turns: {other:?}"),
+            };
             assert_ne!(
                 actor, p0,
                 "the live Auto-pass takes P0's windows until its next turn begins"
             );
-            record(&mut live, &mut log, actor, GameAction::PassPriority);
-            if opposing_turn.is_none() && live.turn_number == 3 {
+            record(&mut live, &mut log, actor, action);
+            if opposing_turn.is_none() && live.turn_number == 2 {
                 opposing_turn = Some((log.actions.len() as u32, live.clone()));
             }
         }
@@ -1436,7 +1486,7 @@ mod tests {
         let expired_at = log.actions.len() as u32;
         assert_eq!(
             (live.turn_number, live.active_player),
-            (4, p0),
+            (3, p0),
             "reach guard: the recording ends as P0's next turn begins"
         );
         assert_eq!(
@@ -1445,9 +1495,12 @@ mod tests {
             "reach guard: the live game restored P0's mode"
         );
 
-        ReplayPlayer::load(log.clone(), None, &ComboTable::default())
+        // The recording as a writer ships it, read back and loaded: every state
+        // below comes from this one player.
+        let decoded: ReplayLog =
+            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut player = ReplayPlayer::load(decoded, Some(&db), &combos)
             .expect("a format 10 recording that selects Auto-pass loads");
-        let mut player = player_from(&initial, log);
 
         // The live Auto-pass window, as selected.
         let replayed = player.seek(selected_at).expect("the recorded picks replay");

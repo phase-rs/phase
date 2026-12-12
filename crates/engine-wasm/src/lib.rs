@@ -5657,12 +5657,8 @@ mod restored_card_db_requirements_tests {
         state: &mut GameState,
         mode: engine::types::game_state::PriorityPassingMode,
     ) {
-        apply(
-            state,
-            PlayerId(0),
-            GameAction::SetPriorityPassingMode { mode },
-        )
-        .expect("a priority mode is a preference");
+        engine::game::engine::select_priority_passing_mode(state, PlayerId(0), mode)
+            .expect("a priority mode is a preference");
     }
 
     fn installed_priority_preferences() -> (
@@ -17132,7 +17128,10 @@ mod teammate_browser_ai_tests {
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
 
         let mode = engine::types::game_state::PriorityPassingMode::FullControl;
-        let preference = GameAction::SetPriorityPassingMode { mode };
+        let preference = GameAction::SetPriorityPassingMode {
+            mode,
+            boundary: None,
+        };
         record_owned_action(P1, Some(P1), preference.clone());
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];

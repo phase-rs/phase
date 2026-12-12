@@ -17,6 +17,7 @@ use engine::ai_support::{
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::deck_loading::create_object_from_card_face;
+use engine::game::engine::EngineError;
 use engine::game::mulligan::resume_begin_game_abilities;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -43,7 +44,7 @@ const P2: PlayerId = PlayerId(2);
 const P3: PlayerId = PlayerId(3);
 
 fn select(state: &mut GameState, seat: PlayerId, mode: PriorityPassingMode) {
-    apply(state, seat, GameAction::SetPriorityPassingMode { mode })
+    engine::game::engine::select_priority_passing_mode(state, seat, mode)
         .expect("a seat may always set its own mode");
 }
 
@@ -834,4 +835,278 @@ fn a_rewind_does_not_restore_a_kept_window_the_auto_pass_pick_released() {
         checkpoint.pass_turn_shortcuts.contains_key(&P1),
         "a seat that is not on AutoPass keeps its record"
     );
+}
+
+/// The kept-window Pass turn record a pick of Auto-pass would release.
+fn kept_window(installer: PlayerId) -> PassTurnShortcut {
+    PassTurnShortcut {
+        installer,
+        mode: AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::MyNextTurnStart,
+        },
+        consumed_step: None,
+        held_for: None,
+        passed_triggers: Vec::new(),
+        released_window: Some(serde_json::from_str::<ObjectIncarnationRef>("7").unwrap()),
+    }
+}
+
+/// The pick `seat` makes of `mode` on `board`, as a client does.
+fn pick(board: &GameState, seat: PlayerId, mode: PriorityPassingMode) -> GameAction {
+    GameAction::pick_priority_passing_mode(board, seat, mode)
+}
+
+/// A pick that arrives after the boundary it was made against is dropped before
+/// it changes anything: the seat keeps its mode and the first window of its new
+/// turn, and the kept Pass turn window a pick of Auto-pass would release stays.
+fn assert_dropped(
+    state: &mut GameState,
+    seat: PlayerId,
+    stale: GameAction,
+    kept: PriorityPassingMode,
+) {
+    state.pass_turn_shortcuts.insert(seat, kept_window(seat));
+    let before = state.priority_passing_returns.clone();
+    apply(state, seat, stale).expect("a stale pick is dropped, not refused");
+    assert_eq!(
+        state.priority_passing_mode(seat),
+        kept,
+        "the stale pick must not start Auto-pass"
+    );
+    assert_eq!(
+        state.priority_passing_returns, before,
+        "the stale pick must not record a return mode"
+    );
+    assert!(
+        state.pass_turn_shortcuts.contains_key(&seat),
+        "the stale pick must not release the kept window"
+    );
+}
+
+/// A pick made before its owner's turn began and applied after it is dropped:
+/// the mode it would have started was due to end at that turn start.
+#[test]
+fn an_auto_pass_pick_that_crossed_its_owners_turn_start_is_dropped() {
+    let mut runner = table(2).build();
+    pass_to_turn(&mut runner, 3);
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "reach guard: the opposing turn"
+    );
+    let stale = pick(runner.state(), P0, AutoPass);
+
+    pass_to_turn(&mut runner, 4);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "reach guard: P0's turn began"
+    );
+    assert_eq!(
+        holder(runner.state()),
+        P0,
+        "reach guard: P0 holds the first window"
+    );
+    assert_eq!(
+        runner.state().auto_pass_boundary(P0),
+        1,
+        "reach guard: the boundary advanced"
+    );
+
+    assert_dropped(runner.state_mut(), P0, stale, Standard);
+    assert_eq!(
+        holder(runner.state()),
+        P0,
+        "P0 keeps the first window of its turn"
+    );
+
+    // A pick made on the board after the boundary starts it.
+    select(runner.state_mut(), P0, AutoPass);
+    assert_eq!(mode(&runner, P0), AutoPass);
+}
+
+/// A pick that crossed only an opponent's turn crossed no boundary of its own:
+/// it starts, and lasts until its owner's own next turn.
+#[test]
+fn an_auto_pass_pick_that_crossed_only_an_opponents_turn_still_starts() {
+    let mut runner = table(2).build();
+    let early = pick(runner.state(), P0, AutoPass);
+
+    pass_to_turn(&mut runner, 3);
+    assert_eq!(
+        runner.state().active_player,
+        P1,
+        "reach guard: the opposing turn"
+    );
+    assert_eq!(
+        runner.state().auto_pass_boundary(P0),
+        0,
+        "reach guard: no boundary of P0's"
+    );
+    apply(runner.state_mut(), P0, early).expect("the pick is taken");
+    assert_eq!(mode(&runner, P0), AutoPass);
+
+    pass_to_turn(&mut runner, 4);
+    assert_eq!(mode(&runner, P0), Standard, "it ended at P0's own turn");
+}
+
+/// A pick that names no boundary cannot be checked against one, so it is refused.
+#[test]
+fn an_auto_pass_pick_without_a_boundary_is_refused() {
+    let mut runner = table(2).build();
+    let unbound = GameAction::SetPriorityPassingMode {
+        mode: AutoPass,
+        boundary: None,
+    };
+    let refused = apply(runner.state_mut(), P0, unbound);
+    assert!(
+        matches!(&refused, Err(EngineError::ActionNotAllowed(why)) if why.contains("expiry boundary")),
+        "an unbound Auto-pass pick is refused: {refused:?}"
+    );
+    assert_eq!(mode(&runner, P0), Standard);
+
+    // Every other mode needs no boundary.
+    let base = GameAction::SetPriorityPassingMode {
+        mode: FullControl,
+        boundary: None,
+    };
+    apply(runner.state_mut(), P0, base).expect("a base mode names no boundary");
+    assert_eq!(mode(&runner, P0), FullControl);
+}
+
+/// CR 103.6 + CR 103.8: a pick made while the mulligans were still open and
+/// applied once they were done crossed the expiry boundary of the opening
+/// hands, though no turn number moved.
+#[test]
+fn an_auto_pass_pick_made_during_the_mulligans_is_dropped_once_they_finish() {
+    let Some(db) = shared_card_db() else { return };
+    let mut state = mulligan_game(db, false);
+    select(&mut state, P0, FullControl);
+    let stale = pick(&state, P0, AutoPass);
+
+    keep_both_hands(&mut state);
+    assert_eq!(state.turn_number, 1, "reach guard: the first turn began");
+    assert_eq!(holder(&state), P0, "reach guard: P0 holds the first window");
+
+    assert_dropped(&mut state, P0, stale, FullControl);
+    assert_eq!(holder(&state), P0);
+}
+
+/// CR 103.6 + CR 103.8: a pick made at the published exile prompt of an accepted
+/// Gemstone Caverns and applied after the begin-game drain crossed the boundary
+/// of that drain, though `turn_number` was 1 before and after it.
+#[test]
+fn an_auto_pass_pick_made_at_the_exile_prompt_is_dropped_once_the_drain_finishes() {
+    let Some(db) = shared_card_db() else { return };
+    let mut state = mulligan_game(db, true);
+    select(&mut state, P0, FullControl);
+    keep_both_hands(&mut state);
+    decide_caverns(&mut state, true);
+    let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
+        panic!("expected the exile choice, got {:?}", state.waiting_for);
+    };
+    let exiled = cards[0];
+    let stale = pick(&state, P0, AutoPass);
+    assert_eq!(
+        state.turn_number, 1,
+        "reach guard: the prompt is in turn one's lead-up"
+    );
+
+    apply(
+        &mut state,
+        P1,
+        GameAction::SelectCards {
+            cards: vec![exiled],
+        },
+    )
+    .expect("exile");
+    assert_eq!(
+        state.turn_number, 1,
+        "reach guard: the drain finished in the same turn number"
+    );
+    assert_eq!(holder(&state), P0, "reach guard: P0 holds the first window");
+
+    assert_dropped(&mut state, P0, stale, FullControl);
+    assert_eq!(holder(&state), P0);
+}
+
+/// CR 805.4 + CR 805.4a: the team's turn is each member's turn, so a pick by the
+/// member that does not represent the team crosses the same boundary.
+#[test]
+fn a_teammates_auto_pass_pick_that_crossed_the_team_turn_start_is_dropped() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    stock_libraries(&mut scenario, 4);
+    let mut runner = scenario.build();
+    pass_to_turn(&mut runner, 3);
+    assert_eq!(
+        runner.state().active_player,
+        P2,
+        "reach guard: the other team's turn"
+    );
+    let stale = [P0, P1].map(|seat| pick(runner.state(), seat, AutoPass));
+
+    pass_to_turn(&mut runner, 4);
+    assert_eq!(
+        runner.state().active_player,
+        P0,
+        "reach guard: P0's team's turn began"
+    );
+    for seat in [P0, P1] {
+        assert_eq!(
+            runner.state().auto_pass_boundary(seat),
+            1,
+            "every member of the team crossed the boundary"
+        );
+    }
+    for (seat, stale) in [P0, P1].into_iter().zip(stale) {
+        assert_dropped(runner.state_mut(), seat, stale, Standard);
+    }
+}
+
+/// CR 723.3 + CR 723.5: Mindslaver. The controlled player is still the active
+/// player, so its boundary advances; the controller's does not, and the
+/// controller's earlier pick still starts.
+#[test]
+fn a_controlled_turn_advances_only_the_controlled_players_boundary() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mindslaver = scenario.add_real_card(P0, "Mindslaver", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    stock_libraries(&mut scenario, 3);
+    let mut runner = scenario.build();
+    runner
+        .activate(mindslaver, 0)
+        .target_player(P1)
+        .pay_with(&[mindslaver])
+        .resolve();
+    let stale_controlled = pick(runner.state(), P1, AutoPass);
+    let controller = pick(runner.state(), P0, AutoPass);
+
+    pass_to_turn(&mut runner, 3);
+    assert_eq!(
+        runner.state().turn_decision_controller,
+        Some(P0),
+        "reach guard: P0 controls P1's turn"
+    );
+    assert_eq!(
+        runner.state().auto_pass_boundary(P1),
+        1,
+        "the controlled seat crossed its boundary"
+    );
+    assert_eq!(
+        runner.state().auto_pass_boundary(P0),
+        0,
+        "the controller crossed none"
+    );
+
+    assert_dropped(runner.state_mut(), P1, stale_controlled, Standard);
+    apply(runner.state_mut(), P0, controller).expect("the controller's pick is taken");
+    assert_eq!(mode(&runner, P0), AutoPass);
 }

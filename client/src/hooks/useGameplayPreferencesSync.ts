@@ -6,9 +6,10 @@ import type {
   StandingPriorityMode,
 } from "../adapter/types";
 import { dispatchActionForGameSession } from "../game/dispatch";
-import { autoPassPickOutlivedItsTurn } from "../stores/effectivePriorityPassingMode";
+import { autoPassBoundaryCrossed, unmetAutoPassExit } from "../stores/effectivePriorityPassingMode";
 import { currentEngineClaim, isEngineRecovering } from "../stores/engineRecoveryGate";
 import { isAuthorityRemote, useGameStore } from "../stores/gameStore";
+import type { PriorityPick } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { getPlayerId } from "./usePlayerId";
 
@@ -30,7 +31,14 @@ type LastSent = {
   mode?: StandingPriorityMode;
   /** Un-card actions opt-in last sent; absent means the engine default (off). */
   unCardActions?: boolean;
+  /** The player's pick whose exit from Auto-pass `exitSends` counts: another pick starts afresh. */
+  exitPick?: PriorityPick;
+  /** How many times that pick's exit was sent under this record; the bound once the engine took it. */
+  exitSends?: number;
 };
+
+/** How many times one pick's exit from Auto-pass is sent again, once the first send did not take. */
+const MAX_EXIT_RETRIES = 3;
 
 // Module-scoped so React StrictMode remounts cannot resend preferences for the
 // same live engine lifecycle. `gameSessionGeneration` is monotonically unique,
@@ -101,20 +109,25 @@ function dropStalePriorityModeRequest(): void {
  *   base mode picked just before it is the one the engine returns to.
  *
  * A newer pick is another object, which survives for the next pass. An Auto-pass
- * pick made on a turn that has since ended is dropped unsent: the owner's next
- * turn began, so it would be installed after that turn's expiry.
+ * pick is wanted only while it is still the live request and the board has not
+ * crossed the boundary it names (`autoPassBoundaryCrossed`): it is checked before
+ * the hand-off, again when the queue reaches it, and again after the base write
+ * it waits for, and the engine checks the boundary itself on the pick it takes.
  */
 async function sendPriorityModeRequest(adapter: EngineAdapter, generation: number): Promise<void> {
   const request = useGameStore.getState().priorityModeRequest;
   if (!request || request.sent || request.generation !== generation) return;
-  if (autoPassPickOutlivedItsTurn()) {
+  if (request.mode === "AutoPass" && autoPassBoundaryCrossed(request.boundary)) {
     useGameStore.setState({ priorityModeRequest: null });
     return;
   }
   const handedOff = { ...request, sent: true };
   const claim = currentEngineClaim();
   const rewind = useGameStore.getState().rewindCount;
+  const pickHandedOff = useGameStore.getState().priorityPick;
   useGameStore.setState({ priorityModeRequest: handedOff });
+  const stillWanted = () =>
+    useGameStore.getState().priorityModeRequest === handedOff && !autoPassBoundaryCrossed(handedOff.boundary);
   let putBack = false;
   try {
     if (handedOff.mode === "AutoPass" && handedOff.base !== undefined
@@ -124,23 +137,36 @@ async function sendPriorityModeRequest(adapter: EngineAdapter, generation: numbe
         adapter,
         generation,
       );
-      // The base write waited its turn behind a pass that may have crossed the
-      // boundary this pick was made for: look again before installing Auto-pass.
-      if (!baseApplied || autoPassPickOutlivedItsTurn()) return;
+      // The base write waited its turn behind work that may have replaced this
+      // pick or crossed the boundary it names: look again before installing Auto-pass.
+      if (!baseApplied || !stillWanted()) return;
       if (isCurrentSession(adapter, generation, claim, rewind)) {
         lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode: handedOff.base };
       }
     }
     const applied = await dispatchActionForGameSession(
-      { type: "SetPriorityPassingMode", data: { mode: handedOff.mode } },
+      {
+        type: "SetPriorityPassingMode",
+        data: handedOff.mode === "AutoPass" && handedOff.boundary !== undefined
+          ? { mode: handedOff.mode, boundary: handedOff.boundary }
+          : { mode: handedOff.mode },
+      },
       adapter,
       generation,
+      getPlayerId(),
+      handedOff.mode === "AutoPass" ? stillWanted : undefined,
     );
     // The engine now holds an acknowledged base mode, so the sync's record of
     // what it holds must say so: a preference that moved back meanwhile (Reset
     // All) is then sent again instead of looking already sent.
+    // The exit it carried is on the engine too, so the board that still shows the
+    // Auto-pass it ended is not an exit left unmet.
     if (applied && handedOff.mode !== "AutoPass" && isCurrentSession(adapter, generation, claim, rewind)) {
-      lastSent = { ...successfulSendFor(adapter, generation, claim, rewind), mode: handedOff.mode };
+      lastSent = {
+        ...successfulSendFor(adapter, generation, claim, rewind),
+        mode: handedOff.mode,
+        ...(pickHandedOff ? { exitPick: pickHandedOff, exitSends: MAX_EXIT_RETRIES } : {}),
+      };
     }
     // Not applied while an Undo ran: the Undo took this pick off the queue and
     // carried the engine's live Auto-pass into the restored game.
@@ -157,6 +183,31 @@ async function sendPriorityModeRequest(adapter: EngineAdapter, generation: numbe
       useGameStore.setState({ priorityModeRequest: null });
     }
   }
+}
+
+/**
+ * Make good the player's explicit exit from Auto-pass when the engine never took
+ * it: the board shows a live Auto-pass although the player's newest pick was a base
+ * mode, with no request left to carry it. That is what a base pick leaves behind
+ * when its send was lost to an engine recovery (the restored board can still hold
+ * the Auto-pass it was ending), or was refused because a shortcut offer opened
+ * while it waited. The exit is sent again as the one-shot request until the engine
+ * takes it, at most `MAX_EXIT_RETRIES` times for each pick: a shortcut offer that
+ * opens again across the retry is waited out too, a later pick starts its own
+ * budget, and a refusal that never clears cannot loop. An Auto-pass the player never left, a request still in
+ * flight, and an Auto-pass restored with a saved game before any pick stay as they are.
+ */
+function remakeUnmetExit(adapter: EngineAdapter, generation: number, claim: number, rewind: number): void {
+  if (useGameStore.getState().priorityModeRequest) return;
+  const record = successfulSendFor(adapter, generation, claim, rewind);
+  const pick = useGameStore.getState().priorityPick;
+  // The budget belongs to the pick whose exit is unmet; a later pick has its own.
+  const sends = record.exitPick === pick ? (record.exitSends ?? 0) : 0;
+  if (sends >= MAX_EXIT_RETRIES) return;
+  const exit = unmetAutoPassExit();
+  if (!exit || !pick) return;
+  lastSent = { ...record, exitPick: pick, exitSends: sends + 1 };
+  useGameStore.setState({ priorityModeRequest: { mode: exit, generation, sent: false, putBack: true } });
 }
 
 async function drainGameplayPreferenceSync(): Promise<void> {
@@ -271,7 +322,10 @@ async function drainGameplayPreferenceSync(): Promise<void> {
         syncRequested = true;
         continue;
       }
-      if (preferencesCanBeSent()) await sendPriorityModeRequest(adapter, generation);
+      if (preferencesCanBeSent()) {
+        remakeUnmetExit(adapter, generation, claim, rewind);
+        await sendPriorityModeRequest(adapter, generation);
+      }
 
       // Un-card actions (silver-border sets): the engine prompts and offers
       // nothing to a player who has not opted in, so the opt-in is engine state.

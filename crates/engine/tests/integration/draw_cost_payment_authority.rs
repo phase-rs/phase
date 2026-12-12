@@ -2162,12 +2162,8 @@ fn a_recovered_payment_settles_without_undoing_the_priority_preference() {
     // and the checkpoint holds the seat's default mode.
     let earlier = runner.state().clone();
     for mode in [FullControl, AutoPass] {
-        apply(
-            runner.state_mut(),
-            P0,
-            GameAction::SetPriorityPassingMode { mode },
-        )
-        .expect("a seat may always set its own mode");
+        engine::game::engine::select_priority_passing_mode(runner.state_mut(), P0, mode)
+            .expect("a seat may always set its own mode");
     }
     assert_eq!(runner.state().priority_passing_mode(P0), AutoPass);
 

@@ -1136,8 +1136,21 @@ pub(crate) fn clear_pass_automation_for_probe(state: &mut GameState) {
 /// player, and under shared team turns the owner's turn is the team's turn
 /// (CR 805.4 + CR 805.4a). Call when a turn begins, before anyone receives
 /// priority: it ends the mode for every owner on the side whose turn it is.
+///
+/// Each seat on that side also crosses an expiry boundary, whether or not it held
+/// Auto-pass, so an Auto-pass pick made before the boundary and arriving after it
+/// is recognised as stale (`Player::auto_pass_boundary`).
 pub(crate) fn expire_standing_auto_pass_for_turn(state: &mut GameState) {
     let active_rep = super::topology::priority_pass_representative(state, state.active_player);
+    let side: Vec<PlayerId> = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&seat| super::topology::priority_pass_representative(state, seat) == active_rep)
+        .collect();
+    for seat in side {
+        state.cross_auto_pass_boundary(seat);
+    }
     let owners: Vec<PlayerId> = state
         .priority_passing_modes
         .iter()

@@ -325,6 +325,7 @@ fn pass_turn_survives_preferences_and_ends_with_a_real_response() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P0 resends the same mode");
@@ -702,12 +703,10 @@ fn pass_turn_standing_auto_pass_overrides_the_response_hold() {
     );
     assert!(!recommended(&mut runner, P0), "reach guard: the hold wins");
 
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         P0,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("P0 switches to Auto-pass");
     assert!(

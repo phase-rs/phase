@@ -3637,6 +3637,7 @@ fn set_priority_passing_mode_is_actor_scoped_sparse_and_any_state() {
         PlayerId(0),
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("non-priority actor may set their own mode");
@@ -3659,6 +3660,7 @@ fn set_priority_passing_mode_is_actor_scoped_sparse_and_any_state() {
         PlayerId(0),
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("Standard removes the sparse preference entry");
@@ -3898,6 +3900,7 @@ fn actor_scoped_preferences_do_not_advance_active_auto_pass() {
         },
         GameAction::SetPriorityPassingMode {
             mode: crate::types::game_state::PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
         GameAction::SetPriorityYield {
             op: PriorityYieldOp::ClearAll,
@@ -3982,7 +3985,7 @@ fn actor_scoped_preferences_do_not_advance_active_auto_pass() {
                 Some(&stops),
                 "SetPhaseStops must persist the actor's stops"
             ),
-            GameAction::SetPriorityPassingMode { mode } => assert_eq!(
+            GameAction::SetPriorityPassingMode { mode, .. } => assert_eq!(
                 state.priority_passing_modes.get(&PlayerId(1)),
                 Some(&mode),
                 "SetPriorityPassingMode must persist the actor's mode"

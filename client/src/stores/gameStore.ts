@@ -227,6 +227,21 @@ export interface UndoCheckpoint extends LocalCheckpoint {
   logSeq: number;
 }
 
+/**
+ * The player's newest explicit pick of a priority mode in a game, of any mode.
+ * It outlives the one-shot request that carried it and a same-game recovery
+ * (which starts a new session generation), so a base-mode pick that the engine
+ * never took, because the send was lost or refused, can still be made good: a live
+ * Auto-pass the engine shows after a base-mode pick is one the player has left.
+ * Another game does not inherit it.
+ */
+export interface PriorityPick {
+  mode: PriorityPassingMode;
+  gameId: string | null;
+  /** The match game it was made in (`game_number`, 1 when the state has none). */
+  gameNumber: number;
+}
+
 /** A priority mode the player just picked that the engine is to be told. */
 export interface PriorityModeRequest {
   mode: PriorityPassingMode;
@@ -235,13 +250,12 @@ export interface PriorityModeRequest {
   /** Set when the send is handed off. A handed-off request is never sent again. */
   sent: boolean;
   /**
-   * The `turn_number` of the board the pick was made on. An Auto-pass pick lasts
-   * until its owner's next turn begins, so one that is still unsent when the
-   * board's turn is another (the last pass of the turn it was picked in was in
-   * flight) has outlived the boundary it was made for and is dropped, never
-   * installed after that turn's expiry.
+   * An Auto-pass pick: the viewer's expiry boundary (`Player.auto_pass_boundary`) on the
+   * board the pick was made on. The pick lasts until its owner's next boundary, so
+   * one that arrives after another began is dropped unsent, and the engine checks
+   * the same number when it takes the pick.
    */
-  turn?: number;
+  boundary?: number;
   /**
    * An Auto-pass pick: the base mode that was saved when it was picked. The
    * engine is given it first, so a base mode chosen just before the pick is the
@@ -338,6 +352,8 @@ interface GameStoreState {
    * has in flight (see `effectivePriorityPassingMode.ts`). Transient: `reset`
    * clears it. */
   priorityModeRequest: PriorityModeRequest | null;
+  /** The newest explicit priority-mode pick of this game (see `PriorityPick`). */
+  priorityPick: PriorityPick | null;
   /** Debug rewind targets: trusted envelopes for the same reason. */
   turnCheckpoints: LocalCheckpoint[];
   localPosition?: LocalGamePosition;
@@ -1868,6 +1884,7 @@ const initialState: GameStoreState = {
   engineRecoveryClaim: null,
   rewindCount: 0,
   priorityModeRequest: null,
+  priorityPick: null,
   turnCheckpoints: [],
   localPosition: undefined,
   rewindTargets: [],

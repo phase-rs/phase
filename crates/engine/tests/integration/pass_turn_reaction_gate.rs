@@ -501,6 +501,7 @@ fn pass_turn_standard_write_after_install_keeps_the_request_reaction_aware() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("P0 selects Standard while P1 holds priority");
@@ -539,6 +540,7 @@ fn pass_turn_standard_write_after_install_still_holds_for_a_response() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("P0 selects Standard while P1 holds priority");
@@ -571,6 +573,7 @@ fn pass_turn_full_control_write_scrubs_the_request_for_good() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 selects Full Control while P1 holds priority");
@@ -590,6 +593,7 @@ fn pass_turn_full_control_write_scrubs_the_request_for_good() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P0 returns to Fewer stops");
@@ -635,6 +639,7 @@ fn pass_turn_full_control_scrubs_the_request_restored_from_resolve_all() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("the preference write does not itself drive the request");
@@ -684,6 +689,7 @@ fn pass_turn_full_control_scrubs_the_request_restored_from_resolve_all() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("P0 returns to Fewer stops");
@@ -716,6 +722,7 @@ fn pass_turn_full_control_teardown_awaits_its_own_pending_window() {
         P1,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P1 keeps its next window");
@@ -736,6 +743,7 @@ fn pass_turn_full_control_teardown_awaits_its_own_pending_window() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 selects Full Control while P1 answers");
@@ -784,12 +792,10 @@ fn pass_turn_switch_to_auto_pass_retires_the_consumed_record_at_a_stop() {
         Some(Phase::PreCombatMain),
         "reach guard: Fewer stops consumed this stop"
     );
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         P0,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("P0 selects Auto-pass while P1 holds priority");
     cast_bolt(&mut runner, bolt, P0);
@@ -1816,12 +1822,10 @@ fn pass_turn_standing_auto_pass_overrides_a_spent_recurrence() {
     runner
         .act(armed())
         .expect("P0 arms its Pass turn at P1's upkeep");
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         P0,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("P0 selects Auto-pass");
     let hand_backs = run_upkeep(&mut runner, wardens, battlefield_before, p0_passes);
@@ -2761,6 +2765,7 @@ fn pass_turn_mode_sent_ahead_of_the_request_holds_a_bolt_on_the_stack() {
     runner
         .act(GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         })
         .expect("the mode arrives first");
     runner.act(armed()).expect("P0 installs the request");

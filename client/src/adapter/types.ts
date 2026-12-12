@@ -2467,6 +2467,13 @@ export interface Player {
   lands_played_this_turn: number;
   /** CR 500: per-player turn count, excluding skipped turns. */
   turns_taken: number;
+  /**
+   * How many times this seat's standing Auto-pass has been given its expiry
+   * boundary (its owner's turn began, or the opening mulligans or begin-game
+   * abilities ended, or a game of the match ended). Absent means none. An
+   * Auto-pass pick names the viewer's own count.
+   */
+  auto_pass_boundary?: number;
   can_look_at_top_of_library?: boolean;
   is_eliminated?: boolean;
   companion?: CompanionInfo;
@@ -4024,7 +4031,10 @@ export type GameAction =
     }
   | { type: "CancelAutoPass" }
   | { type: "SetPhaseStops"; data: { stops: PhaseStop[] } }
-  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode } }
+  // An Auto-pass pick names the expiry boundary of the board it was made on
+  // (`Player.auto_pass_boundary`); the engine drops one that crossed a boundary and
+  // refuses one that names none. No other mode names one.
+  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode; boundary?: number } }
   | { type: "SetPriorityYield"; data: { op: PriorityYieldOp } }
   | { type: "SetMayTriggerAutoChoice"; data: { op: MayTriggerAutoChoiceOp } }
   // Un-card actions (no CR entry): opt-in toggle, menu gestures, and "Gotcha!".

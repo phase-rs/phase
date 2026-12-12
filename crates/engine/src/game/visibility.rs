@@ -10179,6 +10179,30 @@ mod tests {
         assert!(spectator.priority_passing_returns.is_empty());
     }
 
+    /// The Auto-pass expiry count rides on the seat, whose count every viewer sees: each
+    /// increment source (a turn start, the opening mulligans and begin-game abilities, the end
+    /// of a game) is public, and the client stamps its Auto-pass pick with its own seat's count.
+    #[test]
+    fn the_auto_pass_expiry_count_reaches_every_viewer() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.players[0].auto_pass_boundary = 2;
+        state.players[1].auto_pass_boundary = 5;
+
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let seen = filter_state_for_viewer(&state, viewer);
+            assert_eq!(
+                (
+                    seen.auto_pass_boundary(PlayerId(0)),
+                    seen.auto_pass_boundary(PlayerId(1))
+                ),
+                (2, 5),
+                "{viewer:?} reads the count of its own seat"
+            );
+        }
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert_eq!(spectator.auto_pass_boundary(PlayerId(0)), 2);
+    }
+
     #[test]
     fn interrupted_auto_pass_window_is_visible_only_to_its_owner() {
         use crate::types::game_state::PriorityPassingMode;

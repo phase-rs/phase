@@ -246,6 +246,7 @@ fn every_preserve_action_keeps_the_window() {
             "SetPriorityPassingMode",
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         ),
         (
@@ -819,12 +820,8 @@ fn auto_pass_advance_after_preserve_extra() {
         // A real Preserve action arms the standing mode; it never runs the loop.
         let c = runner.state().priority_windows_opened;
         let ids = slot_ids(runner.state());
-        apply(
-            runner.state_mut(),
-            P0,
-            GameAction::SetPriorityPassingMode { mode },
-        )
-        .expect("set the passing mode");
+        engine::game::engine::select_priority_passing_mode(runner.state_mut(), P0, mode)
+            .expect("set the passing mode");
         assert_eq!(runner.state().priority_windows_opened, c);
         assert_eq!(slot_ids(runner.state()), ids);
         apply(
@@ -894,12 +891,10 @@ fn debug_permission_writes_under_standing_auto_pass_advance_once() {
         let mut runner = scenario.build();
         bind(runner.state_mut(), "window-identity-debug-auto-pass");
         runner.state_mut().format_config.allow_debug_actions = true;
-        apply(
+        engine::game::engine::select_priority_passing_mode(
             runner.state_mut(),
             P0,
-            GameAction::SetPriorityPassingMode {
-                mode: PriorityPassingMode::AutoPass,
-            },
+            PriorityPassingMode::AutoPass,
         )
         .expect("set the passing mode");
         let phase_before = (runner.state().phase, runner.state().waiting_for.clone());
@@ -1131,6 +1126,7 @@ fn teammate_arming_auto_pass_under_full_control_keeps_the_identity() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 enables Full Control");
@@ -1175,6 +1171,7 @@ fn teammate_arming_auto_pass_under_full_control_keeps_the_identity() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("P0 returns to Standard");

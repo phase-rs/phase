@@ -327,8 +327,10 @@ it("does not send a lost Auto-pass pick again once recovery restored the engine"
     await releaseInstall.promise;
     return resume(...args);
   });
+  // The pick names the boundary of the board it was made on, read before the engine is lost.
+  const boundary = engine().players[0].auto_pass_boundary ?? 0;
   clear_game_state();
-  const first = dispatchActionWithOutcome({ type: "SetPriorityPassingMode", data: { mode: "AutoPass" } }, 0);
+  const first = dispatchActionWithOutcome({ type: "SetPriorityPassingMode", data: { mode: "AutoPass", boundary } }, 0);
   try {
     expect(await heldLoss.promise).toMatchObject({ kind: "notApplied", disposition: "lost" });
     const installing = attemptStateRehydrate(binding);

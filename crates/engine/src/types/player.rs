@@ -204,6 +204,20 @@ pub struct Player {
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub starting_deck_size: u32,
 
+    /// How many times this seat's standing `PriorityPassingMode::AutoPass` has
+    /// been given its expiry boundary, whether or not the seat held Auto-pass:
+    /// it advances for every seat on the side whose turn begins, when the opening
+    /// mulligans or the begin-game abilities finish for the starting side, and for
+    /// every seat when a game of a match ends (the count carries into the next
+    /// game). An Auto-pass pick names the count of the board it was made on, so a
+    /// pick that crossed a boundary on its way to the engine is recognised and
+    /// dropped (`GameAction::SetPriorityPassingMode::boundary`). A rewind keeps the
+    /// larger count of the live game and the restored one. Kept on the seat,
+    /// not in a `GameState` map, so the stack-budget ceiling in `game_state_size`
+    /// holds. Product state, not a rules count.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub auto_pass_boundary: u32,
+
     // Elimination tracking (N-player support)
     #[serde(default)]
     pub is_eliminated: bool,
@@ -319,6 +333,7 @@ impl Default for Player {
             commander_color_identity: Vec::new(),
             status: PlayerStatus::Active,
             starting_deck_size: 0,
+            auto_pass_boundary: 0,
         }
     }
 }
@@ -483,5 +498,28 @@ mod tests {
         assert_eq!(json["starting_deck_size"], 200);
         let back: Player = serde_json::from_value(json).expect("deserialize");
         assert_eq!(back.starting_deck_size, 200);
+    }
+
+    /// The Auto-pass expiry count omits its default zero on the wire (a save
+    /// from before it existed loads as 0), and a live count round-trips.
+    #[test]
+    fn auto_pass_boundary_skips_zero_on_the_wire() {
+        let rest = Player::default();
+        let json = serde_json::to_value(&rest).expect("serialize");
+        assert!(!json
+            .as_object()
+            .expect("object")
+            .contains_key("auto_pass_boundary"));
+        let back: Player = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back.auto_pass_boundary, 0);
+
+        let live = Player {
+            auto_pass_boundary: 3,
+            ..Player::default()
+        };
+        let json = serde_json::to_value(&live).expect("serialize");
+        assert_eq!(json["auto_pass_boundary"], 3);
+        let back: Player = serde_json::from_value(json).expect("deserialize");
+        assert_eq!(back.auto_pass_boundary, 3);
     }
 }

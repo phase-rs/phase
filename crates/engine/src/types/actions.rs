@@ -813,8 +813,19 @@ pub enum GameAction {
     },
     /// Set the acting player's standing priority-passing preference. Legal in
     /// every `WaitingFor` state and actor-scoped, like `SetPhaseStops`.
+    ///
+    /// A pick of `AutoPass` names the expiry boundary it was made against
+    /// (`GameState::auto_pass_boundary` of the board the player chose on), and the
+    /// engine takes it only while that boundary is still the seat's latest. A pick
+    /// that crossed the start of its owner's turn, or the opening mulligans or
+    /// begin-game abilities, on its way to the engine is dropped without effect,
+    /// since the mode it would have started was due to end at that boundary. An
+    /// `AutoPass` pick without a boundary is refused. The boundary means nothing for
+    /// any other mode.
     SetPriorityPassingMode {
         mode: PriorityPassingMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        boundary: Option<u32>,
     },
     /// CR 117.3d: Update the acting player's standing priority-yield preferences —
     /// a pre-committed decision to pass priority while a class of triggered
@@ -2085,6 +2096,21 @@ impl GameAction {
         self.into()
     }
 
+    /// The pick of `mode` for `actor` as a client makes it on `board`: an
+    /// `AutoPass` pick names the boundary `board` is at, so the engine takes it
+    /// only while no later boundary has begun (see `SetPriorityPassingMode`).
+    pub fn pick_priority_passing_mode(
+        board: &super::game_state::GameState,
+        actor: PlayerId,
+        mode: PriorityPassingMode,
+    ) -> Self {
+        GameAction::SetPriorityPassingMode {
+            mode,
+            boundary: (mode == PriorityPassingMode::AutoPass)
+                .then(|| board.auto_pass_boundary(actor)),
+        }
+    }
+
     /// Whether this is an actor-scoped UI preference action.
     ///
     /// These mutations are legal in every `WaitingFor` state except an open
@@ -2814,6 +2840,7 @@ mod tests {
     fn set_priority_passing_mode_roundtrips_with_bounded_scalar_payload() {
         let action = GameAction::SetPriorityPassingMode {
             mode: crate::types::game_state::PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         };
         let json = serde_json::to_value(&action).unwrap();
         assert_eq!(
@@ -2825,6 +2852,42 @@ mod tests {
         );
         assert_eq!(serde_json::from_value::<GameAction>(json).unwrap(), action);
         assert_eq!(action.source_object(), None);
+    }
+
+    /// An Auto-pass pick carries its expiry boundary on the wire, and a pick
+    /// written before the boundary existed still decodes (without one).
+    #[test]
+    fn set_priority_passing_mode_carries_the_boundary_an_auto_pass_pick_names() {
+        use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        let pick = GameAction::SetPriorityPassingMode {
+            mode: AutoPass,
+            boundary: Some(2),
+        };
+        let json = serde_json::to_value(&pick).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "type": "SetPriorityPassingMode",
+                "data": { "mode": "AutoPass", "boundary": 2 }
+            })
+        );
+        assert_eq!(serde_json::from_value::<GameAction>(json).unwrap(), pick);
+
+        for (mode, text) in [(FullControl, "FullControl"), (AutoPass, "AutoPass")] {
+            let legacy = serde_json::json!({
+                "type": "SetPriorityPassingMode",
+                "data": { "mode": text }
+            });
+            assert_eq!(
+                serde_json::from_value::<GameAction>(legacy).unwrap(),
+                GameAction::SetPriorityPassingMode {
+                    mode,
+                    boundary: None
+                },
+                "a pick without a boundary decodes as one that names none"
+            );
+        }
     }
 
     #[test]
@@ -2976,6 +3039,7 @@ mod tests {
             (
                 GameAction::SetPriorityPassingMode {
                     mode: crate::types::game_state::PriorityPassingMode::SkipLowUseWindows,
+                    boundary: None,
                 },
                 None,
             ),

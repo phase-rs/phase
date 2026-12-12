@@ -112,12 +112,10 @@ fn pyromancer_response_on_a_mindslaver_turn(mode_seat: PlayerId) -> GameRunner {
     pass(&mut runner, P2);
     assert_priority(&runner, P3);
 
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         mode_seat,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("a seat may always set its own mode");
 
