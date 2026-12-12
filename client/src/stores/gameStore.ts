@@ -43,6 +43,7 @@ import { loadCheckpoints, loadGame, saveAuthoritativeGame, saveAuthoritativeGame
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
+import { adoptLoadedReturnMode } from "./loadedReturnMode";
 import { usePreferencesStore } from "./preferencesStore";
 
 /** Map a LegalActionsResult to the store fields it owns â€” single source of truth. */
@@ -1833,12 +1834,13 @@ async function seedResumedServerGame(
   // one just played; stale churn must not carry across.
   resetStackThroughput();
   claimEngine();
+  const held = usePreferencesStore.getState().priorityPassingMode;
   await adapter.initialize();
   const resumed = await adapter.resumeRestoredGameState?.() ?? null;
   // P2P host initialization completes its persisted automation before a guest
   // reconnects. Consume that exact pair rather than making a second read.
   const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
-  get().commitEngineSnapshot(snapshot, {
+  const accepted = get().commitEngineSnapshot(snapshot, {
     extraState: {
       gameId,
       adapter,
@@ -1853,6 +1855,7 @@ async function seedResumedServerGame(
       restoredStackAutomation: resumed?.presentation ?? null,
     },
   });
+  if (accepted) adoptLoadedReturnMode(snapshot.state, getPlayerId(), held);
 }
 
 const initialState: GameStoreState = {
@@ -1991,6 +1994,9 @@ export const useGameStore = create<GameStore>()(
       if (accepted && installation) {
         retireLocalGameBinding();
         installation.claim.importing = false;
+        // A recovery claim that installed a board has recovered: left set, it
+        // refuses every later commit.
+        installation.claim.recovering = false;
         installation.claim.origin = undefined;
         localBinding = installation;
       }
@@ -2082,6 +2088,7 @@ export const useGameStore = create<GameStore>()(
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
       claimEngine();
+      const held = usePreferencesStore.getState().priorityPassingMode;
       let initResult: Awaited<ReturnType<EngineAdapter["initializeGame"]>>;
       let snapshot: EngineSnapshot;
       let trusted: TrustedLocalCapture | undefined;
@@ -2147,6 +2154,8 @@ export const useGameStore = create<GameStore>()(
         },
       }, admit, trusted);
       if (!accepted || (admit && !admit())) return "superseded";
+      // Joining a game already under way loads it, too.
+      adoptLoadedReturnMode(snapshot.state, getPlayerId(), held);
       if (initialSave === "best-effort") {
         if (binding && snapshot.localPosition) {
           void captureOwnedLocalPosition(binding, snapshot.localPosition, true);
@@ -2162,6 +2171,7 @@ export const useGameStore = create<GameStore>()(
       const admit = () => currentLocalInstall === attempt;
       resetStackThroughput();
       const startupClaim = claimEngine();
+      const held = usePreferencesStore.getState().priorityPassingMode;
       const resume: LocalSavedResume | undefined = setup && adapter.resumeLocalGame
         ? { claim: attempt, startupClaim, admitted: false }
         : undefined;
@@ -2189,6 +2199,7 @@ export const useGameStore = create<GameStore>()(
             },
           });
           if (!accepted) return "superseded";
+          adoptLoadedReturnMode(persistedGameStateView(savedState), PLAYER_ID, held, snapshot.state);
           await saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return admit() ? "installed" : "superseded";
         }
@@ -2224,6 +2235,8 @@ export const useGameStore = create<GameStore>()(
           },
         }, admit, captured);
         if (!accepted || !admit()) return "superseded";
+        // From the saved game: its own automation may have run past the boundary.
+        adoptLoadedReturnMode(persistedGameStateView(savedState), PLAYER_ID, held, snapshot.state);
         if (captured && binding) {
           const pruned = turnCheckpoints.length !== savedCheckpoints.length
             ? turnCheckpoints.map(({ state }) => state)
