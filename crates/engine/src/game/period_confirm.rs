@@ -1099,6 +1099,8 @@ struct FrameEnd {
     entries: Vec<(ObjectId, [PlayerId; 2])>,
     holder: PlayerId,
     top: Option<TopOfStack>,
+    /// CR 104.4b + CR 732.2a: the frame as `play_trace::period_start` bounds its period.
+    base: play_trace::FrameBase,
     /// CR 800.4a: the seats in the game where the run of repetitions began.
     seats: BTreeSet<PlayerId>,
     /// CR 603.3b: each order the record made, by the triggers it ordered, as the run applied it.
@@ -1213,6 +1215,7 @@ impl FrameEnd {
                 .collect(),
             holder,
             top: top_of_stack(frame),
+            base: play_trace::FrameBase::of(&frame.stack),
             seats: seats(frame),
             related: Default::default(),
             cleanup: CleanupBound::Bounds,
@@ -1306,6 +1309,14 @@ impl FrameEnd {
             && matches!(state.waiting_for, WaitingFor::Priority { player } if player == self.holder)
             && self.depth_at(state) >= self.depth
             && top_of_stack(state) == self.top
+    }
+
+    /// At a frame end `state` the replay `reached`, the period's drawing steps are counted afresh
+    /// only where its frame recurs.
+    fn came_round(&self, state: &GameState, record: &mut OutcomeRecord) {
+        if self.base.recurs_at(&state.stack) {
+            record.came_round();
+        }
     }
 }
 
@@ -2736,10 +2747,9 @@ fn replay_cycle_ordered(
             if stop.is_some() {
                 last_priority = Some(replay.clone());
             } else if beat > 0 && end.reached(start, replay) {
-                // A draw after the frame comes round belongs to the period's next repetition.
                 OUTCOMES.with(|record| {
                     if let Some(record) = record.borrow_mut().as_mut() {
-                        record.came_round();
+                        end.came_round(replay, record);
                     }
                 });
                 if cycle_complete(items, &done)
@@ -8793,6 +8803,64 @@ mod tests {
         assert_eq!(periods(&[&[(1, one)], &[(1, one)]]), (false, false));
         assert_eq!(periods(&[&[(2, one)]]), (false, false));
         assert_eq!(periods(&[&[(1, one), (0, &[])]]), (false, false));
+    }
+
+    /// CR 104.4b + CR 603.6a: the frame's top trigger resolving again at the frame's depth over
+    /// another entry is a point inside the period, so a draw on each side of it keeps the count;
+    /// over the frame's own entry, or at another depth, the frame came round.
+    #[test]
+    fn a_draw_on_each_side_of_a_point_inside_the_period_keeps_the_count() {
+        const TOP: &str = "Ajani's Welcome";
+        let stack = |names: &[&str]| {
+            let mut state = with_stack(&[1, 2, 3][..names.len()]);
+            for (entry, name) in state.stack.iter_mut().zip(names) {
+                let StackEntryKind::TriggeredAbility { source_name, .. } = &mut entry.kind else {
+                    unreachable!("with_stack builds triggered abilities")
+                };
+                *source_name = (*name).to_owned();
+            }
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            state
+        };
+        let frame = stack(&["Animate Dead", TOP]);
+        let end = FrameEnd::of(&frame, PlayerId(0), PeriodReach::InStep);
+        let start = play_trace::WindowKey::of(&frame);
+        let d20 = GameEvent::DieRolled {
+            player_id: PlayerId(0),
+            sides: 20,
+            result: Some(3),
+            pre_entry_source: None,
+        };
+        let drawn_across = |point: GameState| {
+            assert!(
+                end.reached(start, &point),
+                "reach: the point is a frame end"
+            );
+            let mut record = OutcomeRecord::default();
+            let draw = |record: &mut OutcomeRecord| {
+                let mut before = BeforeStep::of(&frame);
+                before.branch_choices = vec![DrawnResult::Die {
+                    sides: 20,
+                    natural: 7,
+                }];
+                record.note(before, &frame, 1, std::slice::from_ref(&d20));
+            };
+            draw(&mut record);
+            end.came_round(&point, &mut record);
+            draw(&mut record);
+            record.unforceable
+        };
+        assert_eq!(
+            [
+                stack(&["Worldgorger Dragon", TOP]),
+                stack(&["Animate Dead", TOP]),
+                stack(&["Animate Dead", "Worldgorger Dragon", TOP]),
+            ]
+            .map(drawn_across),
+            [true, false, false]
+        );
     }
 
     /// CR 706.2 + CR 705.1: a held forced outcome shows on every draw of its kind and on no

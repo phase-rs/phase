@@ -1975,6 +1975,40 @@ fn trigger_top_cause(
     (!answered).then_some((start, NamingCause::MandatoryRecurrence))
 }
 
+/// CR 104.4b + CR 732.2a: a period's frame, by its depth and the entry directly beneath its top.
+#[derive(Clone, Debug)]
+pub(crate) struct FrameBase {
+    depth: usize,
+    beneath: Option<crate::game::period_confirm::TopOfStack>,
+}
+
+impl FrameBase {
+    pub(crate) fn of(stack: &im::Vector<StackEntry>) -> Self {
+        Self {
+            depth: stack.len(),
+            beneath: beneath_identity(stack, 0),
+        }
+    }
+
+    /// Whether the frame's top node resolving at `depth` over `beneath` is the frame again rather
+    /// than a point inside its period (CR 603.6a: a printed trigger can resolve more than once a
+    /// period); at another depth the frame may hold accumulation beneath, which the replay's end
+    /// admits.
+    fn admits(
+        &self,
+        depth: usize,
+        beneath: Option<&Option<crate::game::period_confirm::TopOfStack>>,
+    ) -> bool {
+        depth != self.depth || beneath == Some(&self.beneath)
+    }
+
+    /// Whether `stack`, with the frame's top node on top, stands at the frame again.
+    pub(crate) fn recurs_at(&self, stack: &im::Vector<StackEntry>) -> bool {
+        let at = Self::of(stack);
+        self.admits(at.depth, Some(&at.beneath))
+    }
+}
+
 /// The latest resolution of the triggered `node` after `floor` that starts the period ending at a
 /// frame with `node` on top of `stack`; none deeper than the frame unless a seat has left since.
 fn period_start(
@@ -1983,26 +2017,21 @@ fn period_start(
     stack: &im::Vector<StackEntry>,
     floor: Option<usize>,
 ) -> Option<usize> {
-    let depth = stack.len();
-    let beneath = beneath_identity(stack, 0);
-    // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame. A printed trigger can
-    // resolve more than once a period (CR 603.6a: newcomers are checked too), so an earlier
-    // resolution of the top's node at this depth with a different entry beneath it is a point
-    // inside the period, not its start. At another depth the frame may hold accumulation beneath,
-    // which the replay's end admits.
+    let frame = FrameBase::of(stack);
+    // CR 104.4b + CR 732.2a: a period runs from a frame back to that frame.
     (0..=*trace.last.get(&node)?)
         .rev()
         .take_while(|&at| floor.is_none_or(|floor| at > floor))
         .find(|&at| {
             let entry = &trace.entries[at];
             matches!(entry.kind, EntryKind::Resolution { node: resolved } if resolved == node)
-                && (entry.depth != depth || trace.beneath.get(&at) == Some(&beneath))
+                && frame.admits(entry.depth, trace.beneath.get(&at))
         })
         // CR 405.5: no span starts deeper than the frame; a recurring trigger cannot resolve
         // deeper at every one of its frames around a cycle, so it is named where its last
         // resolution is not deeper.
         .filter(|&at| {
-            trace.entries[at].depth <= depth
+            trace.entries[at].depth <= frame.depth
                 // CR 800.4a: a start before a seat left keeps its name, since that seat's entries
                 // left the stack with it (`FrameEnd::gone_beneath`).
                 || trace.marks.departed_at.is_some_and(|left| at < left)
