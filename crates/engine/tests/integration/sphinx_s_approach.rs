@@ -22,7 +22,7 @@
 //!     authority; CR 608.2d turns that shortfall into an impossible option.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::actions::GameAction;
+use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{StackEntryKind, WaitingFor};
@@ -556,4 +556,59 @@ fn sphinx_approach_with_two_named_copies_offers_no_optional_and_searches_not() {
         "the gated search never runs"
     );
     assert!(!shuffled(&events), "no search means no library shuffle");
+}
+
+/// CR 118.12 + CR 800.4a: the answer is judged against the state it is given.
+/// If the spell has left the game before the controller answers, "exile this
+/// spell" can no longer be paid, so the whole option is impossible: a stale
+/// acceptance resolves declined — none of the four copies is exiled and the
+/// "If you do" search never opens. The removal stands in for the spell's
+/// owner leaving the game (CR 800.4a removes a leaver-owned spell even when
+/// another player controls it).
+#[test]
+fn stale_acceptance_after_the_spell_left_exiles_nothing_and_opens_no_search() {
+    let (mut runner, board) = board(4, 0, false);
+    cast_to_optional(&mut runner, board.spell);
+
+    let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the optional package must be offered; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+
+    // CR 800.4a: a leaver-owned spell leaves the game even when another player
+    // controls it; removing the object reproduces that state at the prompt.
+    runner.state_mut().debug_mode = true;
+    runner
+        .act(GameAction::Debug(DebugAction::RemoveObject {
+            object_id: board.spell,
+        }))
+        .expect("the spell leaves the game before the answer");
+
+    let events = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the stale acceptance must resolve as a decline")
+        .events;
+
+    assert_priority(&runner);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        2,
+        "the draw still happens"
+    );
+    for copy in &board.copies {
+        assert_eq!(
+            zone(&runner, *copy),
+            Zone::Graveyard,
+            "an impossible option exiles none of the four copies"
+        );
+    }
+    assert_eq!(
+        zone(&runner, board.sphinx),
+        Zone::Library,
+        "the 'If you do' search never opens"
+    );
+    assert!(!shuffled(&events), "no search means no shuffle");
 }
