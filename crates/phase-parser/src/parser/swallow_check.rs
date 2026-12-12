@@ -6067,7 +6067,12 @@ fn detect_condition_unless(
     {
         return;
     }
-    if cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
+    // CR 608.2c: an object-relative exception ("unless it's ..."), the only
+    // unless clause in the unit, lowered into the mass effect's population.
+    let object_relative_unless = cleaned.contains(" unless it's ") // allow-noncombinator: swallow detector marker scan on classified text
+        || cleaned.contains(" unless they're "); // allow-noncombinator: swallow detector marker scan on classified text
+    if object_relative_unless
+        && cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
         && evidence.any_effect(has_negated_population_exception)
     {
         return;
@@ -12294,6 +12299,30 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         };
         filters.retain(|filter| !matches!(filter, TargetFilter::Not { .. }));
 
+        let mut warnings = Vec::new();
+        super::detect_condition_unless(
+            &oracle.to_ascii_lowercase(),
+            oracle,
+            &UnitEvidence::of(&parsed),
+            &mut warnings,
+        );
+        assert!(warnings.iter().any(|warning| matches!(
+            warning,
+            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+        )));
+    }
+
+    /// A negated population conjunct only accounts for an object-relative
+    /// exception. A dropped payment rider still flags even when the mass move
+    /// keeps an unrelated exclusion.
+    #[test]
+    fn condition_unless_payment_rider_is_not_covered_by_a_population_exclusion() {
+        let parsed = parse_named(
+            "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.",
+            "Selective Obliteration",
+            &["Sorcery"],
+        );
+        let oracle = "Exile each permanent other than lands unless you pay {1}.";
         let mut warnings = Vec::new();
         super::detect_condition_unless(
             &oracle.to_ascii_lowercase(),
