@@ -201,6 +201,24 @@ it("carries a Manual Overflowing Basin tap into its payment window across the WA
             waiting.data.player === seat && state.active_player === seat
             && state.phase === "PreCombatMain" && state.stack.length === 0
           ) {
+            // The guest's action window arrives over the wire asynchronously: the
+            // host's view can show the seat's priority before the guest has
+            // decoded the state and refreshed its legal-action snapshot. Wait for
+            // the guest's own view and offer for this window before reading it.
+            if (seat === 1) {
+              await vi.waitFor(async () => {
+                const guestView = await guest!.getState();
+                expect(guestView.waiting_for).toMatchObject({
+                  type: "Priority",
+                  data: { player: 1 },
+                });
+                expect(guestView.active_player).toBe(1);
+                expect(guestView.phase).toBe("PreCombatMain");
+                expect(guestView.stack.length).toBe(0);
+                const offered = await guest!.getLegalActions();
+                expect(offered.actions.length).toBeGreaterThan(0);
+              });
+            }
             return;
           }
           await submit(waiting.data.player, { type: "PassPriority" });
