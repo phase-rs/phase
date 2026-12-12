@@ -29,6 +29,9 @@ use crate::game::engine::{
     object_decision_source, period_sign_check, pinnable_mana_color, pinned_decisions_to_points,
     proliferate_pins, replay_bounded_offer, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
 };
+
+#[cfg(any(test, feature = "test-support"))]
+use crate::game::engine::{set_last_bounded_cascade_for_tests, MeasuredCascadeForTests};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
 use crate::game::play_trace::{
@@ -459,6 +462,11 @@ pub(crate) struct BoundedOfferParts {
     pub(crate) predicted_winner: Option<PlayerId>,
     /// The witness built with the other parking, performed beside the suggestion.
     pub(crate) other_suggestion: Option<DecisionTemplate>,
+    /// The production mint's own measured cascade for the offer that stood — recorded after the
+    /// confirmer selects the candidate, so a test read names the standing offer's cascade rather
+    /// than a replacement order the confirmer measured and refused or discarded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) measured_cascade: Option<MeasuredCascadeForTests>,
 }
 
 /// The refusal of a span whose optional choices are not `holder`'s alone: more than one seat's
@@ -3090,7 +3098,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 let offered = match replay_bounded_offer(
                     frame,
                     holder,
-                    &frames,
+                    crate::game::engine::ReplayInput {
+                        frames: &frames,
+                        events: &events[first_from..second_from],
+                    },
                     &declared,
                     cleanup,
                     repetition_growth.clone(),
@@ -3112,6 +3123,13 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     best = Some((declared, parts, reaches, record));
                 }
             }
+            // The test-visible cascade belongs to the offer that stood: the confirmer's selected
+            // candidate, not a replacement order it measured and then refused or discarded.
+            #[cfg(any(test, feature = "test-support"))]
+            if let Some((_, parts, _, _)) = &best {
+                set_last_bounded_cascade_for_tests(parts.measured_cascade.clone());
+            }
+
             match best.map(|(declared, parts, reaches, record)| {
                 choices = declared;
                 (parts, reaches, record)

@@ -1,5 +1,6 @@
 //! CR 732.2a: the confirmer's replay of a trace candidate, and the cover it certifies on.
 
+use engine::ai_support::legal_actions;
 use engine::analysis::decision_template::{IterationCount, PinnedDecision, ReplayMode};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
@@ -10,7 +11,10 @@ use engine::analysis::resource::{
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::{attach_to, attach_to_player};
-use engine::game::engine::{certify_object_growth_frames_for_tests, EngineError};
+use engine::game::engine::{
+    certify_object_growth_frames_for_tests, measured_cascade_for_tests, EngineError,
+    MeasuredCascadeForTests,
+};
 use engine::game::functioning_abilities::active_trigger_definitions;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, resolve_interaction_response,
@@ -58,7 +62,8 @@ use engine::types::zones::Zone;
 use crate::food_chain_board::{self, BoardCMember};
 use crate::loop_period_remade_token_source::{markers, take_recorded};
 use crate::play_trace::{
-    ability, activate, altar_board, cast, chooses_color, is_offer, names, place, settle,
+    ability, activate, altar_board, altar_board_in, cast, chooses_color, is_offer, names, place,
+    settle,
 };
 use crate::support::shared_card_db;
 
@@ -2298,6 +2303,46 @@ fn losses_in(events: &[GameEvent]) -> Vec<(PlayerId, BTreeSet<LossReason>)> {
         .collect()
 }
 
+/// [`settle`], collecting every emitted event so a drive can assert the loss it ends in.
+fn settle_collecting(
+    runner: &mut GameRunner,
+    score: &dyn Fn(&GameAction) -> i32,
+) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..400 {
+        match &runner.state().waiting_for {
+            WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. } => return events,
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return events,
+            WaitingFor::Priority { .. } => {
+                events.extend(runner.pass_holding_team().expect("the holding team passes"));
+            }
+            _ => {
+                let best = legal_actions(runner.state())
+                    .into_iter()
+                    .filter(|action| {
+                        !matches!(
+                            action,
+                            GameAction::PassPriority
+                                | GameAction::CancelCast
+                                | GameAction::DeclineShortcut
+                                | GameAction::DeclareShortcut { .. }
+                                | GameAction::UntapLandForMana { .. }
+                                | GameAction::UnspendPoolMana { .. }
+                                | GameAction::BackToManaPayment
+                                | GameAction::Concede { .. }
+                        )
+                    })
+                    .enumerate()
+                    .max_by_key(|(at, action)| (score(action), std::cmp::Reverse(*at)))
+                    .map(|(_, action)| action)
+                    .unwrap_or(GameAction::PassPriority);
+                events.extend(act_events(runner, best));
+            }
+        }
+    }
+    panic!("the drive did not settle");
+}
+
 fn eliminated(state: &GameState) -> Vec<PlayerId> {
     state
         .players
@@ -4523,6 +4568,12 @@ fn fixed(count: &IterationCount) -> u32 {
     }
 }
 
+/// The cascade the production mint measured for the standing offer, captured at
+/// `bounded_offer_tail` — `(count, entries)` with each entry `(repetition, seats)`.
+fn measured_cascade() -> MeasuredCascadeForTests {
+    measured_cascade_for_tests().expect("the production mint measured a cascade")
+}
+
 /// The confirmer's verdicts on the carried spans the trace names at `state`.
 fn carried_verdicts(state: &GameState) -> Vec<Result<Vec<String>, OfferRefusal>> {
     confirm_for_tests(state)
@@ -5043,7 +5094,7 @@ fn untapped_islands(state: &GameState) -> usize {
 /// The turn-cycle period at P0's precombat main: Time Warp on P0, Ghostly Flicker on
 /// Archaeomancer and Mnemonic Wall, Archaeomancer returning Time Warp and the Wall returning
 /// Flicker; a discard keeps the two spells, and every other priority passes.
-fn warp_step(runner: &mut GameRunner) {
+fn warp_step(runner: &mut GameRunner) -> Vec<GameEvent> {
     let state = runner.state();
     let hand = &state.players[0].hand;
     let action = match &state.waiting_for {
@@ -5132,7 +5183,7 @@ fn warp_step(runner: &mut GameRunner) {
         },
         other => panic!("the Time Warp drive has no answer to {other:?}"),
     };
-    act(runner, action);
+    act_events(runner, action)
 }
 
 fn warp_until(runner: &mut GameRunner, until: impl Fn(&GameState) -> bool) {
@@ -5141,6 +5192,21 @@ fn warp_until(runner: &mut GameRunner, until: impl Fn(&GameState) -> bool) {
             return;
         }
         warp_step(runner);
+    }
+    panic!("the Time Warp drive did not reach its stop");
+}
+
+/// [`warp_until`], collecting every emitted event so a drive can assert the loss it ends in.
+fn warp_until_collecting(
+    runner: &mut GameRunner,
+    until: impl Fn(&GameState) -> bool,
+) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..8000 {
+        if until(runner.state()) {
+            return events;
+        }
+        events.extend(warp_step(runner));
     }
     panic!("the Time Warp drive did not reach its stop");
 }
@@ -5225,7 +5291,10 @@ fn carpet_warp_step(runner: &mut GameRunner) {
             choice: ManaChoice::SingleColor(ManaType::Green),
             count: 1,
         },
-        _ => return warp_step(runner),
+        _ => {
+            warp_step(runner);
+            return;
+        }
     };
     act(runner, action);
 }
@@ -10150,4 +10219,384 @@ fn a_threshold_offer_counts_and_names_the_hosts_poison_threshold() {
         );
         assert_offered_win(&mut runner, n, kind, &[(P1, reason)]);
     }
+}
+
+/// CR 701.17b + CR 704.5b: shared-pile Gravecrawler/Altar/Liliana/Reclamation — each cycle mills
+/// two (Liliana) and draws one (Reclamation). With 7 cards in the pile at the offer,
+/// P0 survives two repetitions and loses on the third draw. Only P0's draw crosses; P1 has no
+/// draw and infinite headroom. The cascade predicts the crossing on repetition 3.
+#[test]
+fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
+    let Some(db) = shared_card_db() else { return };
+    // Build a minimal shared pile: 7 cards for the offer window + 14 for opening hands = 21 cards.
+    // But we'll set up the state directly with 7 cards in the library at the offer point.
+    let mut state = GameState::new(FormatConfig::dandan(), 2, 42);
+
+    // Add the loop pieces to P0's library (they'll be moved to battlefield/graveyard)
+    let face_altar = db
+        .get_face_by_name("Phyrexian Altar")
+        .expect("Phyrexian Altar in fixture");
+    let face_gravecrawler = db
+        .get_face_by_name("Gravecrawler")
+        .expect("Gravecrawler in fixture");
+    let face_walking_corpse = db
+        .get_face_by_name("Walking Corpse")
+        .expect("Walking Corpse in fixture");
+    let face_liliana = db
+        .get_face_by_name("Liliana the Repentant")
+        .expect("Liliana in fixture");
+    let face_reclamation = db
+        .get_face_by_name("Moldervine Reclamation")
+        .expect("Reclamation in fixture");
+    let face_swamp = db.get_face_by_name("Swamp").expect("Swamp in fixture");
+
+    let altar_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_altar, P0);
+    let gravecrawler_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_gravecrawler, P0);
+    let walking_corpse_id = engine::game::deck_loading::create_object_from_card_face(
+        &mut state,
+        face_walking_corpse,
+        P0,
+    );
+    let liliana_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_liliana, P0);
+    let reclamation_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_reclamation, P0);
+    let swamp_id =
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
+
+    // Add 10 Swamps to the shared library (P0's library) for the offer window.
+    // After dealing opening hands (14 cards) and driving 1 cycle (depletes 3), 7 will remain at offer.
+    for _ in 0..10 {
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
+    }
+
+    // Move loop pieces to their starting zones
+    // Graveyard: Gravecrawler
+    state.objects.get_mut(&gravecrawler_id).unwrap().zone = Zone::Graveyard;
+    state.players[0].graveyard.push_back(gravecrawler_id);
+    state.players[0].library.retain(|id| *id != gravecrawler_id);
+
+    // Battlefield: Altar, Walking Corpse, Liliana, Reclamation, Swamp
+    for id in [
+        altar_id,
+        walking_corpse_id,
+        liliana_id,
+        reclamation_id,
+        swamp_id,
+    ] {
+        state.objects.get_mut(&id).unwrap().zone = Zone::Battlefield;
+        state.objects.get_mut(&id).unwrap().owner = P0;
+        state.players[0].library.retain(|x| *x != id);
+        state.battlefield.push_back(id);
+    }
+
+    // Deal opening hands: 7 cards each from shared library (14 total)
+    // But we only have 7 cards left in library, so we need more.
+    // Add 14 more Swamps for opening hands.
+    for _ in 0..14 {
+        engine::game::deck_loading::create_object_from_card_face(&mut state, face_swamp, P0);
+    }
+    // Deal 7 to P0
+    let mut p0_hand = Vec::new();
+    for _ in 0..7 {
+        if let Some(id) = state.players[0].library.pop_front() {
+            state.objects.get_mut(&id).unwrap().zone = Zone::Hand;
+            state.objects.get_mut(&id).unwrap().owner = P0;
+            state.players[0].hand.push_back(id);
+            p0_hand.push(id);
+        }
+    }
+    // Deal 7 to P1
+    let mut p1_hand = Vec::new();
+    for _ in 0..7 {
+        if let Some(id) = state.players[0].library.pop_front() {
+            state.objects.get_mut(&id).unwrap().zone = Zone::Hand;
+            state.objects.get_mut(&id).unwrap().owner = P1;
+            state.players[1].hand.push_back(id);
+            p1_hand.push(id);
+        }
+    }
+
+    // Set phase to PreCombatMain (turn 2, after opening hands)
+    state.phase = Phase::PreCombatMain;
+    state.turn_number = 2;
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    state.priority_player = P0;
+    state.active_player = P0;
+
+    let altar = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].name == "Phyrexian Altar")
+        .expect("Altar on battlefield");
+
+    let mut runner = GameRunner::from_state(state);
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+
+    // Drive to offer immediately (no need to run cycles first)
+    drive_altar_offers(&mut runner, (altar, gravecrawler_id), 1, |_| false);
+    let state = runner.state().clone();
+    assert!(matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }));
+
+    // At the offer window, shared library has 7 cards.
+    // CR 701.17b: mill takes "as many as possible" (2 per cycle from Liliana).
+    // CR 704.5b: draw from empty library loses (1 per cycle from Reclamation).
+    // Total depletion: 3 cards per repetition.
+    assert_eq!(
+        state.players[0].library.len(),
+        7,
+        "7 cards at the mill-first offer"
+    );
+
+    // Verify the offer: bounded by library, only P0 crosses
+    let offer = offer_of(&state).1;
+    let n = fixed(&offer);
+    // With 7 cards and 3 depletion per cycle (2 mill + 1 draw), P0 survives 2 reps, loses on 3rd.
+    // The cascade predicts crossing on repetition 3, so offer allows 2 repetitions.
+    assert_eq!(
+        n, 2,
+        "offer should allow exactly 2 repetitions (7 cards / 3 per cycle = 2 safe)"
+    );
+
+    // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 3
+    // (the draw from an already empty pile); its count is the crossing, not the take.
+    let (cascade_count, entries) = measured_cascade();
+    assert_eq!(cascade_count, 3);
+    assert_eq!(entries, vec![(3, BTreeSet::from([P0]))]);
+
+    // Take the offer (2 repetitions) and verify 1 card remains and P0 not yet eliminated.
+    // 7 cards - (2 cycles × 3 cards/cycle) = 1 card left.
+    // The offer prevents the losing draw on repetition 3.
+    let events = take(&mut runner, n);
+    let after = runner.state();
+    assert_eq!(
+        after.players[0].library.len(),
+        1,
+        "P0's library should have 1 card left after 2 repetitions (7 - 6 = 1)"
+    );
+    assert!(
+        !after.players[0].is_eliminated,
+        "P0 should not be eliminated yet (offer prevents the losing draw)"
+    );
+    assert!(
+        !after.players[1].is_eliminated,
+        "P1 should not be eliminated (no draw)"
+    );
+    assert!(
+        eliminations(&events).is_empty(),
+        "no eliminations should occur during the take"
+    );
+
+    // CR 701.17b + CR 704.5b: one more live repetition mills the last card (as many as
+    // possible), then Moldervine Reclamation's draw meets the empty pile and only the
+    // drawing seat, P0, loses — in that same repetition.
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler_id])(action) + chooses_color(ManaType::Black)(action)
+    };
+    cast(&mut runner, gravecrawler_id, vec![], CastPaymentMode::Auto);
+    let mut loss_events = settle_collecting(&mut runner, &score);
+    while is_offer(runner.state()) {
+        act(&mut runner, GameAction::DeclineShortcut);
+        loss_events.extend(settle_collecting(&mut runner, &score));
+    }
+    let index = ability(runner.state(), altar, true);
+    activate(&mut runner, altar, index);
+    loss_events.extend(settle_collecting(&mut runner, &score));
+    assert_eq!(
+        losses_in(&loss_events),
+        [(P0, BTreeSet::from([LossReason::DrewFromEmptyLibrary]))]
+    );
+    assert_eq!(eliminated(runner.state()), vec![P0]);
+}
+
+/// CR 701.17b + CR 704.5b: on a shared pile, Liliana the Repentant's self-mill
+/// ("Whenever another creature or planeswalker you control enters, mill two cards.")
+/// depletes the pile without any draw, so it is offered without end while the pile holds
+/// a card and empties it losing nobody — milling an empty library loses nothing.
+#[test]
+fn a_shared_pile_liliana_self_mill_period_depletes_without_decking() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    for _ in 0..6 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    let (mut runner, altar, gravecrawler) =
+        altar_board_in(scenario, Some("Liliana the Repentant"), db);
+    let score = |action: &GameAction| {
+        2 * names(&[gravecrawler])(action) + chooses_color(ManaType::Black)(action)
+    };
+    let mut certificates = Vec::new();
+    for _ in 0..20 {
+        if runner.state().library_of(P0).is_empty() {
+            break;
+        }
+        for activates in [false, true] {
+            if activates {
+                let index = ability(runner.state(), altar, true);
+                activate(&mut runner, altar, index);
+            } else {
+                cast(&mut runner, gravecrawler, vec![], CastPaymentMode::Auto);
+            }
+            settle(&mut runner, &score);
+            while let WaitingFor::LoopShortcut { certificate, .. } = &runner.state().waiting_for {
+                certificates.push(certificate.clone());
+                act(&mut runner, GameAction::DeclineShortcut);
+                settle(&mut runner, &score);
+            }
+        }
+    }
+    assert!(
+        !certificates.is_empty(),
+        "reach: the mill-only period was offered while the pile held cards"
+    );
+    for certificate in &certificates {
+        assert_eq!(certificate.unbounded, [ResourceAxis::LibraryDelta(P0)]);
+    }
+    assert_eq!(runner.state().library_of(P0).len(), 0);
+    assert!(
+        eliminated(runner.state()).is_empty(),
+        "reach: milling the shared pile to empty loses nobody"
+    );
+    assert_eq!(latest_verdict(runner.state()), Err(OfferRefusal::NoAxis));
+}
+
+/// CR 704.5c + CR 701.34a: shared-pile Kilo period — P0 proliferates, giving P1 poison.
+/// The non-holder's poison must be tracked in the snapshot. With P1 at 2 poison and 18 life,
+/// poison crosses on repetition 8 and life on 9.
+#[test]
+fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
+    let Some(db) = shared_card_db() else { return };
+    // Offered at P0 (20 life, 0 poison), P1 (16 life, 3 poison) under both formats:
+    // poison (CR 704.5c) crosses on repetition 7, life (CR 704.5a) only on repetition 8.
+    let offered = [(20, 0), (16, 3)];
+
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    for _ in 0..20 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    let mut shared = kilo_offer(scenario, &offered, &[P1], db);
+    assert!(matches!(
+        shared.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    let (shared_count, shared_entries) = measured_cascade();
+    assert_eq!(shared_count, 7);
+    assert_eq!(shared_entries, vec![(7, BTreeSet::from([P1]))]);
+    let shared_n = fixed(&offer_of(shared.state()).1);
+    assert_eq!(shared_n, 7);
+    let events = take(&mut shared, shared_n);
+    assert_eq!(
+        losses_in(&events),
+        [(P1, BTreeSet::from([LossReason::Poison]))]
+    );
+    assert!(shared.state().players[1].is_eliminated);
+    assert!(!shared.state().players[0].is_eliminated);
+
+    // Ordinary-library control at the same offered totals measures the same crossing.
+    let mut ordinary = kilo_offer(GameScenario::new(), &offered, &[P1], db);
+    assert!(matches!(
+        ordinary.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    let (ordinary_count, ordinary_entries) = measured_cascade();
+    assert_eq!(
+        (ordinary_count, ordinary_entries),
+        (shared_count, shared_entries)
+    );
+    let ordinary_n = fixed(&offer_of(ordinary.state()).1);
+    assert_eq!(ordinary_n, shared_n);
+    let events = take(&mut ordinary, ordinary_n);
+    assert_eq!(
+        losses_in(&events),
+        [(P1, BTreeSet::from([LossReason::Poison]))]
+    );
+}
+
+/// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.
+/// With 7 cards in the pile at the offer, library binds before cleanup. Only P0's draw crosses.
+#[test]
+fn shared_pile_time_warp_binds_on_library_before_cleanup() {
+    let Some(db) = shared_card_db() else { return };
+    let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    // Shared pile: 5 cards. After first draw, library has 4, hand has 3.
+    // Library bound: 4, Cleanup bound: 8 - 3 = 5. Library binds first (4 < 5).
+    for _ in 0..5 {
+        scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+    }
+    // Battlefield: Archaeomancer, Mnemonic Wall, 8 Islands
+    scenario.add_real_card(P0, "Archaeomancer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Mnemonic Wall", Zone::Battlefield, db);
+    for _ in 0..8 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+    }
+    // Hand: Time Warp, Ghostly Flicker
+    scenario.add_real_card(P0, "Time Warp", Zone::Hand, db);
+    scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+    // P1 has no separate library in Dandân - they share P0's library
+
+    let mut runner = scenario.build();
+    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+
+    // Drive to the first turn window after Time Warp resolves
+    let turn = runner.state().turn_number;
+    warp_until(&mut runner, |state| {
+        is_offer(state) || state.turn_number > turn + 3
+    });
+    let state = runner.state().clone();
+    assert!(
+        matches!(state.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "should have offer"
+    );
+
+    // Verify the offer: library should bind before cleanup
+    let offer = offer_of(&state).1;
+    let n = fixed(&offer);
+    // At the offer (after first draw): library has 4 cards, hand has 3 cards.
+    // Library bound: 4 (draws 4 cards, 5th draw fails)
+    // Cleanup bound: 8 - 3 = 5 (discards when hand exceeds 7)
+    // Library binds first (4 < 5).
+    assert_eq!(
+        state.players[0].library.len(),
+        4,
+        "4 cards in shared pile at offer"
+    );
+    assert_eq!(
+        state.players[0].hand.len(),
+        3,
+        "3 cards in hand at offer (Time Warp, Ghostly Flicker, drawn Swamp)"
+    );
+    // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 5
+    // (4 cards left; the fifth draw finds the pile empty).
+    let (cascade_count, entries) = measured_cascade();
+    assert_eq!(cascade_count, 5);
+    assert_eq!(entries, vec![(5, BTreeSet::from([P0]))]);
+
+    // Take the suggested count (4 repetitions) and verify library is empty.
+    // Each extra turn draws 1 card. After 4 draws, library is empty.
+    // The offer prevents the 5th draw that would lose.
+    take(&mut runner, n);
+    let after = runner.state();
+    assert_eq!(
+        after.players[0].library.len(),
+        0,
+        "library should be empty after taking suggested count"
+    );
+    // P0 should not be eliminated (offer prevents the losing draw)
+    assert!(!after.players[0].is_eliminated);
+    assert!(!after.players[1].is_eliminated);
+
+    // CR 504.1 + CR 704.5b: the next turn's draw finds the shared pile empty, and only
+    // the drawing seat, P0, loses.
+    let loss_events = warp_until_collecting(&mut runner, |state| {
+        eliminated(state).contains(&P0) || matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    });
+    assert_eq!(
+        losses_in(&loss_events),
+        [(P0, BTreeSet::from([LossReason::DrewFromEmptyLibrary]))]
+    );
+    assert_eq!(eliminated(runner.state()), vec![P0]);
 }

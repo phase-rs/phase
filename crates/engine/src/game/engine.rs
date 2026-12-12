@@ -4322,6 +4322,33 @@ fn build_cert(
     }
 }
 
+/// One measured cascade for test reads: `(count, entries)`, each entry `(repetition, seats)`.
+#[cfg(any(test, feature = "test-support"))]
+pub type MeasuredCascadeForTests = (u32, Vec<(u32, BTreeSet<PlayerId>)>);
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The `own` cascade [`bounded_offer_tail`] last measured; read only by test-support
+    /// drivers asserting the production mint's own measurement.
+    static LAST_BOUNDED_CASCADE_FOR_TESTS: std::cell::RefCell<Option<MeasuredCascadeForTests>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-support read of the cascade the last [`bounded_offer_tail`] mint measured — the same
+/// `own` cascade (post-truncation) whose count the mint publishes, not a reconstruction.
+#[cfg(any(test, feature = "test-support"))]
+pub fn measured_cascade_for_tests() -> Option<MeasuredCascadeForTests> {
+    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| cell.borrow().clone())
+}
+
+/// Test-support write of the cascade the standing offer stood on. Written after the confirmer
+/// selects the candidate, so a test read identifies the offer that stood rather than a candidate
+/// the confirmer measured and refused or discarded.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn set_last_bounded_cascade_for_tests(cascade: Option<MeasuredCascadeForTests>) {
+    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| *cell.borrow_mut() = cascade);
+}
+
 /// One recorded period handed to [`bounded_offer_tail`]: its certifying pair, the frames before
 /// `current` in order, the per-period signature, the published decision points and the answers the
 /// confirmer recorded.
@@ -4713,6 +4740,14 @@ fn bounded_offer_tail(
         declaration,
         predicted_winner: None,
         other_suggestion: suggestions.next().map(|(_, witness)| witness),
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: Some((
+            own.capacity_count(),
+            own.entries
+                .iter()
+                .map(|entry| (entry.repetition, entry.seats.clone()))
+                .collect(),
+        )),
     })
 }
 
@@ -7883,6 +7918,8 @@ fn try_offer_object_growth_shortcut(
             declaration: None,
             predicted_winner: None,
             other_suggestion: None,
+            #[cfg(any(test, feature = "test-support"))]
+            measured_cascade: None,
         },
         confirmation.period,
     ))
@@ -7895,10 +7932,16 @@ fn try_offer_object_growth_shortcut(
 /// `frames` are the offer's first repetition's; `measured` is what the confirmer measured each
 /// slot taking per seat and departed set, and each offer-frame zero's lifetime
 /// (`PeriodicDelta::{seat_takes, zero_lifetimes}`).
+/// Replay input for bounded offer: the compared frames and their events.
+pub(crate) struct ReplayInput<'a> {
+    pub frames: &'a [GameState],
+    pub events: &'a [GameEvent],
+}
+
 pub(crate) fn replay_bounded_offer(
     state: &GameState,
     caster: PlayerId,
-    frames: &[GameState],
+    replay: ReplayInput<'_>,
     choices: &[crate::analysis::decision_template::PinnedDecision],
     cleanup: Option<crate::analysis::resource::CleanupPair>,
     growth: (
@@ -7909,18 +7952,29 @@ pub(crate) fn replay_bounded_offer(
 ) -> Result<Option<super::period_confirm::BoundedOfferParts>, OfferRefusal> {
     let (growth, seat_life_charge_growth) = growth;
     let (seat_takes, zero_lifetimes) = measured;
-    let frames: Vec<&GameState> = frames.iter().collect();
+    let frames: Vec<&GameState> = replay.frames.iter().collect();
     // CR 732.1b: fewer than two frames is a period that did not come round.
     let (&current, window) = frames.split_last().ok_or(OfferRefusal::NoRecurrence)?;
     let &prior = window.first().ok_or(OfferRefusal::NoRecurrence)?;
+    let mut delta = crate::analysis::resource::ResourceVector::published_period(prior, current);
+    // Populate library_draws from replay events for shared-library decking attribution.
+    let instructed_mills = crate::analysis::resource::period_instructed_mills(
+        state,
+        prior,
+        current,
+        Some(replay.events),
+    );
+    if let Some((ref _mills, ref draws_by_seat)) = instructed_mills {
+        delta.library_draws = draws_by_seat.clone();
+    }
     let periodic = crate::analysis::resource::PeriodicDelta {
-        delta: crate::analysis::resource::ResourceVector::published_period(prior, current),
+        delta,
         victim_slot: Vec::new(),
         declarable_victims: Vec::new(),
         forced_aims: Vec::new(),
         seat_life_charge: Vec::new(),
         cleanup,
-        instructed_mills: crate::analysis::resource::period_instructed_mills(state, prior, current),
+        instructed_mills: instructed_mills.map(|(mills, _)| mills),
         growth,
         seat_life_charge_growth,
         seat_takes,
@@ -8087,6 +8141,8 @@ pub(crate) fn counted_offer(
         declaration: None,
         predicted_winner: ending.map(|(_, winner)| winner),
         other_suggestion: None,
+        #[cfg(any(test, feature = "test-support"))]
+        measured_cascade: None,
     }
 }
 
