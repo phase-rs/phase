@@ -5863,21 +5863,11 @@ pub(super) fn suspend_payment_candidates_are_exhaustive(
         WaitingFor::ManaPayment {
             convoke_mode: None, ..
         } => actions.iter().all(|action| match action {
-            // Candidate mana activations use Auto. A nested mana leg can have
-            // a different manually funded route that this list doesn't offer.
-            GameAction::ActivateAbility { .. } => {
+            // Candidate mana activations, land taps included, use Auto. A nested
+            // mana leg can have a different manually funded route that this
+            // list doesn't offer.
+            GameAction::ActivateAbility { .. } | GameAction::TapLandForMana { .. } => {
                 casting::activates_mana_ability_without_mana_payment(state, action)
-            }
-            GameAction::TapLandForMana { selection } => {
-                selection.ability_index.is_none_or(|ability_index| {
-                    state
-                        .objects
-                        .get(&selection.source.object_id)
-                        .and_then(|source| source.abilities.get(ability_index))
-                        .is_some_and(|ability| {
-                            crate::game::mana_abilities::mana_sub_cost_of(&ability.cost).is_none()
-                        })
-                })
             }
             GameAction::PassPriority | GameAction::CancelCast => true,
             _ => false,
@@ -10004,14 +9994,14 @@ mod tests {
         assert!(actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == island
             )
         }));
         assert!(!actions.iter().any(|candidate| {
             matches!(
                 &candidate.action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == blank_land
             )
         }));

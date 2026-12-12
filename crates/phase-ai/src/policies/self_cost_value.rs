@@ -3745,7 +3745,7 @@ mod tests {
         let tap_island = activatable_mana_actions_for_player(&state, AI)
             .into_iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == island)
+                matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == island)
             })
             .expect("the Island taps for {U}");
         for action in [tap_island, ogre_activation.clone()] {
@@ -3943,7 +3943,7 @@ mod tests {
                 .into_iter()
                 .find(|action| {
                     matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.source.object_id == source
                             && color.is_none_or(|color| selection.mana_type == color))
                 })
@@ -4088,7 +4088,7 @@ mod tests {
             activatable_mana_actions_for_player(state, AI)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                         if selection.source.object_id == source && selection.mana_type == color)
                 })
                 .expect("the land taps for that colour")

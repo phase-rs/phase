@@ -6595,7 +6595,22 @@ fn project_action_payload(
         // Each mana action is labelled through the same authority that will
         // execute it: `mana_sources::produced_mana_for_action` pairs each with
         // its own reducer's resolver (issue #6944, City of Brass).
-        GameAction::TapLandForMana { .. } | GameAction::ActivateManaSource { .. } => {
+        GameAction::TapLandForMana { payment_mode, .. } => {
+            push_produced_mana_surfaces(surfaces, state, action);
+            // The mode surface exists only to tell a costed land's Auto and
+            // Manual siblings apart. A land tap with no mana in its cost, or one
+            // paid automatically because its cost is not generic only (a filter
+            // land, Arena of Glory), gets no Manual sibling, so its lone choice
+            // carries no mode — the same predicate that withholds that sibling.
+            if !super::casting::rules_out_manual_mana_payment(state, action) {
+                push_value_surface(
+                    surfaces,
+                    InteractionRoleCode::PaymentMode,
+                    cast_payment_mode_code(*payment_mode),
+                );
+            }
+        }
+        GameAction::ActivateManaSource { .. } => {
             push_produced_mana_surfaces(surfaces, state, action)
         }
         GameAction::PlayLand { .. }
@@ -7750,10 +7765,9 @@ fn actor_candidates(
     let manual_cast_candidates = candidates
         .iter()
         .filter_map(|candidate| {
-            // CR 605.3a: a mana ability with no mana in its cost has no payment to
-            // make by hand.
-            if super::casting::activates_mana_ability_without_mana_payment(state, &candidate.action)
-            {
+            // CR 605.3a: no Manual sibling for a mana ability with no mana in its
+            // cost, or for a land mana ability whose cost is not generic only.
+            if super::casting::rules_out_manual_mana_payment(state, &candidate.action) {
                 return None;
             }
             let mut manual = candidate.clone();
@@ -13976,6 +13990,7 @@ mod continuity_tests {
             }),
             GameAction::TapLandForMana {
                 selection: selection(),
+                payment_mode: CastPaymentMode::Auto,
             },
             GameAction::ActivateManaSource {
                 selection: selection(),

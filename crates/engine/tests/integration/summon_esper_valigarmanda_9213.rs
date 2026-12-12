@@ -1933,7 +1933,10 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
                     .expect("Forest mana selection during the payment window");
             let library_command_start = runner.state().resolved_rules_journal.entries().len();
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
                 .expect("activate Forest after earlier spell cost");
             assert!(runner.state().objects[&forest].tapped);
             assert_eq!(
@@ -2328,7 +2331,10 @@ fn a_linked_kicker_cast_locks_its_floor_before_replacement_ordering_sacrifices()
                     .find(|selection| selection.source.object_id == forest)
                     .expect("each untapped Forest is an authoritative mana source");
             runner
-                .act(GameAction::TapLandForMana { selection })
+                .act(GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
                 .expect("activate Forest for the locked total");
         }
         runner

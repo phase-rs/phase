@@ -432,7 +432,7 @@ fn negative_spell_restriction_pays_willbender_while_positive_restriction_does_no
             let mana_action = grouped[&source]
                 .iter()
                 .find(|action| match action {
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection } => {
                         selection.source.object_id == source
                     }

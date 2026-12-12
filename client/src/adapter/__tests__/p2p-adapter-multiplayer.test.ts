@@ -5317,6 +5317,71 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     },
   );
 
+  it("keeps a Manual land tap's payment mode from the guest's submission to the host engine", async () => {
+    // An engine-offered Overflowing Basin tap ("{1}, {T}: Add {G}{U}."),
+    // stamped Manual the way the client stamps it.
+    const manualLandTap: GameAction = {
+      type: "TapLandForMana",
+      data: {
+        selection: {
+          source: { object_id: 9, incarnation: 0 },
+          ability_index: 0,
+          mana_type: "Green",
+          output: { type: "Concrete", data: "Green" },
+          atomic_combination: ["Green", "Blue"],
+          restrictions: [],
+          penalty: "None",
+          taps_for_mana: [],
+        },
+        payment_mode: { type: "Manual" },
+      },
+    };
+    const { adapter, emitConnection } = makeHost(2);
+    const conn = new FakeDataConnection();
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: [], sideboard: [] } },
+      createFakePeer().peer as unknown as Peer,
+      "host-peer",
+      conn as unknown as DataConnection,
+    );
+    const wire = await vi.importActual<typeof Protocol>("../../network/protocol");
+    try {
+      await adapter.initialize();
+      const seat = await joinGuest(emitConnection, { type: "guest_deck", deckData: { player: { main_deck: [], sideboard: [] } } });
+      await adapter.initializeGame();
+      await guest.initialize();
+      const setup = ((await seat.getSentMessages()) as P2PMessage[]).find((frame) => frame.type === "game_setup");
+      expect(setup).toBeDefined();
+      await conn.simulateData(setup);
+      await guest.initializeGame();
+
+      // The positive reach guard (PassPriority) and the Manual land tap take
+      // the same path: the guest's own submission, its sent frame re-encoded
+      // by the real wire codec, and the production host handler.
+      let after = 0;
+      for (const action of [{ type: "PassPriority" } as GameAction, manualLandTap]) {
+        mockSubmitAction.mockClear();
+        void guest.submitAction(action, 1).catch(() => undefined);
+        const requestId = await lastRequestId(conn, "action", after);
+        after = requestId;
+        const frame = ((await conn.getSentMessages()) as P2PMessage[]).find((sent) =>
+          sent.type === "action" && sent.requestId === requestId);
+        expect(frame).toMatchObject({ type: "action", action });
+        const bytes = await wire.encodeWireMessage(frame as P2PMessage);
+        // The real envelope (raw or gzipped by size), not the suite's sentinel codec.
+        expect(bytes[0]).not.toBe(0xff);
+        await seat.simulateData(bytes);
+
+        expect(mockSubmitAction).toHaveBeenCalledExactlyOnceWith(action, 1);
+      }
+      const delivered = mockSubmitAction.mock.calls[0][0] as GameAction;
+      expect(delivered.type === "TapLandForMana" && delivered.data.payment_mode).toEqual({ type: "Manual" });
+    } finally {
+      guest.dispose();
+      adapter.dispose();
+    }
+  });
+
   it("holds the seat on guest disconnect and NEVER auto-concedes on grace expiry", async () => {
     const { adapter, emitConnection } = makeHost(3, 5_000);
     await adapter.initialize();

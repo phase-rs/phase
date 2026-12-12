@@ -507,6 +507,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                         source: crate::types::identifiers::ObjectIncarnationRef { object_id, .. },
                         ..
                     },
+                    ..
             },
         )
         | (
@@ -1418,7 +1419,7 @@ fn grouped_mana_requires_priority(state: &GameState, player: PlayerId) -> bool {
     mana_sources::mana_actions_for_player(state, player, ManaActivationPurpose::Explicit)
         .iter()
         .any(|action| match action {
-            GameAction::TapLandForMana { selection } => {
+            GameAction::TapLandForMana { selection, .. } => {
                 tap_land_action_would_queue_non_mana_trigger(
                     state,
                     player,
@@ -1919,7 +1920,7 @@ fn beneficial_mana_tap_trigger_hold(
         // component is trivially satisfied); an `ActivateAbility` may be a
         // non-tap mana ability, so consult the ability's cost.
         let mana_source = match action {
-            GameAction::TapLandForMana { selection } => selection.source.object_id,
+            GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
             GameAction::ActivateAbility {
                 source_id,
                 ability_index,
@@ -3480,7 +3481,7 @@ mod tests {
         assert_eq!(serde_json::to_value(runner.state()).unwrap(), original);
         let (_, _, grouped) = legal_actions_full(runner.state());
         let action = grouped[&forest].iter().find(|action| matches!(action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.taps_for_mana.iter().any(|selected|
                     selected.source.object_id == aura
                     && selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
@@ -3593,7 +3594,7 @@ mod tests {
             assert_eq!(probe.players[0].mana_pool.count_color(ManaType::Green), 2);
             let (_, _, grouped) = legal_actions_full(runner.state());
             let action = grouped[&forest].iter().find(|action| matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.taps_for_mana.iter().any(|selected|
                         selected.production_override == crate::types::game_state::ProductionOverride::SingleColor(ManaType::Green))))
                 .unwrap().clone();
@@ -3717,7 +3718,7 @@ mod tests {
                 }
                 let (_, _, grouped) = legal_actions_full(runner.state());
                 let action = grouped[&nykthos].iter().find(|action| matches!(action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.mana_type == ManaType::Green
                         && selection.taps_for_mana.iter().any(|selected|
                             selected.source.object_id == aura
@@ -4002,7 +4003,7 @@ mod tests {
     ) -> bool {
         grouped.get(&object_id).is_some_and(|actions| {
             actions.iter().any(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == object_id)
             })
         })
@@ -4655,19 +4656,19 @@ mod tests {
             "subtype-only basic land fallback must remain tappable"
         );
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(blue_idx))
         )));
         assert!(grouped.get(&dual).is_some_and(|actions| actions.iter().any(
-            |action| matches!(action, GameAction::TapLandForMana { selection }
+            |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == dual
                     && selection.ability_index == Some(black_idx))
         )));
         assert!(
             !flat
                 .iter()
-                .any(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == forest)),
+                .any(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == forest)),
             "flat legal actions stay free of land mana actions"
         );
         assert!(
@@ -4697,7 +4698,7 @@ mod tests {
         let sources: Vec<_> = shortcut
             .iter()
             .map(|action| match action {
-                GameAction::TapLandForMana { selection } => selection.source.object_id,
+                GameAction::TapLandForMana { selection, .. } => selection.source.object_id,
                 other => panic!("unexpected shortcut action: {other:?}"),
             })
             .collect();
@@ -4821,7 +4822,7 @@ mod tests {
 
         assert!(
             grouped.get(&skycloud).is_some_and(|actions| actions.iter().any(
-                |action| matches!(action, GameAction::TapLandForMana { selection }
+                |action| matches!(action, GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == skycloud
                         && selection.ability_index == Some(0))
             )),
@@ -7727,7 +7728,7 @@ mod tests {
         assert!(
             land_actions.iter().any(|action| matches!(
                 action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == land_id
             )),
             "expected TapLandForMana in grouped actions, got {land_actions:?}"
@@ -7753,7 +7754,7 @@ mod tests {
         let tap_action = land_actions
             .iter()
             .find(|action| {
-                matches!(action, GameAction::TapLandForMana { selection }
+                matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land_id)
             })
             .cloned()

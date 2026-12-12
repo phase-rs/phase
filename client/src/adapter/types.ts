@@ -3903,7 +3903,7 @@ export type GameAction =
   | { type: "DeclareBlockers"; data: { assignments: [ObjectId, ObjectId][] } }
   | { type: "MulliganDecision"; data: { choice: MulliganChoice } }
   | { type: "ReorderHand"; data: { order: ObjectId[] } }
-  | { type: "TapLandForMana"; data: { selection: ManaSourceSelection } }
+  | { type: "TapLandForMana"; data: { selection: ManaSourceSelection; payment_mode?: CastPaymentMode } }
   | { type: "ActivateManaSource"; data: { selection: ManaSourceSelection } }
   | { type: "BackToManaPayment" }
   | { type: "UntapLandForMana"; data: { object_id: ObjectId } }

@@ -67,7 +67,7 @@ fn offered_mana(runner: &GameRunner, source: ObjectId) -> BTreeSet<ManaType> {
         .into_iter()
         .flatten()
         .filter_map(|action| match action {
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => Some(selection.mana_type),
             _ => None,
         })

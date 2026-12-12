@@ -937,7 +937,10 @@ fn tap_for_mana(runner: &mut GameRunner, source: ObjectId) {
         .core_types
         .contains(&CoreType::Land);
     let action = if is_land {
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        }
     } else {
         GameAction::ActivateManaSource { selection }
     };
@@ -3043,7 +3046,10 @@ fn pass_turn_survives_manual_payment_and_cancel_inside_a_mana_ability() {
             .find(|selection| selection.source.object_id == mountain)
             .expect("the Mountain can pay");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("P0 pays with a Mountain");
     assert_kept(&runner);
 

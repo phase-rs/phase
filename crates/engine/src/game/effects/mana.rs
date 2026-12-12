@@ -3925,7 +3925,7 @@ mod tests {
             crate::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection }
                     if selection.source.object_id == chamber)
                 })

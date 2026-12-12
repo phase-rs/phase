@@ -3199,6 +3199,7 @@ pub(super) fn handle_unless_payment_tap_land_for_mana(
     state: &mut GameState,
     waiting_for: WaitingFor,
     selection: &ManaSourceSelection,
+    payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     refuse_mana_where_none_is_asked(state)?;
@@ -3223,6 +3224,7 @@ pub(super) fn handle_unless_payment_tap_land_for_mana(
         state,
         player,
         selection,
+        payment_mode,
         crate::types::game_state::ManaAbilityResume::UnlessPayment {
             outer_player: Some(player),
             cost: Box::new(cost.clone()),
@@ -3432,13 +3434,15 @@ pub(super) fn handle_optional_effect_payment_tap_land_for_mana(
     state: &mut GameState,
     waiting_for: WaitingFor,
     selection: &ManaSourceSelection,
+    payment_mode: CastPaymentMode,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     refuse_mana_outside_optional_effect_payment(state)?;
     let (player, resume) = optional_effect_payment_resume(waiting_for)?;
 
     let events_before = events.len();
-    let waiting_for = handle_tap_land_for_mana(state, player, selection, resume, events)?;
+    let waiting_for =
+        handle_tap_land_for_mana(state, player, selection, payment_mode, resume, events)?;
     hand_offer_prompt_to_mana_ability_child(state, &waiting_for);
     // CR 605.4a: Triggered mana abilities coupled to a semantic land tap
     // resolve inline even while an optional-effect prompt owns the waiting

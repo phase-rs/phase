@@ -1973,7 +1973,7 @@ mod tests {
         let labels: Vec<(ManaType, String)> = activatable_mana_actions_for_player(state, VIEWER)
             .iter()
             .filter_map(|action| match action {
-                GameAction::TapLandForMana { selection } => {
+                GameAction::TapLandForMana { selection, .. } => {
                     let ManaSourceOutput::Concrete(color) = selection.output else {
                         return None;
                     };
@@ -2214,7 +2214,13 @@ mod tests {
             ..selection(depths, ManaSourceQuantity::Fixed(1))
         };
         assert_eq!(
-            described(&board, GameAction::TapLandForMana { selection: stale }),
+            described(
+                &board,
+                GameAction::TapLandForMana {
+                    selection: stale,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto
+                }
+            ),
             "Tap Land For Mana (Selection: Ability Index 1, \
              Source Dark Depths (controlled by You))"
         );

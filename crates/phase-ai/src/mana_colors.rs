@@ -154,7 +154,7 @@ fn sibling_native_tap_pays_demand(
     demand: ColorDemand,
 ) -> bool {
     match action {
-        GameAction::TapLandForMana { selection } => {
+        GameAction::TapLandForMana { selection, .. } => {
             selection.source.object_id == object_id
                 && color_is_demanded(demand, selection.mana_type)
         }

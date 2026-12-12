@@ -459,7 +459,7 @@ fn two_filter_land_sub_costs_manual_control() {
         let action = activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
             .find(|action| match action {
-                GameAction::TapLandForMana { selection } => {
+                GameAction::TapLandForMana { selection, .. } => {
                     selection.source.object_id == source
                         && match output {
                             [single] => {
@@ -901,7 +901,7 @@ fn floating_mana_replaced_by_the_funded_output_is_not_reserved() {
     let tap_swamp = activatable_mana_actions_for_player(runner.state(), P0)
         .into_iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == swamp)
         })
         .expect("the Swamp offers {B}");
@@ -1024,7 +1024,7 @@ fn selected_sub_cost_with_floating_mana_still_pays_the_cast() {
     let tap_forest = activatable_mana_actions_for_player(runner.state(), P0)
         .into_iter()
         .find(|action| {
-            matches!(action, GameAction::TapLandForMana { selection }
+            matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == floated_forest)
         })
         .expect("the Forest offers {G}");

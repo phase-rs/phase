@@ -25,7 +25,8 @@ use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
 use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{
-    GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence, WaitingFor,
+    CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
+    WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{
@@ -482,7 +483,10 @@ pub fn mana_actions_for_player(
                     handled_indices.insert(ability_index);
                 }
                 if let Some(selection) = option.semantic_selection(state) {
-                    actions.push(GameAction::TapLandForMana { selection });
+                    actions.push(GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: CastPaymentMode::Auto,
+                    });
                 }
             }
         }
@@ -603,7 +607,10 @@ fn activatable_land_mana_actions_for_object(
     )
     .into_iter()
     .filter_map(|option| option.semantic_selection(state))
-    .map(|selection| GameAction::TapLandForMana { selection })
+    .map(|selection| GameAction::TapLandForMana {
+        selection,
+        payment_mode: CastPaymentMode::Auto,
+    })
     .collect()
 }
 
@@ -961,7 +968,7 @@ pub fn produced_mana_for_action(
     action: &GameAction,
 ) -> Option<Vec<LiveManaOutputUnit>> {
     let (selection, resolve) = match action {
-        GameAction::TapLandForMana { selection } => (
+        GameAction::TapLandForMana { selection, .. } => (
             selection,
             live_land_mana_option_for_selection as SelectionResolver,
         ),
@@ -1260,7 +1267,7 @@ pub(crate) fn preflight_tap_land_action(
     if turn_control::authorized_submitter_for_player(state, waiting_player) != authenticated_actor {
         return Err(EngineError::WrongPlayer);
     }
-    let GameAction::TapLandForMana { selection } = action else {
+    let GameAction::TapLandForMana { selection, .. } = action else {
         unreachable!("guarded by the TapLandForMana match above");
     };
     let matches = activatable_land_mana_actions_for_object(
@@ -1271,7 +1278,12 @@ pub(crate) fn preflight_tap_land_action(
         &mana_abilities::ManaActivationGates::compute_for(state, ManaActivationPurpose::Explicit),
     )
     .into_iter()
-    .filter(|candidate| candidate == action)
+    // CR 601.2g via CR 602.2b: the payment mode is the player's declaration of
+    // how they will pay, not part of the engine-authored mana-source
+    // capability, so the live match compares the selection alone.
+    .filter(|candidate| {
+        matches!(candidate, GameAction::TapLandForMana { selection: live, .. } if live == selection)
+    })
     .count();
     match matches {
         1 => Ok(()),
@@ -1296,6 +1308,7 @@ pub(crate) fn activate_mana_source_option(
     option: &ManaSourceOption,
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     activate_mana_source_option_with_output(
         state,
@@ -1304,6 +1317,7 @@ pub(crate) fn activate_mana_source_option(
         ManaSourceOutput::Concrete(option.mana_type),
         events,
         resume,
+        payment_mode,
     )
 }
 
@@ -1317,6 +1331,7 @@ pub(crate) fn activate_mana_source_option_with_output(
     output: ManaSourceOutput,
     events: &mut Vec<GameEvent>,
     resume: ManaAbilityResume,
+    payment_mode: CastPaymentMode,
 ) -> Result<WaitingFor, EngineError> {
     let start = events.len();
     let waiting_for = if let Some(ability_index) = option.ability_index {
@@ -1352,8 +1367,11 @@ pub(crate) fn activate_mana_source_option_with_output(
             resume,
             production_override,
             option.selected_taps_for_mana(),
+            payment_mode,
         )?
     } else {
+        // CR 305.6: a basic land type's intrinsic "{T}: Add [mana symbol]" has
+        // no mana in its cost, so the payment mode has nothing to direct.
         state
             .pending_taps_for_mana_overrides
             .extend(option.taps_for_mana_occurrence_selections());
@@ -1444,8 +1462,17 @@ pub(crate) fn activate_mana_source_option_with_output_and_settle(
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
     let start = events.len();
-    let waiting =
-        activate_mana_source_option_with_output(state, player, option, output, events, resume)?;
+    // The automatic planner settles its own activations: there is no player
+    // payment to direct.
+    let waiting = activate_mana_source_option_with_output(
+        state,
+        player,
+        option,
+        output,
+        events,
+        resume,
+        CastPaymentMode::Auto,
+    )?;
     super::triggers::resolve_tap_mana_triggers_inline(state, events, start);
     Ok(waiting)
 }
@@ -1649,6 +1676,8 @@ pub(crate) fn activate_mana_source_selection(
     resume: ManaAbilityResume,
 ) -> Result<WaitingFor, EngineError> {
     let option = live_mana_source_option_for_selection(state, player, selection)?;
+    // `ActivateManaSource` carries no payment mode: the engine-authored
+    // selection is activated automatically.
     activate_mana_source_option_with_output(
         state,
         player,
@@ -1656,6 +1685,7 @@ pub(crate) fn activate_mana_source_selection(
         selection.output,
         events,
         resume,
+        CastPaymentMode::Auto,
     )
 }
 
@@ -7954,7 +7984,7 @@ mod tests {
             Some(crate::game::game_object::AttachTarget::Object(second))
         );
         let action = activatable_mana_actions_for_player(runner.state(), P0).into_iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { selection }
+            .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == first
                 && selection.taps_for_mana.iter().any(|selected|
                     selected.production_override == ProductionOverride::SingleColor(ManaType::Green))))
@@ -8045,7 +8075,7 @@ mod tests {
             .find(|action| {
                 matches!(
                     action,
-                    GameAction::TapLandForMana { selection }
+                    GameAction::TapLandForMana { selection, .. }
                         if selection.taps_for_mana.iter().any(|trigger| {
                             trigger.production_override
                                 == ProductionOverride::SingleColor(ManaType::Red)

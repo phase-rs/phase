@@ -5875,7 +5875,7 @@ mod tests {
                 .iter()
                 .find(|action| {
                     matches!(action,
-                GameAction::TapLandForMana { selection }
+                GameAction::TapLandForMana { selection, .. }
                     if selection.source.object_id == source && selection.mana_type == color)
                 })
                 .expect("the particular printed land offers its own mana action")

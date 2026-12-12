@@ -21,14 +21,15 @@ use crate::types::events::ManaTapState;
 use crate::types::events::{BendingType, ContestRound, GameEvent};
 use crate::types::game_state::{
     ActionResult, AssistState, AutoMayChoice, AutoPassMode, AutoPassRequest, BatchCompletion,
-    CastOfferKind, CastingVariant, ConvokeMode, CostResume, CounterCostRootSubtree,
-    DistributionScope, DistributionUnit, FirstPass, GameState, LandPlayRecord, ManaAbilityResume,
-    MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind, PendingCostMoveCompletion,
-    PendingCostMoveResume, PendingCounterPostAction, PendingEffectResolved, PendingManaAbility,
-    PersistedRestoreError, PriorityPassingMode, ResolveAllConsentParticipant, ResolveAllConsentRun,
-    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, StackEntry, StackEntryKind,
-    StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionEntryFence,
-    StackResolutionPolicy, StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
+    CastOfferKind, CastPaymentMode, CastingVariant, ConvokeMode, CostResume,
+    CounterCostRootSubtree, DistributionScope, DistributionUnit, FirstPass, GameState,
+    LandPlayRecord, ManaAbilityResume, MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind,
+    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterPostAction,
+    PendingEffectResolved, PendingManaAbility, PersistedRestoreError, PriorityPassingMode,
+    ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
+    RetargetSlotAddress, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
+    StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
+    StackResolutionSession, TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -395,8 +396,10 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
             object_id: announcement.object_id(&_access),
             card_id: announcement.card_id(&_access),
         },
+        // The mode does not change whether the land tap is actionable.
         PriorityAnnouncement::TapLandForMana(announcement) => GameAction::TapLandForMana {
             selection: announcement.selection(&_access).clone(),
+            payment_mode: CastPaymentMode::Auto,
         },
         PriorityAnnouncement::ActivateManaSource(announcement) => GameAction::ActivateManaSource {
             selection: announcement.selection(&_access).clone(),
@@ -14167,7 +14170,8 @@ fn team_priority_action_owner(
         | GameAction::CastSpellAsWebSlinging { hand_object, .. } => {
             member_for_object(state, members, *hand_object)
         }
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => {
             member_for_object(state, members, selection.source.object_id)
         }
         _ => None,
@@ -15177,7 +15181,13 @@ fn apply_non_priority_pass_action(
             // CR 305.2: Playing a land is a special action, not a spell.
             handle_play_land(state, acting, object_id, card_id, &mut events)?
         }
-        (WaitingFor::Priority { player }, GameAction::TapLandForMana { selection }) => {
+        (
+            WaitingFor::Priority { player },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode,
+            },
+        ) => {
             if state.priority_player
                 != turn_control::authorized_submitter_for_player(state, *player)
             {
@@ -15185,10 +15195,13 @@ fn apply_non_priority_pass_action(
             }
             let acting = team_priority_acting;
             let events_before = events.len();
+            // CR 602.2b + CR 601.2g: the land's mana ability is paid in the
+            // player's chosen mode.
             let waiting_for = handle_tap_land_for_mana(
                 state,
                 acting,
                 &selection,
+                payment_mode,
                 ManaAbilityResume::Priority,
                 &mut events,
             )?;
@@ -17014,11 +17027,15 @@ fn apply_non_priority_pass_action(
         // answering. Only a prompt whose "may" pays mana accepts them.
         (
             waiting_for @ WaitingFor::OptionalEffectChoice { .. },
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode,
+            },
         ) => engine_payment_choices::handle_optional_effect_payment_tap_land_for_mana(
             state,
             waiting_for.clone(),
             &selection,
+            payment_mode,
             &mut events,
         )?,
         (
@@ -17174,11 +17191,15 @@ fn apply_non_priority_pass_action(
         // Allow mana abilities during unless-payment choice (CR 118.12)
         (
             waiting_for @ WaitingFor::UnlessPayment { .. },
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode,
+            },
         ) => engine_payment_choices::handle_unless_payment_tap_land_for_mana(
             state,
             waiting_for.clone(),
             &selection,
+            payment_mode,
             &mut events,
         )?,
         (
@@ -17941,13 +17962,22 @@ fn apply_non_priority_pass_action(
         // Allow basic land tapping during mana payment
         (
             window @ (WaitingFor::ManaPayment { .. } | WaitingFor::ManaAbilityManaPayment { .. }),
-            GameAction::TapLandForMana { selection },
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode,
+            },
         ) => {
             let (player, resume) =
                 payment_window_resume(window).expect("the arm matches only payment windows");
             let events_before = events.len();
-            let wf =
-                handle_tap_land_for_mana(state, player, &selection, resume.clone(), &mut events)?;
+            let wf = handle_tap_land_for_mana(
+                state,
+                player,
+                &selection,
+                payment_mode,
+                resume.clone(),
+                &mut events,
+            )?;
             // CR 605.1b + CR 605.4a: the manual land tap has no cursor wrapper
             // of its own — `activate_mana_source_option`'s no-ability branch
             // taps and produces directly — so this arm IS its completed mana
@@ -22768,6 +22798,7 @@ pub(super) fn handle_tap_land_for_mana(
     state: &mut GameState,
     player: PlayerId,
     selection: &crate::types::mana::ManaSourceSelection,
+    payment_mode: CastPaymentMode,
     resume: ManaAbilityResume,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
@@ -22776,7 +22807,16 @@ pub(super) fn handle_tap_land_for_mana(
     // is revalidated against live engine-authored options before any cost or
     // production is applied.
     let option = mana_sources::live_land_mana_option_for_selection(state, player, selection)?;
-    mana_sources::activate_mana_source_option(state, player, &option, events, resume)
+    // CR 602.2b + CR 601.2g: only a generic-only mana cost is paid in the player's
+    // mode; every other costed land tap is paid automatically (see
+    // `casting::ManaAbilityPaymentModes::AutoOnly`).
+    let payment_mode = super::casting::land_tap_payment_mode(
+        state,
+        option.object_id,
+        option.ability_index,
+        payment_mode,
+    );
+    mana_sources::activate_mana_source_option(state, player, &option, events, resume, payment_mode)
 }
 
 /// CR 605.3b: Reverse a manual land tap — untap source and remove its mana from pool.

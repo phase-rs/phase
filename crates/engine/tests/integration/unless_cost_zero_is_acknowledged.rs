@@ -668,7 +668,7 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                     .into_iter()
                     .flatten()
                     .find_map(|action| {
-                        if let GameAction::TapLandForMana { selection } = action {
+                        if let GameAction::TapLandForMana { selection, .. } = action {
                             Some(selection.clone())
                         } else {
                             None
@@ -677,7 +677,10 @@ fn power_sink_acknowledged_and_declined_zero_and_nonzero() {
                     .expect("engine-authored payment-land capability");
                 board
                     .runner
-                    .act(GameAction::TapLandForMana { selection })
+                    .act(GameAction::TapLandForMana {
+                        selection,
+                        payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                    })
                     .expect("payer activates the named payment Forest");
                 assert!(board.runner.state().objects[&board.payment_lands[0]].tapped);
                 assert!(!board.runner.state().objects[&board.spare].tapped);

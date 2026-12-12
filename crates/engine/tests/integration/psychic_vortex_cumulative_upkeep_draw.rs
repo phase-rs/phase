@@ -2497,7 +2497,10 @@ fn the_payer_cannot_activate_mana_abilities_at_a_work_slice_boundary() {
             .into_iter()
             .find(|selection| selection.source.object_id == island)
             .expect("reach guard: the Island's mana ability is activatable");
-    let tap_island = GameAction::TapLandForMana { selection };
+    let tap_island = GameAction::TapLandForMana {
+        selection,
+        payment_mode: CastPaymentMode::Auto,
+    };
     runner
         .act(GameAction::PayUnlessCost { pay: true })
         .expect("paying is never refused");
@@ -3573,7 +3576,10 @@ fn the_payer_cannot_activate_mana_abilities_at_a_draw_only_offer() {
             ability_index: 0,
             payment_mode: CastPaymentMode::Auto,
         },
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
     ] {
         let refused = runner.act(action.clone());
         assert!(
@@ -4477,7 +4483,10 @@ fn a_mana_upkeep_keeps_its_mana_window() {
             .find(|selection| selection.source.object_id == island)
             .expect("reach guard: the Island's mana ability is activatable");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("CR 605.3a: a mana ability may be activated when an effect asks for mana");
     assert!(runner.state().objects[&island].tapped);
     runner

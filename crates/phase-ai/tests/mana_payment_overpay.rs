@@ -371,7 +371,7 @@ fn saturated_unsubstantiate() -> (GameState, GameAction) {
         .expect("the board has an Island");
     let tap_island = activatable_mana_actions_for_player(&state, P0)
         .into_iter()
-        .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == island))
+        .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == island))
         .expect("the Island taps for {U}");
     let ogre = GameAction::ActivateAbility {
         source_id: sources[0],
@@ -478,7 +478,7 @@ fn slaying_fire_after_one_ogre() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
     for land in wastes {
         let tap = activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
-            .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == land))
+            .find(|action| matches!(action, GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land))
             .expect("each Wastes taps for {C} at the payment step");
         runner.act(tap).expect("the Wastes pays {C}");
     }

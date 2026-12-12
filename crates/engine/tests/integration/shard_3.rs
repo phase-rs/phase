@@ -492,6 +492,7 @@ mod issue_11693_coat_of_arms_scute_swarm;
 mod issue_11696_extort_manual_mana_choice;
 mod issue_11802_timestream_navigator_self_bottom_cost;
 mod issue_11858_key_to_the_vault_exile_cast;
+mod issue_11862_land_manual_mana_ability_payment;
 mod issue_11931_resolution_choice_continuation_triggers;
 mod issue_1202_prepared_spell_cast_timing;
 mod issue_1206_shelob_spider_death_tokens;

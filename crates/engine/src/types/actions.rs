@@ -300,6 +300,16 @@ pub enum GameAction {
     },
     TapLandForMana {
         selection: ManaSourceSelection,
+        /// CR 605.3a + CR 602.2b + CR 601.2g-h: the land mana ability's
+        /// mana-payment preference, the same opt-in as `ActivateAbility`'s.
+        /// `Manual` stops in the ability's own `ManaAbilityManaPayment` window
+        /// before its mana cost is paid; a land ability with no mana in its cost
+        /// has nothing to direct. Only a land ability whose mana cost is generic
+        /// only (Overflowing Basin's {1}) honours Manual; any other mana cost
+        /// (Sunken Ruins' {U/B}, Arena of Glory's {R}) is paid automatically in
+        /// every mode (see `casting::ManaAbilityPaymentModes::AutoOnly`).
+        #[serde(default, skip_serializing_if = "CastPaymentMode::is_auto")]
+        payment_mode: CastPaymentMode,
     },
     /// CR 605.3a: Activate one exact engine-authored mana-source capability.
     /// Unlike the legacy land-only action, this covers mana abilities on every
@@ -2165,11 +2175,13 @@ impl GameAction {
     }
 
     /// The payment preference carried by this action, if it is one of the
-    /// cast-family variants (CR 601.2g) or an activation (CR 602.2b).
+    /// cast-family variants (CR 601.2g) or an activation (CR 602.2b), including
+    /// a land's mana ability (CR 605.3a).
     pub(crate) fn payment_mode_mut(&mut self) -> Option<&mut CastPaymentMode> {
         match self {
             GameAction::CastSpell { payment_mode, .. }
             | GameAction::ActivateAbility { payment_mode, .. }
+            | GameAction::TapLandForMana { payment_mode, .. }
             | GameAction::CastSpellForFree { payment_mode, .. }
             | GameAction::CastSpellAsMiracle { payment_mode, .. }
             | GameAction::CastSpellAsMadness { payment_mode, .. }
@@ -2355,7 +2367,7 @@ impl GameAction {
                     push_related_object_id(&mut ids, *object_id);
                 }
             }
-            Self::TapLandForMana { selection } | Self::ActivateManaSource { selection } => {
+            Self::TapLandForMana { selection, .. } | Self::ActivateManaSource { selection } => {
                 push_related_object_id(&mut ids, selection.source.object_id);
             }
             Self::ChooseRemoveCounterCostDistribution { distribution } => {
@@ -2520,7 +2532,7 @@ impl GameAction {
             | GameAction::CastSpellAsMiracle { object_id, .. }
             | GameAction::CastSpellAsMadness { object_id, .. } => Some(*object_id),
             GameAction::ActivateAbility { source_id, .. } => Some(*source_id),
-            GameAction::TapLandForMana { selection } => Some(selection.source.object_id),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.source.object_id),
             GameAction::ActivateManaSource { selection } => Some(selection.source.object_id),
             GameAction::UntapLandForMana { object_id } => Some(*object_id),
             // CR 118.3a: act on a pool pip, not a battlefield object.
@@ -2898,6 +2910,7 @@ mod tests {
                         penalty: crate::types::mana::ManaSourcePenalty::None,
                         taps_for_mana: Vec::new(),
                     },
+                    payment_mode: CastPaymentMode::Auto,
                 },
                 Some(oid),
             ),

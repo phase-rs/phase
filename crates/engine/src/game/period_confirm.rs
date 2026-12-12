@@ -635,8 +635,12 @@ fn renamed(
             ability_index: *ability_index,
             payment_mode: *payment_mode,
         },
-        GameAction::TapLandForMana { selection } => GameAction::TapLandForMana {
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode,
+        } => GameAction::TapLandForMana {
             selection: selected(selection),
+            payment_mode: *payment_mode,
         },
         GameAction::ActivateManaSource { selection } => GameAction::ActivateManaSource {
             selection: selected(selection),

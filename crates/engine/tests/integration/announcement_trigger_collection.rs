@@ -1634,11 +1634,17 @@ fn tap_land(r: &mut GameRunner, land: ObjectId) {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the land's mana ability is offered while paying");
-    act(r, GameAction::TapLandForMana { selection });
+    act(
+        r,
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
 }
 
 fn is_tapped(r: &GameRunner, id: ObjectId) -> bool {

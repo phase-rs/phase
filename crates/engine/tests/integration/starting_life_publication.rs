@@ -889,7 +889,7 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
                 .into_iter()
                 .flatten()
                 .find_map(|action| match action {
-                    GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                    GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                     _ => None,
                 })
                 .expect("the engine authors the Mountain's mana selection");
@@ -897,7 +897,10 @@ fn replay_uses_the_odd_team_total_actually_dealt_by_its_writer() {
                 &mut live,
                 &mut log,
                 actor,
-                GameAction::TapLandForMana { selection },
+                GameAction::TapLandForMana {
+                    selection,
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                },
             );
             assert_eq!(
                 live.players[usize::from(actor.0)]

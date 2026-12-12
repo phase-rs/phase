@@ -1086,7 +1086,7 @@ fn offers_mana_ability_of(state: &GameState, id: ObjectId) -> bool {
         .chain(per_object)
         .any(|action| match action {
             GameAction::ActivateAbility { source_id, .. } => source_id == id,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => selection.source.object_id == id,
             _ => false,
         })
