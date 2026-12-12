@@ -3137,6 +3137,104 @@ fn main() {
         .expect("phase-server runtime thread panicked");
 }
 
+/// Restore the active Full sessions persisted in `game_db` into `mgr` at
+/// startup, listing an unstarted room in `lob`. A restored table that an
+/// expired tournament still owes a no-result retirement is bound in `hosting`
+/// again, so the hosted sweep completes that retirement once the terminal can
+/// be written. Returns how many sessions were restored active.
+fn restore_full_sessions(
+    game_db: &SharedGameDb,
+    db: &SharedDb,
+    combos: &SharedComboTable,
+    mgr: &mut SessionManager,
+    lob: &mut lobby_broker::lobby::LobbyManager,
+    hosting: &mut server_core::TournamentHostingManager,
+) -> u32 {
+    // The tables an expired event still owes a no-result retirement.
+    let expired = game_db
+        .load_expired_hosted_tables()
+        .unwrap_or_else(|error| {
+            error!(%error, "failed to load expired hosted tables");
+            Vec::new()
+        });
+    match game_db.load_active_full_sessions() {
+        Ok(persisted_games) => {
+            let mut restored = 0u32;
+
+            for snapshot in persisted_games {
+                // The reader already decoded this value; re-serializing it
+                // and decoding it again would drop `deck_pools`, which is
+                // `skip_serializing`, and still return `Ok`.
+                let runtime = FullRuntime {
+                    key: snapshot.key,
+                    activation_epoch: snapshot.activation_epoch,
+                };
+                let game_code = &runtime.key.game_code;
+                info!(game = %game_code, "restoring persisted session");
+                match GameSession::from_persisted(snapshot.persisted, db, combos) {
+                    Ok(mut session) => {
+                        // The column's own string, so the first persist
+                        // after a restart re-serializes nothing.
+                        session.seed_deck_pools_encoding(snapshot.deck_pools_json);
+                        match finish_restored_full_startup(mgr, game_db, &runtime, session) {
+                            Ok(RestoredFullStartup::Terminal) => {
+                                info!(game = %game_code, "terminalized restored Full session");
+                            }
+                            Ok(RestoredFullStartup::Active) => {
+                                publish_restored_full_session(mgr, lob, game_code);
+                                // A table whose event expired before its
+                                // retirement landed is bound again, with no
+                                // event behind it: the hosted sweep finds
+                                // it settled with no result and retires it
+                                // through the handoff.
+                                if let Some(table) =
+                                    expired.iter().find(|table| table.key == runtime.key)
+                                {
+                                    hosting.bind(
+                                        &table.tournament_code,
+                                        table.pairing_id,
+                                        runtime.key.clone(),
+                                        Vec::new(),
+                                    );
+                                    info!(game = %game_code, "restored an expired hosted table for retirement");
+                                }
+                                restored += 1;
+                            }
+                            Err(error) => {
+                                warn!(game = %game_code, %error, "restored Full session remains private for recovery");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        warn!(game = %game_code, error = %e, "failed to restore active session; retaining fenced row for recovery");
+                    }
+                }
+            }
+
+            // Unconditional, so every boot leaves one line saying the
+            // pass ran: a restore that found nothing and a restore that
+            // could read nothing print the same count and are told apart
+            // by the warn below.
+            info!(count = restored, "restored active games from disk");
+            match game_db.count_legacy_full_sessions() {
+                Ok(0) => {}
+                Ok(dropped) => warn!(
+                    count = dropped,
+                    "active games written by an earlier build cannot be restored by this one"
+                ),
+                Err(error) => {
+                    warn!(%error, "failed to count active games an earlier build wrote")
+                }
+            }
+            restored
+        }
+        Err(e) => {
+            error!(error = %e, "failed to load persisted sessions");
+            0
+        }
+    }
+}
+
 /// Starts a restored Full session's reconnect grace and, for an unstarted
 /// room, its lobby entry, whose host starts away until a hosting `Reconnect`.
 fn publish_restored_full_session(
@@ -3433,69 +3531,20 @@ async fn serve() {
     // replayed — skip the restore pass entirely and let SQLite ignore the
     // stale rows until operators clean them up manually.
     if matches!(mode, ServerMode::Full) {
-        match game_db.load_active_full_sessions() {
-            Ok(persisted_games) => {
-                let mut mgr = state.lock().await;
-                let mut lob_guard = lobby.lock().await;
-                let lob = lob_guard.lobby_mut();
-                let mut restored = 0u32;
-
-                for snapshot in persisted_games {
-                    // The reader already decoded this value; re-serializing it
-                    // and decoding it again would drop `deck_pools`, which is
-                    // `skip_serializing`, and still return `Ok`.
-                    let runtime = FullRuntime {
-                        key: snapshot.key,
-                        activation_epoch: snapshot.activation_epoch,
-                    };
-                    let game_code = &runtime.key.game_code;
-                    info!(game = %game_code, "restoring persisted session");
-                    match GameSession::from_persisted(snapshot.persisted, &db, &combos) {
-                        Ok(mut session) => {
-                            // The column's own string, so the first persist
-                            // after a restart re-serializes nothing.
-                            session.seed_deck_pools_encoding(snapshot.deck_pools_json);
-                            match finish_restored_full_startup(
-                                &mut mgr, &game_db, &runtime, session,
-                            ) {
-                                Ok(RestoredFullStartup::Terminal) => {
-                                    info!(game = %game_code, "terminalized restored Full session");
-                                }
-                                Ok(RestoredFullStartup::Active) => {
-                                    publish_restored_full_session(&mut mgr, lob, game_code);
-                                    restored += 1;
-                                }
-                                Err(error) => {
-                                    warn!(game = %game_code, %error, "restored Full session remains private for recovery");
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            warn!(game = %game_code, error = %e, "failed to restore active session; retaining fenced row for recovery");
-                        }
-                    }
-                }
-
-                // Unconditional, so every boot leaves one line saying the
-                // pass ran: a restore that found nothing and a restore that
-                // could read nothing print the same count and are told apart
-                // by the warn below.
-                info!(count = restored, "restored active games from disk");
-                match game_db.count_legacy_full_sessions() {
-                    Ok(0) => {}
-                    Ok(dropped) => warn!(
-                        count = dropped,
-                        "active games written by an earlier build cannot be restored by this one"
-                    ),
-                    Err(error) => {
-                        warn!(%error, "failed to count active games an earlier build wrote")
-                    }
-                }
-            }
-            Err(e) => {
-                error!(error = %e, "failed to load persisted sessions");
-            }
-        }
+        let mut mgr = state.lock().await;
+        let mut lob_guard = lobby.lock().await;
+        let mut hosting = tournament_hosting.lock().await;
+        restore_full_sessions(
+            &game_db,
+            &db,
+            &combos,
+            &mut mgr,
+            lob_guard.lobby_mut(),
+            &mut hosting,
+        );
+        drop(hosting);
+        drop(lob_guard);
+        drop(mgr);
 
         restore_persisted_drafts(
             &game_db,
@@ -8101,10 +8150,18 @@ async fn finish_lobby_expiry_sweep(
             .tables()
             .into_iter()
             .filter(|table| expired_tournaments.contains(&table.code))
-            .map(|table| table.key)
             .collect();
         let mut unretired = Vec::new();
-        for key in &orphaned {
+        for table in &orphaned {
+            let key = &table.key;
+            // The decision is made durable before it is acted on: if the
+            // retirement does not land and the process restarts, startup
+            // binds the table again and the hosted sweep retries it.
+            if let Err(error) =
+                game_db.record_expired_hosted_table(key, &table.code, table.pairing_id)
+            {
+                error!(game = %key.game_code, %error, "could not record an expired hosted table");
+            }
             let retired = retire_orphaned_hosted_game(
                 game_state,
                 connections,
@@ -29071,6 +29128,208 @@ mod game_submission_tests {
         .await;
         server.abort();
         result.expect("a failed expiry must leave the match playable, then retire it");
+    }
+
+    /// The same database opened by a fresh process: new managers, a new
+    /// broker with no tournaments, and the production startup restore.
+    async fn restart_over(app: &AppState, temp_dir: &tempfile::TempDir) -> AppState {
+        let restarted = AppState {
+            sessions: Arc::new(Mutex::new(SessionManager::new())),
+            draft_sessions: Arc::new(Mutex::new(DraftSessionManager::new())),
+            tournament_hosting: Arc::new(Mutex::new(server_core::TournamentHostingManager::new())),
+            connections: Arc::new(Mutex::new(HashMap::new())),
+            lobby: Arc::new(Mutex::new(Broker::new())),
+            lobby_subscribers: Arc::new(Mutex::new(Vec::new())),
+            player_count: Arc::new(AtomicU32::new(0)),
+            game_db: Arc::new(
+                persistence::GameDb::open(
+                    &temp_dir.path().join("games.db"),
+                    persistence::SessionRetention::Multiplayer,
+                )
+                .expect("reopen the game database"),
+            ),
+            draft_spectators: Arc::new(Mutex::new(HashMap::new())),
+            game_spectators: Arc::new(Mutex::new(HashMap::new())),
+            ..app.clone()
+        };
+        {
+            let mut mgr = restarted.sessions.lock().await;
+            let mut broker = restarted.lobby.lock().await;
+            let mut hosting = restarted.tournament_hosting.lock().await;
+            restore_full_sessions(
+                &restarted.game_db,
+                &restarted.db,
+                &restarted.combos,
+                &mut mgr,
+                broker.lobby_mut(),
+                &mut hosting,
+            );
+        }
+        restarted
+    }
+
+    /// An expiry whose terminal cannot be written, followed by a restart
+    /// before any retry: startup restores the same generation still owing its
+    /// no-result retirement, the hosted sweep keeps retrying it, and once the
+    /// terminal can be written the table retires with no result. An ordinary
+    /// game restored alongside it goes on untouched.
+    #[tokio::test]
+    async fn a_restart_keeps_an_expired_tables_retirement_owed() {
+        use lobby_broker::tournament::TournamentStatus;
+
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let code = "TOURNEY";
+        let before = tokio::time::timeout(Duration::from_secs(25), async {
+            let event = host_one_pairing(&app, &url, code, &deck).await;
+            let game_code = hosted_game_code(&app, code, event.pairing_id)
+                .await
+                .expect("hosted");
+            let mut seats = Vec::new();
+            for key in &event.players {
+                seats.push(claim_and_attach(&app, &url, code, &event, key).await);
+            }
+            play_opening_decisions(&app, &game_code, &mut seats).await;
+            let (key, token0) = {
+                let session = lock_session(&app.sessions, &game_code)
+                    .await
+                    .expect("session");
+                (
+                    session.full_runtime.as_ref().expect("runtime").key.clone(),
+                    session.player_tokens[0].clone(),
+                )
+            };
+
+            // An ordinary game, which a restart must restore as it was.
+            let mut host = connect_and_hello(url.clone()).await;
+            send_test_message(
+                &mut host,
+                &ClientMessage::CreateGame { deck: deck.clone() },
+                false,
+            )
+            .await;
+            let room = loop {
+                match recv_server_message(&mut host).await {
+                    ServerMessage::GameCreated { game_code, .. } => break game_code,
+                    ServerMessage::Error { message, .. } => panic!("create refused: {message}"),
+                    _ => continue,
+                }
+            };
+            while !app
+                .game_db
+                .load_active_full_sessions()
+                .unwrap()
+                .iter()
+                .any(|row| row.key.game_code == room)
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+
+            app.game_db
+                .plant_terminal_conflict(&key)
+                .expect("plant the terminal conflict");
+            expire_events(&app).await;
+            assert_eq!(
+                app.lobby
+                    .lock()
+                    .await
+                    .tournaments()
+                    .get(code)
+                    .expect("kept")
+                    .status,
+                TournamentStatus::Abandoned,
+                "reach guard: the event expired"
+            );
+            assert_eq!(
+                app.game_db.load_active_full_key(&game_code).unwrap(),
+                Some(key.clone()),
+                "reach guard: the retirement did not land"
+            );
+            (game_code, key, token0, event.pairing_id, room)
+        })
+        .await
+        .expect("the expiry must run");
+        server.abort();
+        let (game_code, key, token0, pairing_id, room) = before;
+
+        // A restart before any retry.
+        let app = restart_over(&app, &temp_dir).await;
+        let room_key = {
+            let mgr = app.sessions.lock().await;
+            assert!(
+                mgr.contains_game(&game_code),
+                "the expired table is restored"
+            );
+            let room_key = mgr
+                .try_session(&room)
+                .expect("the ordinary game is restored")
+                .full_runtime
+                .as_ref()
+                .expect("runtime")
+                .key
+                .clone();
+            room_key
+        };
+        {
+            let hosting = app.tournament_hosting.lock().await;
+            assert_eq!(
+                hosting.tournament_for_session(&key),
+                Some((code.to_string(), pairing_id)),
+                "the expired table is bound again for its retirement"
+            );
+            assert_eq!(hosting.tournament_for_session(&room_key), None);
+        }
+
+        // While the terminal still cannot be written, the retry keeps it.
+        sweep_tables_at(&app, Instant::now()).await;
+        assert!(app.sessions.lock().await.contains_game(&game_code));
+        assert_eq!(
+            app.game_db.load_active_full_key(&game_code).unwrap(),
+            Some(key.clone())
+        );
+
+        // Once it can be, the same generation retires with no result.
+        app.game_db
+            .clear_terminal_conflict(&key)
+            .expect("clear the terminal conflict");
+        tokio::time::timeout(Duration::from_secs(25), async {
+            while app.sessions.lock().await.contains_game(&game_code) {
+                sweep_tables_at(&app, Instant::now()).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the retry retires the table");
+        assert_eq!(app.game_db.load_active_full_key(&game_code).unwrap(), None);
+        assert_eq!(
+            app.tournament_hosting
+                .lock()
+                .await
+                .tournament_for_session(&key),
+            None
+        );
+        let delivery = app
+            .game_db
+            .bootstrap_terminal_delivery(&server_core::protocol::TerminalBootstrapRequest {
+                key,
+                player_token: token0,
+                request_id: "after-restart".to_string(),
+            })
+            .expect("read the stored result")
+            .expect("the generation has a terminal");
+        assert_eq!(delivery.display.winner, None);
+        assert_eq!(delivery.display.reason, SettledBy::EventEnded.reason());
+        assert!(
+            app.game_db.load_expired_hosted_tables().unwrap().is_empty(),
+            "the retirement is no longer owed"
+        );
+
+        // The ordinary game is untouched.
+        assert!(app.sessions.lock().await.contains_game(&room));
+        assert_eq!(
+            app.game_db.load_active_full_key(&room).unwrap(),
+            Some(room_key)
+        );
     }
 
     /// A disconnect forfeit whose terminal cannot be written leaves its match

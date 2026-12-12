@@ -87,6 +87,15 @@ pub struct RatingDelta {
     pub rating_delta: i32,
 }
 
+/// A hosted table whose tournament expired before its generation could be
+/// retired: see [`GameDb::record_expired_hosted_table`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExpiredHostedTable {
+    pub key: FullSessionKey,
+    pub tournament_code: String,
+    pub pairing_id: lobby_broker::tournament::PairingId,
+}
+
 /// Server-private terminal artifact supplied by the future Full finalizer.
 /// The pre-terminal tokens are used only during preparation to derive stable
 /// recipient credentials; neither raw token nor raw credential reaches SQLite.
@@ -1011,9 +1020,80 @@ impl GameDb {
             "DELETE FROM full_active_session WHERE game_code = ?1 AND generation = ?2",
             params![artifact.key.game_code, artifact.key.generation],
         )?;
+        // A retirement owed to an expired event is discharged with the
+        // generation it was owed by.
+        tx.execute(
+            "DELETE FROM expired_hosted_tables WHERE game_code = ?1 AND generation = ?2",
+            params![artifact.key.game_code, artifact.key.generation],
+        )?;
         tx.commit()?;
         self.full_saves.cancel(&artifact.key);
         Ok(PrepareFullTerminalDisposition::Prepared)
+    }
+
+    /// Record that the hosted table `key` of pairing `pairing_id` belongs to
+    /// tournament `tournament_code`, which has expired, so the generation must
+    /// end with no result. Written before that retirement is attempted, so a
+    /// restart before it lands still knows: startup binds the table again and
+    /// the hosted sweep retries it. The record lasts exactly as long as the
+    /// generation is active; the terminal commit removes it.
+    pub fn record_expired_hosted_table(
+        &self,
+        key: &FullSessionKey,
+        tournament_code: &str,
+        pairing_id: lobby_broker::tournament::PairingId,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO expired_hosted_tables
+                (game_code, generation, tournament_code, pairing_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                key.game_code,
+                key.generation,
+                tournament_code,
+                pairing_id,
+                now_epoch()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The expired hosted tables whose generation is still active, each still
+    /// owed its no-result retirement. Records of a generation no longer active
+    /// are discharged here too.
+    pub fn load_expired_hosted_tables(&self) -> rusqlite::Result<Vec<ExpiredHostedTable>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM expired_hosted_tables
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM game_sessions
+                 WHERE game_sessions.game_code = expired_hosted_tables.game_code
+                   AND game_sessions.generation = expired_hosted_tables.generation
+                   AND game_sessions.retired = 0
+             )",
+            [],
+        )?;
+        let tables = {
+            let mut statement = tx.prepare(
+                "SELECT game_code, generation, tournament_code, pairing_id
+                 FROM expired_hosted_tables ORDER BY created_at, game_code",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok(ExpiredHostedTable {
+                    key: FullSessionKey {
+                        game_code: row.get(0)?,
+                        generation: row.get(1)?,
+                    },
+                    tournament_code: row.get(2)?,
+                    pairing_id: row.get(3)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        tx.commit()?;
+        Ok(tables)
     }
 
     /// Returns a recipient's currently prepared terminal delivery after
@@ -1425,6 +1505,14 @@ fn create_full_game_session_schema(conn: &Connection) -> rusqlite::Result<()> {
              generation INTEGER NOT NULL,
              player_id INTEGER NOT NULL,
              created_at INTEGER NOT NULL
+         );
+         CREATE TABLE IF NOT EXISTS expired_hosted_tables (
+             game_code TEXT NOT NULL,
+             generation INTEGER NOT NULL,
+             tournament_code TEXT NOT NULL,
+             pairing_id INTEGER NOT NULL,
+             created_at INTEGER NOT NULL,
+             PRIMARY KEY (game_code, generation)
          );",
     )?;
     // Every `migrate_game_sessions` exit converges here, so a fresh database
