@@ -29586,9 +29586,13 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
-    /// CR 615.12: selected counter removals that still follow this batch's damage.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unpreventable_counter_riders: Vec<HeldBatchRider>,
+    /// CR 615.5 + CR 615.12: prevention riders that follow this batch's unpreventable damage.
+    #[serde(
+        rename = "unpreventable_counter_riders",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub unpreventable_damage_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
     /// `combat.first_strike_done` mutates during the resume.
     pub sub_step: CombatDamageSubStep,
@@ -41248,7 +41252,7 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
-    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    /// CR 615.5 + CR 615.12: combat holds these prevention riders until damage is dealt.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.
@@ -59412,7 +59416,7 @@ mod tests {
                 amount: 2,
                 damage_source: None,
             }],
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
             phase_c_remnant: None,

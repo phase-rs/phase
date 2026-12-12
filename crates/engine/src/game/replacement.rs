@@ -8651,7 +8651,12 @@ pub(crate) fn spendable_shields_for(
 ) -> Vec<ReplacementId> {
     find_applicable_replacements(state, proposed, replacement_registry())
         .into_iter()
-        .filter(|rid| replacement_spends_shared_capacity(state, *rid))
+        .filter(|rid| {
+            replacement_spends_shared_capacity(state, *rid)
+                && stored_replacement_definition(state, *rid).is_some_and(|definition| {
+                    !prevention_leaves_damage_unchanged(state, proposed, definition)
+                })
+        })
         .collect()
 }
 
@@ -8795,10 +8800,9 @@ fn proportional_counter_removal(def: &ReplacementDefinition) -> Option<&AbilityD
     .then_some(action)
 }
 
-/// CR 615.12 + CR 614.9: a fresh noncombat instruction needs batch ownership
-/// if this source could reach a proportional rider. Consider a matching host
-/// even if it is only reachable by redirection. The actual damage proposal
-/// still consults the live source, recipient and normal replacement guards.
+/// CR 615.5 + CR 615.12 + CR 614.9: a fresh noncombat instruction needs batch
+/// ownership when a prevention rider might follow unpreventable damage. The
+/// proposal checks actual applicability, including any redirected recipient.
 pub(crate) fn damage_may_have_unpreventable_rider(
     state: &GameState,
     source: ObjectId,
@@ -8816,18 +8820,51 @@ pub(crate) fn damage_may_have_unpreventable_rider(
     {
         return false;
     }
+    use crate::types::ability::RestrictionScope;
+
+    let could_be_unpreventable = damage_prevention_disabled(
+        state,
+        source,
+        source_incarnation,
+        &TargetRef::Player(state.active_player),
+        false,
+    ) || state.restrictions.iter().any(|restriction| {
+        matches!(
+            restriction,
+            GameRestriction::DamagePreventionDisabled {
+                scope: Some(RestrictionScope::DamageToTarget(_)),
+                ..
+            }
+        )
+    });
+    let has_noncombat_rider = |definition: &ReplacementDefinition| {
+        definition
+            .combat_scope
+            .as_ref()
+            .is_none_or(|scope| scope.matches(false))
+            && is_damage_prevention_replacement(definition)
+            && has_prevention_additional_effect(state, definition)
+    };
     super::functioning_abilities::active_replacements(state).any(|(_, host, definition)| {
-        host.is_phased_in_permanent()
-            && proportional_counter_removal(definition).is_some()
-            && super::functioning_abilities::replacement_functions_in_zone(host, definition)
-            && damage_prevention_disabled(
-                state,
-                source,
-                source_incarnation,
-                &TargetRef::Object(host.id),
-                false,
-            )
-    })
+        if definition.is_consumed
+            || !super::functioning_abilities::replacement_functions_in_zone(host, definition)
+        {
+            return false;
+        }
+        if proportional_counter_removal(definition).is_some() {
+            host.is_phased_in_permanent()
+                && damage_prevention_disabled(
+                    state,
+                    source,
+                    source_incarnation,
+                    &TargetRef::Object(host.id),
+                    false,
+                )
+        } else {
+            could_be_unpreventable && has_noncombat_rider(definition)
+        }
+    }) || (could_be_unpreventable
+        && live_floating_replacements(state).any(|(_, definition)| has_noncombat_rider(definition)))
 }
 
 /// CR 615.12 + CR 400.7: bind the physical recipient at selection. An
@@ -8918,35 +8955,89 @@ fn hold_unpreventable_counter_removal(
         .push(rider);
 }
 
+fn prevention_leaves_damage_unchanged(
+    state: &GameState,
+    event: &ProposedEvent,
+    definition: &ReplacementDefinition,
+) -> bool {
+    is_damage_prevention_replacement(definition) && is_prevention_disabled(state, event)
+}
+
+/// CR 615.12: only prevention with additional work changes the outcome of
+/// unpreventable damage. Proportional self-removal has its own amount and host binding.
+fn has_unpreventable_prevention_rider(
+    state: &GameState,
+    event: &ProposedEvent,
+    rid: ReplacementId,
+    definition: &ReplacementDefinition,
+) -> bool {
+    if !matches!(event, ProposedEvent::Damage { amount, .. } if *amount > 0) {
+        return false;
+    }
+    if proportional_counter_removal(definition).is_some() {
+        return unpreventable_counter_removal(state, event, rid, definition).is_some();
+    }
+    has_prevention_additional_effect(state, definition)
+}
+
+fn has_prevention_additional_effect(state: &GameState, definition: &ReplacementDefinition) -> bool {
+    definition.execute.is_some() || state.replacement_rider(definition).is_some()
+}
+
+/// CR 615.5 + CR 615.12: queue the additional effect for after the damage, with
+/// the original source and recipient and an explicitly zero prevented amount.
+fn queue_unpreventable_prevention_rider(
+    state: &mut GameState,
+    event: &ProposedEvent,
+    rid: ReplacementId,
+    continuation: PostReplacementContinuation,
+    controller: Option<PlayerId>,
+) {
+    let ProposedEvent::Damage {
+        source_id, target, ..
+    } = event
+    else {
+        unreachable!("a damage prevention rider requires damage");
+    };
+    let drain = mandatory_post_drain(
+        continuation,
+        rid.source,
+        controller,
+        event.applied_set().clone(),
+        ReplacedEventContext {
+            source: Some(*source_id),
+            target: Some(target.clone()),
+            amount: Some(0),
+        },
+    );
+    let authority = event.affected_player(state);
+    if let Some(riders) = state
+        .damage_batch_ledger
+        .as_mut()
+        .and_then(|ledger| ledger.unpreventable_combat_riders.as_mut())
+    {
+        riders.push(HeldBatchRider {
+            authority,
+            timing: RiderTiming::AfterEvent,
+            drain,
+            host_incarnation: None,
+        });
+    } else if let Some(drain) = hold_damage_rider(state, rid, Some(target), drain) {
+        let placement = damage_rider_placement(state);
+        stash_post_replacement_continuation(state, drain, placement);
+    }
+}
+
 /// Check if a replacement definition is a damage prevention replacement.
 /// Prevention replacements have a `Prevented` result (the event is fully stopped)
 /// or are recognized prevention-type patterns from the parser.
-fn is_damage_prevention_replacement(
-    state: &GameState,
-    rid: &ReplacementId,
-    event: &ReplacementEvent,
-) -> bool {
-    // Only applies to DamageDone handlers
-    let is_damage_event = matches!(event, ReplacementEvent::DamageDone)
-        || matches!(event, ReplacementEvent::DealtDamage);
-    if !is_damage_event {
+fn is_damage_prevention_replacement(repl: &ReplacementDefinition) -> bool {
+    if !matches!(
+        repl.event,
+        ReplacementEvent::DamageDone | ReplacementEvent::DealtDamage
+    ) {
         return false;
     }
-
-    // Look up the replacement definition from either objects or pending_damage_replacements.
-    let repl_def = if rid.source == ObjectId(0) {
-        rid.index_as_usize()
-            .and_then(|i| state.pending_damage_replacements.get(i))
-    } else {
-        state
-            .objects
-            .get(&rid.source)
-            .and_then(|obj| obj.replacement_definitions.get_by_rid(*rid))
-    };
-
-    let Some(repl) = repl_def else {
-        return false;
-    };
 
     if let Some(verdict) = damage_shape_prevents(repl) {
         return verdict;
@@ -10772,12 +10863,9 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    if is_damage_prevention_replacement(state, &rid, &repl_def.event)
-        && is_prevention_disabled(state, event)
-        && unpreventable_counter_removal(state, event, rid, repl_def).is_none()
+    if prevention_leaves_damage_unchanged(state, event, repl_def)
+        && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
     {
-        // CR 615.12: unsupported prevention rider shapes still take the
-        // existing suppression path. Shield counters have their own applier.
         return false;
     }
     if let Some(ref scope) = repl_def.token_owner_scope {
@@ -12492,11 +12580,9 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if is_damage_prevention_replacement(state, &rid, &repl_def.event)
-                        && is_prevention_disabled(state, event)
+                    if prevention_leaves_damage_unchanged(state, event, repl_def)
+                        && !has_unpreventable_prevention_rider(state, event, rid, repl_def)
                     {
-                        // CR 615.12: a floating shield cannot supply this class's
-                        // exact self-removal on its own physical recipient.
                         continue;
                     }
                     if let Some(ref cond) = repl_def.condition {
@@ -14459,8 +14545,10 @@ fn apply_single_replacement(
         })
         .and_then(|ability| discard_library_placement(&proposed, Some(ability)))
         .cloned();
+    let unpreventable_prevention = repl_def_ref
+        .is_some_and(|definition| prevention_leaves_damage_unchanged(state, &proposed, definition));
     let unpreventable_removal_host = if branch == ReplacementBranch::Execute
-        && is_prevention_disabled(state, &proposed)
+        && unpreventable_prevention
     {
         repl_def_ref
             .and_then(|definition| unpreventable_counter_removal(state, &proposed, rid, definition))
@@ -14562,7 +14650,8 @@ fn apply_single_replacement(
                 // marker; Inkshield/New Way Forward carry neither and keep batching.
                 // CR 615.8 + CR 615.5: One-shot runtime riders (Awe Strike) also
                 // use the total across the chosen source's simultaneous portions.
-                let batched_combat_all_shield = state.combat_prevention_tally.is_some()
+                let batched_combat_all_shield = !unpreventable_prevention
+                    && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
                     && !state
                         .replacement_rider(repl_def)
@@ -14933,6 +15022,22 @@ fn apply_single_replacement(
             ability_controller.expect("selected counter removal has a controller"),
             events,
         );
+        return Ok(proposed);
+    }
+
+    // CR 615.12 + CR 615.12a: the chosen replacement is already marked
+    // applied. Bypass the prevention applier so it can't publish prevention or
+    // consume shield capacity. Optional branches queue their work on acceptance.
+    if unpreventable_prevention {
+        if let Some(post) = mandatory_post_effect {
+            queue_unpreventable_prevention_rider(state, &proposed, rid, post, ability_controller);
+        }
+        if branch == ReplacementBranch::Execute {
+            events.push(GameEvent::ReplacementApplied {
+                source_id: rid.source,
+                event_type: event_key.to_string(),
+            });
+        }
         return Ok(proposed);
     }
 
@@ -19432,14 +19537,13 @@ fn held_damage_rider_host_is_current(state: &GameState, rider: &HeldBatchRider) 
         .is_some_and(GameObject::is_phased_in_permanent)
 }
 
-/// CR 615.12 + CR 608.2c: dispatch one selected counter removal in its own
-/// frame. A pending removal and other resident work keep distinct owners.
+/// CR 615.12 + CR 608.2c: dispatch one selected rider in its own frame.
 pub(crate) fn drain_held_unpreventable_damage_rider(
     state: &mut GameState,
     rider: HeldBatchRider,
     events: &mut Vec<GameEvent>,
 ) -> DamageRiderDrain {
-    if !held_damage_rider_host_is_current(state, &rider) {
+    if rider.host_incarnation.is_some() && !held_damage_rider_host_is_current(state, &rider) {
         return DamageRiderDrain::Completed;
     }
 
@@ -19526,7 +19630,7 @@ pub(crate) fn replace_combat_damage_batch(
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: Some(std::mem::take(
-                &mut pass.unpreventable_counter_riders,
+                &mut pass.unpreventable_damage_riders,
             )),
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
@@ -19748,7 +19852,7 @@ pub(crate) fn replace_combat_damage_batch(
     if let Some(ledger) = state.damage_batch_ledger.take() {
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
-        pass.unpreventable_counter_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
+        pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
     }
     state.damage_batch_ledger = restore_ledger;
     outcome
@@ -20102,7 +20206,7 @@ pub(crate) struct CombatDamageReplacementPass {
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
     /// CR 615.12: actions selected by the pass that follow the batch results.
-    pub(crate) unpreventable_counter_riders: Vec<HeldBatchRider>,
+    pub(crate) unpreventable_damage_riders: Vec<HeldBatchRider>,
     /// CR 615.8: successful one-shot applications so far (installed as
     /// `DamageBatchLedger::applications` while the pass runs).
     pub(crate) one_shot_applications: Vec<(AppliedReplacementKey, ObjectId)>,
@@ -21135,6 +21239,27 @@ fn continue_replacement_impl(
             },
         };
         match (branch, post_effect) {
+            (ReplacementBranch::Execute, post)
+                if stored_replacement_definition(state, rid).is_some_and(|definition| {
+                    prevention_leaves_damage_unchanged(state, &proposed, definition)
+                }) =>
+            {
+                let continuation = stored_replacement_definition(state, rid)
+                    .and_then(|definition| state.replacement_rider(definition))
+                    .cloned()
+                    .map(|ability| PostReplacementContinuation::Resolved(Box::new(ability)))
+                    .or_else(|| post.map(PostReplacementContinuation::Template));
+                if let Some(continuation) = continuation {
+                    proposed.mark_applied(rid);
+                    queue_unpreventable_prevention_rider(
+                        state,
+                        &proposed,
+                        rid,
+                        continuation,
+                        branch_controller,
+                    );
+                }
+            }
             (ReplacementBranch::Execute | ReplacementBranch::Decline, Some(def)) => {
                 let drain = PostReplacementDrain {
                     status: DrainStatus::Ready(PostReplacementContinuation::Template(def)),
