@@ -3919,26 +3919,36 @@ mod tests {
     /// CR 105.1: the five colour words are the vocabulary; the list shapes below
     /// — single word, plain conjunction, Oxford comma, bare comma list, and the
     /// no-Oxford three-colour form — are Oracle surface conventions with no CR
-    /// backing. Design invariant: each shape must set exactly its colours and
-    /// leave no colour word or list separator in the type line.
+    /// backing. Design invariant: each shape must set exactly its colours, leave
+    /// no colour word or list separator in the type line, and keep a printed
+    /// keyword rider in `keywords` rather than in `colors` or `types`.
     ///
-    /// The first three clauses are printed, verbatim from the local MTGJSON
-    /// Oracle corpus (export 2026-12-08): Chishiro, the Shattered Blade (single
-    /// colour), Cabaretti Charm (plain conjunction), Hazezon, Shaper of Sand
-    /// (Oxford comma). The last two have no printed token clause in that corpus,
-    /// so each is a control named with its nearest printed card and the grammar
-    /// invariant that needs the invented form:
+    /// The first three clauses are printed, verbatim from the local Oracle corpus
+    /// (`client/public/card-data.json`, snapshot 2026-12-08): Chishiro, the
+    /// Shattered Blade (single colour, with the `with menace` rider), Cabaretti
+    /// Charm (plain conjunction), Hazezon, Shaper of Sand (Oxford comma). The
+    /// Oxford row is the one that pins the separator arm order: its input holds
+    /// `", and "`, so `", and "` must be tried before `", "` or the conjunction
+    /// is read as a bare comma and `and` strands in the type line.
     ///
-    /// - bare comma list ("red, green"): nearest printed card Quirion Dryad,
+    /// The last two have no printed token clause in that corpus, so each is a
+    /// control named with its nearest printed card and the one invariant its own
+    /// input distinguishes:
+    ///
+    /// - bare comma list ("red, green"): nearest printed form is Quirion Dryad,
     ///   "Whenever you cast a spell that's white, blue, black, or red" — the
     ///   bare-comma list is printed on the relative-pronoun surface, never in a
-    ///   leading descriptor. The invariant: a comma is a list separator, so it
-    ///   must be consumed with its list and never reach the type line.
+    ///   leading descriptor. The invariant: a colour word may end at a comma, so
+    ///   the comma must be read as a list separator and never reach the type
+    ///   line.
     /// - no-Oxford three-colour list ("red, green and white"): no printed form
-    ///   anywhere in that corpus. The invariant: the separator alternatives must
-    ///   try `", and "` before `", "`, or the final conjunction is read as a
-    ///   bare comma and `and` strands in the type line. This is the arm order the
-    ///   final commit of this change pins.
+    ///   anywhere in that corpus. Its input carries no `", and "`, so it cannot
+    ///   pin that arm order — the printed Oxford row above does — and its `and `
+    ///   arm alone is already pinned by the printed plain-conjunction row. What
+    ///   this control adds is the transition: the list must continue across a run
+    ///   that mixes an already-consumed `", "` with a plain `and `, so `and ` is
+    ///   reachable after a comma-separated element and `and` never reaches the
+    ///   type line.
     #[test]
     fn token_color_list_shapes_set_colors_and_keep_them_out_of_types() {
         struct Shape {
@@ -3946,15 +3956,18 @@ mod tests {
             colors: &'static [ManaColor],
             name: &'static str,
             types: &'static [&'static str],
+            keywords: &'static [Keyword],
         }
 
         let shapes = [
-            // Chishiro, the Shattered Blade — printed (mid-sentence form).
+            // Chishiro, the Shattered Blade — printed (mid-sentence form),
+            // `with menace` rider kept whole.
             Shape {
-                clause: "create a 2/2 red Spirit creature token.",
+                clause: "create a 2/2 red Spirit creature token with menace.",
                 colors: &[ManaColor::Red],
                 name: "Spirit",
                 types: &["Creature", "Spirit"],
+                keywords: &[Keyword::Menace],
             },
             // Cabaretti Charm — printed (bullet-initial form).
             Shape {
@@ -3962,6 +3975,7 @@ mod tests {
                 colors: &[ManaColor::Green, ManaColor::White],
                 name: "Citizen",
                 types: &["Creature", "Citizen"],
+                keywords: &[],
             },
             // Hazezon, Shaper of Sand — printed (mid-sentence form).
             Shape {
@@ -3969,20 +3983,25 @@ mod tests {
                 colors: &[ManaColor::Red, ManaColor::Green, ManaColor::White],
                 name: "Sand Warrior",
                 types: &["Creature", "Sand", "Warrior"],
+                keywords: &[],
             },
-            // Synthetic control: bare comma list.
+            // Synthetic control: bare comma list (its own invariant: the comma
+            // is a list separator).
             Shape {
                 clause: "create a 1/1 red, green Soldier creature token",
                 colors: &[ManaColor::Red, ManaColor::Green],
                 name: "Soldier",
                 types: &["Creature", "Soldier"],
+                keywords: &[],
             },
-            // Synthetic control: no-Oxford three-colour list.
+            // Synthetic control: no-Oxford three-colour list (its own invariant:
+            // `and ` separates after comma-terminated words).
             Shape {
                 clause: "create a 1/1 red, green and white Soldier creature token",
                 colors: &[ManaColor::Red, ManaColor::Green, ManaColor::White],
                 name: "Soldier",
                 types: &["Creature", "Soldier"],
+                keywords: &[],
             },
         ];
 
@@ -3995,6 +4014,7 @@ mod tests {
                 name,
                 colors,
                 types,
+                keywords,
                 ..
             } = effect
             else {
@@ -4002,6 +4022,11 @@ mod tests {
             };
 
             assert_eq!(colors, shape.colors, "`{clause}`: the colours it names");
+            assert_eq!(
+                keywords, shape.keywords,
+                "`{clause}`: a printed keyword rider stays a keyword — it must not \
+                 be absorbed by the colour list or the type line"
+            );
             assert_eq!(
                 name, shape.name,
                 "`{clause}`: the list must not spill into the name"
