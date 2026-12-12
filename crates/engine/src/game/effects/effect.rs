@@ -293,6 +293,25 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
     )
 }
 
+/// CR 611.2c + CR 400.7: single admission authority for the resolved-rule arms of
+/// `bind_transient_effect` that keep `affected` INTACT on one TCE so later objects
+/// can qualify (the `MustAttackAwayFromSource` arm and the live-object-rule arm).
+///
+/// The question is "does `affected` DESCRIBE objects, or REFER to particular
+/// ones?". A description stays live: a battlefield class (`Typed`), a stack
+/// population (Veil of Summer's `And(StackSpell, Typed { controller: You })`,
+/// Domri, Anarch of Bolas's `StackSpell` + `CastThisTurn`), or any composite of
+/// them — these legs need not be battlefield-enumerable, which is why
+/// `names_enumerable_population` is the wrong gate here. A reference
+/// (`TargetFilter::is_context_ref`: `SelfRef`, `EventTarget`, `ParentTarget`,
+/// `TriggeringSource`, `CostPaidObject`, ...) names a resolution-local object and
+/// falls through to its incarnation-binding arm, so a blinked recipient is a new
+/// object that the rule no longer reaches (CR 400.7). `is_context_ref` subsumes
+/// `generic_effect_affected_uses_inherited_targets`.
+fn affected_keeps_live_filter(affected: &TargetFilter) -> bool {
+    !affected.is_context_ref()
+}
+
 /// CR 116.2c: single install point for this module. Threads the (optional)
 /// pay-to-end permission into the state-level construction authority so the
 /// field rides INSIDE the journaled `ResolvedContinuousEffectCommand` rather
@@ -634,15 +653,14 @@ fn bind_transient_effect(
     // current controller, so a Kardur that changes controller mid-window does
     // not flip the bound population onto its new controller's opponents.
     //
-    // Admission is the POSITIVE population check, not a card check: both printed
-    // members carry a broadcast `Typed` filter, but
+    // Admission is `affected_keeps_live_filter`, a shape check, not a card check:
+    // both printed members carry a broadcast `Typed` filter, but
     // `subject::static_affected_for_application` returns `TargetFilter::ParentTarget`
     // whenever the subject is a chosen target, and a `ParentTarget` TCE is
     // exactly what the broadcast arm below refuses. Falling through lets the
     // chosen-targets arms bind the single named object — correct for a targeted
     // grant, where CR 611.2c's dynamic-population concern does not arise.
-    // Mirrors the `CantBeBlocked` branch below and the live-object-rule branch
-    // after it.
+    // Shares its admission with the live-object-rule branch below.
     if modifications.iter().any(|m| {
         matches!(
             m,
@@ -652,7 +670,7 @@ fn bind_transient_effect(
         )
     }) {
         if let Some(affected) = static_def.affected.clone() {
-            if affected.names_enumerable_population() {
+            if affected_keeps_live_filter(&affected) {
                 install_transient(
                     state,
                     end_permission,
@@ -760,17 +778,15 @@ fn bind_transient_effect(
     // so objects that enter later can qualify. CR 109.5: "you" uses the ability
     // controller stored on the TCE. A targeted version (Vines of Vastwood) takes
     // the chosen-target path below and binds the recipient's incarnation.
-    // Admission is the POSITIVE population check (mirroring the `CantBeBlocked`
-    // branch above): reference recipients name no enumerable population and
-    // fall through to their incarnation-binding arms — `EventTarget`
-    // (Kashi-Tribe Warriors' "it doesn't untap during its controller's next
-    // untap step", CR 608.2k + CR 400.7) and `SelfRef` (Exert) with a
-    // `CantUntap` modification included. The negated inherited-targets guard
-    // listed neither, so those restrictions installed intact, kept matching a
-    // blinked recipient by storage id, and lost the binding that survives
-    // ability removal.
+    // Admission is `affected_keeps_live_filter`: a stack-spell description
+    // (Veil of Summer, Domri, Anarch of Bolas) stays live so spells cast after
+    // resolution are protected, while a reference recipient falls through to
+    // its incarnation-binding arm — `EventTarget` (Kashi-Tribe Warriors' "it
+    // doesn't untap during its controller's next untap step", CR 608.2k +
+    // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
+    // so a blinked recipient is not matched by storage id.
     if let Some(affected) = static_def.affected.clone() {
-        if affected.names_enumerable_population()
+        if affected_keeps_live_filter(&affected)
             && modifications.iter().any(is_live_object_rule_effect)
         {
             // CR 611.2c: determine rule-changing and characteristic-changing
@@ -2280,6 +2296,46 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::triggers::AttackTargetFilter;
     use crate::types::zones::Zone;
+
+    /// CR 611.2c + CR 400.7: the live-filter admission keeps every DESCRIPTION
+    /// intact — battlefield classes and stack-spell populations alike, whose
+    /// legs need not be battlefield-enumerable — and routes every REFERENCE to
+    /// its incarnation-binding arm.
+    #[test]
+    fn live_filter_admission_keeps_descriptions_and_binds_references() {
+        let you = || TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
+        let descriptions = [
+            // Veil of Summer: "Spells you control can't be countered this turn."
+            TargetFilter::And {
+                filters: vec![TargetFilter::StackSpell, you()],
+            },
+            TargetFilter::StackSpell,
+            you(),
+            // Rhonas's Last Stand: "Lands you control don't untap ..."
+            TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+            TargetFilter::Typed(TypedFilter::creature()),
+        ];
+        for affected in &descriptions {
+            assert!(
+                affected_keeps_live_filter(affected),
+                "{affected:?} describes objects and must stay live"
+            );
+        }
+        let references = [
+            TargetFilter::SelfRef,
+            TargetFilter::EventTarget,
+            TargetFilter::ParentTarget,
+            TargetFilter::TriggeringSource,
+            TargetFilter::CostPaidObject,
+            TargetFilter::AmassedArmy,
+        ];
+        for affected in &references {
+            assert!(
+                !affected_keeps_live_filter(affected),
+                "{affected:?} refers to a resolution-local object and must bind"
+            );
+        }
+    }
 
     /// CR 508.1c: the subtype-defended scope is controller-anchored
     /// (the matcher compares against `source_controller`), not

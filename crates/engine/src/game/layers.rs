@@ -10139,12 +10139,13 @@ fn gather_transient_continuous_effects_with(
             // recipient's controller and prohibits the wrong player (Vines of
             // Vastwood). Only a `SpecificObject`-bound `CantUntap` grafts
             // (Exert's and Kashi-Tribe Warriors' restrictions, bound to one
-            // incarnation at resolution): `transient_grants_static_mode_to_object`
-            // deliberately skips `SpecificObject` affecteds, so the untap
-            // step reads that restriction through the intrinsic static — the
-            // grafted definition stamped with `Resolution` origin is what
-            // survives removal of the recipient's printed abilities (e.g.
-            // Dress Down). `CantUntap` has no player-relative scope, so the
+            // incarnation at resolution): the grafted definition stamped with
+            // `Resolution` origin projects the restriction onto the recipient's
+            // statics and survives removal of its printed abilities (e.g.
+            // Dress Down). The untap step and the max-untap prompt also read
+            // the exact-recipient TCE directly (`turns::untap_permanents` /
+            // `turns::untap_excluded_ids`), and the TCE's duration carries the
+            // deadline. `CantUntap` has no player-relative scope, so the
             // recipient-relative graft is exact.
             if (is_live_object_rule_effect(modification)
                 && !(matches!(tce.affected, TargetFilter::SpecificObject { .. })
