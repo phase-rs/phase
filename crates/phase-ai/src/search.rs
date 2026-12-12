@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -2963,6 +2965,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2984,6 +2987,7 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     if has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }

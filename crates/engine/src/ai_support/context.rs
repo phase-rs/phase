@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::types::action_rejection::ActionRejection;
 use crate::types::game_state::{ActionResult, GameState, WaitingFor};
 
@@ -9,6 +11,20 @@ use super::{
     candidates::{candidate_actions_for_semantic_owner_with_probe, CandidateAction},
     FilterPipeline,
 };
+
+/// The state an AI seat decides on.
+///
+/// CR 805.10d: teammates' blocks are judged as one combined block. While a
+/// block split is staged, the live state doesn't hold the teammate's chosen
+/// block, so a declaration judged on it can be one the engine must reject.
+/// Decide on the staged state instead. Every other state is returned as is.
+pub fn ai_decision_state(state: &GameState) -> Cow<'_, GameState> {
+    if crate::game::payment_transaction::is_block_split_staged(state) {
+        Cow::Owned(crate::game::payment_transaction::project(state))
+    } else {
+        Cow::Borrowed(state)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AiDecisionContext {
@@ -91,10 +107,11 @@ impl AiDecisionContract {
             // before issue. Submission still performs the public action-boundary
             // apply after exact-membership and owner checks.
             candidates: {
+                let state = ai_decision_state(state);
                 let mut candidates =
-                    candidate_actions_for_semantic_owner_with_probe(state, semantic_owner, None);
-                if decision_contract_requires_reducer_validation(state) {
-                    candidates = FilterPipeline::default_pipeline().apply(state, candidates);
+                    candidate_actions_for_semantic_owner_with_probe(&state, semantic_owner, None);
+                if decision_contract_requires_reducer_validation(&state) {
+                    candidates = FilterPipeline::default_pipeline().apply(&state, candidates);
                 }
                 candidates.sort_by(|left, right| left.action.cmp_stable(&right.action));
                 candidates
@@ -163,8 +180,12 @@ impl AiDecisionContract {
                 WaitingFor::DeclareBlockers { player, .. },
                 GameAction::DeclareBlockers { assignments },
             ) if turn_control::decision_owners(state).contains(&self.semantic_owner) => {
-                crate::game::combat::validate_blockers_for_player(state, *player, assignments)
-                    .is_ok()
+                crate::game::combat::validate_blockers_for_player(
+                    &ai_decision_state(state),
+                    *player,
+                    assignments,
+                )
+                .is_ok()
             }
             _ => self
                 .candidates

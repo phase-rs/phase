@@ -1432,6 +1432,17 @@ pub(crate) fn resolve_abandoned_continuation(
     }
 }
 
+/// Whether a combined block split is staged: the canonical state then shows the
+/// next seat's prompt without the block its teammate already chose.
+pub(crate) fn is_block_split_staged(state: &GameState) -> bool {
+    state
+        .payment_transaction
+        .as_ref()
+        .is_some_and(|transaction| {
+            matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_))
+        })
+}
+
 /// Actions outside the staged payment boundary never enter its transcript.
 /// Keep this shared with restore validation: replay treats each transcript
 /// entry as already admitted, so persisted entries must obey the same split.
@@ -1460,7 +1471,7 @@ pub(crate) fn owns_action(state: &GameState, action: &GameAction) -> bool {
     // prompts, including one it will reject. The ordinary reducer would judge a
     // rejected answer against the base, where the teammate's paid declaration
     // was never made, and silently discard that declaration.
-    if matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_))
+    if is_block_split_staged(state)
         && matches!(
             (&state.waiting_for, action),
             (

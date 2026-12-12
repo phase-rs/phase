@@ -3976,6 +3976,40 @@ impl BlockDeclarationConstraints {
         best
     }
 
+    /// The declaration to fall back on when a proposal can't be used: the best
+    /// tax-free one, or the first affordable taxed one when no tax-free
+    /// declaration is legal. CR 702.111b + CR 805.10d: a teammate's lone blocker
+    /// on a menace attacker can leave only taxed blockers to complete the block.
+    fn fallback_declaration(&self, state: &GameState) -> Vec<(ObjectId, ObjectId)> {
+        let (free, required) = self.best_free_declaration(state);
+        if validate_blockers_core(state, self.player, &free).is_ok() {
+            return free;
+        }
+        let mut taxed = Vec::new();
+        let mut budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+        let found = self.find_declaration(
+            &SearchPruneBounds::collect(state),
+            0,
+            self.max_new_blockers,
+            &mut taxed,
+            &mut budget,
+            &mut |proposed| {
+                blocker_proposal_is_accepted(
+                    state,
+                    self,
+                    required,
+                    proposed,
+                    CombatTaxPosture::Accept,
+                )
+            },
+        );
+        if found {
+            taxed
+        } else {
+            free
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn find_declaration(
         &self,
@@ -4248,10 +4282,11 @@ pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize 
 /// no-transaction reopen check and the staged-split decline intercept so the
 /// two can never disagree about strand vs. choice.
 pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId) -> bool {
-    let fallback = complete_blocker_proposal(state, player, &[], CombatTaxPosture::Refuse);
-    let crate::types::actions::GameAction::DeclareBlockers { assignments } = fallback else {
-        return false;
-    };
+    if let Some(judged) = block_judgement_state(state) {
+        return block_tax_decline_can_advance(&judged, player);
+    }
+    let (assignments, _) =
+        BlockDeclarationConstraints::build(state, player).best_free_declaration(state);
     validate_blockers_for_player(state, player, &assignments).is_ok()
 }
 
@@ -4259,7 +4294,8 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
 /// maximum-requirement authority as a player declaration. A valid maximum
 /// proposal whose tax (if any) `posture` admits is preserved; every other
 /// proposal becomes the deterministic tax-free witness so callers cannot wedge
-/// on a rejected declaration.
+/// on a rejected declaration. When no tax-free declaration is legal, the witness
+/// is an affordable taxed one, whatever the `posture`.
 pub fn complete_blocker_proposal(
     state: &GameState,
     player: PlayerId,
@@ -4275,7 +4311,7 @@ pub fn complete_blocker_proposal(
     let assignments = if valid {
         proposed.to_vec()
     } else {
-        constraints.best_free_declaration(state).0
+        constraints.fallback_declaration(state)
     };
     crate::types::actions::GameAction::DeclareBlockers { assignments }
 }
@@ -4373,7 +4409,7 @@ pub fn complete_blocker_proposals(
     }
     let constraints = BlockDeclarationConstraints::build(state, player);
     let required = constraints.max_free_score(state);
-    let witness = constraints.best_free_declaration(state).0;
+    let witness = constraints.fallback_declaration(state);
     proposals
         .iter()
         .map(|proposal| {
@@ -8567,7 +8603,7 @@ const _: fn(&crate::types::ability::UnlessPayScaling) = |scaling| {
 /// Declaring a combat tax is the paying player's choice, so a proposal cannot be
 /// completed without knowing whether its author intends to pay. Under `Refuse`
 /// any taxed proposal collapses to the deterministic tax-free witness, so no
-/// `CombatTaxPayment` prompt is ever opened. `Accept` keeps a taxed proposal
+/// `CombatTaxPayment` prompt is opened unless every legal block is taxed. `Accept` keeps a taxed proposal
 /// intact, but only while the paying player can actually cover the quote, so a
 /// completed declaration never opens a prompt whose price its author cannot meet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

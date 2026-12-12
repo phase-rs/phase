@@ -6337,8 +6337,8 @@ fn menace_floor_judges_chosen_pairs_when_a_blocker_is_sacrificed_to_pay() {
     );
     drive_to_declare_blockers(&mut runner);
 
-    // Hold P3's prompt: without the stop the creatureless seat
-    // auto-submits on the canonical base instead of through the split.
+    // Hold P3's prompt so the creatureless seat answers explicitly instead
+    // of being auto-submitted.
     hold_declare_blockers_prompt(&mut runner, P3);
     declare_blockers_as(&mut runner, P2, &[(predator, brute), (spawn1, brute)])
         .expect("the taxed 2-pair menace declaration prompts for payment");
@@ -6498,8 +6498,8 @@ fn all_sacrificed_menace_block_leaves_attacker_unblocked_and_accepts_empty() {
     );
     drive_to_declare_blockers(&mut runner);
 
-    // Hold P3's prompt: without the stop the creatureless seat
-    // auto-submits on the canonical base instead of through the split.
+    // Hold P3's prompt so the creatureless seat answers explicitly instead
+    // of being auto-submitted.
     hold_declare_blockers_prompt(&mut runner, P3);
     declare_blockers_as(&mut runner, P2, &[(spawn1, brute), (spawn2, brute)])
         .expect("the taxed 2-Spawn menace declaration prompts for payment");
