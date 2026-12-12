@@ -4077,6 +4077,8 @@ fn reconcile_loop_shortcut(state: &mut GameState, result: &mut ActionResult) {
                 counted_take: crate::analysis::loop_check::CountedTake::Performs,
                 period,
             };
+            #[cfg(any(test, feature = "test-support"))]
+            record_installed_offer_for_tests(state, parts.measured_cascade);
             result.waiting_for = state.waiting_for.clone();
         }
     }
@@ -4258,6 +4260,8 @@ fn offer_draw_without_end(
         counted_take,
         period,
     };
+    #[cfg(any(test, feature = "test-support"))]
+    record_installed_offer_for_tests(state, None);
     result.waiting_for = state.waiting_for.clone();
 }
 
@@ -4305,27 +4309,43 @@ fn build_cert(
 #[cfg(any(test, feature = "test-support"))]
 pub type MeasuredCascadeForTests = (u32, Vec<(u32, BTreeSet<PlayerId>)>);
 
+/// The test-support receipt of the last offer the engine installed: the installed
+/// `WaitingFor::LoopShortcut` and the cascade its mint measured (`None` for an offer no
+/// threshold authority measured).
+#[cfg(any(test, feature = "test-support"))]
+type InstalledOfferReceiptForTests = (WaitingFor, Option<MeasuredCascadeForTests>);
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
-    /// The `own` cascade [`bounded_offer_tail`] last measured; read only by test-support
-    /// drivers asserting the production mint's own measurement.
-    static LAST_BOUNDED_CASCADE_FOR_TESTS: std::cell::RefCell<Option<MeasuredCascadeForTests>> =
+    /// Written only where an offer is installed into `state.waiting_for`, never by the
+    /// confirmer, so a probe that installs nothing (`confirm_for_tests`) leaves no receipt.
+    static INSTALLED_OFFER_RECEIPT_FOR_TESTS: std::cell::RefCell<Option<InstalledOfferReceiptForTests>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Test-support read of the cascade the last [`bounded_offer_tail`] mint measured — the same
-/// `own` cascade (post-truncation) whose count the mint publishes, not a reconstruction.
+/// Records the receipt of the offer just installed into `state.waiting_for`. Every install
+/// site writes one, so a later offer always replaces an earlier one — including an offer whose
+/// mint measured no cascade, which records `None`.
 #[cfg(any(test, feature = "test-support"))]
-pub fn measured_cascade_for_tests() -> Option<MeasuredCascadeForTests> {
-    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| cell.borrow().clone())
+fn record_installed_offer_for_tests(state: &GameState, cascade: Option<MeasuredCascadeForTests>) {
+    INSTALLED_OFFER_RECEIPT_FOR_TESTS
+        .with(|cell| *cell.borrow_mut() = Some((state.waiting_for.clone(), cascade)));
 }
 
-/// Test-support write of the cascade the standing offer stood on. Written after the confirmer
-/// selects the candidate, so a test read identifies the offer that stood rather than a candidate
-/// the confirmer measured and refused or discarded.
+/// Test-support read of the cascade the production mint ([`bounded_offer_tail`]) measured for
+/// the offer standing at `state` — the same `own` cascade (post-truncation) whose count the
+/// mint publishes, not a reconstruction.
+///
+/// The receipt is consumed by the read and answers only when `state` still stands on the offer
+/// it was recorded for, so a read never reports another offer's (or another game's)
+/// measurement: a game that installed no offer of its own, or one whose mint measured no
+/// cascade, reads `None` even after an earlier game recorded the same value.
 #[cfg(any(test, feature = "test-support"))]
-pub(crate) fn set_last_bounded_cascade_for_tests(cascade: Option<MeasuredCascadeForTests>) {
-    LAST_BOUNDED_CASCADE_FOR_TESTS.with(|cell| *cell.borrow_mut() = cascade);
+pub fn measured_cascade_for_tests(state: &GameState) -> Option<MeasuredCascadeForTests> {
+    INSTALLED_OFFER_RECEIPT_FOR_TESTS
+        .with(|cell| cell.borrow_mut().take())
+        .filter(|(offer, _)| *offer == state.waiting_for)
+        .and_then(|(_, cascade)| cascade)
 }
 
 /// One recorded period handed to [`bounded_offer_tail`]: its certifying pair, the frames before

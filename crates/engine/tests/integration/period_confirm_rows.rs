@@ -4568,10 +4568,13 @@ fn fixed(count: &IterationCount) -> u32 {
     }
 }
 
-/// The cascade the production mint measured for the standing offer, captured at
-/// `bounded_offer_tail` — `(count, entries)` with each entry `(repetition, seats)`.
-fn measured_cascade() -> MeasuredCascadeForTests {
-    measured_cascade_for_tests().expect("the production mint measured a cascade")
+/// The cascade the production mint measured for the offer standing at `state` —
+/// `(count, entries)` with each entry `(repetition, seats)`. Fails unless `state`'s own
+/// installed offer recorded one: the receipt is consumed on read and bound to the offer the
+/// engine installed, so a game cannot read an earlier game's measurement.
+fn measured_cascade(state: &GameState) -> MeasuredCascadeForTests {
+    measured_cascade_for_tests(state)
+        .expect("the production mint measured a cascade for the installed offer")
 }
 
 /// The confirmer's verdicts on the carried spans the trace names at `state`.
@@ -10363,7 +10366,7 @@ fn shared_pile_gravecrawler_altar_liliana_reclamation_offers_and_takes() {
 
     // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 3
     // (the draw from an already empty pile); its count is the crossing, not the take.
-    let (cascade_count, entries) = measured_cascade();
+    let (cascade_count, entries) = measured_cascade(&state);
     assert_eq!(cascade_count, 3);
     assert_eq!(entries, vec![(3, BTreeSet::from([P0]))]);
 
@@ -10482,7 +10485,7 @@ fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
         shared.state().waiting_for,
         WaitingFor::LoopShortcut { .. }
     ));
-    let (shared_count, shared_entries) = measured_cascade();
+    let (shared_count, shared_entries) = measured_cascade(shared.state());
     assert_eq!(shared_count, 7);
     assert_eq!(shared_entries, vec![(7, BTreeSet::from([P1]))]);
     let shared_n = fixed(&offer_of(shared.state()).1);
@@ -10501,7 +10504,10 @@ fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
         ordinary.state().waiting_for,
         WaitingFor::LoopShortcut { .. }
     ));
-    let (ordinary_count, ordinary_entries) = measured_cascade();
+    // The ordinary control reads its own installed offer's receipt: the shared game's receipt
+    // was consumed by its read and named the shared game's offer, so a missing ordinary
+    // receipt fails here rather than passing on the shared measurement.
+    let (ordinary_count, ordinary_entries) = measured_cascade(ordinary.state());
     assert_eq!(
         (ordinary_count, ordinary_entries),
         (shared_count, shared_entries)
@@ -10513,6 +10519,56 @@ fn shared_pile_kilo_tracks_non_holder_poison_and_energy() {
         losses_in(&events),
         [(P1, BTreeSet::from([LossReason::Poison]))]
     );
+}
+
+/// CR 732.2a: the test-support cascade receipt belongs to the offer the engine installed. A
+/// confirmer probe that installs nothing records none, and a game standing on no offer of its
+/// own reads none even while another game's receipt is outstanding — so a control scenario
+/// cannot pass on an earlier scenario's measurement.
+#[test]
+fn measured_cascade_receipt_is_bound_to_the_installed_offer() {
+    let Some(db) = shared_card_db() else { return };
+    let offered = [(20, 0), (16, 3)];
+    let shared_kilo = || {
+        let mut scenario = GameScenario::new_with_format(FormatConfig::dandan(), 2, 42);
+        for _ in 0..20 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        kilo_offer(scenario, &offered, &[P1], db)
+    };
+
+    // A game standing on no offer reads nothing while another game's receipt is outstanding,
+    // and that read spends the receipt, so the offering game cannot read it afterwards either.
+    let offering = shared_kilo();
+    assert!(matches!(
+        offering.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    let idle = GameScenario::new().build();
+    assert!(!matches!(
+        idle.state().waiting_for,
+        WaitingFor::LoopShortcut { .. }
+    ));
+    assert_eq!(measured_cascade_for_tests(idle.state()), None);
+    assert_eq!(measured_cascade_for_tests(offering.state()), None);
+
+    // A confirmer probe at the offer's own priority frame measures the same bounded offer but
+    // installs nothing, so it records no receipt.
+    let offering = shared_kilo();
+    assert_eq!(
+        measured_cascade(offering.state()),
+        (7, vec![(7, BTreeSet::from([P1]))])
+    );
+    let mut frame = offering.state().clone();
+    frame.waiting_for = WaitingFor::Priority { player: P0 };
+    assert!(
+        confirm_for_tests(&frame)
+            .iter()
+            .any(|(_, verdict)| verdict.is_ok()),
+        "the probe confirms the offered period"
+    );
+    assert_eq!(measured_cascade_for_tests(&frame), None);
+    assert_eq!(measured_cascade_for_tests(offering.state()), None);
 }
 
 /// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.
@@ -10571,7 +10627,7 @@ fn shared_pile_time_warp_binds_on_library_before_cleanup() {
     );
     // CR 704.5b: the production mint's cascade predicts only P0 crossing on repetition 5
     // (4 cards left; the fifth draw finds the pile empty).
-    let (cascade_count, entries) = measured_cascade();
+    let (cascade_count, entries) = measured_cascade(&state);
     assert_eq!(cascade_count, 5);
     assert_eq!(entries, vec![(5, BTreeSet::from([P0]))]);
 
