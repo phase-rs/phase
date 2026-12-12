@@ -3021,6 +3021,46 @@ pub(crate) fn parse_cant_win_lose_compound_statics(
     )
 }
 
+/// CR 104.2b + CR 104.3e + CR 611.3a: Parse a leading `If <condition>, `
+/// gate before the compound game-outcome lock. The condition parser is run
+/// first, rather than splitting at the first comma, because control predicates
+/// may themselves be an Oxford-comma list (Platinum Angel Avatar).
+fn try_parse_leading_if_cant_win_lose_compound_statics(
+    tp: &TextPair<'_>,
+) -> Option<Vec<StaticDefinition>> {
+    let (after_if, _) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower).ok()?;
+    let (after_condition, condition) = nom_condition::parse_inner_condition(after_if).ok()?;
+    let (body_lower, _) = tag::<_, _, OracleError<'_>>(", ")
+        .parse(after_condition)
+        .ok()?;
+    let body_start = tp.lower.len() - body_lower.len();
+    let body = tp.slice(body_start, tp.lower.len());
+    let mut defs = parse_cant_win_lose_compound_statics(body.original, body.lower)?;
+    for def in &mut defs {
+        def.condition = Some(condition.clone());
+        def.description = Some(tp.original.to_string());
+    }
+    Some(defs)
+}
+
+/// Probe an untyped leading-if line without classifying arbitrary prose by
+/// substring. The last comma after `if ` is the condition/effect boundary for
+/// this grammar; only adopt the fail-closed result when the suffix is the same
+/// all-consuming outcome compound owned by the typed parser.
+fn has_untyped_leading_if_cant_win_lose_compound(tp: &TextPair<'_>) -> bool {
+    let Ok((after_if, _)) = tag::<_, _, OracleError<'_>>("if ").parse(tp.lower) else {
+        return false;
+    };
+    let Some((_, _, body_lower)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(after_if, |input| {
+            recognize((take_until(", "), tag(", "))).parse(input)
+        })
+    else {
+        return false;
+    };
+    parse_cant_win_lose_compound_statics(body_lower, body_lower).is_some()
+}
+
 /// CR 601.2f: Split "<cast-cost clause> to cast and <activate-cost clause>" into
 /// its two clauses with composed combinators. `recognize` captures the cast
 /// clause THROUGH its "to cast" tail (so the reused single-line cost parser sees a
@@ -3607,6 +3647,18 @@ fn parse_static_line_multi_dispatch(text: &str) -> Vec<StaticDefinition> {
     // (Mornsong Aria) — CantDraw plus CantGainLife for the same subject.
     if let Some(defs) = parse_cant_draw_cards_or_gain_life(tp.lower, &stripped) {
         return defs;
+    }
+
+    // CR 104.2b + CR 104.3e + CR 611.3a: A conditional static's leading condition on a
+    // compound game-outcome lock must be attached to every emitted conjunct.
+    // If the gate is present and the outcome markers are recognized but the
+    // condition grammar cannot type it, fail closed rather than exporting an
+    // unconditional lock (`StaticCondition::Unrecognized` is always active).
+    if let Some(defs) = try_parse_leading_if_cant_win_lose_compound_statics(&tp) {
+        return defs;
+    }
+    if has_untyped_leading_if_cant_win_lose_compound(&tp) {
+        return Vec::new();
     }
 
     // CR 104.2b + CR 104.3e + CR 810.8a: "<player-scope> can't lose/win the

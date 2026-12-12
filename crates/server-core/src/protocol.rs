@@ -764,6 +764,19 @@ pub enum ClientMessage {
     GetTournament {
         code: String,
     },
+    /// Ask for the presenting entrant's seat in their live server-hosted
+    /// tournament game. Mirrors [`lobby_broker::LobbyClientMessage::ClaimHostedSeat`].
+    /// Answered only to the requester, with [`ServerMessage::HostedSeatGranted`]
+    /// or [`ServerMessage::HostedSeatRefused`], or with
+    /// [`ServerMessage::TournamentActionRejected`] when its fields fail their
+    /// bounds.
+    ClaimHostedSeat {
+        code: String,
+        player_token: String,
+        /// Echoed on the grant and on every refusal. Same position as the
+        /// lobby mirror's field, for the canonical round trip.
+        request_id: TournamentRequestId,
+    },
     // The four GATED actions each mirror `lobby_broker`'s optional
     // `request_id`, in the same position with the same serde attributes. The
     // position is load-bearing, not cosmetic: serde emits struct-variant fields
@@ -1340,6 +1353,31 @@ pub enum ServerMessage {
         role: TournamentRole,
         token: String,
         expires_at_ms: u64,
+    },
+    /// Point reply to an authenticated `ClaimHostedSeat`: the seat credential
+    /// of the entrant's live hosted game. It is sent only to the claimant,
+    /// never broadcast, because `player_token` is the game seat's secret. The
+    /// client attaches with the ordinary `Reconnect { game_code, player_token,
+    /// full_key }`. The seat was started by the server with the entrant's
+    /// submitted deck, so there is nothing to join and no deck to send.
+    HostedSeatGranted {
+        /// The claim's own correlator.
+        request_id: TournamentRequestId,
+        code: String,
+        pairing_id: lobby_broker::tournament::PairingId,
+        game_code: String,
+        /// Exact identity of the hosted Full session, echoed back in
+        /// `Reconnect`. Clients never derive it from the game code.
+        full_key: FullSessionKey,
+        player_token: String,
+        your_player: PlayerId,
+    },
+    /// Point reply refusing a `ClaimHostedSeat`. Mirrors
+    /// [`lobby_broker::LobbyServerMessage::HostedSeatRefused`].
+    HostedSeatRefused {
+        request_id: TournamentRequestId,
+        code: String,
+        reason: String,
     },
 }
 

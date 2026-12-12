@@ -3070,7 +3070,10 @@ fn handle_replacement_choice_inner(
                 // `Reject` fails the answer (the boundary restores the record and
                 // its prompt), `IgnoreImpossible` skips the change and resumes.
                 gain @ ProposedEvent::LifeGain {
-                    player_id, amount, ..
+                    player_id,
+                    amount,
+                    damage_source,
+                    ..
                 } => {
                     // CR 101.4 + CR 616.1: a combat lifelink gain being staged
                     // is recorded on its parked batch, not settled: it settles
@@ -3082,7 +3085,7 @@ fn handle_replacement_choice_inner(
                                 state,
                                 owner,
                                 player_id,
-                                Some(amount),
+                                Some((amount, damage_source)),
                             )
                     });
                     if let Some(gain) = (!staged)
@@ -8586,11 +8589,24 @@ pub(super) fn resolve_post_replacement_chain(
     // enclosing instruction's settled discard is still the antecedent of
     // that instruction's later clauses, including after a child prompt.
     let settled_discard = state.settled_discards_this_way.take();
+    // CR 608.2c + CR 614.6: the substitute's own top-level reset clears the
+    // enclosing chain's tracked set, but that set ("cards exiled this way") is
+    // still the antecedent of the enclosing instruction's later clauses: Hex
+    // Magic's grant names the cards it exiled from hand, not the library cards
+    // Uba Mask exiled in place of its draws. The mode-boundary latch travels
+    // with the set, as in `reset_top_level_resolution_state`.
+    let enclosing_tracked_set = state.chain_tracked_set_id;
+    let enclosing_modal_instruction = state.resolving_modal_instruction;
     let _ = effects::resolve_ability_chain(state, resolved, events, 0);
     state.settled_discards_this_way = settled_discard;
 
     match &state.waiting_for {
         WaitingFor::Priority { .. } => {
+            // Only a finished substitute hands the set back. One parked on a
+            // prompt resumes its own tail first, and that tail must keep
+            // publishing into the substitute's set, not the enclosing one.
+            state.chain_tracked_set_id = enclosing_tracked_set;
+            state.resolving_modal_instruction = enclosing_modal_instruction;
             state.waiting_for = caller_wait;
             None
         }
@@ -12468,6 +12484,7 @@ mod tests {
                     player_id: PlayerId(1),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 },
                 &mut events,
             ) else {

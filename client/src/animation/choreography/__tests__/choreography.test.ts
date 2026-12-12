@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { act, createElement } from "react";
 
-import type { GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
+import type { GameEvent, GameObject, GameState, ReportedLife } from "../../../adapter/types.ts";
 import { COMBAT_STRIKE_BANDS } from "../../combatStrike.ts";
 import { audioManager } from "../../../audio/AudioManager.ts";
 import type { CardVfxLayerHandle } from "../../../components/animation/cardVfx/CardVfxLayer.tsx";
@@ -862,5 +862,193 @@ describe("engine-published shared-life impacts", () => {
     const { calls } = run(effectFor({ type: "LifeChanged", data: { player_id: 0, amount: 3 } }), "none");
     expect(calls).toContain("float:3:#22c55e");
     expect(useAnimationStore.getState().displayedLife).toBeNull();
+  });
+});
+
+describe("a lifelink gain presented with the hits of its source", () => {
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+  });
+
+  // Child of Night ("Lifelink") is source X, Flying Men ("Flying") is source Y, both seat 0's;
+  // they hit seat 1. The gain is seat 0's.
+  const hitOf = (source: number, player: number, amount: number) =>
+    effectFor({ type: "DamageDealt", data: { source_id: source, target: { Player: player }, amount, is_combat: true } });
+  const namedGain = (source: number | undefined, player = 0) =>
+    effectFor({ type: "LifeChanged", data: { player_id: player, amount: 2, new_total: { total: 22 }, damage_source: source } });
+
+  function landingsOf(effects: StepEffect[], life: StepEffect) {
+    const landings = stepLandings(effects);
+    const landed: string[] = [];
+    landings.presentLife(life, () => landed.push("gain"));
+    const hit = (effect: StepEffect) => landings.registerHit(effect, () => {});
+    return { landed, hit };
+  }
+
+  it("C7: lands once all of its own source's hits have, and not on another source's", () => {
+    const own = hitOf(X, 1, 2);
+    const other = hitOf(Y, 1, 1);
+    const gain = namedGain(X);
+    const { landed, hit } = landingsOf([own, other, gain], gain);
+    const landOwn = hit(own);
+    const landOther = hit(other);
+
+    landOther();
+    expect(landed).toEqual([]);
+    landOwn();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: waits for every hit of its source, on whatever it hit", () => {
+    const onPlayer = hitOf(X, 1, 2);
+    const onCreature = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Object: TOKEN }, amount: 1, is_combat: true } });
+    const gain = namedGain(X);
+    const { landed, hit } = landingsOf([onPlayer, onCreature, gain], gain);
+    const landPlayer = hit(onPlayer);
+    const landCreature = hit(onCreature);
+
+    landPlayer();
+    expect(landed).toEqual([]);
+    landCreature();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: with none of its source's hits in the step it waits for every hit, as before", () => {
+    const first = hitOf(Y, 1, 1);
+    const second = hitOf(Y, 1, 2);
+    const gain = namedGain(TOKEN);
+    const { landed, hit } = landingsOf([first, second, gain], gain);
+    const landFirst = hit(first);
+    const landSecond = hit(second);
+
+    landFirst();
+    expect(landed).toEqual([]);
+    landSecond();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C7: an unnamed gain on a hit's own seat still lands on that seat's first hit", () => {
+    const first = hitOf(X, 1, 2);
+    const second = hitOf(Y, 1, 1);
+    const gain = namedGain(undefined, 1);
+    const { landed, hit } = landingsOf([first, second, gain], gain);
+    hit(second);
+    const landFirst = hit(first);
+
+    landFirst();
+    expect(landed).toEqual(["gain"]);
+  });
+
+  it("C12: a self-aimed lifelink step shows the gain's number and heal, and the loss only through its hit", () => {
+    // Archangel of Wrath ("Flying, lifelink"), kicked, aimed at its own controller, seat 0.
+    useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1).build(), engineCommitEpoch: 1 });
+    const hit = effectFor({ type: "DamageDealt", data: { source_id: X, target: { Player: 0 }, amount: 2, is_combat: false } });
+    const loss = effectFor({ type: "LifeChanged", data: { player_id: 0, amount: -2, new_total: { total: 18 }, damage_source: X } });
+    const gain = namedGain(X);
+    const effects = [hit, loss, gain];
+    const calls: string[] = [];
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 500, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic(calls),
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    const landHit = stepLandings(effects).registerHit(hit, () => {});
+
+    presentEffect(loss, context);
+    presentEffect(gain, context);
+    landHit();
+
+    // Reach-guard: both changes were presented (the step holds both).
+    expect(calls.filter((call) => call.startsWith("float"))).toEqual(["float:2:#22c55e"]);
+    expect(calls).toContain("particles.healEffect");
+  });
+});
+
+describe("a reciprocal pair's lifelink gains, replayed from the engine's report", () => {
+  // Two Harm's Way ("The next 2 damage that a source of your choice would deal to you and/or
+  // permanents you control this turn is dealt to any target instead.") send Child of Night's
+  // and Daybreak Chaplain's unblocked hits at each other. The combat resolver reports both
+  // redirected hits, then the two separate lifelink gains (CR 702.15e), in that order.
+  const CHILD_OF_NIGHT = 11;
+  const DAYBREAK_CHAPLAIN = 12;
+
+  afterEach(() => {
+    cleanup();
+    useAnimationStore.getState().clearQueue();
+    useGameStore.getState().reset();
+  });
+
+  function replay(seats: number[], sides: number[][], childSeat: number, chaplainSeat: number) {
+    const state = gameStateFactory.withPlayers(...seats).build({
+      derived: { shared_life: sides.map((members) => ({ members, current: 20, starting: 20 })) },
+    });
+    useGameStore.setState({ gameState: state, engineCommitEpoch: 1 });
+    const hit = (source: number, target: number, amount: number): GameEvent =>
+      ({ type: "DamageDealt", data: { source_id: source, target: { Object: target }, amount, is_combat: true } });
+    const gain = (source: number, seat: number, amount: number, total: number): GameEvent =>
+      ({ type: "LifeChanged", data: { player_id: seat, amount, new_total: { total }, damage_source: source } });
+    const steps = normalizeEvents([
+      hit(CHILD_OF_NIGHT, DAYBREAK_CHAPLAIN, 2),
+      hit(DAYBREAK_CHAPLAIN, CHILD_OF_NIGHT, 1),
+      gain(CHILD_OF_NIGHT, childSeat, 2, 22),
+      gain(DAYBREAK_CHAPLAIN, chaplainSeat, 1, childSeat === chaplainSeat || sides.some((side) => side.includes(chaplainSeat) && side.includes(childSeat)) ? 23 : 21),
+    ], { preEventState: state });
+    // Reach-guard: one exchange step holding both hits, then the gains in report order.
+    expect(steps).toHaveLength(1);
+    const { effects } = steps[0];
+    expect(effects.map(({ event }) => event.type)).toEqual(["DamageDealt", "DamageDealt", "LifeChanged", "LifeChanged"]);
+
+    const calls: string[] = [];
+    const published: Array<[number, number | undefined]> = [];
+    const unsubscribe = useAnimationStore.subscribe((now, previous) => {
+      if (now.displayedLife === previous.displayedLife) return;
+      for (const [seat, reading] of now.displayedLife!.totals) {
+        if (previous.displayedLife?.totals.get(seat) !== reading) published.push([seat, reading.total]);
+      }
+    });
+    const sfx = vi.spyOn(audioManager, "playSfx").mockImplementation(() => {});
+    const context: ChoreographyContext = {
+      stepEffects: effects, owningStepMs: 900, snapshotSeq: 1, pace: 1,
+      vfxQuality: "full", reduceMotion: false,
+      classic: recordingClassic(calls, () => boardObjectElement()),
+      cardVfx: createCardVfxPresenter(() => null),
+    };
+    slams.impact = null;
+    for (const effect of effects) presentEffect(effect, context);
+    // Nothing is published before the delayed lead's slam lands.
+    expect(published).toEqual([]);
+    const impact = slams.impact as (() => void) | null;
+    expect(impact).not.toBeNull();
+    act(() => { impact!(); });
+    unsubscribe();
+    sfx.mockRestore();
+    return { published, calls };
+  }
+
+  it("two seats: both gains are published once, in the engine's order, with a delayed lead", () => {
+    const { published, calls } = replay([0, 1], [], 0, 0);
+
+    expect(published).toEqual([[0, 22], [0, 23]]);
+    expect(calls.filter((call) => call.startsWith("float:") && call.endsWith("#22c55e"))).toEqual([
+      "float:2:#22c55e",
+      "float:1:#22c55e",
+    ]);
+  });
+
+  it("four seats, one shared side: the side's two gains are published once each, in the engine's order", () => {
+    const { published } = replay([0, 1, 2, 3], [[0, 1], [2, 3]], 0, 1);
+
+    expect(published).toEqual([[0, 22], [1, 22], [0, 23], [1, 23]]);
+  });
+
+  it("four seats, independent pools: neither gain waits for the other's, and each is published once", () => {
+    // Seat 0 and seat 2 share no side, so the later gain (seat 2) lands with its own hit, ahead
+    // of seat 0's, and the HUD accepts both: their readings are different pools.
+    const { published } = replay([0, 1, 2, 3], [], 0, 2);
+
+    expect(published).toEqual([[2, 21], [0, 22]]);
   });
 });

@@ -1593,6 +1593,7 @@ pub(crate) fn parse_static_line_inner(
             StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             })
             .affected(TargetFilter::Player)

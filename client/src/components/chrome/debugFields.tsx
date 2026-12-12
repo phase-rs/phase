@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 
 import type { GameObject, Keyword, ManaType, ObjectId, PlayerId, Zone } from "../../adapter/types";
 import { getCardNames } from "../../services/cardNames";
+import { searchNames } from "../../services/cardNameSearch";
 import { useGameStore } from "../../stores/gameStore";
 import { getSeatColor } from "../../hooks/useSeatColor";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore";
@@ -589,7 +590,7 @@ export function CardNameAutocomplete({
   onChange: (v: string) => void;
   placeholder?: string;
 }) {
-  const [allNames, setAllNames] = useState<string[]>([]);
+  const [allNames, setAllNames] = useState<readonly string[]>([]);
   const [open, setOpen] = useState(false);
   const [highlightIndex, setHighlightIndex] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -600,20 +601,12 @@ export function CardNameAutocomplete({
 
   const matches = useMemo(() => {
     if (value.length < 2) return [];
+    const found = searchNames(allNames, value, MAX_SUGGESTIONS);
+    // A fully typed name needs no suggestions. An exact match is a prefix
+    // match, and card-names.json is byte-sorted, so it sorts ahead of every
+    // longer name that shares its exact spelling and so lands in `found`.
     const lower = value.toLowerCase();
-    const prefix: string[] = [];
-    const substring: string[] = [];
-    for (const name of allNames) {
-      const nameLower = name.toLowerCase();
-      if (nameLower === lower) return [];
-      if (nameLower.startsWith(lower)) {
-        prefix.push(name);
-      } else if (nameLower.includes(lower)) {
-        substring.push(name);
-      }
-      if (prefix.length + substring.length >= MAX_SUGGESTIONS) break;
-    }
-    return [...prefix, ...substring].slice(0, MAX_SUGGESTIONS);
+    return found.some((name) => name.toLowerCase() === lower) ? [] : found;
   }, [value, allNames]);
 
   useEffect(() => {

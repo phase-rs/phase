@@ -9736,12 +9736,8 @@ fn expand_granted_activated_abilities(
                 // emission of the same static grant (the same provider
                 // incarnation re-expanding the same reference) re-emits a
                 // byte-identical def, which Tier-2 dedup still collapses.
-                // Scope: that collapse covers the same-grant repeat-emission
-                // class only. Separately resolved gains — e.g. two
-                // Quicksilver Elemental resolutions — are independent
-                // acquisitions under CR 113.2c + CR 602.5c and sit outside
-                // this guarantee; how the layer pass treats them is
-                // pre-existing behavior this change does not alter.
+                // Layer 6 binds a transient identity to each resolution-created
+                // activated grant that carries a mana-spend concession.
                 let provider_stamp = ObjectIncarnationRef::from_object(provider);
                 if let Some(prior) = donated.granting_object.replace(provider_stamp) {
                     if !donated.grant_chain.contains(&prior) {
@@ -12769,11 +12765,9 @@ fn collect_scan_zones(
 /// already-pushed grant at index `>= base_end`. A printed base ability and a stamped grant of the same body are
 /// distinct instances (CR 113.2c + CR 602.5c "other, identically worded
 /// abilities") and coexist; only a byte-identical repeat emission of the same
-/// static grant (same provider incarnation, same stamp, same body) collapses.
-/// Separately resolved gains are independent acquisitions under CR 113.2c +
-/// CR 602.5c and sit outside this guarantee — the layer pass's treatment of
-/// them predates this change and is not altered here. The `[..base_end]`
-/// range is never consulted, so no cross-tier comparison can occur.
+/// grant collapses. Grants with a mana-spend concession carry the transient
+/// modification's identity to keep each rider bound to its own instance.
+/// The `[..base_end]` range is never consulted.
 fn grant_ability_is_duplicate(
     obj: &crate::game::game_object::GameObject,
     granted: &AbilityDefinition,
@@ -13751,15 +13745,33 @@ fn apply_continuous_effect_filtered(
             // start of the pass). Within a single pass, a duplicate
             // GrantAbility — whether from a single static with repeated
             // modifications (e.g., Ragost parses the "have ..." clause twice)
-            // or from multiple sources granting the same ability — must not
-            // stack, unless a granter stamp (CR 201.5a) keeps each granter's copy
-            // apart (CR 113.2c). Tier-2-only dedup
-            // (`grant_ability_is_duplicate`) keeps the grant idempotent:
-            // collapse only on FULL equality (stamp included) with an
-            // already-pushed grant, so copies donated by distinct providers
-            // stay distinct while byte-identical re-expansion still merges.
+            // or from multiple static sources giving the same definition —
+            // is collapsed by `grant_ability_is_duplicate` when the full
+            // definitions match. A granter stamp (CR 201.5a) or a bound
+            // mana-spend concession keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
-                let granted = *definition.clone();
+                let mut granted = *definition.clone();
+                // CR 609.4b: A previously bound concession applies to the
+                // original grant's activation costs.
+                if granted.kind == AbilityKind::Activated {
+                    if granted.activated_ability_grant.take().is_some() {
+                        granted.activation_mana_spend_concession = None;
+                    }
+                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
+                    // installed ability, including across identical grants.
+                    if let (Some(_), Some(transient_id)) = (
+                        granted.activation_mana_spend_concession,
+                        effect.transient_id,
+                    ) {
+                        granted.activated_ability_grant =
+                            Some(crate::types::ability::ActivatedAbilityGrant {
+                                transient_id,
+                                mod_index: effect.mod_index,
+                                recipient: ObjectIncarnationRef::of(obj.id, obj.incarnation),
+                                beneficiary: effect.controller,
+                            });
+                    }
+                }
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.

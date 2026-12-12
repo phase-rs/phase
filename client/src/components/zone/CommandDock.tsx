@@ -21,6 +21,7 @@ import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { BossCardZone, CommanderCardZone, ConspiracyCardZone } from "./CommanderCardZone.tsx";
 import { CommandZone } from "./CommandZone.tsx";
+import { KEEP_TAP_SIZE } from "../board/useFitSeatZoom.ts";
 
 interface CommandDockProps {
   playerId: PlayerId;
@@ -257,7 +258,7 @@ function CompactCommandDock({
   return (
     <div
       ref={anchorRef}
-      className="relative overflow-visible"
+      className="game-scaled-chrome relative overflow-visible"
       onMouseEnter={openDock}
       onMouseLeave={scheduleCloseDock}
       data-debug-label="Command"
@@ -267,6 +268,8 @@ function CompactCommandDock({
         type="button"
         onClick={openDock}
         className="relative flex h-12 w-12 items-center justify-center rounded-lg border border-amber-400/60 bg-stone-900 shadow-md transition-transform hover:scale-105"
+        // A split seat zoomed to fit its cards (useFitSeatZoom) must not shrink this touch target below its size.
+        style={KEEP_TAP_SIZE}
         title={label}
         aria-expanded={open}
       >
@@ -286,11 +289,15 @@ function CompactCommandDock({
             />
           </span>
         ) : firstCard ? (
-          <CardArtFallback
-            name={displayName}
-            variant="artCrop"
-            className="h-full w-full rounded-lg"
-          />
+          // The dock's zoom already scales this tile; the fallback must not zoom
+          // its name a second time.
+          <span className="contents [--screen-scale:1]">
+            <CardArtFallback
+              name={displayName}
+              variant="artCrop"
+              className="h-full w-full rounded-lg"
+            />
+          </span>
         ) : (
           <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
         )}

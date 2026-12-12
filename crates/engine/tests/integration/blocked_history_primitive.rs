@@ -1883,6 +1883,7 @@ fn anaphoric_subject_in_a_condition_keeps_the_pin() {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(destroy_all(filter)),
                 uses_tracked_set: false,

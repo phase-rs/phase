@@ -43,8 +43,8 @@ function cardAtPoint(container: HTMLElement, x: number, y: number): HTMLElement 
  * - dragging a directly castable card above the hand arms release-to-cast;
  * - release elsewhere dismisses the preview without casting.
  *
- * The fan cards stay pointer-events-none on mobile, so this hook owns one stable
- * pointer-captured surface instead of moving the gesture target as cards animate.
+ * The fan cards carry no gesture of their own on mobile; their events bubble to
+ * this hook's one pointer-captured surface, so the target never moves with them.
  */
 export function useHandScrubPreview(
   containerRef: RefObject<HTMLElement | null>,

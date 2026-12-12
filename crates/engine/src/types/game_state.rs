@@ -47,7 +47,7 @@ use super::display_only::{
     reported_rules_projection, DisplayOnly, OmittedDisplayData, ReportedRulesProjection,
 };
 use super::events::{
-    EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
+    DamageResultSource, EventAttachmentSnapshot, EventCombatSnapshot, EventObjectHistorySnapshot,
     EventObjectRelationSnapshot, EventObjectSnapshot, GameEvent, PlayerActionKind, Targeter,
 };
 use super::format::{FormatConfig, GameFormat, SeatStartingLife, ZoneScope};
@@ -4311,8 +4311,8 @@ pub(crate) struct AttachCompletion {
 /// Private continuation authority for an interactive player-scope instruction
 /// whose detached unscoped tail must wait until every generated APNAP seat leg
 /// has drained. Keeping the tail here makes the generated legs explicit without
-/// adding runtime provenance to `ResolvedAbility`. It carries two channels, each
-/// read only by the consumer that needs it:
+/// adding runtime provenance to `ResolvedAbility`. It carries one optional
+/// channel per consumer, each read only by the consumer that needs it:
 /// - the linked-exile batch (CR 607.2a + CR 608.2f), live when `after_scope`
 ///   holds a linked-exile consumer;
 /// - each seat's pinned creation result (CR 608.2c + CR 608.2e + CR 608.2f +
@@ -4326,11 +4326,17 @@ pub(crate) struct AttachCompletion {
 ///   when `zone_changed_this_way` is `Some`: every object the clause's seats
 ///   moved, across every pause, published as `last_zone_changed_ids` before
 ///   `after_scope` resolves, exactly as a clause that completes without a
-///   pause publishes its whole event span.
+///   pause publishes its whole event span;
+/// - the clause's per-seat arrival counts (CR 608.2c + CR 608.2i), live when
+///   `arrival_counts` is `Some`: each seat's count of the cards that arrived
+///   in `destination` (CR 614.6: a card a replacement put elsewhere instead
+///   never arrived), published as `last_effect_counts_by_player` before
+///   `after_scope` resolves.
 ///
 /// Wire keys are unchanged from the linked-exile-only sidecar; a sidecar
-/// serialized without `created_tokens` decodes as linked-exile-only, and one
-/// without `zone_changed_this_way` carries no ledger channel.
+/// serialized without `created_tokens` decodes as linked-exile-only, one
+/// without `zone_changed_this_way` carries no ledger channel, and one without
+/// `arrival_counts` carries no count channel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PendingPlayerScopeTail {
     pub source_id: ObjectId,
@@ -4341,6 +4347,17 @@ pub(crate) struct PendingPlayerScopeTail {
     pub created_tokens: Option<Vec<SeatCreatedTokens>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone_changed_this_way: Option<Vec<ObjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival_counts: Option<ClauseArrivalCounts>,
+}
+
+/// CR 608.2c + CR 608.2i: a paused player-scope move clause's per-seat count of
+/// the cards that arrived in its destination, for a detached "that many" tail.
+/// Ordered by `PlayerId` so the sidecar serializes deterministically.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ClauseArrivalCounts {
+    pub destination: Zone,
+    pub by_player: BTreeMap<PlayerId, i32>,
 }
 
 /// CR 608.2e + CR 400.7: one seat's creation result inside a player-scoped
@@ -4659,6 +4676,7 @@ mod player_scope_tail_serde_tests {
             linked_exile_batch: vec![ObjectIncarnationRef::of(ObjectId(11), 2)],
             created_tokens,
             zone_changed_this_way: None,
+            arrival_counts: None,
         }
     }
 
@@ -12243,6 +12261,9 @@ pub enum ChangeZoneCountPolicy {
     /// destination.
     TargetedArrivals { selected: Vec<ObjectId> },
     /// Mass `ChangeZoneAll`: every non-abandoned member regardless of terminal.
+    /// This is the synchronous producer's scalar; a population that paused
+    /// publishes each owner's arrivals and their sum instead
+    /// (`publish_paused_change_zone_all_counts`).
     MassAllMembers,
     /// Effect `EffectZoneChoice`: the synchronous producer keeps
     /// `chosen.len()`; the paused completion counts arrivals among the chosen.
@@ -16659,6 +16680,10 @@ pub struct PendingManaAbility {
     /// chosen-color resume can resolve from LKI even when `source_id` is gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ability_snapshot: Option<AbilityDefinition>,
+    /// CR 605.3b + CR 609.4b: The frozen payment context for an announced grant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_activation_payment:
+        Option<Box<crate::types::ability::GrantedActivationPaymentSnapshot>>,
     /// CR 400.7 + CR 602.2a + CR 605.3b: the source's incarnation captured at
     /// this mana ability's announcement — before any cost is paid (CR 601.2h).
     /// A mana ability resolves inline rather than through the stack, but its
@@ -26948,6 +26973,12 @@ pub enum WaitingFor {
         /// construction (the second prompt selects from the remainder).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prior_kept: Vec<ObjectId>,
+        /// CR 608.2d + CR 202.3: whole-set constraint copied from Effect::Dig; the
+        /// DigChoice handler refuses a selection that breaks it before any card
+        /// moves. None on every prompt not raised from a constrained Effect::Dig
+        /// (including a second keep).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     /// CR 401.2 + CR 701.20e + CR 608.2c: After a `DigChoice`'s keep-selection
     /// has been routed to its destination, a Telling Time-class dig partitions
@@ -29363,6 +29394,11 @@ pub enum CombatDamageSubStep {
 pub struct PendingLifelinkGain {
     pub controller: PlayerId,
     pub amount: u32,
+    /// CR 120.3f + CR 702.15b: the lifelink source whose damage this gain is the
+    /// result of; the settled `LifeChanged` names it. Equality-transparent, so
+    /// read `.0`, never compare the whole record.
+    #[serde(default, skip_serializing_if = "DamageResultSource::is_unreported")]
+    pub damage_source: DamageResultSource,
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
@@ -47141,14 +47177,32 @@ impl GameState {
         });
     }
 
-    /// CR 117.3d: True when `player` has a standing yield matching the top stack
-    /// entry, meaning they have pre-committed to pass priority while it resolves.
+    /// CR 117.3d + CR 723.5: True when the player who answers for `player`'s
+    /// priority window has a standing yield matching the top stack entry,
+    /// meaning they have pre-committed to pass priority while it resolves.
+    ///
+    /// `player` is the seat whose window is being read, not a storage key. A
+    /// yield is a standing preference stored under the seat that submitted it
+    /// (`SetPriorityYield` is actor-keyed), so this reads the yields of
+    /// `player`'s authorized submitter, as `phase_stop_hit` reads phase stops.
+    /// A caller that wants the raw storage by owner reads `priority_yields`
+    /// directly.
+    ///
     /// Only triggered abilities can be yielded — spells, activated abilities, and
     /// keyword actions never match (a player never pre-declines those). A
     /// `ThisObject` yield matches only while the source keeps the same
     /// incarnation (CR 400.7); an `AllCopies` yield matches any trigger sharing
     /// the latched card identity, even after the original source ceases to exist.
     pub fn is_priority_yielded(&self, player: PlayerId, entry: &StackEntry) -> bool {
+        // CR 723.5: the decision maker owns the preference, so a controlled
+        // seat's window reads its controller's yields and the controlled seat's
+        // own are inert while it is controlled. CR 723.8: the controller's yield
+        // keeps governing their own seat's windows. Translation is idempotent:
+        // `authorized_submitter_for_player` maps the controller's own seat to
+        // itself (including CR 723.9 self-control and a Two-Headed Giant
+        // teammate controller, CR 805.8), so even a pre-translated seat would
+        // read the same yields.
+        let owner = crate::game::turn_control::authorized_submitter_for_player(self, player);
         match &entry.kind {
             StackEntryKind::TriggeredAbility {
                 source_id,
@@ -47156,7 +47210,7 @@ impl GameState {
                 description,
                 ..
             } => self.priority_yields.iter().any(|y| {
-                y.player == player
+                y.player == owner
                     && match &y.target {
                         YieldTarget::ThisObject {
                             source_id: yielded_id,
@@ -59335,6 +59389,7 @@ mod tests {
             remaining: VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
+                damage_source: Default::default(),
             }]),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,
@@ -59418,6 +59473,7 @@ mod tests {
             VecDeque::from(vec![PendingLifelinkGain {
                 controller: PlayerId(1),
                 amount: 3,
+                damage_source: Default::default(),
             }]),
             "the owed per-source gains round-trip unchanged"
         );
@@ -59497,6 +59553,89 @@ mod tests {
         assert_eq!(
             restored.prevention_tally, parked.prevention_tally,
             "current entries (recipient included) survive the bridge"
+        );
+    }
+
+    /// CR 120.3f + CR 702.15b: a lifelink gain's `damage_source` survives the save a
+    /// CR 616.1 prompt parks it in, on both carriers (the owed per-source record and
+    /// the proposed event), and an unnamed gain, or one parked before the field
+    /// existed, carries no key and decodes unnamed. `DamageResultSource` equality is
+    /// transparent, so every source is read by `.0`.
+    #[test]
+    fn a_lifelink_gain_carries_its_damage_source_through_serde() {
+        let record = |damage_source| PendingLifelinkGain {
+            controller: PlayerId(1),
+            amount: 3,
+            damage_source,
+        };
+        let named = serde_json::to_value(record(DamageResultSource(Some(ObjectId(7)))))
+            .expect("a named record serializes");
+        assert_eq!(named["damage_source"], serde_json::json!(ObjectId(7)));
+        let named: PendingLifelinkGain =
+            serde_json::from_value(named).expect("a named record decodes");
+        assert_eq!(named.damage_source.0, Some(ObjectId(7)));
+
+        let unnamed = serde_json::to_value(record(DamageResultSource::default()))
+            .expect("an unnamed record serializes");
+        assert!(
+            unnamed.get("damage_source").is_none(),
+            "an unnamed gain omits the key: {unnamed}"
+        );
+        let unnamed: PendingLifelinkGain =
+            serde_json::from_value(unnamed).expect("a record with no source decodes");
+        assert_eq!(unnamed.damage_source.0, None);
+
+        let parked = ProposedEvent::LifeGain {
+            player_id: PlayerId(1),
+            amount: 3,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource(Some(ObjectId(7))),
+        };
+        let wire = serde_json::to_value(&parked).expect("a parked gain serializes");
+        // `ProposedEvent` is externally tagged: the payload sits under `LifeGain`.
+        assert_eq!(
+            wire["LifeGain"]["damage_source"],
+            serde_json::json!(ObjectId(7)),
+            "a named parked gain writes its source at LifeGain.damage_source: {wire}"
+        );
+        let ProposedEvent::LifeGain { damage_source, .. } =
+            serde_json::from_value(wire.clone()).expect("a parked gain decodes")
+        else {
+            panic!("a parked LifeGain stays a LifeGain");
+        };
+        assert_eq!(damage_source.0, Some(ObjectId(7)));
+
+        // A gain parked by an older save has no `damage_source` key; it decodes unreported.
+        let mut old_save = wire;
+        let removed = old_save["LifeGain"]
+            .as_object_mut()
+            .expect("the LifeGain payload is an object")
+            .remove("damage_source");
+        assert!(
+            removed.is_some(),
+            "reach-guard: the named gain wrote the key: {old_save}"
+        );
+        let ProposedEvent::LifeGain { damage_source, .. } =
+            serde_json::from_value(old_save).expect("a parked gain with no source decodes")
+        else {
+            panic!("a parked LifeGain stays a LifeGain");
+        };
+        assert_eq!(damage_source.0, None);
+
+        // An unnamed proposed gain writes no key.
+        let unnamed_wire = serde_json::to_value(ProposedEvent::LifeGain {
+            player_id: PlayerId(1),
+            amount: 3,
+            applied: HashSet::new(),
+            damage_source: DamageResultSource::default(),
+        })
+        .expect("an unnamed parked gain serializes");
+        let payload = unnamed_wire["LifeGain"]
+            .as_object()
+            .expect("the LifeGain payload is an object");
+        assert!(
+            payload.contains_key("amount") && !payload.contains_key("damage_source"),
+            "an unnamed parked gain omits the key: {unnamed_wire}"
         );
     }
 
@@ -62550,6 +62689,7 @@ mod tests {
                         ability_index: None,
                         rules_execution_node: None,
                         ability_snapshot: None,
+                        granted_activation_payment: None,
                         announced_source_incarnation: None,
                         announced_usage_key: None,
                         color_override: None,
@@ -62669,6 +62809,7 @@ mod tests {
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -70244,6 +70385,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 ability_index: Some(0),
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,
@@ -74645,6 +74787,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         }));
         variants.push(Box::new(WaitingFor::new_dig_rest_split(
             PlayerId(0),
@@ -75357,6 +75500,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     ability_index: None,
                     rules_execution_node: None,
                     ability_snapshot: None,
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -75622,6 +75766,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(1),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: Some(3),
             announced_usage_key: None,
             color_override: Some(ProductionOverride::SingleColor(ManaType::Blue)),
@@ -75715,6 +75860,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ability_index: Some(0),
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -79923,6 +80069,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 player_id: PlayerId(0),
                 amount: 1,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             },
             sacrifice_provenance: None,
             destroy_provenance: None,
@@ -81417,6 +81564,7 @@ mod restored_exact_attack_authority_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -81597,6 +81745,7 @@ mod restored_exact_attack_authority_tests {
                         linked_exile_batch: vec![],
                         created_tokens: None,
                         zone_changed_this_way: None,
+                        arrival_counts: None,
                     });
                     state.park_ability_continuation(pending);
                     state.waiting_for.clone()
@@ -82920,6 +83069,7 @@ mod announcement_in_flight_recipient_tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

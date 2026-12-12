@@ -721,6 +721,13 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     const index = cards.findIndex((card) => card.recipe === recipe);
     const image = boardImage(page, index);
     await expectExactImage(image, cards[index]);
+    // The sample points sit near edges of the etched texture: put the card on whole pixels, so they read the same texels wherever the
+    // row's layout places it.
+    await image.evaluate((node) => {
+      const frame = node.parentElement!;
+      const { x, y } = frame.getBoundingClientRect();
+      frame.style.translate = `${Math.round(x) - x}px ${Math.round(y) - y}px`;
+    });
     const bloom = foilOverlay(image).locator(`.foil-${recipe}-bloom`);
     await expect(bloom).toBeVisible();
     const masked = await samplePixels(image, points);

@@ -6167,6 +6167,46 @@ pub enum ManaSpendPermission {
     AnyTypeOrColor,
 }
 
+/// CR 609.4b: Physical input and allowed substitution for a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ManaSpendConcession {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_type: Option<crate::types::mana::ManaType>,
+    pub permission: ManaSpendPermission,
+}
+
+/// CR 113.2c + CR 613.1f: Identity of an activated ability grant with a payment rider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ActivatedAbilityGrant {
+    pub transient_id: u64,
+    pub mod_index: usize,
+    pub recipient: ObjectIncarnationRef,
+    pub beneficiary: PlayerId,
+}
+
+/// CR 602.2a + CR 609.4b: The exact announced grant and its payment rider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedActivationManaSpending {
+    pub grant: ActivatedAbilityGrant,
+    pub concession: ManaSpendConcession,
+}
+
+impl AbilityDefinition {
+    /// CR 400.7: Validate the recipient against the activation's announcement epoch.
+    pub fn granted_activation_mana_spending(
+        &self,
+        source: ObjectIncarnationRef,
+    ) -> Option<GrantedActivationManaSpending> {
+        let grant = self
+            .activated_ability_grant
+            .filter(|grant| grant.recipient == source)?;
+        Some(GrantedActivationManaSpending {
+            grant,
+            concession: self.activation_mana_spend_concession?,
+        })
+    }
+}
+
 impl ManaSpendPermission {
     /// CR 118.14 + CR 609.4b: May any mana pay a `required` mana type under this
     /// permission? "Any type" includes colorless (CR 106.1b); "any color" does
@@ -6662,7 +6702,9 @@ pub mod test_helpers {
     }
 }
 
-/// CR 603.7b: lifetime of a one-shot `WhenNextEvent` delayed trigger. CR 603.7b
+/// CR 603.7b: lifetime of a one-shot delayed trigger — carried by `WhenNextEvent`
+/// and by the four filter-based zone-change conditions (`WhenDies`,
+/// `WhenLeavesPlayFiltered`, `WhenEntersBattlefield`, `WhenDiesOrExiled`). CR 603.7b
 /// states a delayed triggered ability "will trigger only once—the next time its
 /// trigger event occurs—unless it has a stated duration, such as 'this turn.'"
 /// The firing semantics are identical (fire once on the next matching event);
@@ -6702,6 +6744,21 @@ impl DelayedTriggerLifetime {
     /// Serde skip-helper: `ThisTurn` is the default and is omitted from JSON.
     pub fn is_this_turn(&self) -> bool {
         matches!(self, DelayedTriggerLifetime::ThisTurn)
+    }
+
+    /// CR 603.7b: no stated duration. The serde default of the filter-based
+    /// zone-change conditions, whose pre-existing meaning is "waits for its event
+    /// on any turn" (the enum's own `#[default]` is `ThisTurn`, which those
+    /// fields must not inherit).
+    pub fn persistent() -> Self {
+        Self::Persistent
+    }
+
+    /// Serde skip-helper for the filter-based conditions: `Persistent` is their
+    /// default and is omitted from JSON, so every condition without a stated
+    /// duration serializes byte-identically.
+    pub fn is_persistent(&self) -> bool {
+        matches!(self, Self::Persistent)
     }
 }
 
@@ -6755,7 +6812,8 @@ impl NextTurnExpiryBoundary {
 /// duration so cleanup/purge can end the trigger at the right boundary.
 ///
 /// WheneverEvent-specific (turn-gated expiry, not the `ThisTurn`/`Persistent`/
-/// `Reflexive` set that `DelayedTriggerLifetime` carries for `WhenNextEvent`), so
+/// `Reflexive` set that `DelayedTriggerLifetime` carries for `WhenNextEvent` and the
+/// filter-based zone-change conditions), so
 /// it is a small dedicated enum rather than an overload of `DelayedTriggerLifetime`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WheneverEventExpiry {
@@ -6898,16 +6956,64 @@ pub enum DelayedTriggerCondition {
     /// CR 603.7: "when [object] dies" — fires on zone change to graveyard.
     /// Filter-based variant resolved at trigger check time (unlike WhenLeavesPlay
     /// which uses a specific object_id).
-    WhenDies { filter: TargetFilter },
+    WhenDies {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7: "when [object] leaves the battlefield" — filter-based variant
     /// that fires on any zone change from battlefield.
-    WhenLeavesPlayFiltered { filter: TargetFilter },
+    WhenLeavesPlayFiltered {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7: "when [object] enters the battlefield" — fires on zone change
     /// to battlefield.
-    WhenEntersBattlefield { filter: TargetFilter },
+    WhenEntersBattlefield {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// "when [object] dies or is exiled" — fires on zone change to graveyard OR exile.
     /// Filter-based variant resolved at trigger check time.
-    WhenDiesOrExiled { filter: TargetFilter },
+    WhenDiesOrExiled {
+        filter: TargetFilter,
+        /// CR 603.7b: stated duration. `Persistent` (no stated duration; the
+        /// default, omitted from JSON) waits for the event on any turn. `ThisTurn`
+        /// ("… this turn") ends at the creating turn's cleanup if unfired
+        /// (CR 514.2). Producers emit only these two; every reader goes through
+        /// [`DelayedTriggerCondition::one_shot_lifetime`].
+        #[serde(
+            default = "DelayedTriggerLifetime::persistent",
+            skip_serializing_if = "DelayedTriggerLifetime::is_persistent"
+        )]
+        lifetime: DelayedTriggerLifetime,
+    },
     /// CR 603.7b: "Whenever [event] this turn" — fires each time the event occurs
     /// until end of turn. Reuses existing trigger matching infrastructure via embedded
     /// TriggerDefinition. The embedded trigger's `execute` field should be `None` —
@@ -6959,6 +7065,29 @@ impl DelayedTriggerCondition {
             | Self::WhenDiesOrExiled { .. }
             | Self::WhenNextEvent { .. }
             | Self::WheneverEvent { .. } => false,
+        }
+    }
+
+    /// CR 603.7b: the stated duration of an event-anchored one-shot delayed
+    /// trigger — the single authority the runtime lifetime readers consult
+    /// (cleanup's CR 514.2 prune, the CR 603.12 creation-batch reflexive discard).
+    /// `None` for phase-anchored conditions (their named time occurs once) and
+    /// for the multi-fire `WheneverEvent`, whose stated duration is
+    /// `WheneverEventExpiry`.
+    pub fn one_shot_lifetime(&self) -> Option<DelayedTriggerLifetime> {
+        match self {
+            Self::WhenNextEvent { lifetime, .. }
+            | Self::WhenDies { lifetime, .. }
+            | Self::WhenLeavesPlayFiltered { lifetime, .. }
+            | Self::WhenEntersBattlefield { lifetime, .. }
+            | Self::WhenDiesOrExiled { lifetime, .. } => Some(*lifetime),
+            // An id-bound one-shot with no lifetime field states no duration.
+            Self::WhenLeavesPlay { .. } => Some(DelayedTriggerLifetime::Persistent),
+            Self::AtNextPhase { .. }
+            | Self::AtNextPhaseForPlayer { .. }
+            | Self::AtBeginningOfAddedPhase { .. }
+            | Self::AtBeginningOfGrantedTurn { .. }
+            | Self::WheneverEvent { .. } => None,
         }
     }
 
@@ -22167,8 +22296,9 @@ impl AbilityCost {
     /// **The structural arms are NOT CR 118.6 cases and this doc does not claim
     /// they are.** CR 118.6 is about *objects with no mana cost* — a property of
     /// the card. `Unimplemented`, an unexpanded `PerCounter`, and an `EffectCost`
-    /// shape outside `supports_effect_cost_payment` are limits of **this engine's
-    /// payment authority**, which CR 118.6 says nothing about. What IS borrowed
+    /// shape outside both `supports_effect_cost_payment` and
+    /// `is_self_library_position_cost` are limits of **this engine's payment
+    /// authority**, which CR 118.6 says nothing about. What IS borrowed
     /// from CR 118.6 is only the *distinction it names* — never-payable versus a
     /// shortfall right now — and that distinction is why the variant must not be
     /// called `UnpayableCost`. The distinction is the citation's whole job here.
@@ -22181,12 +22311,16 @@ impl AbilityCost {
     /// payment path; this is a second such site and the `EffectCost` fallback in
     /// `costs.rs` a third. Widening it without revisiting all three silently
     /// changes what this read-out claims.
+    /// `is_self_library_position_cost` is read by both this arm and the
+    /// `costs.rs` payment arm, so the two cannot disagree on that shape.
     pub fn payability_verdict_is_resource_based(&self) -> bool {
         match self {
-            // The dry run has a real arm for exactly the shapes
+            // The dry run has a real arm for the shapes
             // `supports_effect_cost_payment` admits (PutCounter{SelfRef} /
-            // Mana{Fixed} / Draw by a context-ref player); every other shape hits
-            // the payment-path fallback and is refused on every board.
+            // Mana{Fixed} / Draw by a context-ref player) and for the
+            // activation-only self-to-library-position shape
+            // `is_self_library_position_cost` admits; a shape that reaches the
+            // payment-path fallback is refused on every board.
             // `supports_cumulative_upkeep_payment`
             // below delegates to the same predicate, but as a MATCH GUARD
             // (`EffectCost { .. } if self.supports_effect_cost_payment() => true`)
@@ -22194,7 +22328,9 @@ impl AbilityCost {
             // guard's false case. This predicate is wildcard-free, so a guard arm
             // here would be non-exhaustive. Same delegation, different arm shape —
             // do not copy that syntax.
-            AbilityCost::EffectCost { .. } => self.supports_effect_cost_payment(),
+            AbilityCost::EffectCost { .. } => {
+                self.supports_effect_cost_payment() || self.is_self_library_position_cost()
+            }
             // CR 702.24a: cumulative upkeep is "put an age counter on this
             // permanent. Then you may pay [cost] for each age counter on it" —
             // the per-counter cost multiplication `PerCounter` models.
@@ -22379,6 +22515,32 @@ impl AbilityCost {
             }
             leaf => leaf.supports_effect_cost_payment(),
         }
+    }
+
+    /// CR 118.1 + CR 400.3: the activation-only effect cost that
+    /// moves the cost's own source to a statically known position in its
+    /// owner's library (Timestream Navigator). The single shape authority for
+    /// the activation payment arm in `pay_ability_cost_inner` and for
+    /// `payability_verdict_is_resource_based`; deliberately outside
+    /// `supports_effect_cost_payment`, which is the resolution and
+    /// cumulative-upkeep boundary. The position must be a fixed placement
+    /// (`LibraryPosition::is_fixed_placement`); a `BeneathTop` depth that is not
+    /// a literal fails closed, because the zone pipeline would place an
+    /// unevaluated depth at the bottom.
+    pub fn is_self_library_position_cost(&self) -> bool {
+        let AbilityCost::EffectCost { effect } = self else {
+            return false;
+        };
+        let Effect::PutAtLibraryPosition {
+            target: TargetFilter::SelfRef,
+            count: QuantityExpr::Fixed { value: 1 },
+            position,
+            arranger: _,
+        } = effect.as_ref()
+        else {
+            return false;
+        };
+        position.is_fixed_placement()
     }
 
     /// CR 118.3 + CR 115.10a: Single recognizer for an effect-as-cost whose
@@ -23298,8 +23460,18 @@ impl LibraryPosition {
     /// both the staged producer and checked persistence: fixed positions (`Top`,
     /// `Bottom`, a numbered slot, and a statically known "beneath the top X") are
     /// arrangeable; a depth known only at resolution time and the random Alchemy
-    /// slot are not.
+    /// slot are not. Delegates to [`Self::is_fixed_placement`].
     pub fn is_owner_arrangeable(&self) -> bool {
+        self.is_fixed_placement()
+    }
+
+    /// Whether this placement names a library slot known without
+    /// evaluating anything at resolution time — `Top`, `Bottom`, a numbered
+    /// slot, or "beneath the top N" with a literal depth. A resolution-time
+    /// depth and the random Alchemy slot are not. The single fixed-placement
+    /// partition: `is_owner_arrangeable` (CR 401.4) and
+    /// `AbilityCost::is_self_library_position_cost` both delegate here.
+    pub fn is_fixed_placement(&self) -> bool {
         match self {
             Self::Top | Self::Bottom | Self::NthFromTop { .. } => true,
             Self::BeneathTop { depth } => matches!(depth, QuantityExpr::Fixed { .. }),
@@ -25783,6 +25955,12 @@ pub enum Effect {
         /// form every existing card uses.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         second_keep: Option<DigSecondKeep>,
+        /// CR 608.2d + CR 202.3: a constraint on the kept set as a whole ("any
+        /// number of nonland permanent cards with total mana value 4 or less from
+        /// among them"), checked when the keep is submitted. `None` when the keep
+        /// has no whole-set constraint.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<ChooseFromZoneConstraint>,
     },
     GainControl {
         #[serde(default = "default_target_filter_any")]
@@ -26433,6 +26611,9 @@ pub enum Effect {
         /// `AllOther` (Symbiote's "this card's OTHER abilities").
         #[serde(default)]
         scope: GrantedAbilityScope,
+        /// CR 609.4b: A payment concession for precisely the abilities this effect grants.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mana_spend_concession: Option<ManaSpendConcession>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         duration: Option<Duration>,
     },
@@ -34069,10 +34250,10 @@ impl Effect {
             {
                 return false;
             }
-            DelayedTriggerCondition::WhenDies { filter }
-            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-            | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-            | DelayedTriggerCondition::WhenDiesOrExiled { filter } => Some(filter),
+            DelayedTriggerCondition::WhenDies { filter, .. }
+            | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+            | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+            | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => Some(filter),
             DelayedTriggerCondition::AtNextPhase { .. }
             | DelayedTriggerCondition::AtNextPhaseForPlayer { .. }
             | DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
@@ -34336,7 +34517,7 @@ impl Effect {
     ///
     /// `name` is a stable snake_case *category* key — the coverage report
     /// groups parse gaps by it, so it must describe the pattern class
-    /// (e.g. `"dig_continuation"`, `"modal_mode_unsupported_qualifier"`),
+    /// (e.g. `"dig_continuation"`, `"dig_from_among_filter"`),
     /// never the raw Oracle text fragment. The unparsed text itself goes in
     /// `fragment`, which lands in `description` for diagnostics.
     pub fn unimplemented(name: impl Into<String>, fragment: impl Into<String>) -> Effect {
@@ -40186,6 +40367,10 @@ pub struct AbilityDefinition {
     /// CR 106.6: Mana-color payment riders attached to this activated ability.
     /// `None` has the legacy unrestricted meaning.
     pub activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
+    /// CR 609.4b: Rider carried from the resolving grant to its installed ability.
+    pub activation_mana_spend_concession: Option<ManaSpendConcession>,
+    /// CR 113.2c: The installed grant instance covered by the payment concession.
+    pub activated_ability_grant: Option<ActivatedAbilityGrant>,
     /// CR 602.2a: Who may begin to activate this ability. `None` = only the
     /// permanent's controller. `Some(All)` = any player. `Some(Opponent)` =
     /// only opponents of the permanent's controller.
@@ -40722,6 +40907,10 @@ struct AbilityDefinitionRepr<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     activation_mana_payment_restriction: &'a Option<ActivationManaPaymentRestriction>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    activation_mana_spend_concession: &'a Option<ManaSpendConcession>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activated_ability_grant: &'a Option<ActivatedAbilityGrant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     activator_filter: &'a Option<PlayerFilter>,
     #[serde(skip_serializing_if = "Option::is_none")]
     activation_zone: &'a Option<Zone>,
@@ -40820,6 +41009,8 @@ impl Serialize for AbilityDefinition {
             target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction,
+            activation_mana_spend_concession,
+            activated_ability_grant,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -40879,6 +41070,8 @@ impl Serialize for AbilityDefinition {
             target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction,
+            activation_mana_spend_concession,
+            activated_ability_grant,
             activator_filter,
             activation_zone,
             ability_tag,
@@ -40989,6 +41182,10 @@ struct AbilityDefinitionDe {
     #[serde(default)]
     activation_mana_payment_restriction: Option<ActivationManaPaymentRestriction>,
     #[serde(default)]
+    activation_mana_spend_concession: Option<ManaSpendConcession>,
+    #[serde(default)]
+    activated_ability_grant: Option<ActivatedAbilityGrant>,
+    #[serde(default)]
     activator_filter: Option<PlayerFilter>,
     #[serde(default)]
     activation_zone: Option<Zone>,
@@ -41068,6 +41265,229 @@ struct AbilityDefinitionDe {
     grant_chain: Vec<ObjectIncarnationRef>,
 }
 
+// LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4: released card data and saves carry an origin-dropped self-library cost.
+#[allow(dead_code)]
+const _LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4: () = {
+    let major = parse_version_component(env!("CARGO_PKG_VERSION_MAJOR"));
+    let minor = parse_version_component(env!("CARGO_PKG_VERSION_MINOR"));
+    assert!(
+        major == 0 && minor <= 158,
+        "LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4: remove the origin-dropped self-library cost repair; see docs/LEGACY-COMPAT.md"
+    );
+};
+
+/// One released activated-ability cost whose parse dropped the zone the cost
+/// moves its source out of.
+struct LegacyOriginDroppedCost {
+    /// The printed activated line, exactly as the ability's `description`
+    /// carries it. Together with the typed legacy cost it makes the match exact.
+    description: &'static str,
+    /// The cost the released writer exported for that line.
+    legacy: fn() -> AbilityCost,
+    /// The current parse of the same line, built from the typed value.
+    current: fn() -> AbilityCost,
+}
+
+/// CR 113.6m + CR 707.2: released activated-ability costs whose parse dropped
+/// the zone the cost moves the source out of. The released card exports
+/// (v0.139.0–v0.143.0, verified byte for byte) wrote Daniels, Temporal
+/// Agent's "Put this card from your graveyard on the bottom of your library" as
+/// the same origin-less `PutAtLibraryPosition{SelfRef}` effect cost as
+/// Timestream Navigator's battlefield cost, which `costs.rs` pays from the
+/// battlefield. Such a definition reaches a game from a `card-data.json` kept
+/// on a server's data volume across an upgrade, from a restored save, or from
+/// a copy's serialized abilities. So every decode rewrites the twin to the
+/// current parse: the strict-failure leg. One row per legacy shape; the
+/// Navigator line is deliberately absent.
+const LEGACY_ORIGIN_DROPPED_ACTIVATION_COSTS: &[LegacyOriginDroppedCost] = &[
+    LegacyOriginDroppedCost {
+        // Daniels, Temporal Agent.
+        description:
+            "{2}, Put this card from your graveyard on the bottom of your library: You gain 2 life.",
+        legacy: || AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![],
+                        generic: 2,
+                    },
+                },
+                AbilityCost::EffectCost {
+                    effect: Box::new(Effect::PutAtLibraryPosition {
+                        target: TargetFilter::SelfRef,
+                        count: QuantityExpr::Fixed { value: 1 },
+                        position: LibraryPosition::Bottom,
+                        arranger: None,
+                    }),
+                },
+            ],
+        },
+        current: || AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![],
+                        generic: 2,
+                    },
+                },
+                AbilityCost::Unimplemented {
+                    description: "Put this card from your graveyard on the bottom of your library"
+                        .to_string(),
+                },
+            ],
+        },
+    },
+];
+
+/// Returns the current cost when `(description, cost)` is exactly a listed
+/// released twin in `LEGACY_ORIGIN_DROPPED_ACTIVATION_COSTS`, and `None` for
+/// every other definition. Idempotent, because a current cost never equals a
+/// legacy one. The description is compared first, so the legacy value is
+/// built only for a matching line.
+fn current_cost_for_legacy_origin_dropped(
+    description: Option<&str>,
+    cost: &AbilityCost,
+) -> Option<AbilityCost> {
+    let description = description?;
+    LEGACY_ORIGIN_DROPPED_ACTIVATION_COSTS
+        .iter()
+        .find(|row| row.description == description && *cost == (row.legacy)())
+        .map(|row| (row.current)())
+}
+
+#[cfg(test)]
+mod legacy_origin_dropped_cost_tests {
+    //! `LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4`. The released objects are
+    //! `abilities[0]` of `daniels, temporal agent` and `timestream navigator`,
+    //! byte for byte, from the released card export
+    //! `https://data.phase-rs.dev/card-data-5b386a8560494747.json` (sha256
+    //! `5b386a856049474718671c906e5336c16957b71212554ef18ee1c8787e61022e`).
+    //!
+    //! Daniels, Temporal Agent: "{2}, Put this card from your graveyard on the
+    //! bottom of your library: You gain 2 life." (CR 113.6m: the ability
+    //! functions only in the graveyard.)
+    //! Timestream Navigator: "{2}{U}{U}, {T}, Put this creature on the bottom of
+    //! its owner's library: Take an extra turn after this one. Activate only if
+    //! you have the city's blessing." (a battlefield cost).
+
+    use super::*;
+
+    const RELEASED_DANIELS_ABILITY: &str = r#"{"kind":"Activated","effect":{"type":"GainLife","amount":{"type":"Fixed","value":2}},"cost":{"type":"Composite","costs":[{"type":"Mana","cost":{"type":"Cost","shards":[],"generic":2}},{"type":"EffectCost","effect":{"type":"PutAtLibraryPosition","target":{"type":"SelfRef"},"count":{"type":"Fixed","value":1},"position":{"type":"Bottom"}}}]},"sub_ability":null,"duration":null,"description":"{2}, Put this card from your graveyard on the bottom of your library: You gain 2 life.","target_prompt":null,"condition":null,"optional_targeting":false,"optional":false,"forward_result":false}"#;
+
+    const RELEASED_NAVIGATOR_ABILITY: &str = r#"{"kind":"Activated","effect":{"type":"ExtraTurn","target":{"type":"Controller"}},"cost":{"type":"Composite","costs":[{"type":"Mana","cost":{"type":"Cost","shards":["Blue","Blue"],"generic":2}},{"type":"Tap"},{"type":"EffectCost","effect":{"type":"PutAtLibraryPosition","target":{"type":"SelfRef"},"count":{"type":"Fixed","value":1},"position":{"type":"Bottom"}}}]},"sub_ability":null,"duration":null,"description":"{2}{U}{U}, {T}, Put ~ on the bottom of its owner's library: Take an extra turn after this one. Activate only if you have the city's blessing.","target_prompt":null,"activation_restrictions":[{"type":"RequiresCondition","data":{"condition":{"type":"HasCityBlessing"}}}],"condition":null,"optional_targeting":false,"optional":false,"forward_result":false}"#;
+
+    fn json(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).expect("released ability JSON parses")
+    }
+
+    fn decode(value: serde_json::Value) -> AbilityDefinition {
+        serde_json::from_value(value).expect("ability definition decodes")
+    }
+
+    fn row() -> &'static LegacyOriginDroppedCost {
+        &LEGACY_ORIGIN_DROPPED_ACTIVATION_COSTS[0]
+    }
+
+    /// F1-U1: the released Daniels definition decodes to the current
+    /// strict-failure cost, nothing else changes, nesting is reached, and the
+    /// repair is idempotent.
+    #[test]
+    fn released_daniels_cost_decodes_to_the_current_strict_failure() {
+        let current = (row().current)();
+        let released = json(RELEASED_DANIELS_ABILITY);
+        let decoded = decode(released.clone());
+        assert_eq!(decoded.cost, Some(current.clone()));
+
+        // Only `cost` changes: the same object with the current cost decodes
+        // to the identical definition.
+        let mut with_current = released.clone();
+        with_current["cost"] = serde_json::to_value(&current).unwrap();
+        assert_eq!(decoded, decode(with_current));
+
+        // Nested as a `sub_ability` of a wrapper definition.
+        let mut wrapper = released.clone();
+        wrapper["description"] = serde_json::Value::String("wrapper".to_string());
+        wrapper["cost"] = serde_json::Value::Null;
+        wrapper["sub_ability"] = released.clone();
+        let wrapper = decode(wrapper);
+        assert_eq!(
+            wrapper
+                .sub_ability
+                .as_deref()
+                .and_then(|sub| sub.cost.clone()),
+            Some(current.clone())
+        );
+
+        // Inside a `Vec<AbilityDefinition>` (a face's or object's ability list).
+        let list: Vec<AbilityDefinition> =
+            serde_json::from_value(serde_json::Value::Array(vec![released])).unwrap();
+        assert_eq!(list, vec![decoded.clone()]);
+
+        // Idempotent: re-encoding and decoding the repaired definition is a no-op.
+        let reencoded: AbilityDefinition =
+            serde_json::from_value(serde_json::to_value(&decoded).unwrap()).unwrap();
+        assert_eq!(reencoded, decoded);
+    }
+
+    /// F1-U2: only the exact released twin is rewritten. Each negative is
+    /// decoded beside the twin in one list, so the repair demonstrably ran in
+    /// the same decode.
+    #[test]
+    fn rewrites_only_the_exact_released_twin() {
+        let legacy = (row().legacy)();
+        let current = (row().current)();
+        let twin = json(RELEASED_DANIELS_ABILITY);
+        let navigator = json(RELEASED_NAVIGATOR_ABILITY);
+
+        // Reach guard for the over-repair hostile: the Navigator's released
+        // self-library leg is the same typed leg as Daniels's legacy leg.
+        let navigator_cost: AbilityCost =
+            serde_json::from_value(navigator["cost"].clone()).unwrap();
+        let (
+            AbilityCost::Composite {
+                costs: navigator_legs,
+            },
+            AbilityCost::Composite { costs: legacy_legs },
+        ) = (&navigator_cost, &legacy)
+        else {
+            panic!("both released costs are composite");
+        };
+        assert_eq!(navigator_legs.last(), legacy_legs.last());
+
+        let mut current_under_daniels = twin.clone();
+        current_under_daniels["cost"] = serde_json::to_value(&current).unwrap();
+        let mut legacy_under_navigator = twin.clone();
+        legacy_under_navigator["description"] = navigator["description"].clone();
+        let mut daniels_without_cost = twin.clone();
+        daniels_without_cost.as_object_mut().unwrap().remove("cost");
+
+        for (label, negative, expected) in [
+            ("navigator", navigator, Some(navigator_cost)),
+            (
+                "daniels line, current cost",
+                current_under_daniels,
+                Some(current.clone()),
+            ),
+            (
+                "daniels legacy cost, navigator line",
+                legacy_under_navigator,
+                Some(legacy.clone()),
+            ),
+            ("daniels line, no cost", daniels_without_cost, None),
+        ] {
+            let list: Vec<AbilityDefinition> =
+                serde_json::from_value(serde_json::Value::Array(vec![negative, twin.clone()]))
+                    .unwrap();
+            assert_eq!(list[0].cost, expected, "{label}: cost is left as decoded");
+            assert_eq!(
+                list[1].cost,
+                Some(current.clone()),
+                "{label}: the twin beside it is repaired"
+            );
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for AbilityDefinition {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let de = AbilityDefinitionDe::deserialize(deserializer)?;
@@ -41082,6 +41502,10 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             })
             .transpose()
             .map_err(serde::de::Error::custom)?;
+        // LEGACY_ORIGIN_DROPPED_SELF_LIBRARY_COST_2026Q4 (CR 113.6m): repair a released origin-dropped self-library cost at every ingress.
+        let cost = cost.map(|cost| {
+            current_cost_for_legacy_origin_dropped(de.description.as_deref(), &cost).unwrap_or(cost)
+        });
         let mut activation_restrictions = de.activation_restrictions;
         // CR 602.5d: migrate the legacy `sorcery_speed: bool` into the single
         // authority `activation_restrictions` (dedup if already present).
@@ -41107,6 +41531,8 @@ impl<'de> Deserialize<'de> for AbilityDefinition {
             target_prompt: de.target_prompt,
             activation_restrictions,
             activation_mana_payment_restriction: de.activation_mana_payment_restriction,
+            activation_mana_spend_concession: de.activation_mana_spend_concession,
+            activated_ability_grant: de.activated_ability_grant,
             activator_filter: de.activator_filter,
             activation_zone: de.activation_zone,
             ability_tag: de.ability_tag,
@@ -41550,6 +41976,8 @@ impl AbilityDefinition {
             target_prompt: None,
             activation_restrictions: Vec::new(),
             activation_mana_payment_restriction: None,
+            activation_mana_spend_concession: None,
+            activated_ability_grant: None,
             activator_filter: None,
             activation_zone: None,
             ability_tag: None,
@@ -47090,6 +47518,8 @@ pub enum DamageTargetPlayerScope {
     /// replacement source by a linked persisted choice, or a permanent that
     /// player controls for `PlayerOrPermanentsControlledBy`.
     SourceChosenPlayer,
+    /// The player this replacement is installed on. Bound to `Specific` at install.
+    InstallTarget,
     Specific(PlayerId),
 }
 
@@ -53258,6 +53688,181 @@ mod tests {
         assert_eq!(peeled, &expr);
     }
 
+    /// CR 118.1 + CR 400.3: `is_self_library_position_cost` admits
+    /// exactly the source-to-a-fixed-library-position effect cost (Timestream
+    /// Navigator's "Put this creature on the bottom of its owner's library"),
+    /// and the read-out verdict follows it through a `Composite`.
+    /// No printed card exhibits the `Top`, `NthFromTop`, literal-`BeneathTop`,
+    /// two-card, non-self, random-slot or dynamic-depth shapes (the MTGJSON
+    /// class census is Timestream Navigator and Daniels, Temporal Agent, both
+    /// `Bottom`); they pin the partition the predicate reads from
+    /// `LibraryPosition::is_fixed_placement`. The nearest printed card is
+    /// Timestream Navigator.
+    #[test]
+    fn self_library_position_cost_predicate_admits_only_fixed_self_moves() {
+        fn leaf(target: TargetFilter, count: i32, position: LibraryPosition) -> AbilityCost {
+            AbilityCost::EffectCost {
+                effect: Box::new(Effect::PutAtLibraryPosition {
+                    target,
+                    count: QuantityExpr::Fixed { value: count },
+                    position,
+                    arranger: None,
+                }),
+            }
+        }
+        let bottom = leaf(TargetFilter::SelfRef, 1, LibraryPosition::Bottom);
+        assert!(bottom.is_self_library_position_cost());
+        for position in [
+            LibraryPosition::Top,
+            LibraryPosition::NthFromTop { n: 2 },
+            LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Fixed { value: 3 },
+            },
+        ] {
+            assert!(
+                leaf(TargetFilter::SelfRef, 1, position.clone()).is_self_library_position_cost(),
+                "fixed position {position:?} is a payable self move"
+            );
+        }
+        let navigator = AbilityCost::Composite {
+            costs: vec![
+                AbilityCost::Mana {
+                    cost: ManaCost::Cost {
+                        shards: vec![
+                            crate::types::mana::ManaCostShard::Blue,
+                            crate::types::mana::ManaCostShard::Blue,
+                        ],
+                        generic: 2,
+                    },
+                },
+                AbilityCost::Tap,
+                bottom.clone(),
+            ],
+        };
+        assert!(navigator.payability_verdict_is_resource_based());
+
+        let dynamic_depth = leaf(
+            TargetFilter::SelfRef,
+            1,
+            LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::Controller,
+                    },
+                },
+            },
+        );
+        for (label, cost) in [
+            (
+                "count 2",
+                leaf(TargetFilter::SelfRef, 2, LibraryPosition::Bottom),
+            ),
+            (
+                "target Any",
+                leaf(TargetFilter::Any, 1, LibraryPosition::Bottom),
+            ),
+            (
+                "random slot",
+                leaf(
+                    TargetFilter::SelfRef,
+                    1,
+                    LibraryPosition::RandomWithinTop {
+                        n: QuantityExpr::Fixed { value: 5 },
+                    },
+                ),
+            ),
+            ("dynamic BeneathTop depth", dynamic_depth.clone()),
+            ("non-EffectCost", AbilityCost::Tap),
+        ] {
+            assert!(
+                !cost.is_self_library_position_cost(),
+                "{label} is not the self-library-position shape"
+            );
+        }
+        assert!(!dynamic_depth.payability_verdict_is_resource_based());
+    }
+
+    /// CR 401.4: `LibraryPosition::is_fixed_placement` is the one
+    /// fixed-placement partition, and both `is_owner_arrangeable` and the
+    /// self-library cost predicate read it. The printed card behind each
+    /// position (MTGJSON 5.3.0+20261109, verbatim):
+    /// - `Top`: Cromat ("{G}{U}: Put Cromat on top of its owner's library.").
+    /// - `Bottom`: Timestream Navigator ("{2}{U}{U}, {T}, Put this creature on
+    ///   the bottom of its owner's library: Take an extra turn after this one.
+    ///   Activate only if you have the city's blessing.").
+    /// - `NthFromTop`: Approach of the Second Sun ("… put Approach of the Second
+    ///   Sun into its owner's library seventh from the top and you gain 7
+    ///   life.").
+    /// - Resolution-time `BeneathTop` depth: Quarry Colossus ("When this
+    ///   creature enters, put target creature into its owner's library just
+    ///   beneath the top X cards of that library, where X is the number of
+    ///   Plains you control.").
+    /// - Literal-depth `BeneathTop`: no printed card exhibits it; every "beneath
+    ///   the top" card uses X. The nearest printed card is Unexpectedly Absent
+    ///   ("Put target nonland permanent into its owner's library just beneath
+    ///   the top X cards of that library.").
+    /// - `RandomWithinTop`: the digital-only Alchemy Goblin Morale Sergeant
+    ///   ("… you may conjure a duplicate of that creature into the top five
+    ///   cards of your library at random …"; no CR entry).
+    ///
+    /// The `HandSize` depth and the n/depth literals are test values for those
+    /// shapes.
+    #[test]
+    fn library_position_fixed_placement_partition() {
+        let cases = [
+            (LibraryPosition::Top, true),
+            (LibraryPosition::Bottom, true),
+            (LibraryPosition::NthFromTop { n: 2 }, true),
+            (
+                LibraryPosition::BeneathTop {
+                    depth: QuantityExpr::Fixed { value: 3 },
+                },
+                true,
+            ),
+            (
+                LibraryPosition::BeneathTop {
+                    depth: QuantityExpr::Ref {
+                        qty: QuantityRef::HandSize {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                },
+                false,
+            ),
+            (
+                LibraryPosition::RandomWithinTop {
+                    n: QuantityExpr::Fixed { value: 5 },
+                },
+                false,
+            ),
+        ];
+        for (position, fixed) in cases {
+            assert_eq!(
+                position.is_fixed_placement(),
+                fixed,
+                "{position:?} fixed-placement verdict"
+            );
+            assert_eq!(
+                position.is_owner_arrangeable(),
+                position.is_fixed_placement(),
+                "{position:?}: owner arrangement delegates to fixed placement"
+            );
+            let self_leaf = AbilityCost::EffectCost {
+                effect: Box::new(Effect::PutAtLibraryPosition {
+                    target: TargetFilter::SelfRef,
+                    count: QuantityExpr::Fixed { value: 1 },
+                    position: position.clone(),
+                    arranger: None,
+                }),
+            };
+            assert_eq!(
+                self_leaf.is_self_library_position_cost(),
+                position.is_fixed_placement(),
+                "{position:?}: the self-library cost predicate delegates to fixed placement"
+            );
+        }
+    }
+
     #[test]
     fn quantity_expr_deserializes_legacy_bare_integer() {
         let expr: QuantityExpr = serde_json::from_str("-1").unwrap();
@@ -57844,6 +58449,153 @@ mod ability_use_count_serde_tests {
             serde_json::from_str::<AbilityCondition>(&json).unwrap(),
             condition
         );
+    }
+}
+
+#[cfg(test)]
+mod delayed_trigger_lifetime_tests {
+    use super::*;
+
+    fn filter_condition(tag: &str, lifetime: DelayedTriggerLifetime) -> DelayedTriggerCondition {
+        let filter = TargetFilter::SelfRef;
+        match tag {
+            "WhenDies" => DelayedTriggerCondition::WhenDies { filter, lifetime },
+            "WhenLeavesPlayFiltered" => {
+                DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, lifetime }
+            }
+            "WhenEntersBattlefield" => {
+                DelayedTriggerCondition::WhenEntersBattlefield { filter, lifetime }
+            }
+            "WhenDiesOrExiled" => DelayedTriggerCondition::WhenDiesOrExiled { filter, lifetime },
+            other => panic!("not a filter-based zone-change condition: {other}"),
+        }
+    }
+
+    const FILTER_TAGS: [&str; 4] = [
+        "WhenDies",
+        "WhenLeavesPlayFiltered",
+        "WhenEntersBattlefield",
+        "WhenDiesOrExiled",
+    ];
+
+    /// CR 603.7b: a filter-based condition serialized before the lifetime axis
+    /// existed states no duration, so it must read back as `Persistent` — never
+    /// the enum's own `ThisTurn` default.
+    #[test]
+    fn filter_conditions_without_lifetime_deserialize_persistent() {
+        for tag in FILTER_TAGS {
+            let json = format!(r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}}}}"#);
+            let parsed: DelayedTriggerCondition = serde_json::from_str(&json).unwrap();
+            assert_eq!(
+                parsed,
+                filter_condition(tag, DelayedTriggerLifetime::Persistent),
+                "{tag}"
+            );
+        }
+    }
+
+    /// `Persistent` is omitted, so every condition without a stated duration
+    /// keeps its pre-existing JSON; `ThisTurn` is written and round-trips.
+    #[test]
+    fn persistent_lifetime_is_omitted_and_this_turn_round_trips() {
+        for tag in FILTER_TAGS {
+            let persistent = filter_condition(tag, DelayedTriggerLifetime::Persistent);
+            assert_eq!(
+                serde_json::to_string(&persistent).unwrap(),
+                format!(r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}}}}"#),
+            );
+
+            let this_turn = filter_condition(tag, DelayedTriggerLifetime::ThisTurn);
+            let json = serde_json::to_string(&this_turn).unwrap();
+            assert_eq!(
+                json,
+                format!(
+                    r#"{{"type":"{tag}","filter":{{"type":"SelfRef"}},"lifetime":"ThisTurn"}}"#
+                ),
+            );
+            assert_eq!(
+                serde_json::from_str::<DelayedTriggerCondition>(&json).unwrap(),
+                this_turn
+            );
+        }
+    }
+
+    /// The filter conditions' named `Persistent` default must not leak into
+    /// `WhenNextEvent`, whose absent `lifetime` still reads as `ThisTurn`.
+    #[test]
+    fn when_next_event_default_lifetime_is_unchanged() {
+        let persistent = DelayedTriggerCondition::WhenNextEvent {
+            trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+            or_trigger: None,
+            lifetime: DelayedTriggerLifetime::Persistent,
+        };
+        let mut json = serde_json::to_value(&persistent).unwrap();
+        assert_eq!(json["lifetime"], "Persistent");
+        json.as_object_mut().unwrap().remove("lifetime");
+        let parsed: DelayedTriggerCondition = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            parsed.one_shot_lifetime(),
+            Some(DelayedTriggerLifetime::ThisTurn)
+        );
+    }
+
+    /// CR 603.7b + CR 603.12: every condition answers the stated-duration
+    /// question; a lifetime field is passed through unchanged, including a
+    /// `Reflexive` on a filter-based condition.
+    #[test]
+    fn one_shot_lifetime_answers_every_condition() {
+        for lifetime in [
+            DelayedTriggerLifetime::ThisTurn,
+            DelayedTriggerLifetime::Persistent,
+            DelayedTriggerLifetime::Reflexive,
+        ] {
+            for tag in FILTER_TAGS {
+                assert_eq!(
+                    filter_condition(tag, lifetime).one_shot_lifetime(),
+                    Some(lifetime),
+                    "{tag}"
+                );
+            }
+            let next_event = DelayedTriggerCondition::WhenNextEvent {
+                trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+                or_trigger: None,
+                lifetime,
+            };
+            assert_eq!(next_event.one_shot_lifetime(), Some(lifetime));
+        }
+
+        assert_eq!(
+            DelayedTriggerCondition::WhenLeavesPlay {
+                object_id: ObjectId(1)
+            }
+            .one_shot_lifetime(),
+            Some(DelayedTriggerLifetime::Persistent)
+        );
+
+        let none_answers = [
+            DelayedTriggerCondition::AtNextPhase { phase: Phase::End },
+            DelayedTriggerCondition::AtNextPhaseForPlayer {
+                phase: Phase::End,
+                player: PlayerId(0),
+                gate: TurnGate::None,
+                binding: DelayedTriggerPlayerBinding::Controller,
+            },
+            DelayedTriggerCondition::AtBeginningOfAddedPhase {
+                phase: Phase::BeginCombat,
+                entry: None,
+            },
+            DelayedTriggerCondition::AtBeginningOfGrantedTurn {
+                phase: Phase::End,
+                turn: None,
+            },
+            DelayedTriggerCondition::WheneverEvent {
+                trigger: Box::new(TriggerDefinition::new(TriggerMode::Attacks)),
+                expiry: WheneverEventExpiry::EndOfTurn,
+            },
+        ];
+        for condition in none_answers {
+            assert_eq!(condition.one_shot_lifetime(), None, "{condition:?}");
+        }
     }
 }
 
