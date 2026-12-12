@@ -75,7 +75,21 @@ pub async fn admin_delete_draft(
     if !is_valid_draft_code(&code) {
         return (StatusCode::BAD_REQUEST, "Invalid draft code").into_response();
     }
-    let removed = app_state.draft_sessions.lock().await.remove_draft(&code);
+    // Under one draft guard: a code no resident pod holds deletes nothing (a
+    // row the startup restore retained stays the recovery source); otherwise
+    // the row is deleted before the pod is removed, so a failed delete keeps
+    // the pod and answers the failure.
+    let removed = {
+        let mut drafts = app_state.draft_sessions.lock().await;
+        if !drafts.sessions.contains_key(&code) {
+            return (StatusCode::NOT_FOUND, "Draft not found").into_response();
+        }
+        if let Err(error) = app_state.game_db.delete_draft_session(&code) {
+            warn!(draft = %code, %error, "admin force-delete kept the draft: its row delete failed");
+            return (StatusCode::INTERNAL_SERVER_ERROR, "Draft row delete failed").into_response();
+        }
+        drafts.remove_draft(&code)
+    };
     match removed {
         Some(session) => {
             crate::teardown_removed_draft(
@@ -86,7 +100,6 @@ pub async fn admin_delete_draft(
                 &app_state.game_spectators,
                 &app_state.lobby,
                 &app_state.lobby_subscribers,
-                &app_state.game_db,
                 &code,
                 session,
             )
@@ -321,7 +334,13 @@ mod tests {
                 .get_mut(&draft_code)
                 .expect("draft")
                 .active_matches
-                .insert("m1".to_string(), match_code.clone());
+                .insert(
+                    "m1".to_string(),
+                    server_core::persist::MatchBinding::Lifetime(server_core::FullSessionKey {
+                        game_code: match_code.clone(),
+                        generation: 1,
+                    }),
+                );
             draft_code
         };
 
@@ -419,69 +438,194 @@ mod tests {
             .collect()
     }
 
-    /// Persists queued behind a busy blocking pool land after a force-delete
-    /// and a reap; neither removed pod's row may come back.
-    #[test]
-    fn a_queued_persist_cannot_resurrect_a_removed_draft() {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .max_blocking_threads(1)
-            .enable_all()
-            .build()
-            .expect("runtime");
-        rt.block_on(async {
-            let temp_dir = tempfile::tempdir().expect("temp dir");
-            let state = app_state(&temp_dir);
-            let (deleted, kept, reaped) = {
-                let mut drafts = state.draft_sessions.lock().await;
-                let (a, _, _) = drafts.create_draft(draft_config(), "Host".to_string());
-                let (b, _, _) = drafts.create_draft(draft_config(), "Host".to_string());
-                let (c, _, _) = drafts.create_draft(draft_config(), "Host".to_string());
-                drafts.reconnect.grace_period = std::time::Duration::ZERO;
-                drafts.handle_disconnect(&c, 0, std::time::Instant::now());
-                (a, b, c)
-            };
-            let (gate_tx, gate_rx) = std::sync::mpsc::channel::<()>();
-            let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
-            let blocker = tokio::task::spawn_blocking(move || {
-                started_tx.send(()).unwrap();
-                gate_rx.recv().unwrap();
-            });
-            started_rx.recv().unwrap();
-            for code in [&deleted, &kept, &reaped] {
-                crate::persist_draft_session_async(&state.game_db, code, &state.draft_sessions)
-                    .await;
-            }
-            let response = super::admin_delete_draft(State(state.clone()), Path(deleted.clone()))
-                .await
-                .into_response();
-            assert_eq!(response.status(), axum::http::StatusCode::OK);
-            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
-            crate::sweep_draft_seat_expiry(
-                &state.draft_sessions,
-                &state.sessions,
-                &state.connections,
-                &state.draft_spectators,
-                &state.game_spectators,
-                &state.lobby,
-                &state.lobby_subscribers,
-                &state.game_db,
+    fn scheduler(state: &AppState) -> crate::fifo_scheduler::FifoScheduler {
+        crate::fifo_scheduler::FifoScheduler::over(
+            &state.draft_sessions,
+            &state.game_db,
+            &state.connections,
+            &state.draft_spectators,
+            &state.lobby,
+            &state.lobby_subscribers,
+        )
+    }
+
+    fn row_of(state: &AppState, code: &str) -> Option<String> {
+        state
+            .game_db
+            .load_all_drafts()
+            .expect("load rows")
+            .into_iter()
+            .find_map(|(key, json)| (key == code).then_some(json))
+    }
+
+    async fn force_delete(state: &AppState, code: &str) -> axum::http::StatusCode {
+        super::admin_delete_draft(State(state.clone()), Path(code.to_string()))
+            .await
+            .into_response()
+            .status()
+    }
+
+    /// A legacy pod saved through the fence's install: its code.
+    async fn installed_legacy_pod(state: &AppState) -> String {
+        let scheduler = scheduler(state);
+        let mut drafts = state.draft_sessions.lock().await;
+        let staged = drafts
+            .stage_public_legacy(
+                draft_config(),
+                "Host".to_string(),
+                server_core::PersistedLobbyMeta {
+                    host_name: "Host".to_string(),
+                    public: true,
+                    password: None,
+                    timer_seconds: None,
+                    start_when_full: true,
+                    ranked: false,
+                },
             )
-            .await;
+            .expect("a legacy pod");
+        crate::fifo_scheduler::install_staged_locked(&mut drafts, &scheduler, staged)
+            .await
+            .expect("saved and installed")
+    }
+
+    /// A force-delete deletes the row before it answers; while the delete
+    /// fails it answers the failure and keeps the pod, on both flows.
+    #[tokio::test]
+    async fn a_force_delete_whose_row_delete_fails_keeps_the_pod() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let state = app_state(&temp_dir);
+        let legacy = installed_legacy_pod(&state).await;
+        let (fifo, _) = crate::fifo_scheduler::create_private_fifo(
+            &scheduler(&state),
+            crate::fifo_scheduler_tests::fifo_off_config(),
+            (0..8).map(|seat| format!("P{seat}")).collect(),
+        )
+        .await
+        .expect("a FIFO pod");
+        let path = temp_dir.path().join("games.db");
+        for code in [&legacy, &fifo] {
+            assert!(row_of(&state, code).is_some(), "reach: {code} is saved");
+            let conn = crate::fifo_scheduler_tests::fault_delete(&path, code);
+            assert_eq!(
+                force_delete(&state, code).await,
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR
+            );
+            assert!(state
+                .draft_sessions
+                .lock()
+                .await
+                .sessions
+                .contains_key(code));
+            assert!(row_of(&state, code).is_some());
+            crate::fifo_scheduler_tests::release_delete(conn, code);
+            assert_eq!(force_delete(&state, code).await, axum::http::StatusCode::OK);
             assert!(!state
                 .draft_sessions
                 .lock()
                 .await
                 .sessions
-                .contains_key(&reaped));
-            gate_tx.send(()).unwrap();
-            blocker.await.unwrap();
-            tokio::task::spawn_blocking(|| ()).await.unwrap();
+                .contains_key(code));
+            assert_eq!(row_of(&state, code), None);
+        }
+    }
 
-            let rows = draft_rows(&state);
-            assert!(rows.contains(&kept), "the queued save ran");
-            assert!(!rows.contains(&deleted));
-            assert!(!rows.contains(&reaped));
-        });
+    /// A row the startup restore retained for recovery has no resident pod:
+    /// its force-delete answers `404` and deletes nothing.
+    #[tokio::test]
+    async fn a_force_delete_never_deletes_a_retained_row() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let state = app_state(&temp_dir);
+        state
+            .game_db
+            .save_draft_session("KEPT01", "not json")
+            .unwrap();
+        crate::restore_persisted_drafts(&scheduler(&state), 75).await;
+        assert!(state.draft_sessions.lock().await.holds_code("KEPT01"));
+        assert!(!state
+            .draft_sessions
+            .lock()
+            .await
+            .sessions
+            .contains_key("KEPT01"));
+        assert_eq!(
+            force_delete(&state, "KEPT01").await,
+            axum::http::StatusCode::NOT_FOUND
+        );
+        assert_eq!(row_of(&state, "KEPT01").as_deref(), Some("not json"));
+    }
+
+    /// After a force-delete and a reap neither pod nor row remains, and an
+    /// action on the deleted code finds no pod.
+    #[tokio::test]
+    async fn a_removed_draft_leaves_no_row_and_no_pod() {
+        let temp_dir = tempfile::tempdir().expect("temp dir");
+        let state = app_state(&temp_dir);
+        let deleted = installed_legacy_pod(&state).await;
+        let kept = installed_legacy_pod(&state).await;
+        let reaped = installed_legacy_pod(&state).await;
+        let (deleted_token, kept_row) = {
+            let mut drafts = state.draft_sessions.lock().await;
+            drafts.reconnect.grace_period = std::time::Duration::ZERO;
+            drafts.mark_seat_departed(&reaped, 0, std::time::Instant::now());
+            (
+                drafts.sessions[&deleted].player_tokens[0].clone(),
+                row_of(&state, &kept),
+            )
+        };
+        assert_eq!(
+            force_delete(&state, &deleted).await,
+            axum::http::StatusCode::OK
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        crate::sweep_draft_seat_expiry(
+            &state.draft_sessions,
+            &state.sessions,
+            &state.connections,
+            &state.draft_spectators,
+            &state.game_spectators,
+            &state.lobby,
+            &state.lobby_subscribers,
+            &state.game_db,
+        )
+        .await;
+        for code in [&deleted, &reaped] {
+            assert!(!state
+                .draft_sessions
+                .lock()
+                .await
+                .sessions
+                .contains_key(code));
+            assert_eq!(row_of(&state, code), None);
+        }
+        assert!(kept_row.is_some());
+        assert_eq!(row_of(&state, &kept), kept_row);
+
+        let (tx, mut rx) = crate::socket_mailbox::channel();
+        {
+            let scheduler = scheduler(&state);
+            let mut drafts = state.draft_sessions.lock().await;
+            let _ = crate::fifo_scheduler::answer_seat_command_locked(
+                &mut drafts,
+                &scheduler,
+                &deleted,
+                &deleted_token,
+                None,
+                server_core::protocol::DraftRequestId::try_from(1).unwrap(),
+                draft_core::types::DraftAction::StartDraft,
+                None,
+                scheduler.clock.now_ms(),
+                &tx,
+            )
+            .await;
+        }
+        match rx.try_recv() {
+            Ok(crate::ServerMessage::DraftCommandRefused {
+                refusal: server_core::protocol::DraftCommandRefusal::Rejected { reason },
+                ..
+            }) => assert!(reason.starts_with("Draft not found"), "{reason}"),
+            other => panic!("expected the refusal, got {other:?}"),
+        }
+        assert_eq!(row_of(&state, &deleted), None);
     }
 
     /// Contract with the P2P draft host client (`hostDraftCode` in

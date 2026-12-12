@@ -40,18 +40,28 @@ import {
 import i18n from "i18next";
 import { isValidWebSocketUrl } from "../services/serverDetection";
 import { captureSubmissionArtPreferences, submitDeckList } from "../services/deckSubmission";
+import {
+  canonicalNativeDraftEndpoint,
+  clearPendingNativeDraftCommand,
+  loadPendingNativeDraftCommand,
+  savePendingNativeDraftCommand,
+  type NativeDraftCommand,
+  type NativeDraftCommandSeat,
+} from "../services/draftPersistence";
 import type {
   DraftDeckCopySelection,
   DraftPlayerView,
   DraftSelectionPolicy,
+  DraftStatus,
   FifoPromptId,
+  LocalFifoSelection,
   StandingEntry,
   TournamentFormat,
   PodPolicy,
   DraftKind,
   SharedStackPileDecision,
 } from "./draft-adapter";
-import { draftViewPresentation } from "./draft-adapter";
+import { draftViewPresentation, draftViewPrompt, draftViewSessionId, sameDraftPrompt } from "./draft-adapter";
 import {
   classifyDraft27Compatibility,
   Draft27IncompatibilityError,
@@ -123,26 +133,129 @@ export interface NativeFifoPolicyIntent {
   review_seconds: number;
 }
 
+/**
+ * What became of the command a reattach asked about
+ * (`Reconnected.pending_command`): its original result, never applied, or no
+ * longer kept.
+ */
+// @sync-with: crates/server-core/src/protocol.rs
+export type PendingCommandOutcome =
+  | {
+    type: "Committed";
+    data: { prompt_id: FifoPromptId | null; view: DraftPlayerView; readings?: NativeDraftReadings };
+  }
+  | { type: "NotCommitted" }
+  | { type: "ReceiptExpired" };
+
+/** Every answer a start can get, in the server's spelling. */
+const START_ADMISSIONS = ["Admitted", "WaitsForSeats", "PastLobby"] as const;
+
+/** The answer a start gets from the pod's current state. */
+// @sync-with: crates/server-core/src/protocol.rs `StartAdmission`
+export type StartAdmission = (typeof START_ADMISSIONS)[number];
+
+/** The lobby's start readiness: the reading the server's start check refuses on. */
+// @sync-with: crates/server-core/src/protocol.rs `StartReadiness`
+export interface StartReadiness {
+  /** Every seat the server publishes as filled, ascending. */
+  filled_seats: number[];
+  start: StartAdmission;
+}
+
+/** What the host may do now, as the server serves it. */
+// @sync-with: crates/server-core/src/protocol.rs `HostOffers`
+export interface HostOffers {
+  replace_seats: number[];
+  override_matches: string[];
+  /**
+   * Every result the host may record now for each pairing in
+   * `override_matches`, in the same order; absent on an offer an earlier
+   * build saved.
+   */
+  override_results?: OverrideOffer[];
+  /** The round the host's advance would open, present exactly when the server takes one now. */
+  advance_round?: number;
+}
+
+/** One pairing the host may record a result for, with every winner the server takes for it now. */
+// @sync-with: crates/server-core/src/protocol.rs `OverrideOffer`
+export interface OverrideOffer {
+  match_id: string;
+  /** Each winning seat the server takes; `null` is a draw. */
+  winner_seats: (number | null)[];
+}
+
+/** What the server publishes beside a native seat's view: the start readiness, and the host's offers on the host's seat alone. */
+// @sync-with: crates/server-core/src/protocol.rs `NativeDraftReadings`
+export interface NativeDraftReadings {
+  start: StartReadiness;
+  host_offers?: HostOffers;
+}
+
 /** What an accepted native draft command produced (`DraftCommandAccepted.result`). */
 // @sync-with: crates/server-core/src/protocol.rs
 export type DraftCommandResult =
-  | { type: "Created"; data: { draft_code: string; player_token: string; seat_index: number } }
+  | {
+    type: "Created";
+    data: { draft_code: string; player_token: string; seat_index: number; stream_generation?: number };
+  }
   | {
     type: "Joined";
-    data: { draft_code: string; player_token: string; seat_index: number; view: DraftPlayerView };
+    data: {
+      draft_code: string;
+      player_token: string;
+      seat_index: number;
+      view: DraftPlayerView;
+      readings?: NativeDraftReadings;
+      stream_generation?: number;
+      server_now_ms?: number;
+    };
   }
-  | { type: "Reconnected"; data: { view: DraftPlayerView } }
-  | { type: "Applied"; data: { prompt_id: FifoPromptId | null; view: DraftPlayerView } };
+  | {
+    type: "Reconnected";
+    data: {
+      view: DraftPlayerView;
+      readings?: NativeDraftReadings;
+      stream_generation?: number;
+      pending_command?: PendingCommandOutcome;
+      server_now_ms?: number;
+    };
+  }
+  | {
+    type: "Applied";
+    data: {
+      prompt_id: FifoPromptId | null;
+      view: DraftPlayerView;
+      readings?: NativeDraftReadings;
+      server_now_ms?: number;
+    };
+  };
 
 /** Why a native draft command was refused (`DraftCommandRefused.refusal`). */
 // @sync-with: crates/server-core/src/protocol.rs
 export type DraftCommandRefusal =
   | { type: "PasswordRequired" }
-  | { type: "Rejected"; data: { reason: string } };
+  | { type: "Rejected"; data: { reason: string } }
+  | { type: "ResultUnsaved" };
+
+/** The refusal of a native draft action whose bytes could not be saved before its send. */
+function commandSaveError(): AdapterError {
+  return new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, i18n.t("podError.recoverySave", { ns: "draft" }), true);
+}
+
+/**
+ * The server's refusal of a replacement whose seat's match game has not
+ * reported its result yet.
+ */
+// @sync-with: crates/server-core/src/draft_session.rs `REPLACE_WAITS_FOR_THE_SEATS_GAME`
+export const REPLACE_WAITS_FOR_THE_SEATS_GAME = "this seat's match game has not reported its result yet";
 
 /**
  * The player-visible error for a refused native draft command: the protected
- * pod's password text through `t()`, or the server's reason as written.
+ * pod's password text through `t()`, a replacement refused while its seat's
+ * game runs as the pod's waiting-for-results text, or the server's reason as
+ * written. A seat's durable action answered `ResultUnsaved` is resent, not
+ * refused; any other command answered so reports that its result was not saved.
  */
 function draftCommandRefusalError(refusal: DraftCommandRefusal): AdapterError {
   switch (refusal.type) {
@@ -153,10 +266,52 @@ function draftCommandRefusalError(refusal: DraftCommandRefusal): AdapterError {
         true,
       );
     case "Rejected":
+      if (refusal.data.reason === REPLACE_WAITS_FOR_THE_SEATS_GAME) {
+        return new AdapterError("ACTION_REJECTED", i18n.t("podPhaseView.waitingResults", { ns: "draft" }), true);
+      }
       return new AdapterError("ACTION_REJECTED", refusal.data.reason, true);
+    case "ResultUnsaved":
+      return commandSaveError();
     default:
       return assertNever(refusal);
   }
+}
+
+/**
+ * What this adapter last heard about its seat's command stream from an
+ * accepted create, join or reattach on its current socket. `unanswered` is
+ * the command this adapter saved, or found saved at its fresh reattach, whose
+ * answer it has not seen.
+ */
+type NativeSeatStream =
+  | { kind: "unattached" }
+  | { kind: "legacy" }
+  | { kind: "granted"; generation: number; unanswered: NativeDraftCommand | null };
+
+/** The refusal of an attachment result whose `stream_generation` is not a generation. */
+function invalidSeatStreamError(): AdapterError {
+  return new AdapterError("ACTION_REJECTED", "The server named an invalid draft command stream", false);
+}
+
+/** The resend delays of a durable action answered `ResultUnsaved`; the last repeats. */
+const RESULT_UNSAVED_RESEND_MS = [1000, 2000, 4000, 8000] as const;
+
+/** The prompt a saved action frame answers: a `Select`'s, `null` for every other action. */
+function savedFramePrompt(frame: string): FifoPromptId | null {
+  try {
+    const action = (JSON.parse(frame) as { data?: { action?: { type?: unknown; data?: { prompt_id?: FifoPromptId } } } })
+      .data?.action;
+    return action?.type === "Select" ? action.data?.prompt_id ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether two saved commands are the same command of the same seat token. */
+function sameNativeDraftCommand(left: NativeDraftCommand, right: NativeDraftCommand): boolean {
+  return left.playerToken === right.playerToken
+    && left.generation === right.generation
+    && left.requestId === right.requestId;
 }
 
 /**
@@ -187,7 +342,17 @@ export type ServerDraftAdapterEvent =
    * before that operation's caller resumes.
    */
   | { type: "incompatible"; failure: Draft27CompatibilityError }
-  | { type: "matchStarting"; matchId: string; round: number; opponentName: string; gameCode: string }
+  | {
+    type: "matchStarting";
+    matchId: string;
+    fullKey: FullSessionKey;
+    yourPlayer: PlayerId;
+    /** The opponent's player in the Full game, as the server assigned it. */
+    opponentPlayer: PlayerId;
+    round: number;
+    opponentName: string;
+    gameCode: string;
+  }
   | { type: "timerSync"; remainingMs: number }
   | { type: "draftOver"; standings: StandingEntry[] }
   | { type: "draftActionRejected"; reason: string }
@@ -231,8 +396,43 @@ type DraftInit = {
   requestId: number;
 } & (
   | { kind: "create" }
-  | { kind: "reconnect"; draftCode: string; playerToken: string }
+  | {
+    kind: "reconnect";
+    draftCode: string;
+    playerToken: string;
+    /** The command its `ReconnectDraft` asks about, once its frame is built. */
+    asked: NativeDraftCommand | null;
+  }
 );
+
+/**
+ * An attachment's setup frame: ready at the call, or, for the reattach of a
+ * seat this adapter has not attached, built once the seat's saved command has
+ * been read.
+ */
+type AttachmentSetup =
+  | { kind: "ready"; frame: unknown }
+  | { kind: "freshReattach"; seat: NativeDraftCommandSeat; requestId: number };
+
+/** The `ReconnectDraft` frame, asking about `asked` when it names a command. */
+function reconnectDraftFrame(
+  draftCode: string,
+  playerToken: string,
+  requestId: number,
+  asked: NativeDraftCommand | null,
+): unknown {
+  return {
+    type: "ReconnectDraft",
+    data: {
+      draft_code: draftCode,
+      player_token: playerToken,
+      request_id: requestId,
+      ...(asked !== null
+        ? { pending_command: { stream_generation: asked.generation, request_id: asked.requestId } }
+        : {}),
+    },
+  };
+}
 
 type AttachmentOwner =
   | { type: "init"; init: DraftInit }
@@ -245,7 +445,15 @@ type AttachmentOwner =
 /** The pending native draft command a correlated result answers. */
 type DraftCommandOwner =
   | { kind: "init"; init: DraftInit }
-  | { kind: "action"; answers: DraftActionAnswer }
+  | {
+    kind: "action";
+    answers: DraftActionAnswer;
+    prompt: FifoPromptId | null;
+    /** The command saved before its send, on a seat holding a granted stream. */
+    saved: NativeDraftCommand | null;
+    /** The view displayed when the command was first answered `ResultUnsaved`. */
+    unsaved: { displayed: DraftPlayerView | null } | null;
+  }
   | { kind: "matchReattach" };
 
 /** The accepted result a pending action expects: a join's seat, or an applied action. */
@@ -295,6 +503,251 @@ function fullSessionKeysEqual(
     && left.generation === right.generation;
 }
 
+/** The identity of the draft match whose `GameStarted` this adapter accepted. */
+export interface NativeDraftMatchIdentity {
+  matchId: string;
+  fullKey: FullSessionKey;
+  yourPlayer: PlayerId;
+}
+
+type NativeViewAdmission =
+  | { ok: true; view: DraftPlayerView }
+  | { ok: false; error: Draft27CompatibilityError };
+
+/** Whether a received value says it is a FIFO view, whatever else it holds. */
+function claimsFifoFlow(raw: unknown): boolean {
+  return typeof raw === "object" && raw !== null && (raw as { flow?: unknown }).flow === "FifoAsync";
+}
+
+/**
+ * The native route's only door for a view (a Joined, Reconnected or Applied
+ * result, and `DraftStateUpdate`). A view that says it is FIFO is admitted only
+ * whole: the seat's complete FIFO record (`draftViewSessionId`, the wire
+ * validator), and a prompt, when it publishes one, for this seat and this
+ * session. `seat` is the authenticated seat. Every other view, a FIFO view
+ * that fails any part included, meets the shared classifier, which answers
+ * `fifo_flow` for that one. An admitted view is cloned once, and that clone is
+ * the one the adapter stores, emits and resolves; a refused view is never
+ * cloned.
+ */
+function admitNativeDraftView(raw: DraftPlayerView, seat: number | null): NativeViewAdmission {
+  if (claimsFifoFlow(raw)) {
+    const sessionId = draftViewSessionId(raw);
+    const prompt = sessionId === null ? null : draftViewPrompt(raw);
+    const whole = sessionId !== null
+      && (prompt === null || (prompt.seat === seat && prompt.session_id === sessionId));
+    if (whole) return { ok: true, view: structuredClone(raw) };
+  }
+  const admission = classifyDraft27Compatibility(raw);
+  return admission.ok ? { ok: true, view: structuredClone(raw) } : admission;
+}
+
+/** Whether a received value is a non-negative integer: a seat index, a round or a clock reading. */
+function isNonNegativeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/** Whether a received value is a list of seat indexes. */
+function isSeatIndexList(value: unknown): value is number[] {
+  return Array.isArray(value) && value.every(isNonNegativeInteger);
+}
+
+/** Whether a received value lists the results the host may record: each pairing's winners, `null` a draw. */
+function isOverrideOfferList(value: unknown): value is OverrideOffer[] {
+  return Array.isArray(value) && value.every((offer: unknown) => {
+    if (typeof offer !== "object" || offer === null) return false;
+    const { match_id: matchId, winner_seats: winners } = offer as { match_id?: unknown; winner_seats?: unknown };
+    return typeof matchId === "string" && Array.isArray(winners)
+      && winners.every((seat) => seat === null || isNonNegativeInteger(seat));
+  });
+}
+
+/** Whether a received value is one of the server's start answers. */
+function isStartAdmission(value: unknown): value is StartAdmission {
+  return START_ADMISSIONS.some((admission) => admission === value);
+}
+
+/**
+ * The readings a carrier holds beside its view, as a fresh copy, when they
+ * have the server's shape; null when they are absent or have any other shape.
+ * Readings never refuse their frame: a view keeps its own admission, and
+ * readings that are not the server's read as absent, so nothing opens.
+ */
+function admitNativeDraftReadings(raw: unknown): NativeDraftReadings | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const { start, host_offers: offers } = raw as { start?: unknown; host_offers?: unknown };
+  if (typeof start !== "object" || start === null) return null;
+  const { filled_seats: filled, start: admission } = start as { filled_seats?: unknown; start?: unknown };
+  if (!isSeatIndexList(filled) || !isStartAdmission(admission)) return null;
+  const readiness: StartReadiness = { filled_seats: [...filled], start: admission };
+  if (offers === undefined) return { start: readiness };
+  if (typeof offers !== "object" || offers === null) return null;
+  const {
+    replace_seats: replace,
+    override_matches: overrides,
+    override_results: results,
+    advance_round: advance,
+  } = offers as {
+    replace_seats?: unknown;
+    override_matches?: unknown;
+    override_results?: unknown;
+    advance_round?: unknown;
+  };
+  if (!isSeatIndexList(replace) || !Array.isArray(overrides)
+    || !overrides.every((matchId) => typeof matchId === "string")
+    || (results !== undefined && !isOverrideOfferList(results))
+    || (advance !== undefined && !isNonNegativeInteger(advance))) {
+    return null;
+  }
+  const hostOffers: HostOffers = { replace_seats: [...replace], override_matches: [...overrides] };
+  if (results !== undefined) {
+    hostOffers.override_results = results.map(({ match_id, winner_seats }) => ({
+      match_id,
+      winner_seats: [...winner_seats],
+    }));
+  }
+  if (advance !== undefined) hostOffers.advance_round = advance;
+  return { start: readiness, host_offers: hostOffers };
+}
+
+/** Whether the seat attachment that admitted a view has ended. */
+interface NativeSeatAttachment {
+  ended: boolean;
+}
+
+/**
+ * The server's clock reading a carrier held beside its view (`server_now_ms`,
+ * in the domain of the view's deadlines), with the device's monotonic clock
+ * (`performance.now()`) when the view was admitted.
+ */
+interface NativeDraftServerClock {
+  readonly serverNowMs: number;
+  readonly receivedAtMs: number;
+}
+
+/**
+ * Each admitted view's one clone, with the readings and the server clock
+ * reading it arrived with, and the attachment that admitted it.
+ */
+const admittedViews = new WeakMap<
+  DraftPlayerView,
+  {
+    readonly readings: NativeDraftReadings | null;
+    readonly clock: NativeDraftServerClock | null;
+    readonly attachment: NativeSeatAttachment;
+  }
+>();
+
+/**
+ * The readings the server published beside `view`, when `view` is a clone this
+ * route admitted with them and the seat attachment that admitted it has not
+ * ended; null for any other view, a P2P view included.
+ */
+export function nativeDraftReadingsOf(view: DraftPlayerView): NativeDraftReadings | null {
+  const admitted = admittedViews.get(view);
+  return admitted !== undefined && !admitted.attachment.ended ? admitted.readings : null;
+}
+
+/**
+ * Whether `view` is a clone this route admitted under a seat attachment that
+ * has since ended: its seat's socket closed, so the connection-lost screen
+ * stands until a later attachment's view arrives.
+ */
+export function nativeDraftAttachmentEnded(view: DraftPlayerView): boolean {
+  return admittedViews.get(view)?.attachment.ended ?? false;
+}
+
+/**
+ * The server's clock now, estimated for `view`: the reading the server sent
+ * beside it plus the device's monotonic time elapsed since it arrived
+ * (`monotonicNowMs` is a `performance.now()` reading), so a skewed wall clock
+ * never moves it. Null when `view` arrived with no reading: a P2P view, a
+ * native view from a server that sends none, or a clone this route did not
+ * admit. The reading outlives its attachment, since the server's clock does
+ * not depend on the socket.
+ */
+export function nativeDraftServerNowMs(view: DraftPlayerView, monotonicNowMs: number): number | null {
+  const clock = admittedViews.get(view)?.clock ?? null;
+  if (clock === null) return null;
+  return clock.serverNowMs + Math.max(0, monotonicNowMs - clock.receivedAtMs);
+}
+
+/**
+ * A carrier's view through the route's one door (`admitNativeDraftView`),
+ * recorded with the readings and the server clock reading it arrived with,
+ * and the attachment that admitted it. A reading that is not a non-negative
+ * integer records no clock. A refused view has no clone, so nothing is
+ * recorded for it.
+ */
+function admitNativeDraftPublication(
+  rawView: DraftPlayerView,
+  rawReadings: unknown,
+  rawServerNowMs: unknown,
+  seat: number | null,
+  attachment: NativeSeatAttachment,
+): NativeViewAdmission {
+  const admission = admitNativeDraftView(rawView, seat);
+  if (!admission.ok) return admission;
+  const clock = isNonNegativeInteger(rawServerNowMs)
+    ? { serverNowMs: rawServerNowMs, receivedAtMs: performance.now() }
+    : null;
+  admittedViews.set(admission.view, { readings: admitNativeDraftReadings(rawReadings), clock, attachment });
+  return admission;
+}
+
+/**
+ * A legacy status's place in core's transitions within one round: a pick or a
+ * pause inside `Drafting`, then deckbuilding, the round's match, its results,
+ * and the `Pairing` that `AdvanceRound` opens in the same round before
+ * `GeneratePairings` moves to the next. A legacy view never carries `Review`
+ * (the shared classifier refuses it); it ranks with `Drafting`.
+ */
+function legacyStatusRank(status: DraftStatus): number {
+  switch (status) {
+    case "Lobby":
+      return 0;
+    case "Drafting":
+    case "Paused":
+    case "Review":
+      return 1;
+    case "Deckbuilding":
+      return 2;
+    case "MatchInProgress":
+      return 3;
+    case "RoundComplete":
+      return 4;
+    case "Pairing":
+      return 5;
+    case "Complete":
+    case "Abandoned":
+      return 6;
+    default:
+      return assertNever(status);
+  }
+}
+
+/**
+ * The view this adapter displays once `candidate` is admitted: `candidate`, or
+ * the one already displayed. Two monotone policies, one per flow. FIFO: the
+ * same session's revision, never older. Legacy: `(current_round, status
+ * rank)`, never lower; an equal key (a pick inside `Drafting`) is displayed,
+ * since the legacy server publishes in order. A seat's session and flow never
+ * change on one adapter, so a view of another session or flow is not
+ * displayed. With nothing displayed yet, the candidate is.
+ */
+function laterNativeDraftView(displayed: DraftPlayerView | null, candidate: DraftPlayerView): DraftPlayerView {
+  if (displayed === null) return candidate;
+  if (displayed.flow === "FifoAsync" || candidate.flow === "FifoAsync") {
+    if (displayed.flow !== "FifoAsync" || candidate.flow !== "FifoAsync") return displayed;
+    if (candidate.fifo.state.session_id !== displayed.fifo.state.session_id) return displayed;
+    return candidate.fifo.state.revision >= displayed.fifo.state.revision ? candidate : displayed;
+  }
+  if (candidate.current_round !== displayed.current_round) {
+    return candidate.current_round > displayed.current_round ? candidate : displayed;
+  }
+  return legacyStatusRank(candidate.status) >= legacyStatusRank(displayed.status) ? candidate : displayed;
+}
+
 export interface ServerDraftAdapterOptions {
   /**
    * Supplies the negotiated StateCodecV1 decoder session for an attachment.
@@ -323,14 +776,20 @@ export interface ServerDraftAdapterOptions {
  * Per T-59-09: does NOT send ReportMatchResult on GameOver — server
  * handles match result reporting automatically.
  *
- * Every native draft command (create, join, reconnect, each draft action and
- * a match transition's reattach) carries a request id this adapter mints, and
- * settles only on the `DraftCommandAccepted` or `DraftCommandRefused` that
- * carries that id, on the socket the command was written on, and only with the
- * result kind the command expects. An unsolicited `DraftStateUpdate`, a peer's
- * broadcast, an `Error`, another socket's frame or another command's result
- * settles nothing, and a result no pending command owns changes nothing. Every
- * view a result carries is classified before any effect.
+ * Every native draft command (create, join, reconnect, each draft action --
+ * `StartDraft`, `Pick`, `PickWithDraftEffect`, `Select`, `SharedStackDecision`,
+ * `SubmitDeck` and the host's `ReplaceSeatWithBot`, `AdvanceRound`,
+ * `ReportMatchResult` and `Control` (pause, resume) -- and a match
+ * transition's reattach) carries a request id
+ * this adapter mints, and settles only on the `DraftCommandAccepted` or
+ * `DraftCommandRefused` that carries that id, on the socket the command was
+ * written on, and only with the result kind the command expects; a `Select`
+ * settles only on an `Applied` echoing its prompt. An unsolicited
+ * `DraftStateUpdate`, a peer's broadcast, an `Error`, a `RequestRejected`, another socket's frame
+ * or another command's result settles nothing, and a result no pending
+ * command owns changes nothing. Every view a result or update carries is
+ * admitted (`admitNativeDraftView`) before any effect, and the display only
+ * moves forward (`laterNativeDraftView`).
  * A new attachment supersedes pending initialization and cancels an attachment
  * whose setup has not been sent; setup-sent draft actions retain their replies.
  * A refusal rejects its command without retiring the transport: the seat may
@@ -395,10 +854,35 @@ export class ServerDraftAdapter implements EngineAdapter {
   private draftResolve: ((view: DraftPlayerView) => void) | null = null;
   private draftReject: ((error: Error) => void) | null = null;
   // Meaningful only while the callback pair owns an action.
-  private draftActionStage: "PreparingDeck" | "AwaitingReply" = "AwaitingReply";
+  private draftActionStage: "PreparingDeck" | "SavingCommand" | "AwaitingReply" = "AwaitingReply";
   private draftActionSocket: PhaseSocketTransport | null = null;
-  /** The id and expected result of the action the pair owns, once its frame is built. */
-  private draftActionCommand: { requestId: number; answers: DraftActionAnswer } | null = null;
+  /**
+   * The id and expected result of the action the pair owns, once its frame is
+   * built, with the prompt it was sent for (`null` for every action but `Select`)
+   * and, on a seat holding a granted stream, the command saved before its send.
+   * `unsaved` records the view displayed at the command's first `ResultUnsaved`
+   * answer, and is never overwritten: the original result a resend is answered
+   * with is not displayed over a view received after that answer.
+   */
+  private draftActionCommand: {
+    requestId: number;
+    answers: DraftActionAnswer;
+    prompt: FifoPromptId | null;
+    saved: NativeDraftCommand | null;
+    unsaved: { displayed: DraftPlayerView | null } | null;
+  } | null = null;
+  /** The seat's command stream as this adapter last heard it. */
+  private seatStream: NativeSeatStream = { kind: "unattached" };
+  /**
+   * The seat attachment views are admitted under. It ends where the seat's
+   * current socket closes (the `disconnected` event), and a later attachment
+   * of this adapter takes a new one.
+   */
+  private seatAttachment: NativeSeatAttachment = { ended: false };
+  /** The canonical form of the server URL, under which this seat's commands are saved. */
+  private readonly commandEndpoint: string | null;
+  /** The pending resend of a durable action answered `ResultUnsaved`. */
+  private resultUnsavedResend: { timer: ReturnType<typeof setTimeout>; attempt: number } | null = null;
   /**
    * The reattach a match transition wrote (`DraftMatchStart`), with the socket
    * it was written on. It has no caller; its own result installs its view.
@@ -444,6 +928,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     options: ServerDraftAdapterOptions = {},
   ) {
     this.stateCodecProvider = options.stateCodecSessionProvider;
+    this.commandEndpoint = canonicalNativeDraftEndpoint(serverUrl);
   }
 
   // ── Public accessors ───────────────────────────────────────────────
@@ -466,6 +951,17 @@ export class ServerDraftAdapter implements EngineAdapter {
 
   get currentMatchId(): string | null {
     return this.activeMatchId;
+  }
+
+  /**
+   * The match `DraftMatchStart` announced, once that match's own `GameStarted`
+   * was accepted (its full key), with the game seat the server assigned; null
+   * before then.
+   */
+  get currentMatchIdentity(): NativeDraftMatchIdentity | null {
+    if (this.activeMatchId === null || this._playerId === null || this.activeFullKey === null
+      || !fullSessionKeysEqual(this.acceptedFullKey, this.activeFullKey)) return null;
+    return { matchId: this.activeMatchId, fullKey: this.activeFullKey, yourPlayer: this._playerId };
   }
 
   /** The seat this adapter holds, or null until it holds all of it. */
@@ -751,7 +1247,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     }
     return new Promise<void>((resolve, reject) => {
       const requestId = this.mintDraftRequestId();
-      this.beginAttachment({ type: "init", init: { kind: "create", requestId, resolve, reject } }, {
+      this.beginAttachment({ type: "init", init: { kind: "create", requestId, resolve, reject } }, { kind: "ready", frame: {
         type: "CreateDraftWithSettings",
         data: {
           display_name: settings.displayName,
@@ -767,7 +1263,7 @@ export class ServerDraftAdapter implements EngineAdapter {
           ...(settings.fifoPolicy !== undefined ? { fifo_policy: settings.fifoPolicy } : {}),
           request_id: requestId,
         },
-      });
+      } });
     });
   }
 
@@ -854,8 +1350,8 @@ export class ServerDraftAdapter implements EngineAdapter {
       }
 
       const requestId = this.mintDraftRequestId();
-      this.draftActionCommand = { requestId, answers: "Joined" };
-      this.beginAttachment({ type: "join", resolve, reject }, {
+      this.draftActionCommand = { requestId, answers: "Joined", prompt: null, saved: null, unsaved: null };
+      this.beginAttachment({ type: "join", resolve, reject }, { kind: "ready", frame: {
         type: "JoinDraftWithPassword",
         data: {
           draft_code: draftCode,
@@ -863,28 +1359,138 @@ export class ServerDraftAdapter implements EngineAdapter {
           password: password ?? null,
           request_id: requestId,
         },
-      });
+      } });
     });
   }
 
-  async submitPick(cardInstanceId: string): Promise<DraftPlayerView> {
-    if (this.seatIndex === null || this.draftCode === null) {
-      throw new AdapterError("PHASE_ERROR", "Not in a draft session", false);
-    }
-    this.assertNoReattachInterval();
-    if (this.draftView?.pool.some((card) => card.instance_id === cardInstanceId)) {
-      // An already-owned instance can never be the outcome of this request,
-      // and the server would refuse it. Refuse before claiming the slot so
-      // nothing is sent.
-      throw new AdapterError("PHASE_ERROR", "That card is already in your draft pool", false);
-    }
+  /** One legacy pick step: every card it takes, in one `Pick`. */
+  async submitPick(cardInstanceIds: readonly string[]): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    this.assertNoneAlreadyOwned(cardInstanceIds);
     return new Promise<DraftPlayerView>((resolve, reject) => {
       if (!this.claimDraftAction("Pick", resolve, reject)) return;
       this.sendDraftAction(this.draftCode, {
         type: "Pick",
-        data: { seat: this.seatIndex, card_instance_ids: [cardInstanceId] },
+        data: { seat: this.seatIndex, card_instance_ids: [...cardInstanceIds] },
       });
     });
+  }
+
+  /**
+   * One legacy pick that uses a draft-effect card (Cogwork Librarian: "As you
+   * draft a card, you may draft an additional card from that booster pack. If
+   * you do, put this card into that booster pack."). The legacy reducer's own
+   * rule decides how many cards it takes.
+   */
+  async submitPickWithDraftEffect(
+    effectCardInstanceId: string,
+    cardInstanceIds: readonly string[],
+  ): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    this.assertNoneAlreadyOwned(cardInstanceIds);
+    return new Promise<DraftPlayerView>((resolve, reject) => {
+      if (!this.claimDraftAction("PickWithDraftEffect", resolve, reject)) return;
+      this.sendDraftAction(this.draftCode, {
+        type: "PickWithDraftEffect",
+        data: {
+          seat: this.seatIndex,
+          effect_card_instance_id: effectCardInstanceId,
+          card_instance_ids: [...cardInstanceIds],
+        },
+      });
+    });
+  }
+
+  /** Starts the pod. The server authorizes its creator's seat only. */
+  async startDraft(): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    return new Promise<DraftPlayerView>((resolve, reject) => {
+      if (!this.claimDraftAction("StartDraft", resolve, reject)) return;
+      this.sendDraftAction(this.draftCode, { type: "StartDraft" });
+    });
+  }
+
+  /**
+   * Seats a bot in `seat`. The server authorizes its creator's seat only;
+   * core names the bot seat, so no name is sent.
+   */
+  async replaceSeatWithBot(seat: number): Promise<DraftPlayerView> {
+    return this.sendHostCommand("ReplaceSeatWithBot", { type: "ReplaceSeatWithBot", data: { seat } });
+  }
+
+  /** Opens the next round of a Casual pod. */
+  async advanceRound(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("AdvanceRound", { type: "AdvanceRound" });
+  }
+
+  /** Records `winnerSeat` (null for a draw) as the result of `matchId`. */
+  async overrideMatchResult(matchId: string, winnerSeat: number | null): Promise<DraftPlayerView> {
+    return this.sendHostCommand("ReportMatchResult", {
+      type: "ReportMatchResult",
+      data: { match_id: matchId, winner_seat: winnerSeat },
+    });
+  }
+
+  /** Pauses a FIFO pod, as core's `Control`. */
+  async requestPause(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("Control", {
+      type: "Control",
+      data: { control: { type: "Pause", reason: "PausedByHost" } },
+    });
+  }
+
+  /** Resumes a paused FIFO pod, as core's `Control`. */
+  async requestResume(): Promise<DraftPlayerView> {
+    return this.sendHostCommand("Control", { type: "Control", data: { control: { type: "Resume" } } });
+  }
+
+  /** One host command on the draft action slot, with no prompt. */
+  private sendHostCommand(name: string, action: unknown): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    return new Promise<DraftPlayerView>((resolve, reject) => {
+      if (!this.claimDraftAction(name, resolve, reject)) return;
+      this.sendDraftAction(this.draftCode, action);
+    });
+  }
+
+  /**
+   * One FIFO selection on the prompt it was composed for: the four fields the
+   * engine accepts, verbatim, for this seat. It settles only on an `Applied`
+   * that echoes that prompt.
+   */
+  async select(selection: LocalFifoSelection): Promise<DraftPlayerView> {
+    this.assertDraftActionReady();
+    return new Promise<DraftPlayerView>((resolve, reject) => {
+      if (!this.claimDraftAction("Select", resolve, reject)) return;
+      this.sendDraftAction(this.draftCode, {
+        type: "Select",
+        data: {
+          seat: this.seatIndex,
+          prompt_id: selection.prompt_id,
+          picked_card_instance_ids: selection.picked_card_instance_ids,
+          burned_card_instance_ids: selection.burned_card_instance_ids,
+          effect_card_instance_ids: selection.effect_card_instance_ids,
+        },
+      }, selection.prompt_id);
+    });
+  }
+
+  /** A seat-bound draft action needs the whole seat and no open reattach interval. */
+  private assertDraftActionReady(): void {
+    if (this.seatIndex === null || this.draftCode === null) {
+      throw new AdapterError("PHASE_ERROR", "Not in a draft session", false);
+    }
+    this.assertNoReattachInterval();
+  }
+
+  /**
+   * An already-owned instance can never be the outcome of a pick, and the
+   * server would refuse it. Refused before the slot is claimed, so nothing is sent.
+   */
+  private assertNoneAlreadyOwned(cardInstanceIds: readonly string[]): void {
+    if (this.draftView?.pool.some((card) => cardInstanceIds.includes(card.instance_id))) {
+      throw new AdapterError("PHASE_ERROR", "That card is already in your draft pool", false);
+    }
   }
 
   /**
@@ -979,14 +1585,175 @@ export class ServerDraftAdapter implements EngineAdapter {
    * on the action slot at the write, so the action settles only on the result
    * that carries it. A frame that cannot be written settles the action first
    * and is announced after, so a throwing listener cannot strand the slot.
+   * `prompt` is the prompt a `Select` was sent for, which its `Applied` must echo.
    */
-  private sendDraftAction(draftCode: string | null, action: unknown): void {
+  private sendDraftAction(draftCode: string | null, action: unknown, prompt: FifoPromptId | null = null): void {
+    const stream = this.seatStream;
+    if (stream.kind === "granted") {
+      void this.sendDurableDraftAction(draftCode, action, prompt, stream.generation);
+      return;
+    }
     const requestId = this.mintDraftRequestId();
-    this.draftActionCommand = { requestId, answers: "Applied" };
+    this.draftActionCommand = { requestId, answers: "Applied", prompt, saved: null, unsaved: null };
     const failure = this.trySend({ type: "DraftAction", data: { draft_code: draftCode, action, request_id: requestId } });
     if (failure === null) return;
     this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
     this.emit({ type: "error", message: failure });
+  }
+
+  /**
+   * A seat holding a granted stream saves each action's exact frame, naming
+   * the held generation, before its first send; a frame that could not be
+   * saved is never sent. Nothing is saved or written while a reattach is
+   * unanswered (the durable interval) or when the socket cannot carry the
+   * frame. After the save, the frame is written only if its slot, its socket
+   * and the held generation are unchanged and no reattach began meanwhile;
+   * otherwise the saved record stays, never sent, and a later question about
+   * it answers that it was never applied.
+   */
+  private async sendDurableDraftAction(
+    draftCode: string | null,
+    action: unknown,
+    prompt: FifoPromptId | null,
+    generation: number,
+  ): Promise<void> {
+    if (this.durableIntervalOpen()) {
+      this.settleDraftAction(new AdapterError(
+        AdapterErrorCode.ACTION_NOT_SENT,
+        i18n.t("stateCodec.reconnectSubmissionNotSent"),
+        true,
+      ));
+      return;
+    }
+    const socket = this.ws;
+    if (socket === null || socket.readyState !== WebSocket.OPEN) {
+      this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
+      this.emit({ type: "error", message: "Cannot send message: WebSocket is not open." });
+      return;
+    }
+    const playerToken = this.draftToken;
+    const seatIndex = this.seatIndex;
+    if (draftCode === null || playerToken === null || seatIndex === null) {
+      this.settleDraftAction(new AdapterError("PHASE_ERROR", "Not in a draft session", false));
+      return;
+    }
+    const requestId = this.mintDraftRequestId();
+    const frame = JSON.stringify({
+      type: "DraftAction",
+      data: { draft_code: draftCode, action, request_id: requestId, stream_generation: generation },
+    });
+    const command = {
+      requestId,
+      answers: "Applied" as const,
+      prompt,
+      saved: null as NativeDraftCommand | null,
+      unsaved: null as { displayed: DraftPlayerView | null } | null,
+    };
+    this.draftActionCommand = command;
+    // Recorded before the save, so the socket's close settles a save that never ends.
+    this.draftActionSocket = socket;
+    this.draftActionStage = "SavingCommand";
+    const saving: NativeDraftCommand = {
+      endpoint: this.commandEndpoint, draftCode, seatIndex, playerToken, generation, requestId, frame,
+    };
+    let saved: "saved" | "superseded";
+    try {
+      saved = await savePendingNativeDraftCommand(saving);
+    } catch {
+      if (this.draftActionCommand === command) this.settleDraftAction(commandSaveError());
+      return;
+    }
+    // Only the seat that saved it asks about it: another seat's attachment
+    // never carries it, while the same seat keeps it across a newer grant.
+    if (saved === "saved" && this.seatStream.kind === "granted" && this.holdsCommandSeat(saving)) {
+      this.seatStream = { ...this.seatStream, unanswered: saving };
+    }
+    // A close, a dispose or another settlement already answered the caller.
+    if (this.draftActionCommand !== command) return;
+    if (saved === "superseded") {
+      this.settleDraftAction(commandSaveError());
+      return;
+    }
+    command.saved = saving;
+    if (this.ws !== socket || socket.readyState !== WebSocket.OPEN) {
+      this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
+      return;
+    }
+    const held = this.seatStream;
+    if (this.durableIntervalOpen() || held.kind !== "granted" || held.generation !== generation) {
+      this.settleDraftAction(new AdapterError(
+        AdapterErrorCode.ACTION_NOT_SENT,
+        i18n.t("stateCodec.reconnectSubmissionNotSent"),
+        true,
+      ));
+      return;
+    }
+    this.draftActionStage = "AwaitingReply";
+    const failure = this.trySendText(frame, socket);
+    if (failure === null) return;
+    this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
+    this.emit({ type: "error", message: failure });
+  }
+
+  /** Whether `seat` is the seat this adapter holds now: its endpoint, draft, seat index and token. */
+  private holdsCommandSeat(seat: NativeDraftCommandSeat): boolean {
+    return seat.endpoint === this.commandEndpoint
+      && seat.draftCode === this.draftCode
+      && seat.seatIndex === this.seatIndex
+      && seat.playerToken === this.draftToken;
+  }
+
+  /**
+   * The durable interval: from a reattach's call to its own result, and while
+   * a match transition's reattach is unanswered. A durable action is neither
+   * saved nor written during it, since the seat's generation is about to move.
+   */
+  private durableIntervalOpen(): boolean {
+    return this.pendingInit?.kind === "reconnect"
+      || this.confirmingAttachment !== null
+      || this.matchReattach !== null;
+  }
+
+  /**
+   * Writes a durable action's saved frame again after `ResultUnsaved`, on the
+   * socket it was sent on, while that action's slot is unchanged. A resend is
+   * the same command, so no reattach holds it back.
+   */
+  private scheduleResultUnsavedResend(): void {
+    const command = this.draftActionCommand;
+    const socket = this.draftActionSocket;
+    const saved = command?.saved ?? null;
+    if (command === null || socket === null || saved === null) return;
+    const attempt = this.resultUnsavedResend === null ? 0 : this.resultUnsavedResend.attempt + 1;
+    this.clearResultUnsavedResend();
+    const delay = RESULT_UNSAVED_RESEND_MS[Math.min(attempt, RESULT_UNSAVED_RESEND_MS.length - 1)];
+    const timer = setTimeout(() => {
+      if (this.draftActionCommand !== command || this.draftActionSocket !== socket
+        || this.draftActionStage !== "AwaitingReply") return;
+      const failure = this.trySendText(saved.frame, socket);
+      if (failure === null) return;
+      this.settleDraftAction(new AdapterError("WS_CLOSED", "Failed to send draft action", true));
+      this.emit({ type: "error", message: failure });
+    }, delay);
+    this.resultUnsavedResend = { timer, attempt };
+  }
+
+  private clearResultUnsavedResend(): void {
+    if (this.resultUnsavedResend === null) return;
+    clearTimeout(this.resultUnsavedResend.timer);
+    this.resultUnsavedResend = null;
+  }
+
+  /**
+   * The answer to a saved command, or to a reattach's question about it: its
+   * record is cleared exactly, and so is this adapter's memory of it.
+   */
+  private answerSavedCommand(command: NativeDraftCommand): void {
+    const stream = this.seatStream;
+    if (stream.kind === "granted" && stream.unanswered !== null && sameNativeDraftCommand(stream.unanswered, command)) {
+      this.seatStream = { ...stream, unanswered: null };
+    }
+    void clearPendingNativeDraftCommand(command);
   }
 
   /**
@@ -1016,7 +1783,7 @@ export class ServerDraftAdapter implements EngineAdapter {
   private ownsSocketReply(socket: PhaseSocketTransport): boolean {
     if (this.unfinishedAttachment?.socket === socket) return true;
     if (this.submission.occupied && this.submissionSocket === socket) return true;
-    if (this.draftReject !== null && this.draftActionStage === "AwaitingReply"
+    if (this.draftReject !== null && this.draftActionStage !== "PreparingDeck"
       && this.draftActionSocket === socket) return true;
     for (const pending of this.pendingManaPaymentPreviews.values()) {
       if (pending.socket === socket) return true;
@@ -1049,6 +1816,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     this.draftReject = null;
     this.draftActionSocket = null;
     this.draftActionCommand = null;
+    this.clearResultUnsavedResend();
     if (result instanceof Error) reject(result);
     else resolve(result);
     this.retireIdleSockets();
@@ -1075,7 +1843,13 @@ export class ServerDraftAdapter implements EngineAdapter {
     if (action !== null && this.draftResolve !== null && this.draftReject !== null
       && this.draftActionStage === "AwaitingReply" && action.requestId === requestId
       && this.draftActionSocket === sourceSocket) {
-      return { kind: "action", answers: action.answers };
+      return {
+        kind: "action",
+        answers: action.answers,
+        prompt: action.prompt,
+        saved: action.saved,
+        unsaved: action.unsaved,
+      };
     }
     const reattach = this.matchReattach;
     if (reattach !== null && reattach.requestId === requestId && reattach.socket === sourceSocket) {
@@ -1102,53 +1876,144 @@ export class ServerDraftAdapter implements EngineAdapter {
   }
 
   /**
-   * An owned command's accepted result. A view it carries passes the shared
-   * classifier before any credential, view or phase is installed; an admitted
-   * one is installed only from the current socket, and the command settles
-   * either way.
+   * An owned command's accepted result. An `Applied` for a `Select` must echo
+   * the prompt that selection was sent for, or the command is rejected and
+   * nothing is written. A view a result carries is admitted with its readings
+   * (`admitNativeDraftPublication`, for the authenticated seat) before any credential,
+   * view or phase is written; from the current socket the display then takes
+   * whichever of it and the displayed view is later (`laterNativeDraftView`).
+   * The command settles with its own admitted view either way, so its caller
+   * can check what the server accepted while a later view stays displayed.
    */
   private acceptDraftCommand(
     owner: DraftCommandOwner,
     result: DraftCommandResult,
     sourceSocket: PhaseSocketTransport,
   ): void {
+    const current = this.ws === sourceSocket;
     switch (result.type) {
-      case "Created":
+      case "Created": {
+        const stream = this.grantedSeatStream(result.data.stream_generation);
+        if (stream === null) {
+          this.settleDraftCommand(owner, invalidSeatStreamError());
+          return;
+        }
         this.draftCode = result.data.draft_code;
         this.draftToken = result.data.player_token;
         this.seatIndex = result.data.seat_index;
+        if (current) this.seatStream = stream;
         this.settleDraftCommand(owner, null);
         this.emit({ type: "waitingForPlayers" });
         return;
+      }
       case "Joined":
       case "Reconnected":
       case "Applied": {
-        const view = result.data.view;
-        const admission = classifyDraft27Compatibility(view);
+        if (result.type === "Applied" && owner.kind === "action"
+          && !sameDraftPrompt(result.data.prompt_id ?? null, owner.prompt)) {
+          this.settleDraftCommand(owner, new AdapterError(
+            "ACTION_REJECTED",
+            "The server answered a draft action for another prompt",
+            false,
+          ));
+          return;
+        }
+        const stream = result.type === "Applied" ? undefined : this.grantedSeatStream(result.data.stream_generation);
+        if (stream === null) {
+          this.settleDraftCommand(owner, invalidSeatStreamError());
+          return;
+        }
+        const seat = result.type === "Joined" ? result.data.seat_index : this.seatIndex;
+        const admission = admitNativeDraftPublication(
+          result.data.view,
+          result.data.readings,
+          result.data.server_now_ms,
+          seat,
+          this.seatAttachment,
+        );
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, owner);
           return;
         }
-        const current = this.ws === sourceSocket;
+        const view = admission.view;
+        // A reattach that asked about a saved command hears what became of it.
+        const asked = result.type === "Reconnected" && owner.kind === "init" && owner.init.kind === "reconnect"
+          ? owner.init.asked
+          : null;
+        const outcome = asked !== null && result.type === "Reconnected" ? result.data.pending_command ?? null : null;
+        // Its original result, when it answers the prompt the command did, is
+        // admitted and displayed as any view is, with the reattach's clock
+        // reading, which the server took when it sent both.
+        let recovered: DraftPlayerView | null = null;
+        let refusedRecovery: Draft27CompatibilityError | null = null;
+        if (asked !== null && outcome?.type === "Committed"
+          && sameDraftPrompt(outcome.data.prompt_id ?? null, savedFramePrompt(asked.frame))) {
+          const recovery = admitNativeDraftPublication(
+            outcome.data.view,
+            outcome.data.readings,
+            result.data.server_now_ms,
+            seat,
+            this.seatAttachment,
+          );
+          if (recovery.ok) recovered = recovery.view;
+          else refusedRecovery = recovery.error;
+        }
         if (current) {
           if (result.type === "Joined") {
             this.draftCode = result.data.draft_code;
             this.draftToken = result.data.player_token;
             this.seatIndex = result.data.seat_index;
           }
-          this.draftView = view;
-          this.updatePhaseFromView(view);
+          if (stream !== undefined) this.seatStream = stream;
+          // On either flow, a resend's original result settles its command
+          // but is never displayed over a view received after the command's
+          // unsaved answer: it carries the readings of its staging, and a
+          // later view of the same revision may carry newer ones.
+          const superseded = result.type === "Applied" && owner.kind === "action" && owner.unsaved !== null
+            && this.draftView !== owner.unsaved.displayed;
+          if (!superseded) {
+            // The recovered result is folded before the reattach's own view, the
+            // newest the server holds, so it never displaces that view.
+            const displayed = recovered === null ? this.draftView : laterNativeDraftView(this.draftView, recovered);
+            this.draftView = laterNativeDraftView(displayed, view);
+            this.updatePhaseFromView(this.draftView);
+          }
+        }
+        if (asked !== null) {
+          if (outcome !== null) {
+            this.answerSavedCommand(asked);
+          } else if (this.seatStream.kind === "granted") {
+            // No answer: the command stays this seat's to ask about.
+            this.seatStream = { ...this.seatStream, unanswered: asked };
+          }
         }
         this.settleDraftCommand(owner, view);
-        // A reconnect's result is its only view. A join announces nothing, and
-        // an applied action's view is announced once by the pod's update that
-        // follows its result, as every other seat's is.
-        if (result.type === "Reconnected" && current) this.emit({ type: "draftViewUpdated", view });
+        // A reconnect's result is its only view, so it announces the displayed
+        // one. A join announces nothing, and an applied action's view is
+        // announced once by the pod's update that follows its result, as every
+        // other seat's is.
+        if (result.type === "Reconnected" && current && this.draftView !== null) {
+          this.emit({ type: "draftViewUpdated", view: this.draftView });
+        }
+        // A refused recovered result is reported as an unsolicited refused view is.
+        if (refusedRecovery !== null) this.refuseView(refusedRecovery, sourceSocket, null);
         return;
       }
       default:
         assertNever(result);
     }
+  }
+
+  /**
+   * The seat stream an accepted attachment result names: granted at its
+   * `stream_generation`, keeping what this seat has not seen answered; legacy
+   * when it names none; null for any value that is not a generation.
+   */
+  private grantedSeatStream(generation: unknown): NativeSeatStream | null {
+    if (generation === undefined) return { kind: "legacy" };
+    if (typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0) return null;
+    const held = this.seatStream;
+    return { kind: "granted", generation, unanswered: held.kind === "granted" ? held.unanswered : null };
   }
 
   /**
@@ -1228,7 +2093,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     attachment.controller.abort(error);
   }
 
-  private beginAttachment(owner: AttachmentOwner, setupFrame: unknown): void {
+  private beginAttachment(owner: AttachmentOwner, setup: AttachmentSetup): void {
     const superseded = new AdapterError("WS_CLOSED", "Draft attachment superseded by a new operation", true);
     this.settleInit(this.pendingInit, superseded);
     this.cancelAttachment(superseded);
@@ -1239,7 +2104,7 @@ export class ServerDraftAdapter implements EngineAdapter {
     // final catch only keeps an exception thrown after settlement (e.g. by a
     // protocol-mismatch diagnostic listener) from becoming an unhandled
     // rejection.
-    void this.attachSocket(attachment, setupFrame).catch((error: unknown) => {
+    void this.attachSocket(attachment, setup).catch((error: unknown) => {
       this.rejectAttachment(owner, error instanceof Error ? error : new Error(String(error)));
     });
   }
@@ -1424,7 +2289,7 @@ export class ServerDraftAdapter implements EngineAdapter {
    * Ownership spans codec preparation, handshake completion, setup send and
    * synchronous hello listeners; replaced sockets retain only permitted pending replies.
    */
-  private async attachSocket(attachment: DraftAttachment, setupFrame: unknown): Promise<void> {
+  private async attachSocket(attachment: DraftAttachment, setup: AttachmentSetup): Promise<void> {
     let socket: PhaseSocket | null = null;
     let prepared: StateCodecSession | null = null;
     const initOwner = attachment.owner.type === "init" ? attachment.owner.init : null;
@@ -1433,6 +2298,23 @@ export class ServerDraftAdapter implements EngineAdapter {
     // adopted below: until then a still-current older socket keeps its own
     // binding and recovery gate, and `ownsAttachment` tracks supersession.
     try {
+      let setupFrame: unknown;
+      if (setup.kind === "freshReattach") {
+        // A seat this adapter has not attached reads its saved command before
+        // any socket: a store that cannot be read opens none.
+        const saved = await loadPendingNativeDraftCommand(setup.seat);
+        if (saved.type === "readFailure") {
+          this.rejectAttachment(attachment.owner, commandSaveError());
+          return;
+        }
+        if (!this.ownsAttachment(attachment)) return;
+        // An invalid record is not asked about; it stays until a save replaces it.
+        const asked = saved.type === "present" ? saved.record : null;
+        if (initOwner?.kind === "reconnect") initOwner.asked = asked;
+        setupFrame = reconnectDraftFrame(setup.seat.draftCode, setup.seat.playerToken, setup.requestId, asked);
+      } else {
+        setupFrame = setup.frame;
+      }
       // Only explicit providers prepare before dialing. The shared default
       // races capability discovery without delaying socket creation.
       const provider = this.stateCodec.selectProvider(this.stateCodecProvider);
@@ -1593,6 +2475,12 @@ export class ServerDraftAdapter implements EngineAdapter {
         try {
           this.settleSocketClose(sourceSocket);
           if (current && !settledOwn && this.pendingInit === null && this.draftToken && !this.disposed) {
+            // The seat's attachment ends here, before any continuation of a
+            // command this close rejected can run: every view admitted under
+            // it reads no readings from now on, and a later attachment takes
+            // a new one.
+            this.seatAttachment.ended = true;
+            this.seatAttachment = { ended: false };
             this.emit({ type: "disconnected" });
           }
         } finally {
@@ -1772,6 +2660,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         this.draftCode = null;
         this.draftToken = null;
         this.seatIndex = null;
+        this.seatStream = { kind: "unattached" };
         this.draftView = null;
         this.clearSnapshot();
         this._playerId = null;
@@ -1866,6 +2755,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         // expect, installs nothing and announces nothing.
         if (owner === null || data.result.type !== expectedResult(owner)) break;
         this.acceptDraftCommand(owner, data.result, sourceSocket);
+        if (owner.kind === "action" && owner.saved !== null) this.answerSavedCommand(owner.saved);
         break;
       }
 
@@ -1873,25 +2763,43 @@ export class ServerDraftAdapter implements EngineAdapter {
         const data = msg.data as { request_id: unknown; refusal: DraftCommandRefusal };
         const owner = this.draftCommandOwner(data.request_id, initOwner, sourceSocket);
         if (owner === null) break;
+        const saved = owner.kind === "action" ? owner.saved : null;
+        if (saved !== null && data.refusal.type === "ResultUnsaved") {
+          // A saved action's result is not saved yet: the same bytes are sent
+          // again until it is, and nothing settles. The view displayed at the
+          // first such answer is kept for the resend's result.
+          const command = this.draftActionCommand;
+          if (command !== null && command.unsaved === null) command.unsaved = { displayed: this.draftView };
+          this.scheduleResultUnsavedResend();
+          break;
+        }
         const error = draftCommandRefusalError(data.refusal);
         this.settleDraftCommand(owner, error);
+        if (saved !== null) this.answerSavedCommand(saved);
         this.emit({ type: "draftActionRejected", reason: error.message });
         break;
       }
 
       case "DraftStateUpdate": {
-        // Unsolicited: the pod's fan-out after a change, or the view that
-        // follows a refused match attachment. It settles no command.
-        const data = msg.data as { view: DraftPlayerView };
-        const admission = classifyDraft27Compatibility(data.view);
+        // Unsolicited: the pod's fan-out after a change. It settles no
+        // command, and is announced only when it became the displayed view.
+        const data = msg.data as { view: DraftPlayerView; readings?: unknown; server_now_ms?: unknown };
+        const admission = admitNativeDraftPublication(
+          data.view,
+          data.readings,
+          data.server_now_ms,
+          this.seatIndex,
+          this.seatAttachment,
+        );
         if (!admission.ok) {
           this.refuseView(admission.error, sourceSocket, null);
           break;
         }
-        if (this.ws === sourceSocket) {
-          this.draftView = data.view;
-          this.updatePhaseFromView(data.view);
-          this.emit({ type: "draftViewUpdated", view: data.view });
+        if (this.ws === sourceSocket
+          && laterNativeDraftView(this.draftView, admission.view) === admission.view) {
+          this.draftView = admission.view;
+          this.updatePhaseFromView(admission.view);
+          this.emit({ type: "draftViewUpdated", view: admission.view });
         }
         break;
       }
@@ -1905,11 +2813,18 @@ export class ServerDraftAdapter implements EngineAdapter {
           player_token: string;
           your_player: PlayerId;
           opponent_name: string;
+          opponent_player?: unknown;
         };
+        // The opponent's game player is part of the match's identity: the
+        // presenter seats the opponent by it, so a frame without a valid one
+        // is refused as one without its Full session key is.
+        const opponentPlayer = data.opponent_player;
         if (
           !data.full_key
           || data.full_key.game_code !== data.game_code
           || data.full_key.generation < 1
+          || !isNonNegativeInteger(opponentPlayer)
+          || opponentPlayer === data.your_player
         ) {
           this.emit({
             type: "error",
@@ -1987,6 +2902,9 @@ export class ServerDraftAdapter implements EngineAdapter {
             this.emit({
               type: "matchStarting",
               matchId: data.match_id,
+              fullKey: data.full_key,
+              yourPlayer: data.your_player,
+              opponentPlayer,
               round: data.round,
               opponentName: data.opponent_name,
               gameCode: data.game_code,
@@ -2342,6 +3260,16 @@ export class ServerDraftAdapter implements EngineAdapter {
         this.emit({ type: "error", message: data.message });
         break;
       }
+
+      case "RequestRejected": {
+        // The refusal of a match attachment, sent after the reattach's own
+        // `Reconnected`, which already settled the reattach and granted the
+        // seat's stream. It settles nothing and is only surfaced, in the
+        // server's words; a reason that is not text surfaces nothing.
+        const { reason } = (msg.data ?? {}) as { reason?: unknown };
+        if (typeof reason === "string") this.emit({ type: "error", message: reason });
+        break;
+      }
     }
   }
 
@@ -2405,17 +3333,23 @@ export class ServerDraftAdapter implements EngineAdapter {
 
     return new Promise<void>((resolve, reject) => {
       const requestId = this.mintDraftRequestId();
-      this.beginAttachment({
-        type: "init",
-        init: { kind: "reconnect", draftCode, playerToken, requestId, resolve, reject },
-      }, {
-        type: "ReconnectDraft",
-        data: {
-          draft_code: draftCode,
-          player_token: playerToken,
-          request_id: requestId,
-        },
-      });
+      const stream = this.seatStream;
+      const seatIndex = this.seatIndex;
+      // An attached seat asks about the command it saved and has not seen
+      // answered, from its own memory; a seat this adapter has not attached
+      // asks about the one its store holds, read inside the attachment.
+      const asked = stream.kind === "granted" ? stream.unanswered : null;
+      const init: DraftInit = { kind: "reconnect", draftCode, playerToken, requestId, resolve, reject, asked };
+      this.beginAttachment(
+        { type: "init", init },
+        stream.kind === "unattached" && seatIndex !== null
+          ? {
+            kind: "freshReattach",
+            seat: { endpoint: this.commandEndpoint, draftCode, seatIndex, playerToken },
+            requestId,
+          }
+          : { kind: "ready", frame: reconnectDraftFrame(draftCode, playerToken, requestId, asked) },
+      );
     });
   }
 
@@ -2448,6 +3382,21 @@ export class ServerDraftAdapter implements EngineAdapter {
     }
     try {
       ws.send(JSON.stringify(msg));
+      return null;
+    } catch (err) {
+      return `Failed to send message: ${
+        err instanceof Error ? err.message : String(err)
+      }`;
+    }
+  }
+
+  /** Writes a saved frame's exact text on `ws`, as {@link trySend} writes a frame. */
+  private trySendText(text: string, ws: PhaseSocketTransport): string | null {
+    if (ws.readyState !== WebSocket.OPEN) {
+      return "Cannot send message: WebSocket is not open.";
+    }
+    try {
+      ws.send(text);
       return null;
     } catch (err) {
       return `Failed to send message: ${
@@ -2506,6 +3455,8 @@ export class ServerDraftAdapter implements EngineAdapter {
       new AdapterError("WS_CLOSED", "Adapter disposed during interaction preview", true),
     );
     this.settleDraftAction(new AdapterError("WS_CLOSED", "Adapter disposed during draft operation", true));
+    this.clearResultUnsavedResend();
+    this.seatStream = { kind: "unattached" };
     this.matchReattach = null;
     const disposed = new AdapterError("WS_CLOSED", "Adapter disposed before draft started", true);
     this.settleInit(this.pendingInit, disposed);

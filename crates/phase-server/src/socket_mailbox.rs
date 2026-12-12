@@ -812,6 +812,7 @@ mod tests {
                     draft_code: "ABCD12".to_string(),
                     player_token: "tok".to_string(),
                     seat_index: 0,
+                    stream_generation: None,
                 },
             ),
             ServerMessage::draft_rejected(DraftRequestId::try_from(2).unwrap(), "refused"),

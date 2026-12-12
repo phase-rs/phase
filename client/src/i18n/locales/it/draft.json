@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Timer di scelta",
+    "review": "Tempo di revisione",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -416,6 +417,8 @@
     "guestPodInProgress": "Pod partecipato pronto a riconnettersi",
     "podLabel": "Pod {{kind}}",
     "guestPodLabel": "Pod draft",
+    "serverPodInProgress": "Draft su server in corso",
+    "serverPodLabel": "Pod su server",
     "seatCount_one": "{{count}} posto",
     "seatCount_few": "{{count}} posti",
     "seatCount_many": "{{count}} posti",
@@ -676,6 +679,9 @@
     "incompatible": "Questo draft non è compatibile con la tua versione del protocollo.",
     "unreadable": "Questo draft salvato non può essere letto, quindi non può essere ripreso.",
     "recoverySave": "Impossibile salvare i dati di ripristino del draft",
+    "selectSetFirst": "Seleziona prima un set.",
+    "displayNameRequired": "Inserisci un nome visualizzato.",
+    "roomCodeRequired": "Inserisci un codice stanza.",
     "retry": "Prova a riconnetterti"
   },
   "winston": {

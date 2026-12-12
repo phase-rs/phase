@@ -132,6 +132,8 @@ const mockHostAdapter = {
   requestPause: vi.fn(),
   requestResume: vi.fn(),
   overrideMatchResult: vi.fn(async () => {}),
+  advanceRound: vi.fn(async () => {}),
+  replaceSeatWithBot: vi.fn(async () => {}),
   submitMatchSettlement: vi.fn(async () => {}),
   submitAuthorized: vi.fn(),
   dispose: vi.fn(async () => {}),
@@ -408,6 +410,27 @@ describe("multiplayerDraftStore", () => {
       expect(isMultiplayerDraftPodLive({ role: "host", phase: "roundComplete" })).toBe(true);
       expect(isMultiplayerDraftPodLive({ role: null, phase: "lobby" })).toBe(false);
       expect(isMultiplayerDraftPodLive({ role: "guest", phase: "complete" })).toBe(false);
+    });
+  });
+
+  describe("P2P host controls", () => {
+    it("routes a P2P host's controls to its host adapter", async () => {
+      await enterPodRole("host");
+      // Reach: a P2P host is installed.
+      expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "host", transport: "p2p" });
+      const store = useMultiplayerDraftStore.getState();
+      store.replaceSeatWithBot(2);
+      store.advanceRound();
+      store.overrideMatchResult("m1", 3);
+      store.requestPause();
+      store.requestResume();
+      store.kickPlayer(4);
+      expect(mockHostAdapter.replaceSeatWithBot).toHaveBeenCalledWith(2);
+      expect(mockHostAdapter.advanceRound).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.overrideMatchResult).toHaveBeenCalledWith("m1", 3);
+      expect(mockHostAdapter.requestPause).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.requestResume).toHaveBeenCalledOnce();
+      expect(mockHostAdapter.kickPlayer).toHaveBeenCalledWith(4, undefined);
     });
   });
 
@@ -1903,9 +1926,9 @@ describe("multiplayerDraftStore", () => {
     });
 
     // THE discriminating case for the sibling: a non-final decline adds ZERO
-    // cards to the pool, so `performPick`'s `exactAddedIds` predicate can never
-    // acknowledge it (and its zero-length id guard would refuse the call
-    // outright). Only the engine's decisions counter can.
+    // cards to the pool and names no ids, so `performPick`'s zero-length id
+    // guard refuses the call outright, and a pool delta could not tell an
+    // applied decline from a refused one. Only the engine's decisions counter can.
     it("acknowledges a decline that adds no card to the pool", async () => {
       await hostWinstonPod();
       mockHostAdapter.submitSharedStackDecision.mockResolvedValueOnce(winstonView(5));
@@ -2918,7 +2941,8 @@ describe("multiplayerDraftStore", () => {
       capturedHostEventHandler!({ type: "viewUpdated", view: deckbuildingView });
       mockHostAdapter.submitDeck.mockResolvedValueOnce(deckbuildingView);
 
-      const before = { ...mockView("Drafting"), pool: [] };
+      // Core's answer: the effect card leaves the pool for the pack.
+      const before = { ...mockView("Drafting"), pool: [card("cogwork-1", "Cogwork Librarian")] };
       const after = { ...mockView("Drafting"), pool: [card("card-1"), card("card-2")] };
       capturedHostEventHandler!({ type: "workspaceRestored", workspaceState: null });
       capturedHostEventHandler!({ type: "viewUpdated", view: before });
@@ -2949,7 +2973,11 @@ describe("multiplayerDraftStore", () => {
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
       });
-      capturedHostEventHandler!({ type: "viewUpdated", view: { ...mockView("Drafting"), pool: [] } });
+      // Core's answer: the effect card leaves the pool for the pack.
+      capturedHostEventHandler!({
+        type: "viewUpdated",
+        view: { ...mockView("Drafting"), pool: [card("cogwork-1", "Cogwork Librarian")] },
+      });
       mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce({
         ...mockView("Drafting"), pool: [card("card-1"), card("card-2"), card("card-3")],
       });
@@ -2988,11 +3016,10 @@ describe("multiplayerDraftStore", () => {
         tournamentFormat: "Swiss",
         podPolicy: "Competitive",
       });
-      // Two fixture choices, each measured by breaking it: drop the effect card
-      // from the pre-pick pool and `exactAddedIds` counts three additions
-      // against two requested ids, so the pick settles `rejected`
-      // `"unacknowledged"`; give it the pair's cmc 1 instead of 5 and it shares
-      // their column, so their `order` values start at 1 rather than 0.
+      // Core's answer: the effect card is in the pre-pick pool and leaves it
+      // for the pack. Keep it in the post-pick pool, or drop it from the
+      // pre-pick one, and the acknowledgement fails: the pick settles
+      // `rejected` `"unacknowledged"`.
       const effect = { ...card("effect"), cmc: 5 };
       capturedHostEventHandler!({
         type: "viewUpdated",
@@ -3000,7 +3027,7 @@ describe("multiplayerDraftStore", () => {
       });
       mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce({
         ...mockView("Drafting"),
-        pool: [effect, card("first"), card("second")],
+        pool: [card("first"), card("second")],
       });
 
       await expect(useMultiplayerDraftStore.getState().submitPickWithDraftEffect(
@@ -3011,6 +3038,45 @@ describe("multiplayerDraftStore", () => {
       expect(placements.second.order).toBe(0);
       expect(placements.first.order).toBe(1);
     });
+
+    // Cogwork Librarian: "As you draft a card, you may draft an additional card
+    // from that booster pack. If you do, put this card into that booster pack."
+    // Core's legacy reducer removes the Librarian from the pool and pushes it
+    // into the pack, so the acknowledged pool gains the picked pair and loses it.
+    for (const role of ["host", "guest"] as const) {
+      it(`acknowledges a ${role}'s Cogwork Librarian pick whose answer returns the Librarian to the pack`, async () => {
+        await enterPodRole(role);
+        const librarian = card("cogwork-1", "Cogwork Librarian");
+        const kept = card("kept");
+        const answer = (pool: DraftPlayerView["pool"]) => ({ ...mockView("Drafting"), pool });
+        const submit = async (pool: DraftPlayerView["pool"]) => {
+          deliverRoleView(role, answer([kept, librarian]));
+          roleWorkspaceAdapter(role).submitPickWithDraftEffect.mockClear();
+          if (role === "host") {
+            mockHostAdapter.submitPickWithDraftEffect.mockResolvedValueOnce(answer(pool));
+            return useMultiplayerDraftStore.getState().submitPickWithDraftEffect("cogwork-1", ["first", "second"]);
+          }
+          const outcome = useMultiplayerDraftStore.getState().submitPickWithDraftEffect("cogwork-1", ["first", "second"]);
+          await vi.waitFor(() => expect(mockGuestAdapter.submitPickWithDraftEffect).toHaveBeenCalled());
+          capturedGuestEventHandler!({ type: "pickAcknowledged", view: answer(pool) });
+          return outcome;
+        };
+
+        // Hostile: an answer that keeps the Librarian, or adds a third card.
+        await expect(submit([kept, librarian, card("first"), card("second")]))
+          .resolves.toEqual({ status: "rejected", reason: "unacknowledged" });
+        await expect(submit([kept, card("first"), card("second"), card("third")]))
+          .resolves.toEqual({ status: "rejected", reason: "unacknowledged" });
+
+        await expect(submit([kept, card("first"), card("second")])).resolves.toEqual({ status: "acknowledged" });
+        // Reach: the pick was applied once, with the effect card and both ids.
+        expect(roleWorkspaceAdapter(role).submitPickWithDraftEffect)
+          .toHaveBeenCalledExactlyOnceWith("cogwork-1", ["first", "second"]);
+        const state = useMultiplayerDraftStore.getState();
+        expect(state.view?.pool.map((entry) => entry.instance_id)).toEqual(["kept", "first", "second"]);
+        expect(Object.keys(state.workspaceState!.placements).sort()).toEqual(["first", "kept", "second"]);
+      });
+    }
 
     it("appends_an_acknowledged_host_pick_to_its_resolved_target_stack", async () => {
       await useMultiplayerDraftStore.getState().hostDraft({

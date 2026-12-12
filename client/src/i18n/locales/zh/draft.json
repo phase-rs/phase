@@ -168,6 +168,8 @@
     "eyebrow": "轮抽",
     "guestPodInProgress": "已加入的轮抽桌可以重新连接",
     "guestPodLabel": "轮抽桌",
+    "serverPodInProgress": "服务器轮抽进行中",
+    "serverPodLabel": "服务器轮抽桌",
     "podDraft": {
       "description": "开设或加入最多 8 人的轮抽桌，一起实时轮抽，然后进行瑞士轮或淘汰制比赛。",
       "title": "牌桌轮抽"
@@ -326,6 +328,7 @@
   },
   "pickTimer": {
     "label": "选牌计时",
+    "review": "回顾计时",
     "seconds": "{{count}} 秒"
   },
   "podComplete": {
@@ -345,6 +348,9 @@
     "incompatible": "此轮抽与你的协议版本不兼容。",
     "kicked": "你已被移出轮抽桌",
     "recoverySave": "无法保存轮抽的恢复信息",
+    "selectSetFirst": "请先选择一个系列。",
+    "displayNameRequired": "请输入显示名称。",
+    "roomCodeRequired": "请输入房间代码。",
     "retry": "尝试重新连接",
     "unreadable": "无法读取此已保存的轮抽，因此无法继续。"
   },

@@ -746,7 +746,7 @@ interface LimitedDeckBuilderProps {
   /**
    * Receives the designated commanders (CR 903.3 / CR 702.124h) and companion (CR 702.139a).
    * The argument reaches `DraftAction::SubmitDeck`: through
-   * `multiplayerDraftStore.submitDeck` on the P2P transport, and
+   * `multiplayerDraftStore.submitDeck` on the P2P and native transports, and
    * on the local wasm path.
    */
   onSubmitDeck?: (commanders: string[], companion?: string | null) => Promise<void> | void;

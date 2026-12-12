@@ -328,7 +328,7 @@
     "anonymous": "Anônimo",
     "joining": "Entrando",
     "joinNeedsServer": "Escolha um servidor antes de entrar em um jogo.",
-    "serverDraftJoinUnsupported": "Não é possível entrar pelo lobby em pods de draft hospedados no servidor.",
+    "serverDraftHostUnavailable": "No momento, nenhum servidor dedicado pode hospedar um pod de draft.",
     "p2pDraftSpectateUnsupported": "Não é possível assistir a pods de draft hospedados por jogadores.",
     "alreadyInDraftPod": "Você já está em um pod de draft. Saia dele antes de entrar em outro.",
     "invalidGameLink": "Este link de partida é inválido ou está incompleto.",

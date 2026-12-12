@@ -328,7 +328,7 @@
     "anonymous": "Anonymous",
     "joining": "Joining",
     "joinNeedsServer": "Pick a server before joining a game.",
-    "serverDraftJoinUnsupported": "Server-hosted draft pods can't be joined from the lobby.",
+    "serverDraftHostUnavailable": "No dedicated server can host a draft pod right now.",
     "p2pDraftSpectateUnsupported": "Player-hosted draft pods can't be watched.",
     "alreadyInDraftPod": "You're already in a draft pod. Leave it before joining another.",
     "invalidGameLink": "This game link is invalid or incomplete.",

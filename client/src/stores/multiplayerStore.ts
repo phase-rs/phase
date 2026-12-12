@@ -449,6 +449,123 @@ export function directoryLobbySources(
   });
 }
 
+/** One row of the host-target picker. The two listing fields answer different
+ *  questions and are keyed differently on purpose. */
+export interface HostCandidate {
+  source: LobbySource;
+  /** The row announcing this URL, whoever owns the source. Supplies the `Full`
+   *  mode hint only. */
+  announced: DirectorySource | null;
+  /** The listing whose protocol verdict applies to this source, or `null` when
+   *  no directory listing owns it. */
+  listing: DirectorySource | null;
+}
+
+/**
+ * The servers this client may place a hosted game on, best-evidenced first.
+ *
+ * A candidate runs games: either its handshake reported `Full`, or its
+ * directory row announces `mode: "Full"`. A `LobbyOnly` broker only brokers
+ * peer ids — it cannot run a match however well it scores, which is why the
+ * filter is on the mode and never on the rank.
+ *
+ * A candidate this client cannot handshake with is KEPT and rendered with its
+ * reason, the way `ServerPicker` renders an incompatible listing, rather than
+ * dropped: a server missing from the list reads as "not announced", while a
+ * greyed one with its version reads as what it is. {@link hostRejection} is
+ * what keeps it out of the submission.
+ *
+ * Ordering matches `compareLobbyGameEntries`' convention (`?? -1`), so an
+ * unranked server sorts last rather than first.
+ */
+export function fullHostCandidates(
+  state: Pick<
+    MultiplayerState,
+    "userLobbySources" | "sourceStatus" | "directorySources" | "disabledDirectorySources"
+  >,
+): HostCandidate[] {
+  // The mode hint reads the RAW projection: an announcement that a URL runs
+  // games is true whoever owns the source, and it only ever ADMITS a candidate.
+  const announced = new Map(
+    state.directorySources.map((entry) => [entry.source.url, entry]),
+  );
+  // The verdict reads the SHADOWING-AWARE list, because it EXCLUDES. A preset
+  // or hand-added URL the directory also lists is judged at its handshake —
+  // the same rule `ensureSubscriptionSocket`'s dial gate states, resolved
+  // through the same single shadowing predicate.
+  const owned = new Map(
+    directoryLobbySources(state).map(({ entry }) => [entry.source.url, entry]),
+  );
+  return lobbySources(state)
+    .map((source) => ({
+      source,
+      announced: announced.get(source.url) ?? null,
+      listing: owned.get(source.url) ?? null,
+    }))
+    .filter(
+      (candidate) =>
+        candidate.source.kind === "Full" || candidate.announced?.row.mode === "Full",
+    )
+    .sort((a, b) => (b.source.score ?? -1) - (a.source.score ?? -1));
+}
+
+/**
+ * Why this client cannot place a hosted game on `listing`, or `null` when it
+ * can.
+ *
+ * BOTH surfaces, because hosting uses both: the lobby page opens the browse
+ * socket (`ensureSubscriptionSocket`, LOBBY surface) before it hosts, and the
+ * host's own socket (`openServerHostSocket` for a game, the native draft
+ * adapter for a draft pod) then dials the same server on the FULL surface.
+ * Neither verdict is computed here — both were produced by
+ * `serverProtocolRejection` in `projectDirectoryRow` and are only read.
+ */
+export function hostRejection(listing: DirectorySource | null): string | null {
+  if (!listing) return null;
+  return listing.rejection ?? listing.fullRejection;
+}
+
+/**
+ * The candidates a hosted game can be placed on now, in `candidates`' order:
+ * no stored protocol verdict refuses them, and their socket is open on a
+ * compatible `Full` server. Returns the same row objects it was given, so a
+ * picker can test a row's membership by identity.
+ */
+export function selectableHostCandidates(
+  candidates: readonly HostCandidate[],
+  sourceStatus: MultiplayerState["sourceStatus"],
+): HostCandidate[] {
+  return candidates.filter((candidate) => {
+    const status = sourceStatus.get(candidate.source.url);
+    return hostRejection(candidate.listing) === null
+      && status?.state === "open"
+      && status.serverInfo?.mode === "Full"
+      && isServerCompatible(status.serverInfo);
+  });
+}
+
+/**
+ * The dedicated server a hosted game or draft goes to by default: the anchor
+ * (`hostingServer`) when it is selectable, else the best selectable
+ * candidate, else `null` when no server can host. Host Game's default pick
+ * and Host Draft's server.
+ */
+export function dedicatedHostServer(
+  state: Pick<
+    MultiplayerState,
+    | "hostingServer"
+    | "userLobbySources"
+    | "sourceStatus"
+    | "directorySources"
+    | "disabledDirectorySources"
+  >,
+): string | null {
+  const selectable = selectableHostCandidates(fullHostCandidates(state), state.sourceStatus);
+  return selectable.find((candidate) => candidate.source.url === state.hostingServer)?.source.url
+    ?? selectable[0]?.source.url
+    ?? null;
+}
+
 /** The source games are hosted/registered on, as a `LobbySource`. `null` in
  * direct-codes mode. A hosting server that is not (or no longer) a browsed
  * source still resolves, as an ad-hoc origin. */

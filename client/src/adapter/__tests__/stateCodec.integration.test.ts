@@ -740,6 +740,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
         player_token: "integration-draft-match",
         your_player: 0,
         opponent_name: "Opponent",
+        opponent_player: 1,
       },
     }));
     draftSocket.deliver(frameText(stream.started));
@@ -939,7 +940,7 @@ describe.skipIf(!ENABLED)("stateCodec — native / real WASM portability", () =>
       type: "DraftMatchStart",
       data: {
         match_id: "r1-t0", round: 1, game_code: FULL_KEY.game_code, full_key: FULL_KEY,
-        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent",
+        player_token: "integration-draft-match", your_player: 0, opponent_name: "Opponent", opponent_player: 1,
       },
     }));
     socket.deliver(frameText(stream.started));

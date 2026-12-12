@@ -89,6 +89,7 @@
   },
   "pickTimer": {
     "label": "Pick Timer",
+    "review": "Review Timer",
     "seconds": "{{count}}s"
   },
   "pickStatus": {
@@ -424,6 +425,8 @@
     "guestPodInProgress": "Joined Pod Ready to Reconnect",
     "podLabel": "{{kind}} Pod",
     "guestPodLabel": "Draft Pod",
+    "serverPodInProgress": "Server Draft in Progress",
+    "serverPodLabel": "Server-Hosted Pod",
     "seatCount_one": "{{count}} seat",
     "seatCount_few": "{{count}} seats",
     "seatCount_many": "{{count}} seats",
@@ -684,6 +687,9 @@
     "incompatible": "This draft is incompatible with your protocol version.",
     "unreadable": "This saved draft cannot be read, so it cannot be resumed.",
     "recoverySave": "Could not save draft recovery details",
+    "selectSetFirst": "Select a set first.",
+    "displayNameRequired": "Enter a display name.",
+    "roomCodeRequired": "Enter a room code.",
     "retry": "Try Reconnecting"
   },
   "spectator": {

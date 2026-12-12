@@ -15,20 +15,21 @@ import { U8_MAX } from "../../adapter/types";
 import { AI_DIFFICULTIES, isAiDifficulty } from "../../constants/ai";
 import { FORMAT_REGISTRY, formatSuppliesDeck, isArchenemyFamilyFormat, isPlanechaseFamilyFormat } from "../../data/formatRegistry";
 import {
-  directoryLobbySources,
+  dedicatedHostServer,
   FORMAT_DEFAULTS,
+  fullHostCandidates,
+  hostRejection,
   isKnownFormat,
-  isServerCompatible,
   lobbySources,
+  selectableHostCandidates,
   useMultiplayerStore,
 } from "../../stores/multiplayerStore";
 import type {
   AiSeatConfig,
   ConnectionMode,
   HostingSettings,
-  LobbySource,
 } from "../../stores/multiplayerStore";
-import { refreshServerDirectory, type DirectorySource } from "../../services/serverDirectory";
+import { refreshServerDirectory } from "../../services/serverDirectory";
 import type { HostSeed } from "../../pages/multiplayerPageState";
 import { DEFAULT_MULTIPLAYER_SERVER_URL } from "../../config/multiplayerServer";
 import { submitCandidateSeatDeck, useAiDeckCatalog } from "../../services/aiDeckCatalog";
@@ -116,78 +117,6 @@ const GROUP_ORDER: Record<FormatGroup, number> = {
 };
 
 const FFA_DECK_SIZE_OPTIONS = [60, 40] as const;
-
-/** One row of the host-target picker. The two listing fields answer different
- *  questions and are keyed differently on purpose. */
-interface HostCandidate {
-  source: LobbySource;
-  /** The row announcing this URL, whoever owns the source. Supplies the `Full`
-   *  mode hint only. */
-  announced: DirectorySource | null;
-  /** The listing whose protocol verdict applies to this source, or `null` when
-   *  no directory listing owns it. */
-  listing: DirectorySource | null;
-}
-
-/**
- * The servers this client may place a hosted game on, best-evidenced first.
- *
- * A candidate runs games: either its handshake reported `Full`, or its
- * directory row announces `mode: "Full"`. A `LobbyOnly` broker only brokers
- * peer ids — it cannot run a match however well it scores, which is why the
- * filter is on the mode and never on the rank.
- *
- * A candidate this client cannot handshake with is KEPT and rendered with its
- * reason, the way `ServerPicker` renders an incompatible listing, rather than
- * dropped: a server missing from the list reads as "not announced", while a
- * greyed one with its version reads as what it is. {@link hostRejection} is
- * what keeps it out of the submission.
- *
- * Ordering matches `compareLobbyGameEntries`' convention (`?? -1`), so an
- * unranked server sorts last rather than first.
- */
-function fullHostCandidates(
-  state: Parameters<typeof lobbySources>[0] & { directorySources: DirectorySource[] },
-): HostCandidate[] {
-  // The mode hint reads the RAW projection: an announcement that a URL runs
-  // games is true whoever owns the source, and it only ever ADMITS a candidate.
-  const announced = new Map(
-    state.directorySources.map((entry) => [entry.source.url, entry]),
-  );
-  // The verdict reads the SHADOWING-AWARE list, because it EXCLUDES. A preset
-  // or hand-added URL the directory also lists is judged at its handshake —
-  // the same rule `ensureSubscriptionSocket`'s dial gate states, resolved
-  // through the same single shadowing predicate.
-  const owned = new Map(
-    directoryLobbySources(state).map(({ entry }) => [entry.source.url, entry]),
-  );
-  return lobbySources(state)
-    .map((source) => ({
-      source,
-      announced: announced.get(source.url) ?? null,
-      listing: owned.get(source.url) ?? null,
-    }))
-    .filter(
-      (candidate) =>
-        candidate.source.kind === "Full" || candidate.announced?.row.mode === "Full",
-    )
-    .sort((a, b) => (b.source.score ?? -1) - (a.source.score ?? -1));
-}
-
-/**
- * Why this client cannot place a hosted game on `listing`, or `null` when it
- * can.
- *
- * BOTH surfaces, because hosting uses both: the parent opens the browse socket
- * (`ensureSubscriptionSocket`, LOBBY surface) before it hosts, and
- * `openServerHostSocket` then dials the same server on the FULL surface.
- * Neither verdict is computed here — both were produced by
- * `serverProtocolRejection` in `projectDirectoryRow` and are only read.
- */
-function hostRejection(listing: DirectorySource | null): string | null {
-  if (!listing) return null;
-  return listing.rejection ?? listing.fullRejection;
-}
 
 /** P2P uses a hub-and-spoke topology (see `p2p-adapter.ts` `P2PHostAdapter`):
  * the host holds one connection per guest and fans out filtered state, which
@@ -396,13 +325,7 @@ export function HostSetup({
     }),
     [userLobbySources, sourceStatus, directorySources, disabledDirectorySources],
   );
-  const selectableCandidates = hostCandidates.filter((candidate) => {
-    const status = sourceStatus.get(candidate.source.url);
-    return hostRejection(candidate.listing) === null
-      && status?.state === "open"
-      && status.serverInfo?.mode === "Full"
-      && isServerCompatible(status.serverInfo);
-  });
+  const selectableCandidates = selectableHostCandidates(hostCandidates, sourceStatus);
   const dedicatedAvailable = selectableCandidates.length > 0;
   // A Discord link fixes the mode: a `server` param means a dedicated game.
   const isP2P = seed
@@ -1087,9 +1010,9 @@ export function HostSetup({
    */
   const [hostServerUrl, setHostServerUrl] = useState<string>(
     () =>
-      selectableCandidates.find((candidate) => candidate.source.url === hostingServer)
-        ?.source.url
-      ?? selectableCandidates[0]?.source.url
+      dedicatedHostServer({
+        hostingServer, userLobbySources, sourceStatus, directorySources, disabledDirectorySources,
+      })
       ?? DEFAULT_MULTIPLAYER_SERVER_URL,
   );
 

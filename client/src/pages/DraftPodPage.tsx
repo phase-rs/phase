@@ -72,11 +72,6 @@ import {
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
   draftPodScreen,
-  DRAFT_OFFLINE_ERROR,
-  DRAFT_RECOVERY_CONNECTION_ERROR,
-  DRAFT_RECOVERY_INCOMPATIBLE_ERROR,
-  DRAFT_RECOVERY_SAVE_ERROR,
-  DRAFT_RECOVERY_UNREADABLE_ERROR,
   intergamePromptKey,
   isDraftPodWorkspacePhase,
   isMultiplayerDraftPodLive,
@@ -92,12 +87,13 @@ import {
   LOBBY_HOST_NAME_MAX_CHARS,
   LOBBY_LABEL_MAX_CHARS,
   LOBBY_LISTING_MAX_SEATS,
-  nativeDraftSetupRouteGeneration,
+  nativeDraftSetupRouteToken,
   podListingEligible,
+  storedDraftErrorMessage,
   useDraftPodStore,
   type HostedPodRecoveryFailure,
   type NativeDraftSetup,
-  type NativeRecoveryFailure,
+  type NativeEntryFailure,
 } from "../stores/draftPodStore";
 import { useEffectiveOffline } from "../stores/connectivityStore";
 
@@ -128,23 +124,13 @@ function subscribePickInteraction(listener: () => void): () => void {
 /** Any entry of this length fits the lobby's byte bound for a password. */
 const POD_PASSWORD_MAX_LENGTH = 32;
 
-/** The offline key `DRAFT_OFFLINE_ERROR` and the recovery keys
- *  `DRAFT_RECOVERY_INCOMPATIBLE_ERROR`, `DRAFT_RECOVERY_CONNECTION_ERROR`,
- *  `DRAFT_RECOVERY_UNREADABLE_ERROR` and `DRAFT_RECOVERY_SAVE_ERROR` are
- *  translation keys and are translated; any other message is shown as written. */
+/** On compact layouts Pause/Resume is the shell's top row's, so the compact panel repeats no top action. */
+const NO_COMPACT_HOST_TOP_ACTIONS: readonly DraftShellTopAction[] = [];
+
+/** A stored error in the reader's language, through the one mapping of stored error keys. */
 function usePodErrorMessage(error: string | null): string | null {
   const { t } = useTranslation("draft");
-  return error === DRAFT_OFFLINE_ERROR
-    ? t("offline.startUnavailable")
-    : error === DRAFT_RECOVERY_INCOMPATIBLE_ERROR
-      ? t("podError.incompatible")
-      : error === DRAFT_RECOVERY_CONNECTION_ERROR
-        ? t("podError.connection")
-        : error === DRAFT_RECOVERY_UNREADABLE_ERROR
-          ? t("podError.unreadable")
-          : error === DRAFT_RECOVERY_SAVE_ERROR
-            ? t("podError.recoverySave")
-            : error;
+  return error === null ? null : storedDraftErrorMessage(t, error);
 }
 
 /** Awaits the leave an exit has just called; true when no owner was installed, left or reset while it waited. */
@@ -174,15 +160,20 @@ function hostRecoveryFailurePresentation(kind: HostedPodRecoveryFailure["kind"])
 /**
  * The pod setup forms. With `nativeSetup`, the server this navigation admitted,
  * they create and join on that server: sets only, no password and no room
- * name. `nativeRecoveryFailure` is the native route entry's own seat recovery
- * failure, shown on the choice screen only.
+ * name, each bound to the route entry `routeToken` reads when it starts.
+ * `nativeEntryFailure` is that route entry's failure: any step's shows on the
+ * choice screen, where a setup remounted after its failure lands; a create's
+ * also shows on the host form and a join's on the join form, and the seat
+ * recovery's on neither form.
  */
 function PodSetup({
   nativeSetup,
-  nativeRecoveryFailure,
+  routeToken,
+  nativeEntryFailure,
 }: {
   nativeSetup: NativeDraftSetup | null;
-  nativeRecoveryFailure: NativeRecoveryFailure | null;
+  routeToken: () => number;
+  nativeEntryFailure: NativeEntryFailure | null;
 }) {
   const { t } = useTranslation("draft");
   const effectiveOffline = useEffectiveOffline();
@@ -283,7 +274,11 @@ function PodSetup({
     podSizeItems.find((item) => item.value === String(config.podSize))?.label ??
     t("podSetup.playerCount", { count: config.podSize });
   const configErrorMessage = usePodErrorMessage(configError);
-  const nativeRecoveryMessage = usePodErrorMessage(nativeRecoveryFailure?.error ?? null);
+  const nativeEntryMessage = usePodErrorMessage(nativeEntryFailure?.error ?? null);
+  const nativeCreateMessage = nativeEntryFailure?.step === "create" ? nativeEntryMessage : null;
+  const nativeJoinMessage = nativeEntryFailure?.step === "join" ? nativeEntryMessage : null;
+  // The native setup's create or join, bound to the route entry current when it starts.
+  const nativeEntry = () => nativeSetup && { setup: nativeSetup, routeToken: routeToken() };
   // The seat ceiling is the lobby broker's; a server lists any pod it admits.
   const listingEligible = nativeSetup !== null || podListingEligible(config.podSize);
   const listed = listing.isPublic && listingEligible;
@@ -358,9 +353,9 @@ function PodSetup({
           </ul>
         </div>
 
-        {nativeRecoveryMessage && (
+        {nativeEntryMessage && (
           <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
-            {nativeRecoveryMessage}
+            {nativeEntryMessage}
           </div>
         )}
       </div>
@@ -431,16 +426,19 @@ function PodSetup({
               />
               {t("podSetup.kindSealed")}
             </label>
-            <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
-              <input
-                type="radio"
-                name="draftKind"
-                checked={config.kind === "CommanderDraft"}
-                onChange={() => setConfig({ kind: "CommanderDraft" })}
-                className="accent-emerald-400"
-              />
-              {t("podSetup.kindCommanderDraft")}
-            </label>
+            {/* A native setup offers no Commander Draft: the server refuses its launch. */}
+            {nativeSetup === null && (
+              <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
+                <input
+                  type="radio"
+                  name="draftKind"
+                  checked={config.kind === "CommanderDraft"}
+                  onChange={() => setConfig({ kind: "CommanderDraft" })}
+                  className="accent-emerald-400"
+                />
+                {t("podSetup.kindCommanderDraft")}
+              </label>
+            )}
             <label className="flex min-h-11 items-center gap-2 py-2 text-sm text-white/70">
               <input
                 type="radio"
@@ -719,7 +717,7 @@ function PodSetup({
                     setCode: distinctJoined(packs.map((pack) => pack.code), "+"),
                     setName: distinctJoined(packs.map((pack) => pack.name), " · "),
                   });
-                  void createPod(nativeSetup);
+                  void createPod(nativeEntry());
                 }}
               />
             )}
@@ -739,6 +737,11 @@ function PodSetup({
         {configErrorMessage && (
           <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
             {configErrorMessage}
+          </div>
+        )}
+        {nativeCreateMessage && (
+          <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
+            {nativeCreateMessage}
           </div>
         )}
 
@@ -795,9 +798,14 @@ function PodSetup({
           {configErrorMessage}
         </div>
       )}
+      {nativeJoinMessage && (
+        <div className="rounded-lg border border-red-400/20 bg-red-400/5 px-4 py-3 text-sm text-red-300">
+          {nativeJoinMessage}
+        </div>
+      )}
 
       <button
-        onClick={() => void joinPod(nativeSetup)}
+        onClick={() => void joinPod(nativeEntry())}
         disabled={!joinCode.trim() || !guestDisplayName.trim()}
         className={menuButtonClass({
           tone: "blue",
@@ -842,6 +850,8 @@ function MatchInProgressView() {
   const draftCardPreviewMode = usePreferencesStore((s) => s.draftCardPreviewMode);
   const navigate = useNavigate();
   const matchPairing = useMultiplayerDraftStore((s) => s.matchPairing);
+  // A native seat's match is the one the server announced and started for it.
+  const nativeMatchSeat = useMultiplayerDraftStore((s) => s.nativeMatchSeat);
   const startMatch = useMultiplayerDraftStore((s) => s.startMatch);
   const [showPool, setShowPool] = useState(false);
   const [hoveredCard, setHoveredCard] = useState<CardHoverInfo | null>(null);
@@ -849,7 +859,7 @@ function MatchInProgressView() {
     ? matchPairing.type === "Bot"
       ? matchPairing.botName
       : matchPairing.opponentName
-    : null;
+    : nativeMatchSeat?.opponentName ?? null;
   const isBotMatch = matchPairing?.type === "Bot";
   const isHost = matchPairing?.type === "HumanHost";
 
@@ -859,13 +869,13 @@ function MatchInProgressView() {
       <h2 className="text-center text-xl font-medium text-white">
         {t("podPhaseView.matchesInProgress")}
       </h2>
-      {matchPairing ? (
+      {matchPairing || nativeMatchSeat ? (
         <div className="rounded-xl border border-emerald-400/20 bg-emerald-400/5 p-4 text-center">
           <div className="text-sm text-white/50">{t("podPhaseView.yourMatch")}</div>
           <div className="text-lg text-white">
             {t("podPhaseView.versusOpponent", { name: opponentName })}
           </div>
-          {!isBotMatch && (
+          {matchPairing && !isBotMatch && (
             <div className="mb-3 mt-1 text-sm text-white/40">
               {isHost
                 ? t("podPhaseView.youAreHosting")
@@ -917,6 +927,9 @@ function MatchInProgressView() {
 function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveDraftLayout }) {
   const { t } = useTranslation("draft");
   const podPolicy = useMultiplayerDraftStore((s) => s.view?.pod_policy);
+  // A server-hosted pod opens its next round only on the host's Advance, on
+  // every pod policy.
+  const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   // Engine-published (MTR 7.3): true only where this pod may revise a deck
   // between rounds. Absent from older hosts, so nothing new renders there.
   const deckSubmissionOpen = useMultiplayerDraftStore((s) => s.view?.deck_submission_open === true);
@@ -950,7 +963,7 @@ function RoundCompleteView({ responsiveLayout }: { responsiveLayout: ResponsiveD
       </h2>
       <FormatStandings />
       <p className="text-center text-sm text-white/50">
-        {podPolicy === "Casual"
+        {nativeSession || podPolicy === "Casual"
           ? t("podPhaseView.waitingNextRound")
           : t("podPhaseView.nextRoundShortly")}
       </p>
@@ -1481,7 +1494,9 @@ function PodDeckBuilder({
   // resubmission keeps an unchanged companion rather than silently clearing it.
   const submittedCompanion = useMultiplayerDraftStore((s) => s.submittedCompanion);
   const autoSuggestLands = useMultiplayerDraftStore((s) => s.autoSuggestLands);
-  const submissionError = useMultiplayerDraftStore((s) => s.error);
+  const submissionError = usePodErrorMessage(useMultiplayerDraftStore((s) => s.error));
+  // The native server has no land-suggestion command, so its builder offers none.
+  const nativeSession = useMultiplayerDraftStore((s) => s.transport === "native");
   const [preferences, setPreferences] = useState<DraftWorkspacePreferences>(loadDraftWorkspacePreferences);
   const [confirmOpen, setConfirmOpen] = useState(false);
   // Single-use: `ConfirmDialog` exits through `AnimatePresence`, which keeps
@@ -1541,7 +1556,7 @@ function PodDeckBuilder({
           workspace,
           preferences,
           interactionLocked,
-          capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" },
+          capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" && !nativeSession },
           onWorkspaceChange: (next) => useMultiplayerDraftStore.getState().setWorkspaceState(next),
           onPreferencesChange: handlePreferencesChange,
           onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
@@ -1843,11 +1858,14 @@ function DraftPodPageContent() {
     : resumeRequested ? "host" : "auto";
   // The URL names no server: a native setup has authority only when this
   // navigation's history state names the setup the pod store admitted.
-  const routeSetupGeneration = entryMode === "native" ? nativeDraftSetupRouteGeneration(location.state) : null;
+  const routeSetupToken = entryMode === "native" ? nativeDraftSetupRouteToken(location.state) : null;
   const nativeSetup = useDraftPodStore((s) =>
-    routeSetupGeneration !== null && s.nativeSetup?.generation === routeSetupGeneration ? s.nativeSetup : null,
+    routeSetupToken !== null && s.nativeSetup?.token === routeSetupToken ? s.nativeSetup : null,
   );
-  const nativeRecoveryFailure = useDraftPodStore((s) => s.nativeRecoveryFailure);
+  const nativeEntryFailure = useDraftPodStore((s) => s.nativeEntryFailure);
+  // Read when the setup starts a create or join, not at render: the entry
+  // effect advances the route token after the first render.
+  const currentRouteToken = useCallback(() => entryGeneration.current, []);
   const [responsiveViewport, setResponsiveViewport] = useState(() => ({
     width: window.innerWidth,
     height: window.innerHeight,
@@ -1865,9 +1883,9 @@ function DraftPodPageContent() {
   ) ? hostRecoveryFailure : null;
   // Both conditions: route tokens restart with each page mount, so a later
   // mount's first token can equal an earlier mount's.
-  const visibleNativeRecoveryFailure = entryMode === "native"
-    && nativeRecoveryFailure?.routeToken === entryGeneration.current
-    ? nativeRecoveryFailure
+  const visibleNativeEntryFailure = entryMode === "native"
+    && nativeEntryFailure?.routeToken === entryGeneration.current
+    ? nativeEntryFailure
     : null;
 
   const responsiveLayout: ResponsiveDraftLayout = getResponsiveDraftLayout(
@@ -1877,6 +1895,7 @@ function DraftPodPageContent() {
   const phoneLayout = responsiveLayout === "phone-portrait" || responsiveLayout === "phone-landscape";
   const tabletLayout = responsiveLayout === "tablet-portrait" || responsiveLayout === "tablet-landscape";
   const compactHostControlsLayout = phoneLayout || tabletLayout;
+  const nativeTransport = useMultiplayerDraftStore((s) => s.transport === "native");
   const workspacePhase = isDraftPodWorkspacePhase(phase);
   const phoneDrafting = workspacePhase && phoneLayout;
   const responsiveDrafting = workspacePhase && (phoneLayout || tabletLayout);
@@ -2148,7 +2167,11 @@ function DraftPodPageContent() {
               />
             : phaseContent(
                 visibleScreen,
-                <PodSetup nativeSetup={nativeSetup} nativeRecoveryFailure={visibleNativeRecoveryFailure} />,
+                <PodSetup
+                  nativeSetup={nativeSetup}
+                  routeToken={currentRouteToken}
+                  nativeEntryFailure={visibleNativeEntryFailure}
+                />,
                 handleLeave,
                 responsiveLayout,
                 fillEmbeddedHeight,
@@ -2171,10 +2194,16 @@ function DraftPodPageContent() {
         </DialogShell>
       )}
 
-      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) && (
+      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) ? (
         <HostControls
           draftTopActions={hostDraftTopActions}
           endDraftAction={endDraftAction}
+        />
+      ) : nativeTransport && (
+        <HostControls
+          draftTopActions={NO_COMPACT_HOST_TOP_ACTIONS}
+          endDraftAction={endDraftAction}
+          placement="compact"
         />
       )}
     </div>

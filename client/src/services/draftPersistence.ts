@@ -240,11 +240,17 @@ export interface NativeDraftPointerCapture {
   raw: string;
 }
 
-/** Non-mutating classification of the native pointer. */
+/**
+ * Non-mutating classification of the native pointer. A well-formed pointer
+ * older than the guest window is `lapsed`, not `invalid`: the private record it
+ * names stays valid while the server holds the seat, so a long Review stays
+ * recoverable through it.
+ */
 export type ActiveNativeDraftLoadResult =
   | { type: "absent" }
   | { type: "invalid"; capture: NativeDraftPointerCapture }
-  | { type: "present"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture };
+  | { type: "present"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture }
+  | { type: "lapsed"; pointer: ActiveNativeDraftPointer; capture: NativeDraftPointerCapture };
 
 /** Non-mutating classification of the private record a native pointer names. */
 export type NativeDraftCapabilityLoadResult =
@@ -261,6 +267,47 @@ export interface NativeDraftCapabilityHold {
   readonly draftCode: string;
   readonly playerToken: string;
 }
+
+/**
+ * The native seat a pending command record belongs to. `endpoint` is the
+ * canonical form of the adapter's server URL, or null when it has none: no
+ * record can then be saved or read for it.
+ */
+export interface NativeDraftCommandSeat {
+  readonly endpoint: string | null;
+  readonly draftCode: string;
+  readonly seatIndex: number;
+  readonly playerToken: string;
+}
+
+/**
+ * One native draft action as its seat saved it before its first send: the
+ * stream generation and request id it was sent under, and the exact frame
+ * text, which is resent and never rebuilt.
+ */
+export interface NativeDraftCommand extends NativeDraftCommandSeat {
+  readonly generation: number;
+  readonly requestId: number;
+  readonly frame: string;
+}
+
+/**
+ * The stored form of a seat's one pending command, kept under its seat
+ * (endpoint, draft code and seat index), so every tab of the seat shares it.
+ * Its `timestamp` records the save; the record's age never makes it stale,
+ * since only the server's answer to the command settles it.
+ */
+export interface PendingNativeDraftCommand extends NativeDraftCommand {
+  readonly endpoint: string;
+  readonly timestamp: number;
+}
+
+/** Non-mutating classification of a seat's pending command record. */
+export type PendingNativeDraftCommandLoadResult =
+  | { type: "absent" }
+  | { type: "invalid" }
+  | { type: "present"; record: PendingNativeDraftCommand }
+  | { type: "readFailure"; error: unknown };
 
 export type ActiveDraftPodPhase =
   | "lobby"
@@ -334,6 +381,7 @@ const DRAFT_SETTLEMENT_PREFIX = "phase-draft-settlement:";
 const DRAFT_INTERGAME_PREFIX = "phase-draft-intergame:";
 const DRAFT_DECK_SUBMISSION_PREFIX = "phase-draft-deck-submission:";
 const NATIVE_DRAFT_CAPABILITY_PREFIX = "phase-native-draft-capability:";
+const NATIVE_DRAFT_COMMAND_PREFIX = "phase-native-draft-command:";
 const HOST_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 /** Guest token TTL — 4 hours matches the game session TTL. */
 const GUEST_SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -996,6 +1044,50 @@ export async function loadDraftGuestCapability(
   }
 }
 
+/** What {@link mutateDraftRecordIf} does with the record it read. */
+type DraftRecordChange = { type: "put"; value: unknown } | { type: "delete" } | { type: "keep" };
+
+/**
+ * The one authority for changing a draft record only if what is stored still
+ * allows it: one read-write transaction reads `key`, `decide` answers what to
+ * do with that value, and the write lands in the same transaction, so a record
+ * written in between is never replaced or erased by a stale decision. Resolves
+ * with the change made once its transaction completes (at once for `keep`).
+ * Every failure rejects: a failed read, a `decide` that throws, a write that
+ * throws, and a transaction that errors or aborts (an explicit abort carries
+ * no error, so it rejects with one naming the abort).
+ */
+function mutateDraftRecordIf(
+  key: string,
+  decide: (stored: unknown) => DraftRecordChange,
+): Promise<DraftRecordChange["type"]> {
+  return getDraftStore()("readwrite", (store) => new Promise<DraftRecordChange["type"]>((resolve, reject) => {
+    const read = store.get(key);
+    read.onerror = () => reject(read.error);
+    read.onsuccess = () => {
+      let change: DraftRecordChange;
+      try {
+        change = decide(read.result);
+        if (change.type === "keep") {
+          resolve("keep");
+          return;
+        }
+        // Guarded: a write that throws here would otherwise leave this
+        // promise pending while its transaction aborts.
+        if (change.type === "put") store.put(change.value, key);
+        else store.delete(key);
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      promisifyRequest(store.transaction).then(
+        () => resolve(change.type),
+        (error: unknown) => reject(error ?? new Error("The draft record transaction was aborted")),
+      );
+    };
+  }));
+}
+
 /**
  * Deletes the record at `key` only if `owns` holds for the value read in the
  * same read-write transaction, so a record written in between is never erased.
@@ -1006,25 +1098,8 @@ async function removeDraftRecordIf(
   owns: (value: unknown) => boolean,
 ): Promise<"removed" | "kept"> {
   try {
-    return await getDraftStore()("readwrite", (store) => new Promise<"removed" | "kept">((resolve, reject) => {
-      const read = store.get(key);
-      read.onerror = () => reject(read.error);
-      read.onsuccess = () => {
-        let owned: boolean;
-        try {
-          owned = owns(read.result);
-        } catch (error) {
-          reject(error);
-          return;
-        }
-        if (!owned) {
-          resolve("kept");
-          return;
-        }
-        store.delete(key);
-        promisifyRequest(store.transaction).then(() => resolve("removed"), reject);
-      };
-    }));
+    const change = await mutateDraftRecordIf(key, (value) => (owns(value) ? { type: "delete" } : { type: "keep" }));
+    return change === "delete" ? "removed" : "kept";
   } catch {
     return "kept";
   }
@@ -1406,8 +1481,8 @@ export async function publishActiveNativeDraft(pointer: ActiveNativeDraftPointer
 
 /**
  * Inspects the native pointer without mutating it. Anything not tagged
- * `native` is absent to this reader; a tagged record that is malformed or
- * expired is invalid.
+ * `native` is absent to this reader; a tagged record that is malformed is
+ * invalid, and a well-formed one older than the guest window is lapsed.
  */
 export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   let raw: string | null;
@@ -1425,11 +1500,9 @@ export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   }
   if (!isRecord(value) || !hasTransportTag(value) || value.transport !== "native") return { type: "absent" };
   const capture: NativeDraftPointerCapture = { raw };
-  if (!isActiveNativeDraftPointer(value) || Date.now() - value.timestamp > GUEST_SESSION_TTL_MS) {
-    return { type: "invalid", capture };
-  }
+  if (!isActiveNativeDraftPointer(value)) return { type: "invalid", capture };
   return {
-    type: "present",
+    type: Date.now() - value.timestamp > GUEST_SESSION_TTL_MS ? "lapsed" : "present",
     pointer: {
       transport: "native",
       capabilityId: value.capabilityId,
@@ -1443,7 +1516,12 @@ export function inspectActiveNativeDraft(): ActiveNativeDraftLoadResult {
   };
 }
 
-/** Reads the private record a native pointer names. Never mutates. */
+/**
+ * Reads the private record a native pointer names. Never mutates. The record
+ * carries no age bound of its own: its seat token is valid exactly while the
+ * server holds the seat, and the server refuses a reattach to a pod it no
+ * longer holds.
+ */
 export async function loadNativeDraftCapability(
   pointer: ActiveNativeDraftPointer,
 ): Promise<NativeDraftCapabilityLoadResult> {
@@ -1454,9 +1532,7 @@ export async function loadNativeDraftCapability(
     return { type: "readFailure", error };
   }
   if (value === undefined) return { type: "absent" };
-  if (!isNativeDraftCapabilityRecord(value) || Date.now() - value.timestamp > GUEST_SESSION_TTL_MS) {
-    return { type: "invalid" };
-  }
+  if (!isNativeDraftCapabilityRecord(value)) return { type: "invalid" };
   if (
     value.capabilityId !== pointer.capabilityId
     || value.endpoint !== pointer.endpoint
@@ -1467,6 +1543,139 @@ export async function loadNativeDraftCapability(
     return { type: "mismatch" };
   }
   return { type: "present", record: value };
+}
+
+// ── Native Draft Pending Command ──────────────────────────────────────
+
+/** The one key of a seat's pending command record. */
+function nativeDraftCommandKey(seat: NativeDraftCommandSeat & { endpoint: string }): string {
+  return NATIVE_DRAFT_COMMAND_PREFIX + JSON.stringify([seat.endpoint, seat.draftCode, seat.seatIndex]);
+}
+
+function isPositiveSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) > 0;
+}
+
+/** Whether `frame` is a `DraftAction` frame naming the record's draft, request id and generation. */
+function draftCommandFrameMatches(
+  frame: string,
+  command: Pick<NativeDraftCommand, "draftCode" | "requestId" | "generation">,
+): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(frame);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed) || parsed.type !== "DraftAction" || !isRecord(parsed.data)) return false;
+  const { data } = parsed;
+  return data.draft_code === command.draftCode
+    && data.request_id === command.requestId
+    && data.stream_generation === command.generation
+    && isRecord(data.action);
+}
+
+/** A well-formed pending command record, whose frame matches its fields; its age is not judged here. */
+function isPendingNativeDraftCommand(value: unknown): value is PendingNativeDraftCommand {
+  return isRecord(value)
+    && isCanonicalNativeEndpoint(value.endpoint)
+    && isNonEmptyString(value.draftCode)
+    && isNonnegativeInteger(value.seatIndex)
+    && isNonEmptyString(value.playerToken)
+    && isPositiveSafeInteger(value.generation)
+    && isPositiveSafeInteger(value.requestId)
+    && typeof value.frame === "string"
+    && isPositiveFiniteNumber(value.timestamp)
+    && draftCommandFrameMatches(value.frame, {
+      draftCode: value.draftCode,
+      requestId: value.requestId,
+      generation: value.generation,
+    });
+}
+
+/**
+ * Saves a seat's pending command before its first send, in one transaction
+ * with the read of the record it replaces. Throws on invalid input before any
+ * transaction. A stored record of the same token at a newer generation is
+ * kept and the save answers `"superseded"`: another tab holds the seat under
+ * a newer attachment. Anything else at the key (nothing, an invalid record,
+ * another token's, or the same token's at an equal or older generation) is
+ * replaced, and the save answers `"saved"` once its transaction completes.
+ * Any storage failure rejects.
+ */
+export async function savePendingNativeDraftCommand(
+  input: NativeDraftCommand,
+): Promise<"saved" | "superseded"> {
+  const record = {
+    endpoint: input.endpoint,
+    draftCode: input.draftCode,
+    seatIndex: input.seatIndex,
+    playerToken: input.playerToken,
+    generation: input.generation,
+    requestId: input.requestId,
+    frame: input.frame,
+    timestamp: Date.now(),
+  };
+  if (!isPendingNativeDraftCommand(record)) throw new Error("Invalid native draft command record");
+  const change = await mutateDraftRecordIf(nativeDraftCommandKey(record), (stored) => (
+    isPendingNativeDraftCommand(stored)
+      && stored.playerToken === record.playerToken
+      && stored.generation > record.generation
+      ? { type: "keep" }
+      : { type: "put", value: record }
+  ));
+  return change === "keep" ? "superseded" : "saved";
+}
+
+/**
+ * Reads a seat's pending command record. Never mutates. A malformed record,
+ * or one whose frame or fields do not match the seat, is `invalid`; another
+ * token's record is `absent` for this seat, and so is everything for a seat
+ * with no canonical endpoint, which is not read. Its age is not judged: the
+ * record stays eligible for as long as its seat's native capability loads,
+ * and the server's definitive answer to the command clears it.
+ */
+export async function loadPendingNativeDraftCommand(
+  seat: NativeDraftCommandSeat,
+): Promise<PendingNativeDraftCommandLoadResult> {
+  const { endpoint } = seat;
+  if (!isCanonicalNativeEndpoint(endpoint)) return { type: "absent" };
+  let value: unknown;
+  try {
+    value = await get<unknown>(nativeDraftCommandKey({ ...seat, endpoint }), getDraftStore());
+  } catch (error) {
+    return { type: "readFailure", error };
+  }
+  if (value === undefined) return { type: "absent" };
+  if (
+    !isPendingNativeDraftCommand(value)
+    || value.endpoint !== endpoint
+    || value.draftCode !== seat.draftCode
+    || value.seatIndex !== seat.seatIndex
+  ) {
+    return { type: "invalid" };
+  }
+  if (value.playerToken !== seat.playerToken) return { type: "absent" };
+  return { type: "present", record: value };
+}
+
+/**
+ * Removes a seat's pending command record only when it is exactly this
+ * command: the same token, generation and request id. Anything else at the
+ * key stays, and so does everything when IndexedDB is unavailable.
+ */
+export async function clearPendingNativeDraftCommand(
+  command: Omit<NativeDraftCommand, "frame">,
+): Promise<void> {
+  const { endpoint } = command;
+  if (!isCanonicalNativeEndpoint(endpoint)) return;
+  await removeDraftRecordIf(
+    nativeDraftCommandKey({ ...command, endpoint }),
+    (value) => isPendingNativeDraftCommand(value)
+      && value.playerToken === command.playerToken
+      && value.generation === command.generation
+      && value.requestId === command.requestId,
+  );
 }
 
 /**
@@ -1548,10 +1757,10 @@ export async function clearActiveNativeDraftIfCurrent(capture: NativeDraftPointe
 }
 
 /**
- * Clears a native pointer a resume cannot use (expired, malformed, or leading
- * to an absent, invalid or mismatched record) when its stored text is still
- * the captured text, and then the private record it names, which no pointer
- * leads to any more.
+ * Clears a native pointer a resume cannot use (malformed, or leading to an
+ * absent, invalid or mismatched record) when its stored text is still the
+ * captured text, and then the private record it names, which no pointer leads
+ * to any more.
  */
 export async function clearUnusableNativeDraft(capture: NativeDraftPointerCapture): Promise<void> {
   if (!(await clearActiveNativeDraftIfCurrent(capture))) return;
@@ -1561,15 +1770,14 @@ export async function clearUnusableNativeDraft(capture: NativeDraftPointerCaptur
 
 /**
  * The guest's exact-clear rule for a native capability: its private record
- * goes only when it is a live record of this token and name, and a pointer
- * naming this capability goes whatever record sits behind it. Malformed,
- * expired and another token's records stay.
+ * goes only when it is a well-formed record of this token and name, whatever
+ * its age, and a pointer naming this capability, current or lapsed, goes
+ * whatever record sits behind it. Malformed and another token's records stay.
  */
 export async function clearNativeDraftCapability(hold: NativeDraftCapabilityHold): Promise<void> {
   await removeDraftRecordIf(
     NATIVE_DRAFT_CAPABILITY_PREFIX + hold.capabilityId,
     (value) => isNativeDraftCapabilityRecord(value)
-      && Date.now() - value.timestamp <= GUEST_SESSION_TTL_MS
       && value.capabilityId === hold.capabilityId
       && value.playerToken === hold.playerToken
       && value.endpoint === hold.endpoint
@@ -1578,7 +1786,7 @@ export async function clearNativeDraftCapability(hold: NativeDraftCapabilityHold
   // The pointer is read and removed inside one recovery-pointer transaction.
   await withActiveDraftPointer((txn) => {
     const active = inspectActiveNativeDraft();
-    if (active.type !== "present") return;
+    if (active.type !== "present" && active.type !== "lapsed") return;
     const { pointer, capture } = active;
     if (
       pointer.capabilityId === hold.capabilityId

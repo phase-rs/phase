@@ -305,13 +305,15 @@ pub struct TerminalBootstrapRequest {
 
 /// Opaque identity of one native draft command, minted by the client and echoed
 /// on that command's result. It identifies the command only: the seat a command
-/// acts for is the draft token's, never this id's. Not an idempotency key either.
+/// acts for is the draft token's, never this id's. Not an idempotency key by
+/// itself: on a pod whose seats keep command streams, a command's key is this
+/// id with the generation it was sent under ([`DraftCommandKey`]).
 /// Bounded to the integers a JavaScript number represents exactly.
 ///
 /// The field is private; `#[serde(try_from = "u64")]` routes every wire value
 /// through [`DraftRequestId::try_from`], so an id outside
 /// `1..=MAX_DRAFT_JSON_INTEGER` fails typed decoding of the whole frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct DraftRequestId(u64);
 
@@ -336,9 +338,144 @@ impl From<DraftRequestId> for u64 {
     }
 }
 
-/// The FIFO policy a native create may ask for. While native FIFO is closed
-/// the wire guard refuses every `Some`; once it opens, the server derives the
-/// effective clock with `DraftClockPolicy::native(timer_seconds, review_seconds)`.
+/// One attachment of a seat to its command stream. The server issues it, saves
+/// it before granting it, and grants a greater one on every accepted
+/// attachment of the seat, so a later attachment's generation closes every
+/// earlier one, across a restart too. Bounded like [`DraftRequestId`].
+///
+/// The field is private; `#[serde(try_from = "u64")]` routes every wire value
+/// through [`DraftStreamGeneration::try_from`], so a generation outside
+/// `1..=MAX_DRAFT_JSON_INTEGER` fails typed decoding of the whole frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "u64", into = "u64")]
+pub struct DraftStreamGeneration(u64);
+
+impl DraftStreamGeneration {
+    /// The generation of a seat's first attachment.
+    pub const FIRST: Self = Self(1);
+
+    /// The generation after this one, refused once it would leave the range a
+    /// JavaScript number represents exactly.
+    pub fn checked_next(self) -> Result<Self, String> {
+        Self::try_from(self.0.saturating_add(1))
+    }
+}
+
+impl TryFrom<u64> for DraftStreamGeneration {
+    type Error = String;
+
+    fn try_from(value: u64) -> Result<Self, Self::Error> {
+        if (1..=draft_core::types::MAX_DRAFT_JSON_INTEGER).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(format!(
+                "draft stream generation must be between 1 and {}, got {value}",
+                draft_core::types::MAX_DRAFT_JSON_INTEGER
+            ))
+        }
+    }
+}
+
+impl From<DraftStreamGeneration> for u64 {
+    fn from(generation: DraftStreamGeneration) -> Self {
+        generation.0
+    }
+}
+
+/// The key of one seat command on a pod that keeps command streams: the
+/// generation the command was sent under and the client's request id. Keys
+/// order by generation, then by id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DraftCommandKey {
+    pub stream_generation: DraftStreamGeneration,
+    pub request_id: DraftRequestId,
+}
+
+/// What became of the command a reattaching seat names: its original result,
+/// not committed (it will never be applied), or no longer kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PendingCommandOutcome {
+    /// The command was applied; this is the result it was first answered with.
+    /// The view is boxed so the outcome stays small beside its unit variants;
+    /// the wire shape is the view's own.
+    Committed {
+        prompt_id: Option<draft_core::types::DraftPromptId>,
+        view: Box<draft_core::view::DraftPlayerView>,
+        /// The server's readings, read with `view`; absent only on a result
+        /// answered from a receipt an earlier build saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readings: Option<NativeDraftReadings>,
+    },
+    /// The command was never applied, and its stream is closed.
+    NotCommitted,
+    /// The command's outcome is older than the results the seat keeps.
+    ReceiptExpired,
+}
+
+/// What the server publishes beside a native seat's view: the lobby's start
+/// readiness for every seat, and the host's offers for the host's seat alone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeDraftReadings {
+    pub start: StartReadiness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_offers: Option<HostOffers>,
+}
+
+/// The lobby's start readiness: the reading the server's start check refuses on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StartReadiness {
+    /// Every seat the views publish as filled (a bot, or a claimed human seat
+    /// that is connected), ascending.
+    pub filled_seats: Vec<u8>,
+    pub start: StartAdmission,
+}
+
+/// The answer a start gets from the pod's current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartAdmission {
+    /// In the lobby with every published seat filled: the start check admits a start.
+    Admitted,
+    /// A published seat is not filled: the start check refuses a start.
+    WaitsForSeats,
+    /// The pod has left its lobby: core refuses a start.
+    PastLobby,
+}
+
+/// What the host may do now, as the server serves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostOffers {
+    /// Each seat the host may replace with a bot now, ascending.
+    pub replace_seats: Vec<u8>,
+    /// Each current-round pairing whose result the host may override now, by
+    /// match id, in pairing order.
+    pub override_matches: Vec<String>,
+    /// The same pairings as `override_matches`, in the same order, each with
+    /// every result the host may record for it now.
+    #[serde(default)]
+    pub override_results: Vec<OverrideOffer>,
+    /// The round the host's `AdvanceRound` would open, present exactly when
+    /// the server takes one now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advance_round: Option<u8>,
+}
+
+/// One current-round pairing the host may record a result for, with every
+/// winner the server takes for it now; `None` is a draw.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OverrideOffer {
+    pub match_id: String,
+    pub winner_seats: Vec<Option<u8>>,
+}
+
+/// The FIFO policy a native create may ask for. The server admits it for a
+/// pick-and-pass kind only, and derives the effective clock with
+/// `DraftClockPolicy::native(timer_seconds, review_seconds)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeFifoPolicyIntent {
@@ -355,21 +492,59 @@ pub enum DraftCommandResult {
         draft_code: String,
         player_token: String,
         seat_index: u8,
+        /// The command stream generation this attachment was granted, on a
+        /// pod whose seats keep command streams; absent everywhere else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_generation: Option<DraftStreamGeneration>,
     },
     Joined {
         draft_code: String,
         player_token: String,
         seat_index: u8,
         view: draft_core::view::DraftPlayerView,
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readings: Option<NativeDraftReadings>,
+        /// The command stream generation this attachment was granted, on a
+        /// pod whose seats keep command streams; absent everywhere else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_generation: Option<DraftStreamGeneration>,
+        /// The server's clock reading when this frame was sent, through the
+        /// pod's core clamp; absent on a pod whose core keeps no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_now_ms: Option<u64>,
     },
     Reconnected {
         view: draft_core::view::DraftPlayerView,
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readings: Option<NativeDraftReadings>,
+        /// The command stream generation this attachment was granted, on a
+        /// pod whose seats keep command streams; absent everywhere else.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_generation: Option<DraftStreamGeneration>,
+        /// What became of the command the reconnect named in
+        /// `ReconnectDraft.pending_command`; absent when it named none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_command: Option<PendingCommandOutcome>,
+        /// The server's clock reading when this frame was sent, through the
+        /// pod's core clamp; absent on a pod whose core keeps no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_now_ms: Option<u64>,
     },
     /// An accepted `DraftAction`: the actor's view at acceptance, and the
     /// prompt the action answered (a `Select`'s; `None` for every other action).
     Applied {
         prompt_id: Option<draft_core::types::DraftPromptId>,
         view: draft_core::view::DraftPlayerView,
+        /// The server's readings, read with `view`; absent only on a result
+        /// answered from a receipt an earlier build saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readings: Option<NativeDraftReadings>,
+        /// The server's clock reading when this frame was sent, through the
+        /// pod's core clamp; absent on a pod whose core keeps no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_now_ms: Option<u64>,
     },
 }
 
@@ -382,6 +557,9 @@ pub enum DraftCommandRefusal {
     PasswordRequired,
     /// Every other refusal, with the server's reason.
     Rejected { reason: String },
+    /// The command's result is not saved yet; resend the same command to
+    /// receive it.
+    ResultUnsaved,
 }
 
 /// The prompt an accepted draft action answered: a `Select`'s prompt, and
@@ -677,11 +855,19 @@ pub enum ClientMessage {
         draft_code: String,
         action: draft_core::types::DraftAction,
         request_id: DraftRequestId,
+        /// The stream generation this command was sent under; a command on a
+        /// seat that holds a stream names it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stream_generation: Option<DraftStreamGeneration>,
     },
     ReconnectDraft {
         draft_code: String,
         player_token: String,
         request_id: DraftRequestId,
+        /// The command this seat last sent and has not seen answered;
+        /// answered in `Reconnected.pending_command`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending_command: Option<DraftCommandKey>,
     },
     SpectateDraft {
         draft_code: String,
@@ -1043,7 +1229,9 @@ pub enum ServerMessage {
     },
     /// A request outside the engine game-action boundary was refused. This is
     /// deliberately prose: takeback and match-lifecycle requests have no
-    /// engine action/rejection provenance to expose.
+    /// engine action/rejection provenance to expose. A draft seat's reattach
+    /// whose match game cannot be attached is answered `Reconnected` first,
+    /// then this frame naming the match's refusal; it settles no command.
     RequestRejected {
         reason: String,
     },
@@ -1246,12 +1434,18 @@ pub enum ServerMessage {
         request_id: DraftRequestId,
         refusal: DraftCommandRefusal,
     },
-    /// An unsolicited draft view: the pod's fan-out after a change, and the
-    /// view that follows a refused match attachment. It carries no request id
-    /// and never acknowledges a command; a command's outcome is only its
-    /// `DraftCommandAccepted` or `DraftCommandRefused`.
+    /// An unsolicited draft view: the pod's fan-out after a change. It
+    /// carries no request id and never acknowledges a command; a command's
+    /// outcome is only its `DraftCommandAccepted` or `DraftCommandRefused`.
     DraftStateUpdate {
         view: draft_core::view::DraftPlayerView,
+        /// The server's readings, read with `view`; every native seat's carrier holds them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        readings: Option<NativeDraftReadings>,
+        /// The server's clock reading when this frame was sent, through the
+        /// pod's core clamp; absent on a pod whose core keeps no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_now_ms: Option<u64>,
     },
     DraftMatchStart {
         match_id: String,
@@ -1265,6 +1459,8 @@ pub enum ServerMessage {
         player_token: String,
         your_player: PlayerId,
         opponent_name: String,
+        /// The opponent's player in the Full game.
+        opponent_player: PlayerId,
     },
     DraftTimerSync {
         remaining_ms: u32,
@@ -1274,6 +1470,10 @@ pub enum ServerMessage {
     },
     DraftSpectatorView {
         view: draft_core::view::SpectatorDraftView,
+        /// The server's clock reading when this frame was sent, through the
+        /// pod's core clamp; absent on a pod whose core keeps no clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_now_ms: Option<u64>,
     },
     /// GH #1507: a human player has requested a takeback. Sent to every
     /// connected seat (including the requester) so the UI can prompt the
@@ -3378,6 +3578,7 @@ mod tests {
                 card_instance_ids: vec!["card-001".to_string()],
             },
             request_id: request_id(8),
+            stream_generation: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         // Pin the wire KEY, not just the Rust round-trip: a round-trip alone
@@ -3395,7 +3596,9 @@ mod tests {
                 draft_code,
                 action,
                 request_id: id,
+                stream_generation,
             } => {
+                assert_eq!(stream_generation, None);
                 assert_eq!(draft_code, "ABCD12");
                 assert_eq!(
                     action,
@@ -3416,6 +3619,7 @@ mod tests {
             draft_code: "ABCD12".to_string(),
             player_token: "tok123".to_string(),
             request_id: request_id(9),
+            pending_command: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let parsed: ClientMessage = serde_json::from_str(&json).unwrap();
@@ -3424,7 +3628,9 @@ mod tests {
                 draft_code,
                 player_token,
                 request_id: id,
+                pending_command,
             } => {
+                assert!(pending_command.is_none());
                 assert_eq!(draft_code, "ABCD12");
                 assert_eq!(player_token, "tok123");
                 assert_eq!(id, request_id(9));
@@ -3598,6 +3804,54 @@ mod tests {
             seat: 1,
             generation: 4,
         };
+        // The readings' exact shape: a guest holds the start readiness alone,
+        // the host its offers too.
+        let guest_readings = NativeDraftReadings {
+            start: StartReadiness {
+                filled_seats: vec![0, 2],
+                start: StartAdmission::WaitsForSeats,
+            },
+            host_offers: None,
+        };
+        let host_readings = NativeDraftReadings {
+            start: StartReadiness {
+                filled_seats: vec![0, 1, 2, 3],
+                start: StartAdmission::Admitted,
+            },
+            host_offers: Some(HostOffers {
+                replace_seats: vec![1, 3],
+                override_matches: vec!["r1-m0".to_string()],
+                override_results: vec![OverrideOffer {
+                    match_id: "r1-m0".to_string(),
+                    winner_seats: vec![Some(0), Some(1), None],
+                }],
+                advance_round: None,
+            }),
+        };
+        let guest_json = r#"{"start":{"filled_seats":[0,2],"start":"WaitsForSeats"}}"#;
+        let host_json = r#"{"start":{"filled_seats":[0,1,2,3],"start":"Admitted"},"host_offers":{"replace_seats":[1,3],"override_matches":["r1-m0"],"override_results":[{"match_id":"r1-m0","winner_seats":[0,1,null]}]}}"#;
+        assert_eq!(serde_json::to_string(&guest_readings).unwrap(), guest_json);
+        assert_eq!(serde_json::to_string(&host_readings).unwrap(), host_json);
+        // Offers an earlier build saved in a receipt carry neither the result
+        // choices nor the Advance round, and load with none of either.
+        let saved: HostOffers =
+            serde_json::from_str(r#"{"replace_seats":[1],"override_matches":["r1-m0"]}"#).unwrap();
+        assert!(saved.override_results.is_empty());
+        assert_eq!(saved.advance_round, None);
+        let advancing = HostOffers {
+            replace_seats: Vec::new(),
+            override_matches: Vec::new(),
+            override_results: Vec::new(),
+            advance_round: Some(3),
+        };
+        assert_eq!(
+            serde_json::to_string(&advancing).unwrap(),
+            r#"{"replace_seats":[],"override_matches":[],"override_results":[],"advance_round":3}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&StartAdmission::PastLobby).unwrap(),
+            r#""PastLobby""#
+        );
         let cases = [
             (
                 ServerMessage::draft_accepted(
@@ -3606,6 +3860,7 @@ mod tests {
                         draft_code: "ABCD12".to_string(),
                         player_token: "tok".to_string(),
                         seat_index: 0,
+                        stream_generation: None,
                     },
                 ),
                 r#"{"type":"DraftCommandAccepted","data":{"request_id":11,"result":{"type":"Created","data":{"draft_code":"ABCD12","player_token":"tok","seat_index":0}}}}"#.to_string(),
@@ -3618,6 +3873,9 @@ mod tests {
                         player_token: "tok".to_string(),
                         seat_index: 1,
                         view: view.clone(),
+                        readings: None,
+                        stream_generation: None,
+                        server_now_ms: None,
                     },
                 ),
                 format!(
@@ -3627,7 +3885,13 @@ mod tests {
             (
                 ServerMessage::draft_accepted(
                     request_id(13),
-                    DraftCommandResult::Reconnected { view: view.clone() },
+                    DraftCommandResult::Reconnected {
+                        view: view.clone(),
+                        readings: None,
+                        stream_generation: None,
+                        pending_command: None,
+                        server_now_ms: None,
+                    },
                 ),
                 format!(
                     r#"{{"type":"DraftCommandAccepted","data":{{"request_id":13,"result":{{"type":"Reconnected","data":{{"view":{view_json}}}}}}}}}"#
@@ -3639,6 +3903,8 @@ mod tests {
                     DraftCommandResult::Applied {
                         prompt_id: None,
                         view: view.clone(),
+                        readings: None,
+                        server_now_ms: None,
                     },
                 ),
                 format!(
@@ -3649,12 +3915,60 @@ mod tests {
                 ServerMessage::draft_accepted(
                     request_id(15),
                     DraftCommandResult::Applied {
-                        prompt_id: Some(prompt),
+                        prompt_id: Some(prompt.clone()),
                         view: view.clone(),
+                        readings: None,
+                        server_now_ms: None,
                     },
                 ),
                 format!(
                     r#"{{"type":"DraftCommandAccepted","data":{{"request_id":15,"result":{{"type":"Applied","data":{{"prompt_id":{{"session_id":"session","seat":1,"generation":4}},"view":{view_json}}}}}}}}}"#
+                ),
+            ),
+            (
+                ServerMessage::draft_accepted(
+                    request_id(18),
+                    DraftCommandResult::Applied {
+                        prompt_id: Some(prompt),
+                        view: view.clone(),
+                        readings: Some(host_readings.clone()),
+                        server_now_ms: Some(1_234),
+                    },
+                ),
+                format!(
+                    r#"{{"type":"DraftCommandAccepted","data":{{"request_id":18,"result":{{"type":"Applied","data":{{"prompt_id":{{"session_id":"session","seat":1,"generation":4}},"view":{view_json},"readings":{host_json},"server_now_ms":1234}}}}}}}}"#
+                ),
+            ),
+            (
+                ServerMessage::draft_accepted(
+                    request_id(19),
+                    DraftCommandResult::Joined {
+                        draft_code: "ABCD12".to_string(),
+                        player_token: "tok".to_string(),
+                        seat_index: 1,
+                        view: view.clone(),
+                        readings: Some(guest_readings.clone()),
+                        stream_generation: None,
+                        server_now_ms: None,
+                    },
+                ),
+                format!(
+                    r#"{{"type":"DraftCommandAccepted","data":{{"request_id":19,"result":{{"type":"Joined","data":{{"draft_code":"ABCD12","player_token":"tok","seat_index":1,"view":{view_json},"readings":{guest_json}}}}}}}}}"#
+                ),
+            ),
+            (
+                ServerMessage::draft_accepted(
+                    request_id(20),
+                    DraftCommandResult::Reconnected {
+                        view: view.clone(),
+                        readings: Some(host_readings.clone()),
+                        stream_generation: None,
+                        pending_command: None,
+                        server_now_ms: None,
+                    },
+                ),
+                format!(
+                    r#"{{"type":"DraftCommandAccepted","data":{{"request_id":20,"result":{{"type":"Reconnected","data":{{"view":{view_json},"readings":{host_json}}}}}}}}}"#
                 ),
             ),
             (
@@ -3687,6 +4001,240 @@ mod tests {
                 serde_json::from_str::<ServerMessage>(&removed).is_err(),
                 "a removed draft reply still decodes: {removed}"
             );
+        }
+    }
+
+    #[test]
+    fn command_streams_wire_is_optional_and_js_safe() {
+        let generation = |value: u64| DraftStreamGeneration::try_from(value).unwrap();
+        let key = DraftCommandKey {
+            stream_generation: generation(2),
+            request_id: request_id(5),
+        };
+        let frames: HashMap<&str, String> = draft_command_frames(Some("1")).into_iter().collect();
+
+        // Absent: the base frames' bytes exactly.
+        let action = |stream_generation| ClientMessage::DraftAction {
+            draft_code: "ABCD12".to_string(),
+            action: draft_core::types::DraftAction::StartDraft,
+            request_id: request_id(1),
+            stream_generation,
+        };
+        let reconnect = |pending_command| ClientMessage::ReconnectDraft {
+            draft_code: "ABCD12".to_string(),
+            player_token: "tok".to_string(),
+            request_id: request_id(1),
+            pending_command,
+        };
+        assert_eq!(
+            serde_json::to_string(&action(None)).unwrap(),
+            frames["DraftAction"]
+        );
+        assert_eq!(
+            serde_json::to_string(&reconnect(None)).unwrap(),
+            frames["ReconnectDraft"]
+        );
+        let view = deckbuilding_draft_view();
+        let view_json = serde_json::to_string(&view).unwrap();
+        let created = |stream_generation| DraftCommandResult::Created {
+            draft_code: "ABCD12".to_string(),
+            player_token: "tok".to_string(),
+            seat_index: 0,
+            stream_generation,
+        };
+        let joined = |stream_generation| DraftCommandResult::Joined {
+            draft_code: "ABCD12".to_string(),
+            player_token: "tok".to_string(),
+            seat_index: 1,
+            view: view.clone(),
+            readings: None,
+            stream_generation,
+            server_now_ms: None,
+        };
+        let reconnected = |stream_generation, pending_command| DraftCommandResult::Reconnected {
+            view: view.clone(),
+            readings: None,
+            stream_generation,
+            pending_command,
+            server_now_ms: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&created(None)).unwrap(),
+            r#"{"type":"Created","data":{"draft_code":"ABCD12","player_token":"tok","seat_index":0}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&joined(None)).unwrap(),
+            format!(
+                r#"{{"type":"Joined","data":{{"draft_code":"ABCD12","player_token":"tok","seat_index":1,"view":{view_json}}}}}"#
+            )
+        );
+        assert_eq!(
+            serde_json::to_string(&reconnected(None, None)).unwrap(),
+            format!(r#"{{"type":"Reconnected","data":{{"view":{view_json}}}}}"#)
+        );
+
+        // Present: carried and round-tripped.
+        let keyed = serde_json::to_string(&action(Some(generation(2)))).unwrap();
+        assert!(keyed.ends_with(r#","stream_generation":2}}"#), "{keyed}");
+        match serde_json::from_str::<ClientMessage>(&keyed).unwrap() {
+            ClientMessage::DraftAction {
+                stream_generation, ..
+            } => assert_eq!(stream_generation, Some(generation(2))),
+            other => panic!("wrong variant: {other:?}"),
+        }
+        let querying = serde_json::to_string(&reconnect(Some(key))).unwrap();
+        assert!(
+            querying.ends_with(r#","pending_command":{"stream_generation":2,"request_id":5}}}"#),
+            "{querying}"
+        );
+        match serde_json::from_str::<ClientMessage>(&querying).unwrap() {
+            ClientMessage::ReconnectDraft {
+                pending_command, ..
+            } => assert_eq!(pending_command, Some(key)),
+            other => panic!("wrong variant: {other:?}"),
+        }
+        for result in [
+            created(Some(generation(3))),
+            joined(Some(generation(3))),
+            reconnected(
+                Some(generation(3)),
+                Some(PendingCommandOutcome::Committed {
+                    prompt_id: None,
+                    view: Box::new(view.clone()),
+                    readings: None,
+                }),
+            ),
+            reconnected(
+                Some(generation(3)),
+                Some(PendingCommandOutcome::Committed {
+                    prompt_id: None,
+                    view: Box::new(view.clone()),
+                    readings: Some(NativeDraftReadings {
+                        start: StartReadiness {
+                            filled_seats: vec![0],
+                            start: StartAdmission::PastLobby,
+                        },
+                        host_offers: Some(HostOffers {
+                            replace_seats: Vec::new(),
+                            override_matches: Vec::new(),
+                            override_results: Vec::new(),
+                            advance_round: Some(2),
+                        }),
+                    }),
+                }),
+            ),
+            reconnected(
+                Some(generation(3)),
+                Some(PendingCommandOutcome::NotCommitted),
+            ),
+            reconnected(
+                Some(generation(3)),
+                Some(PendingCommandOutcome::ReceiptExpired),
+            ),
+        ] {
+            let json = serde_json::to_string(&result).unwrap();
+            assert!(json.contains(r#""stream_generation":3"#), "{json}");
+            let parsed: DraftCommandResult = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&parsed).unwrap(), json);
+        }
+
+        // A generation or an id a JavaScript number cannot carry exactly, or
+        // that is not a positive integer, fails typed decoding of the frame.
+        for bad in ["0", "-1", "1.5", "9007199254740992"] {
+            let frames = [
+                frames["DraftAction"].replace(
+                    r#""request_id":1}"#,
+                    &format!(r#""request_id":1,"stream_generation":{bad}}}"#),
+                ),
+                frames["ReconnectDraft"].replace(
+                    r#""request_id":1}"#,
+                    &format!(
+                        r#""request_id":1,"pending_command":{{"stream_generation":{bad},"request_id":1}}}}"#
+                    ),
+                ),
+                frames["ReconnectDraft"].replace(
+                    r#""request_id":1}"#,
+                    &format!(
+                        r#""request_id":1,"pending_command":{{"stream_generation":1,"request_id":{bad}}}}}"#
+                    ),
+                ),
+            ];
+            for frame in frames {
+                assert!(frame.contains(bad), "{frame}");
+                assert!(
+                    serde_json::from_str::<ClientMessage>(&frame).is_err(),
+                    "{frame} must fail typed decoding"
+                );
+            }
+        }
+        assert_eq!(DraftStreamGeneration::try_from(0).ok(), None);
+        assert_eq!(
+            generation(draft_core::types::MAX_DRAFT_JSON_INTEGER)
+                .checked_next()
+                .ok(),
+            None
+        );
+
+        // The new tags round-trip; an unknown outcome tag fails.
+        for json in [
+            r#"{"type":"ResultUnsaved"}"#,
+            r#"{"type":"PasswordRequired"}"#,
+        ] {
+            let refusal: DraftCommandRefusal = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&refusal).unwrap(), json);
+        }
+        for json in [r#"{"type":"NotCommitted"}"#, r#"{"type":"ReceiptExpired"}"#] {
+            let outcome: PendingCommandOutcome = serde_json::from_str(json).unwrap();
+            assert_eq!(serde_json::to_string(&outcome).unwrap(), json);
+        }
+        assert!(serde_json::from_str::<PendingCommandOutcome>(r#"{"type":"Lost"}"#).is_err());
+
+        // Hostile: a key with an extra field fails.
+        assert!(serde_json::from_str::<DraftCommandKey>(
+            r#"{"stream_generation":2,"request_id":5,"seat":3}"#
+        )
+        .is_err());
+        assert_eq!(
+            serde_json::from_str::<DraftCommandKey>(r#"{"stream_generation":2,"request_id":5}"#)
+                .unwrap(),
+            key
+        );
+
+        // A committed outcome carries its readings when saved with them, omits
+        // the key when not, and reads a frame without the key as none.
+        let committed = |readings| PendingCommandOutcome::Committed {
+            prompt_id: None,
+            view: Box::new(view.clone()),
+            readings,
+        };
+        let bare = serde_json::to_string(&committed(None)).unwrap();
+        assert_eq!(
+            bare,
+            format!(r#"{{"type":"Committed","data":{{"prompt_id":null,"view":{view_json}}}}}"#)
+        );
+        match serde_json::from_str::<PendingCommandOutcome>(&bare).unwrap() {
+            PendingCommandOutcome::Committed { readings, .. } => assert_eq!(readings, None),
+            other => panic!("wrong variant: {other:?}"),
+        }
+        let readings = NativeDraftReadings {
+            start: StartReadiness {
+                filled_seats: vec![1],
+                start: StartAdmission::WaitsForSeats,
+            },
+            host_offers: None,
+        };
+        let carried = serde_json::to_string(&committed(Some(readings.clone()))).unwrap();
+        assert!(
+            carried.ends_with(
+                r#","readings":{"start":{"filled_seats":[1],"start":"WaitsForSeats"}}}}"#
+            ),
+            "{carried}"
+        );
+        match serde_json::from_str::<PendingCommandOutcome>(&carried).unwrap() {
+            PendingCommandOutcome::Committed {
+                readings: parsed, ..
+            } => assert_eq!(parsed, Some(readings)),
+            other => panic!("wrong variant: {other:?}"),
         }
     }
 
@@ -3795,9 +4343,43 @@ mod tests {
         use draft_core::view::DraftLaunchCapability;
 
         let view = deckbuilding_draft_view();
-        let msg = ServerMessage::DraftStateUpdate { view: view.clone() };
+        let readings = crate::protocol::NativeDraftReadings {
+            start: crate::protocol::StartReadiness {
+                filled_seats: vec![0, 1],
+                start: crate::protocol::StartAdmission::PastLobby,
+            },
+            host_offers: None,
+        };
+        let msg = ServerMessage::DraftStateUpdate {
+            view: view.clone(),
+            readings: Some(readings.clone()),
+            server_now_ms: Some(42_000),
+        };
         let json = serde_json::to_string(&msg).unwrap();
         let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            shape["data"]["readings"],
+            serde_json::json!({"start": {"filled_seats": [0, 1], "start": "PastLobby"}})
+        );
+        assert_eq!(shape["data"]["server_now_ms"], serde_json::json!(42_000));
+        // Absent readings and clock reading leave their keys out, and a frame
+        // without them reads as none.
+        let bare = serde_json::to_string(&ServerMessage::DraftStateUpdate {
+            view: view.clone(),
+            readings: None,
+            server_now_ms: None,
+        })
+        .unwrap();
+        assert!(!bare.contains("readings"), "{bare}");
+        assert!(!bare.contains("server_now_ms"), "{bare}");
+        assert!(matches!(
+            serde_json::from_str::<ServerMessage>(&bare).unwrap(),
+            ServerMessage::DraftStateUpdate {
+                readings: None,
+                server_now_ms: None,
+                ..
+            }
+        ));
         assert!(shape["data"]["view"].get("flow").is_none());
         assert!(shape["data"]["view"].get("fifo").is_none());
         assert!(shape["data"]["view"]["pool"][0].get("printing").is_none());
@@ -3807,7 +4389,13 @@ mod tests {
         );
         let parsed: ServerMessage = serde_json::from_str(&json).unwrap();
         match parsed {
-            ServerMessage::DraftStateUpdate { view: v } => {
+            ServerMessage::DraftStateUpdate {
+                view: v,
+                readings: parsed_readings,
+                server_now_ms,
+            } => {
+                assert_eq!(parsed_readings, Some(readings));
+                assert_eq!(server_now_ms, Some(42_000));
                 assert_eq!(v.status, DraftStatus::Deckbuilding);
                 assert_eq!(v.pick_number, 2);
                 assert_eq!(v.pick_selection_mode, PickSelectionMode::Direct);
@@ -3967,8 +4555,11 @@ mod tests {
             player_token: "tok456".to_string(),
             your_player: PlayerId(0),
             opponent_name: "Bob".to_string(),
+            opponent_player: PlayerId(1),
         };
         let json = serde_json::to_string(&msg).unwrap();
+        let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(shape["data"]["opponent_player"], serde_json::json!(1));
         let parsed: ServerMessage = serde_json::from_str(&json).unwrap();
         match parsed {
             ServerMessage::DraftMatchStart {
@@ -3979,6 +4570,7 @@ mod tests {
                 player_token,
                 your_player,
                 opponent_name,
+                opponent_player,
             } => {
                 assert_eq!(match_id, "r1-t0");
                 assert_eq!(round, 1);
@@ -3988,6 +4580,7 @@ mod tests {
                 assert_eq!(player_token, "tok456");
                 assert_eq!(your_player, PlayerId(0));
                 assert_eq!(opponent_name, "Bob");
+                assert_eq!(opponent_player, PlayerId(1));
             }
             _ => panic!("wrong variant"),
         }
@@ -4090,14 +4683,22 @@ mod tests {
             // frame byte-identical to the pre-Winston wire shape.
             shared_stack: None,
         };
-        let msg = ServerMessage::DraftSpectatorView { view };
+        let msg = ServerMessage::DraftSpectatorView {
+            view,
+            server_now_ms: Some(7),
+        };
         let json = serde_json::to_string(&msg).unwrap();
         let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(shape["data"]["view"].get("flow").is_none());
         assert!(shape["data"]["view"].get("fifo").is_none());
+        assert_eq!(shape["data"]["server_now_ms"], serde_json::json!(7));
         let parsed: ServerMessage = serde_json::from_str(&json).unwrap();
         match parsed {
-            ServerMessage::DraftSpectatorView { view: v } => {
+            ServerMessage::DraftSpectatorView {
+                view: v,
+                server_now_ms,
+            } => {
+                assert_eq!(server_now_ms, Some(7));
                 assert_eq!(v.status, DraftStatus::Drafting);
                 assert_eq!(v.pick_number, 5);
                 assert!(v.pools.is_none());
