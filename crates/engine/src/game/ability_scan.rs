@@ -114,7 +114,9 @@ use crate::types::ability::{
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
-use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
+use crate::types::ability::{
+    GameRestriction, PlayWindow, ProhibitedActivity, RestrictionPlayerScope,
+};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
@@ -3109,6 +3111,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             without_paying_mana_cost: _,
             land_enter_tapped: _,
             invalidation: _,
+            play_window,
             provenance: _,
         } => {
             let mut acc = scan_duration(duration, mode).or(Axes {
@@ -3133,6 +3136,15 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(zone) = graveyard_replacement {
                 acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
+            }
+            // CR 601.3: the play window's condition reads game history at play
+            // time. The latched incarnation is scalar provenance.
+            if let Some(PlayWindow {
+                condition,
+                source_incarnation: _,
+            }) = play_window
+            {
+                acc = acc.or(scan_static_condition(condition, mode));
             }
             acc
         }

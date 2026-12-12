@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::PlayWindow;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
     effect_owns_resolution_zone_choice, effect_refs_parent_target,
@@ -12915,11 +12916,23 @@ fn effect_fields_read_filter_population(
                         without_paying_mana_cost: _,
                         land_enter_tapped: _,
                         invalidation: _,
+                        play_window,
                         provenance: _,
                     } => {
                         card_filter.as_ref().is_some_and(has_filter)
                             || has_duration(duration)
                             || alt_ability_cost.as_ref().is_some_and(has_cost)
+                            // CR 601.3: the window's condition is read at play
+                            // time. The incarnation is scalar provenance and
+                            // carries no filter.
+                            || play_window.as_ref().is_some_and(
+                                |PlayWindow {
+                                     condition,
+                                     source_incarnation: _,
+                                 }| {
+                                    static_condition_reads_filter_population(condition, leaf)
+                                },
+                            )
                     }
                     CastingPermission::ExileWithAltCost {
                         cost: _,
@@ -39231,6 +39244,7 @@ pub(crate) fn evaluate_condition(
                 spell: None,
                 event_amount: None,
                 granting_object: None,
+                source_incarnation: None,
             };
             let (Some(attacker_id), Some(defender_id)) = (
                 crate::game::quantity::resolve_single_player_scope(
@@ -62934,6 +62948,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),
@@ -72011,6 +72026,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),

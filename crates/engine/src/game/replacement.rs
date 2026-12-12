@@ -8177,6 +8177,9 @@ fn bind_search_found_definition(
                         without_paying_mana_cost: false,
                         land_enter_tapped,
                         invalidation: None,
+                        // A windowed grant is not the exact "for as long as it
+                        // remains exiled" rider.
+                        play_window: None,
                         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                         mode: crate::types::ability::CardPlayMode::Play,
                     },

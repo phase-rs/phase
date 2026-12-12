@@ -2145,6 +2145,7 @@ fn garth_disenchant_copy_with_interrupter_scenario() -> (GameRunner, ObjectId, O
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     (r, garth, lotus, exiled_disenchant)
 }

@@ -5,12 +5,13 @@ use crate::types::ability::{
     ActivationManaPaymentRestriction, AdditionalCost, AttachmentReferent, BoardWideCostModifier,
     CardPlayMode, CardSelectionMode, CardTypeSetSource, CastCostModifier, CastTimingPermission,
     CastingPermission, ChoiceType, CombatRelationSubject, ContinuousModification, ControllerRef,
-    CostMoveOutcome, CostObjectCount, CostPaidObjectSnapshot, CostReduction, CounterCostSelection,
-    Duration, Effect, EffectKind, FilterProp, GameRestriction, ModalSelectionCondition,
-    NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance, PlayerFilter,
-    PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef, ResolvedAbility,
-    RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition, StaticDefinition,
-    SubAbilityLink, TapCreaturesRequirement, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    CostMoveOutcome, CostObjectCount, CostPaidObjectSnapshot, CostReduction, CountScope,
+    CounterCostSelection, Duration, Effect, EffectKind, FilterProp, GameRestriction,
+    ModalSelectionCondition, NameStickerSet, ObjectScope, ParsedCondition, PlayFromExileProvenance,
+    PlayWindow, PlayerFilter, PlayerScope, ProhibitedActivity, QuantityExpr, QuantityRef,
+    ResolvedAbility, RestrictionPlayerScope, SacrificeCost, SacrificeRequirement, StaticCondition,
+    StaticDefinition, SubAbilityLink, TapCreaturesRequirement, TargetFilter, TargetRef, TypeFilter,
+    TypedFilter,
 };
 use crate::types::actions::{AlternativeCastDecision, GameAction};
 use crate::types::card::LayoutKind;
@@ -5426,6 +5427,7 @@ fn play_from_exile_permission_source_at_index(
         single_use_group,
         single_use,
         provenance,
+        play_window,
         ..
     } = obj.casting_permissions.get(index)?
     else {
@@ -5447,6 +5449,29 @@ fn play_from_exile_permission_source_at_index(
     if let Some(filter) = card_filter {
         let ctx = crate::game::filter::FilterContext::neutral();
         if !crate::game::filter::matches_target_filter(state, obj.id, filter, &ctx) {
+            return None;
+        }
+    }
+    // CR 601.3 + CR 611.2a: a turn-window grant authorizes a play only on a
+    // turn its condition holds; the effect itself persists (CR 400.7 zone
+    // exit is its only end). CR 113.1b + CR 109.5: the granted permission is
+    // the grantee's ability, so its "you" is `granted_to`; conditions the
+    // holder-bound classifier cannot evaluate for that player fail closed.
+    if let Some(PlayWindow {
+        condition,
+        source_incarnation,
+    }) = play_window
+    {
+        if !holder_bound_condition_is_modeled(condition)
+            || !super::layers::evaluate_condition_with_context(
+                state,
+                condition,
+                *granted_to,
+                source,
+                super::layers::ConditionContext::ability_holder(*granted_to)
+                    .with_source_incarnation(*source_incarnation),
+            )
+        {
             return None;
         }
     }
@@ -7403,7 +7428,8 @@ fn transient_graveyard_permission_sources(
 /// `ConditionContext::ability_holder` is bound. Today that's the whose-turn
 /// leaves and `IsPresent` (`layers::evaluate_condition_inner` reads
 /// `ability_holder` there, so "you control a Zombie" counts the holder's
-/// Zombies) and boolean compositions of them.
+/// Zombies), the "you attacked with …" attack-history comparison (evaluated
+/// with `controller` = the holder), and boolean compositions of them.
 ///
 /// Every other leaf reads the source object or a source-derived filter context,
 /// so it is refused (fail closed) rather than evaluated for the wrong player.
@@ -7419,10 +7445,16 @@ fn holder_bound_condition_is_modeled(condition: &StaticCondition) -> bool {
             conditions.iter().all(holder_bound_condition_is_modeled)
         }
         StaticCondition::Not { condition } => holder_bound_condition_is_modeled(condition),
+        // CR 508.6 + CR 109.5: "you attacked with …" counts the declarations of
+        // the player the condition is evaluated for; with `controller` = the
+        // holder, both the actor scope and the record filter's "you" read the
+        // holder (`FilterContext::from_source_with_controller`).
+        StaticCondition::QuantityComparison { lhs, rhs, .. } => {
+            quantity_expr_is_holder_bound(lhs) && quantity_expr_is_holder_bound(rhs)
+        }
         StaticCondition::DevotionGE { .. }
         | StaticCondition::ChosenColorIs { .. }
         | StaticCondition::ChosenLabelIs { .. }
-        | StaticCondition::QuantityComparison { .. }
         | StaticCondition::QuantityQuality { .. }
         | StaticCondition::HasMaxSpeed
         | StaticCondition::SpeedGE { .. }
@@ -7484,6 +7516,34 @@ fn holder_bound_condition_is_modeled(condition: &StaticCondition) -> bool {
         | StaticCondition::AdditionalCostPaid
         | StaticCondition::CastingAsVariant { .. }
         | StaticCondition::None => false,
+    }
+}
+
+/// CR 508.6 + CR 109.5: the per-operand half of
+/// [`holder_bound_condition_is_modeled`]'s `QuantityComparison` arm. A literal
+/// is holder-independent; the only admitted reference is the "you attacked
+/// with …" attack-history count, whose actor scope and record filter read the
+/// `controller` the condition is evaluated for. Every other quantity fails
+/// closed. Exhaustive with no wildcard.
+fn quantity_expr_is_holder_bound(expr: &QuantityExpr) -> bool {
+    match expr {
+        QuantityExpr::Fixed { .. } => true,
+        QuantityExpr::Ref { qty } => matches!(
+            qty,
+            QuantityRef::AttackedThisTurn {
+                scope: CountScope::Controller | CountScope::Owner,
+                ..
+            }
+        ),
+        QuantityExpr::DivideRounded { .. }
+        | QuantityExpr::Offset { .. }
+        | QuantityExpr::ClampMin { .. }
+        | QuantityExpr::Multiply { .. }
+        | QuantityExpr::Sum { .. }
+        | QuantityExpr::UpTo { .. }
+        | QuantityExpr::Power { .. }
+        | QuantityExpr::Difference { .. }
+        | QuantityExpr::Max { .. } => false,
     }
 }
 
@@ -44918,6 +44978,7 @@ mod dandan_read_sweep_tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
         id
     }
@@ -45064,6 +45125,7 @@ mod selected_impulse_authority_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         };
         let mut used = live.clone();
         if let CastingPermission::PlayFromExile {
@@ -45505,5 +45567,46 @@ mod pt_exact_mana_tests {
             }})]
         );
         assert!(perf_counters::pt_publication_scans() > 0);
+    }
+}
+
+#[cfg(test)]
+mod holder_bound_condition_tests {
+    use super::holder_bound_condition_is_modeled;
+    use crate::types::ability::{
+        Comparator, CountScope, FilterProp, QuantityExpr, QuantityRef, StaticCondition,
+        TargetFilter, TypedFilter,
+    };
+
+    fn attacked_with_token(scope: CountScope) -> StaticCondition {
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::AttackedThisTurn {
+                    scope,
+                    filter: Some(TargetFilter::Typed(
+                        TypedFilter::creature().properties(vec![FilterProp::Token]),
+                    )),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }
+    }
+
+    /// CR 508.6 + CR 109.5: "you attacked with a token" counts the HOLDER's
+    /// declarations once the holder is the evaluated controller, so a
+    /// player-granted permission may evaluate it. Scopes that count other
+    /// players' declarations do not name the holder and fail closed.
+    #[test]
+    fn attack_history_comparison_is_holder_bound_only_for_the_holders_scope() {
+        assert!(holder_bound_condition_is_modeled(&attacked_with_token(
+            CountScope::Controller
+        )));
+        assert!(!holder_bound_condition_is_modeled(&attacked_with_token(
+            CountScope::Opponents
+        )));
+        assert!(!holder_bound_condition_is_modeled(&attacked_with_token(
+            CountScope::All
+        )));
     }
 }

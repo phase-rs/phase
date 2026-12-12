@@ -409,6 +409,7 @@ fn priority_land_play_omits_an_exile_land_blocked_by_a_play_restriction() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     state.restrictions.push(GameRestriction::ProhibitActivity {
@@ -2075,6 +2076,7 @@ fn spell_auto_tap_honors_exile_any_color_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let cost = state.objects[&spell].mana_cost.clone();
@@ -2141,6 +2143,7 @@ fn add_play_from_exile_test_spell(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     spell
 }
@@ -2436,6 +2439,7 @@ fn cast_permanent_from_granted_permission_enters_under_caster_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -2492,6 +2496,7 @@ fn play_land_from_granted_permission_enters_under_player_control() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let card_id = state.objects[&land].card_id;
@@ -12718,6 +12723,7 @@ fn play_from_exile_raise(
         alt_ability_cost: None,
         without_paying_mana_cost: false,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+        play_window: None,
     }
 }
 
@@ -20417,6 +20423,7 @@ fn cast_with_keyword_convoke_honors_from_exile_filter() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20524,6 +20531,7 @@ fn convoke_from_exile_stacks_with_red_spell_cost_reduction_on_hybrid_cost() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -20702,6 +20710,7 @@ fn play_from_exile_grant_binds_to_grantee_and_carries_any_mana_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     add_mana(&mut state, PlayerId(0), ManaType::Red, 1);
@@ -21087,6 +21096,7 @@ fn graveyard_timed_alt_cost_grant_omits_an_artifact_land_but_keeps_its_land_play
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
+                play_window: None,
             });
     }
 
@@ -22464,6 +22474,7 @@ fn once_per_turn_collection_counter_play_permission_requires_live_source_static(
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -22543,6 +22554,7 @@ fn collection_counter_play_permission_is_once_per_turn() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
 
@@ -29590,6 +29602,7 @@ fn prototype_from_exile_uses_play_permission_any_color_not_alt_cost_sibling() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         },
     ];
     add_mana(&mut state, PlayerId(0), ManaType::Blue, 2);
@@ -48642,6 +48655,7 @@ fn play_from_exile_grant(
         } else {
             crate::types::ability::PlayFromExileProvenance::Impulse
         },
+        play_window: None,
     }
 }
 
@@ -48669,6 +48683,7 @@ fn free_play_from_exile_grant(player: PlayerId) -> crate::types::ability::Castin
         without_paying_mana_cost: true,
         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
         provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        play_window: None,
     }
 }
 
@@ -49919,6 +49934,7 @@ fn add_impulse_exiled_card(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     exiled
 }
@@ -50205,6 +50221,7 @@ fn grant_object_exile_land_play_permission(
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 
@@ -50463,6 +50480,7 @@ fn impulse_play_from_exile_land_uses_play_path_not_cast_path() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
 
     assert!(
@@ -58352,6 +58370,7 @@ fn warped_space_free_exile_pending(
             alt_ability_cost: None,
             without_paying_mana_cost,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
     let pending = pending_cast_at_target_selection(&mut runner, firebolt);
     assert_eq!(
@@ -59503,6 +59522,7 @@ fn exact_resolution_offer_does_not_consume_sibling_once_per_turn_permission() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
     }
     let face_policy = crate::types::ability::ResolutionCastFacePolicy::new(

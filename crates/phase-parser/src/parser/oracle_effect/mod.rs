@@ -163,6 +163,7 @@ use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // is the busiest merge point in this file, and a one-name addition inside it
 // conflicts with every sibling branch that adds one too.
 use crate::types::ability::NameDistinctness;
+use crate::types::ability::{CountScope, PlayWindow};
 // `DoubleTarget` has no production use in this module since the counter-doubling
 // discriminator moved to `Effect::is_counter_multiplication()`; the child
 // `tests` module still names it through `use super::*`.
@@ -20587,6 +20588,7 @@ fn try_parse_per_grantee_play_grant(
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         target: TargetFilter::TrackedSet {
             id: TrackedSetId(0),
@@ -20717,6 +20719,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         // CR 603.7 + CR 608.2c: TrackedSet sentinel — the runtime resolver
         // normalizes `TrackedSetId(0)` to the most recently published set
@@ -20734,6 +20737,84 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
     } else {
         clause
     })
+}
+
+/// CR 601.3 + CR 611.2a + CR 508.6 + CR 400.7: "During any turn <condition>,
+/// you may play/cast that card/those cards." — a permission over the tracked
+/// exile set that authorizes a play only on a turn its condition holds. It
+/// states no ending, so it lasts while the card stays exiled (CR 611.2a,
+/// ended by the CR 400.7 zone exit); a false condition closes the window
+/// without ending the effect.
+///
+/// `None` only when the head or the condition is not recognized (the base
+/// leading-conditional route keeps the clause, e.g. Summon: Brynhildr). Once the
+/// condition is recognized, every shape without a holder-bound play-window
+/// form fails closed with `Effect::unimplemented`, so a recognized window never
+/// reaches the resolution-time leading-conditional split. A trailing mana-spend
+/// rider is cut by the clause splitter and folded onto this grant by the chunk
+/// loop.
+fn try_parse_turn_window_play_grant(
+    tp: TextPair,
+    ctx: &ParseContext,
+) -> Option<ParsedEffectClause> {
+    let ((), body) = nom_on_lower(tp.original, tp.lower, |i| {
+        value((), tag("during any turn ")).parse(i)
+    })?;
+    let body_lower = body.to_lowercase();
+    let (condition_text, grant) =
+        super::oracle_nom::bridge::split_once_on_lower(body, &body_lower, ", you may ")?;
+    // CR 508.6 + CR 109.5: only the "you attacked with …" attack-history
+    // comparison has a play-time form the grant's holder-bound gate evaluates
+    // for the grantee (`casting::holder_bound_condition_is_modeled`).
+    let condition = match parse_turn_window_condition(condition_text, ctx)? {
+        TurnWindowCondition::Static(
+            condition @ StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::AttackedThisTurn {
+                                scope: CountScope::Controller,
+                                ..
+                            },
+                    },
+                rhs: QuantityExpr::Fixed { .. },
+                ..
+            },
+        ) => condition,
+        TurnWindowCondition::Static(_) | TurnWindowCondition::Unbridgeable => {
+            return Some(parsed_clause(Effect::unimplemented(
+                "turn_window_condition",
+                tp.original,
+            )));
+        }
+    };
+    let grant_lower = grant.to_lowercase();
+    let Ok((_, mode)) = all_consuming(terminated(
+        alt((
+            value(CardPlayMode::Play, tag::<_, _, OracleError<'_>>("play ")),
+            value(CardPlayMode::Cast, tag("cast ")),
+        )),
+        (alt((tag("that card"), tag("those cards"))), opt(tag("."))),
+    ))
+    .parse(grant_lower.as_str()) else {
+        return Some(parsed_clause(Effect::unimplemented(
+            "turn_window_play_grant",
+            tp.original,
+        )));
+    };
+    // CR 400.7: the grant's source incarnation is latched when the grant
+    // resolves (`grant_permission::resolve`), not at parse time.
+    Some(object_play_permission_clause(
+        mode,
+        Duration::Permanent,
+        PlayFromExileProvenance::Impulse,
+        tracked_set_filter(),
+        None,
+        Some(PlayWindow {
+            condition,
+            source_incarnation: None,
+        }),
+    ))
 }
 
 /// CR 400.7i: Parse "you may play/cast that card [this turn]" — impulse draw permission.
@@ -20800,6 +20881,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
                     duration,
                     PlayFromExileProvenance::GraveyardAdventure,
                     TargetFilter::SelfRef,
+                    None,
                     None,
                 ));
             }
@@ -21013,6 +21095,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
             None => tracked_set_filter(),
         },
         invalidation,
+        None,
     );
 
     Some(match explicit_duration {
@@ -21096,6 +21179,7 @@ fn object_play_permission_clause(
     provenance: PlayFromExileProvenance,
     target: TargetFilter,
     invalidation: Option<PlayPermissionInvalidation>,
+    play_window: Option<PlayWindow>,
 ) -> ParsedEffectClause {
     parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
@@ -21119,6 +21203,7 @@ fn object_play_permission_clause(
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation,
+            play_window,
         },
         target,
         grantee: Default::default(),
@@ -21214,6 +21299,7 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         // CR 608.2c + CR 701.17a + CR 701.21a: "the exiled card" names only
         // what this ability's exile instruction exiled; a member the chain's
@@ -21435,6 +21521,7 @@ pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: TargetFilter::TrackedSet {
                 id: TrackedSetId(0),
@@ -41560,6 +41647,7 @@ fn single_use_tracked_set_cast_grant(
             without_paying_mana_cost: without_paying,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         target: TargetFilter::TrackedSet {
             id: TrackedSetId(0),
@@ -56455,6 +56543,27 @@ fn parse_effect_chain_ir_body(
                 .clause(
                     normalized_text,
                     parsed_clause(flip_effect),
+                    chunk.boundary_after,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .push();
+            continue;
+        }
+
+        // CR 601.3 + CR 611.2a: "During any turn <condition>, you may play/cast
+        // that card" — a play window, intercepted before the leading-conditional
+        // split would gate the body once at resolution.
+        if let Some(parsed) = try_parse_turn_window_play_grant(
+            TextPair::new(normalized_text, &normalized_text.to_lowercase()),
+            ctx,
+        ) {
+            builder
+                .clause(
+                    normalized_text,
+                    parsed,
                     chunk.boundary_after,
                     ClauseDisposition::Emit {
                         followup: None,

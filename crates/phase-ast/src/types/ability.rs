@@ -5816,6 +5816,13 @@ pub enum CastingPermission {
         /// printed invalidation event occurs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invalidation: Option<PlayPermissionInvalidation>,
+        /// CR 601.3 + CR 611.2a: "During any turn <condition>, you may play/cast
+        /// that card" — a play window. The permission authorizes a play only
+        /// while the window's condition holds for the current turn; a false
+        /// condition never ends the effect (that is `Duration::ForAsLongAs`,
+        /// CR 611.2b). `None`: unconditioned.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        play_window: Option<PlayWindow>,
         /// CR 305.1 + CR 406.3b + CR 118.9a: what kind of grant this is — a
         /// self-standing impulse-class permission, a land-play/look companion
         /// for an alternative-cost grant, or an Adventure-only graveyard grant. See
@@ -6150,6 +6157,19 @@ pub enum PlayPermissionInvalidation {
     /// the same source to the same player replaces earlier grants from that
     /// source without touching unrelated impulse permissions.
     UntilNextGrantFromSameSource,
+}
+
+/// CR 601.3 + CR 611.2a: a "During any turn <condition>, you may play/cast
+/// that card" window (see the PlayFromExile field doc for the semantics).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayWindow {
+    pub condition: StaticCondition,
+    /// CR 400.7: the incarnation of the permission's `source_id` when the grant
+    /// was made, so a condition naming the source ("you attacked with this
+    /// creature") reads only that object's history. `None` until
+    /// `grant_permission::resolve` stamps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_incarnation: Option<u64>,
 }
 
 /// CR 609.4b: Permission modifying how mana may be spent to pay a cost.
