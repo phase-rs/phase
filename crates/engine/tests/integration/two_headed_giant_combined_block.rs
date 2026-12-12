@@ -28,6 +28,7 @@ use engine::types::game_state::{
     GameState, PaymentTransactionRoot, PersistedGameState, PersistedRestoreError, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId};
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -3467,6 +3468,142 @@ fn menace_gained_during_tax_payment_leaves_attacker_unblocked() {
 
     // CR 510.2: menaced Nimana (3+1) plus Archangel (3) deal 7 to the defender.
     drive_damage_and_assert_life_delta(&mut runner, P2, 7);
+}
+
+/// CR 509.1b-f + CR 805.10d (F1 sibling): the menace gained mid-payment also
+/// may not strand the declaration while the blocker that held the line is
+/// still there. P2 blocks Nimana with Grizzly Bears and Runeclaw Bear with
+/// Blood Pet, then pays the {2} with a Swamp and the sacrificed Pet (7->8).
+/// The whole declaration was legal when its restrictions were checked, so
+/// creatureless P3 completes it and the lone Bears keep blocking a Nimana
+/// that now has menace.
+#[test]
+fn menace_gained_during_tax_payment_keeps_surviving_sole_blocker() {
+    let mut sc = team_board();
+    let nimana = sc
+        .add_creature_from_oracle(P0, "Nimana Skitter-Sneak", 3, 4, NIMANA_SKITTER_SNEAK)
+        .id();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let runeclaw = sc.add_creature(P0, "Runeclaw Bear", 2, 2).id();
+    let bears = sc.add_creature(P2, "Grizzly Bears", 2, 2).id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    sc.add_basic_land(P2, ManaColor::Black);
+    for i in 0..7 {
+        sc.add_creature_to_graveyard(P2, &format!("Fodder {i}"), 1, 1);
+    }
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (nimana, AttackTarget::Player(P2)),
+            (archangel, AttackTarget::Player(P2)),
+            (runeclaw, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    hold_declare_blockers_prompt(&mut runner, P3);
+    declare_blockers_as(&mut runner, P2, &[(bears, nimana), (pet, runeclaw)])
+        .expect("both single blocks are legal: no menace at 7 cards");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CombatTaxPayment { player: P2, .. }
+        ),
+        "expected P2's tax prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} with the Swamp and the Pet");
+    let mut events = declare_blockers_as(&mut runner, P3, &[])
+        .expect("P3 completes a declaration that was legal before its costs were paid")
+        .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+
+    // Reach-guards: the Pet paid and Nimana's threshold static is live.
+    assert_eq!(runner.state().objects[&pet].zone, Zone::Graveyard);
+    assert!(
+        runner.state().objects[&nimana].has_keyword(&Keyword::Menace),
+        "Nimana gained menace at eight cards"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.blocker_assignments.get(&nimana),
+        Some(&vec![bears]),
+        "the surviving Bears still block Nimana"
+    );
+    assert!(
+        !combat.blocker_assignments.contains_key(&runeclaw),
+        "the sacrificed Pet blocks nothing"
+    );
+}
+
+/// CR 702.111b + CR 805.10d (F1 converse): paying with the only blocker
+/// chosen for a menace attacker does not excuse the team from completing the
+/// block. Blood Pet alone on Boggart Brute is legal only because P3 can still
+/// add a second blocker, so once the Pet is sacrificed P3 may not decline.
+#[test]
+fn sacrificed_partial_menace_block_still_owes_its_second_blocker() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let brute = sc
+        .add_creature_from_oracle(P0, "Boggart Brute", 3, 2, BOGGART_BRUTE)
+        .id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let bears = sc.add_creature(P3, "Grizzly Bears", 2, 2).id();
+    sc.add_basic_land(P3, ManaColor::Green);
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (brute, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+    declare_blockers_as(&mut runner, P2, &[(pet, brute)])
+        .expect("the partial block defers to P3's Bears");
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1} by sacrificing the Pet");
+
+    assert!(
+        declare_blockers_as(&mut runner, P3, &[]).is_err(),
+        "one chosen blocker on a menace attacker is not a legal combined block"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player: P3, .. }
+        ) && runner.state().payment_transaction.is_some(),
+        "the rejected answer leaves P2's paid declaration staged and P3 to answer again"
+    );
+    declare_blockers_as(&mut runner, P3, &[(bears, brute)])
+        .expect("P3's Bears complete the two chosen blockers");
+    let mut events = Vec::new();
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(combat.blocker_assignments.get(&brute), Some(&vec![bears]));
 }
 
 /// Default completion for a creatureless teammate (F2g companion to

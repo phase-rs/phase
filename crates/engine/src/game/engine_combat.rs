@@ -445,6 +445,7 @@ pub(super) fn handle_declare_blockers(
     // locked-in total; on decline, taxed blockers are dropped from the assignment
     // list (CR 509.1c: "that player is not required to pay that cost").
     if let Some((total_cost, per_creature)) = super::combat::compute_block_tax(state, assignments) {
+        super::combat::lock_block_count_limits(state);
         return Ok(WaitingFor::CombatTaxPayment {
             player,
             context: CombatTaxContext::Blocking,

@@ -1456,6 +1456,18 @@ pub(crate) fn owns_action(state: &GameState, action: &GameAction) -> bool {
     if is_outside_transaction(action) {
         return false;
     }
+    // CR 805.10d + CR 733.1: a staged split owns every declaration and tax
+    // answer, including one it will reject. The ordinary reducer would judge a
+    // rejected answer against the base, where the teammate's paid declaration
+    // was never made, and silently discard that declaration.
+    if matches!(transaction.root, PaymentTransactionRoot::BlockSplit(_))
+        && matches!(
+            action,
+            GameAction::DeclareBlockers { .. } | GameAction::PayCombatTax { .. }
+        )
+    {
+        return true;
+    }
     let semantic_owner = state
         .waiting_for
         .acting_players()

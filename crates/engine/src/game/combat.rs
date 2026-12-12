@@ -1,5 +1,5 @@
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -400,6 +400,15 @@ pub struct CombatState {
     /// `prune_object_from_combat`).
     #[serde(default)]
     pub chosen_block_pairs: Option<Vec<(ObjectId, ObjectId)>>,
+    /// CR 509.1b + CR 805.10d: each attacker's blocker-count limits as of the
+    /// first taxed declaration's legality check, before its costs were paid.
+    /// The defending team makes one combined declaration, so a limit that
+    /// payment itself changes doesn't affect it. Read only while
+    /// `chosen_block_pairs` marks that declaration as paid (see
+    /// [`locked_block_count_limits`]); empty in older saves, which keep the
+    /// live limits.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub locked_block_limits: BTreeMap<ObjectId, BlockCountLimits>,
     /// CR 508.6 + CR 702.121a: For each attacking player, the defending players
     /// they attacked in this combat. Declaration history, not live attacker
     /// membership, so Melee counts remain stable if attackers leave combat
@@ -481,6 +490,7 @@ impl PartialEq for CombatState {
             && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
             && self.declared_block_pairs == other.declared_block_pairs
             && self.chosen_block_pairs == other.chosen_block_pairs
+            && self.locked_block_limits == other.locked_block_limits
             && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
             && self.creature_attacked_defenders_this_combat
                 == other.creature_attacked_defenders_this_combat
@@ -507,6 +517,60 @@ pub(crate) fn block_legality_pairs(combat: &CombatState) -> &[(ObjectId, ObjectI
         .chosen_block_pairs
         .as_deref()
         .unwrap_or(&combat.declared_block_pairs)
+}
+
+/// CR 509.1b + CR 702.111b: how many creatures may block one attacker: the
+/// floor that applies if it is blocked at all (with the objects imposing it),
+/// and the ceiling, if any.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockCountLimits {
+    pub min: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub min_sources: Vec<ObjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<u32>,
+}
+
+/// CR 509.1b + CR 805.10d: the limits a paid combined declaration was checked
+/// against, for the defending teammates still to complete it. `None` when no
+/// declaration has been paid for, or none were recorded for the attacker.
+fn locked_block_count_limits(
+    state: &GameState,
+    attacker_id: ObjectId,
+) -> Option<&BlockCountLimits> {
+    let combat = state.combat.as_ref()?;
+    combat.chosen_block_pairs.as_ref()?;
+    combat.locked_block_limits.get(&attacker_id)
+}
+
+/// CR 509.1b + CR 509.1d: record every attacker's blocker-count limits when a
+/// legal declaration is about to have its costs paid. The first payment fixes
+/// them for the whole combined declaration (CR 805.10d); until one is paid, a
+/// new proposal records them afresh.
+pub(super) fn lock_block_count_limits(state: &mut GameState) {
+    let Some(combat) = state.combat.as_ref() else {
+        return;
+    };
+    if combat.chosen_block_pairs.is_some() {
+        return;
+    }
+    let block_restriction = BlockRestrictions::from_statics(state);
+    let limits = combat
+        .attackers
+        .iter()
+        .map(|attacker| {
+            let id = attacker.object_id;
+            let limits = BlockCountLimits {
+                min: min_blockers_required_from_precomputed(state, id, &block_restriction),
+                min_sources: min_blockers_sources_from_precomputed(state, id, &block_restriction),
+                max: max_blockers_allowed_from_precomputed(state, id, &block_restriction),
+            };
+            (id, limits)
+        })
+        .collect();
+    if let Some(combat) = state.combat.as_mut() {
+        combat.locked_block_limits = limits;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -5763,26 +5827,7 @@ fn validate_blockers_core(
         let required =
             min_blockers_required_from_precomputed(state, *attacker_id, &block_restriction);
         let count = combined.len() as u32;
-        // CR 509.1g + CR 509.1h "or not at all": a floor engages only while
-        // the attacker is still blocked by a surviving creature. A chosen
-        // pair whose blocker vanished paying the block tax (CR 509.1e-f)
-        // establishes nothing, so an attacker with no surviving blockers is
-        // unblocked and the floor stays vacuous — even though the vanished
-        // pair remains in the locked legality set above and still counts
-        // toward `count` once the floor engages. Survivors union the
-        // already-landed blockers with this declaration's pairs (which land
-        // if the declaration is accepted).
-        let surviving = state
-            .combat
-            .as_ref()
-            .and_then(|combat| combat.blocker_assignments.get(attacker_id))
-            .map(|blockers| blockers.len())
-            .unwrap_or(0)
-            + blockers_per_attacker
-                .get(attacker_id)
-                .map(|blockers| blockers.len())
-                .unwrap_or(0);
-        if count > 0 && surviving > 0 && count < required {
+        if count > 0 && count < required {
             shortfalls.push((*attacker_id, required, required - count));
         }
         // CR 509.1b: "can't be blocked by more than N creatures" — a per-creature
@@ -10959,6 +11004,10 @@ pub fn min_blockers_required_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> u32 {
+    // CR 509.1b: a floor gained or lost while paying doesn't affect the block.
+    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
+        return locked.min;
+    }
     let mut min = 1;
     if state
         .objects
@@ -10991,6 +11040,9 @@ fn min_blockers_sources_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> Vec<ObjectId> {
+    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
+        return locked.min_sources.clone();
+    }
     let mut sources = Vec::new();
     if state
         .objects
@@ -11041,6 +11093,10 @@ pub fn max_blockers_allowed_from_precomputed(
     attacker_id: ObjectId,
     block_restriction: &BlockRestrictions<'_>,
 ) -> Option<u32> {
+    // CR 509.1b: a ceiling gained or lost while paying doesn't affect the block.
+    if let Some(locked) = locked_block_count_limits(state, attacker_id) {
+        return locked.max;
+    }
     block_restriction_statics_against_from_precomputed(
         state,
         attacker_id,
