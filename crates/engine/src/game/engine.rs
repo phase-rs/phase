@@ -4266,12 +4266,18 @@ fn decide_mandatory_span(
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
-                count: reading.offered.clone(),
+                count: reading.offered.count(state, span, &reading.delta),
             }
         } else {
             Witnessed::Refused
         }
     };
+    // A profile refused even were every option to continue is refused before any proof or replay.
+    let continuing = (reading.profile.clone())
+        .with_option_proof(|| super::period_confirm::OptionProof::Continues);
+    if !continuing.is_forced() && !continuing.is_offered() {
+        return MandatoryDecision::Keep(Witnessed::Refused);
+    }
     let profile = reading.profile;
     let verdict = if profile.holds_unproven_option() {
         // An option tree costs more than the replay, so only a period that holds is asked it.

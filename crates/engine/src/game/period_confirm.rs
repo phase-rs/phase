@@ -5150,8 +5150,41 @@ pub(crate) struct MandatoryReading {
     pub(crate) residual: crate::analysis::resource::BoardDelta,
     pub(crate) winner: Option<PlayerId>,
     pub(crate) certificate: Option<OutcomeCertificate>,
-    /// The count the span's offer names: `WithoutEnd`, a draw, unless an outcome opens a choice.
-    pub(crate) offered: crate::analysis::decision_template::IterationCount,
+    /// The count the span's offer names, read only for a period offered.
+    pub(crate) offered: OfferedCount,
+}
+
+/// The outcomes a mandatory reading kept that open a named choice, and whether a step showed
+/// what no one forced outcome reproduces.
+pub(crate) struct OfferedCount {
+    choices: Vec<DrawnResult>,
+    unforceable: bool,
+}
+
+impl OfferedCount {
+    /// CR 104.4b + CR 608.2d: `WithoutEnd`, a draw, unless an outcome may open a choice that stops
+    /// the loop; an optional action's prompt is never a proof point.
+    pub(crate) fn count(
+        &self,
+        frame: &GameState,
+        span: NamedSpan,
+        delta: &ResourceVector,
+    ) -> crate::analysis::decision_template::IterationCount {
+        if an_outcome_may_stop(&self.choices, self.unforceable, |drawn| {
+            forced_outcome_proof(frame, span, drawn)
+        }) {
+            crate::analysis::decision_template::IterationCount::Fixed(
+                crate::game::engine::repetition_budget(
+                    frame,
+                    delta,
+                    &ResourceVector::default(),
+                    None,
+                ),
+            )
+        } else {
+            crate::analysis::decision_template::IterationCount::WithoutEnd
+        }
+    }
 }
 
 /// CR 104.4b + CR 732.5: the mandatory span `span` replayed for two cycles from `frame` itself,
@@ -5242,18 +5275,10 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         None if kept => crate::analysis::resource::BoardDelta::default(),
         None => crate::analysis::resource::board_delta(&s1, &s2),
     };
-    // CR 104.4b + CR 608.2d: a loop is a draw only when no outcome it can show opens a choice
-    // that stops it; an optional action's prompt is never a proof point.
-    let (choices, unforceable) = outcomes.choices();
-    let offered = if kept
-        && an_outcome_may_stop(&choices, unforceable, |drawn| {
-            forced_outcome_proof(frame, span, drawn)
-        }) {
-        crate::analysis::decision_template::IterationCount::Fixed(
-            crate::game::engine::repetition_budget(frame, &delta, &ResourceVector::default(), None),
-        )
+    let (choices, unforceable) = if kept {
+        outcomes.choices()
     } else {
-        crate::analysis::decision_template::IterationCount::WithoutEnd
+        (Vec::new(), false)
     };
     Some(MandatoryReading {
         profile,
@@ -5262,7 +5287,10 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         loss,
         winner,
         certificate,
-        offered,
+        offered: OfferedCount {
+            choices,
+            unforceable,
+        },
     })
 }
 
@@ -6751,6 +6779,15 @@ pub fn mandatory_reading_for_tests(
     span: NamedSpan,
 ) -> Option<(bool, crate::types::game_state::LoopDecisionProfile)> {
     mandatory_reading(state, span).map(|reading| (reading.certificate.is_some(), reading.profile))
+}
+
+/// The count an offer of the mandatory span `span` at `state` names.
+#[cfg(any(test, feature = "test-support"))]
+pub fn mandatory_offered_count_for_tests(
+    state: &GameState,
+    span: NamedSpan,
+) -> Option<crate::analysis::decision_template::IterationCount> {
+    mandatory_reading(state, span).map(|reading| reading.offered.count(state, span, &reading.delta))
 }
 
 /// CR 608.1: one cycle of the span `state`'s trace last offered, replayed from `state` as its

@@ -24,7 +24,9 @@ use engine::game::perf_counters::{
     self, arm_repetition_capture, play_trace_counters, take_repetition_captures, RepetitionCapture,
 };
 use engine::game::period_batch::BatchRefusal;
-use engine::game::period_confirm::{confirm_for_tests, mandatory_reading_for_tests, OfferRefusal};
+use engine::game::period_confirm::{
+    confirm_for_tests, mandatory_offered_count_for_tests, mandatory_reading_for_tests, OfferRefusal,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -6477,6 +6479,66 @@ fn a_tie_among_forced_dice_is_no_way_to_stop_the_loop() {
     assert_eq!(
         (runner.state().waiting_for.clone(), accepts),
         (WaitingFor::GameOver { winner: None }, seats - 1)
+    );
+}
+
+/// CR 104.4b + CR 608.2d: a mandatory span whose profile is refused runs no proof: reading it runs
+/// no forced-outcome proof, and deciding it runs no every-option proof. On the copied Myrkul's
+/// Edict loop at three seats under seed 0, a kept d20 opens "Choose an opponent." and every period
+/// read holds a decision.
+#[test]
+fn a_refused_mandatory_span_runs_no_proof() {
+    let Some(db) = shared_card_db() else { return };
+    let (opened, _) = dualcaster_edict(db, 3, 0, &[]);
+    let animate = (opened.objects.values())
+        .find(|object| object.name == "Animate Dead")
+        .map(|object| object.id)
+        .expect("Animate Dead");
+    let mut runner = GameRunner::from_state(opened);
+    let (mut named, mut decided) = (0, 0);
+    let mut refused = None;
+    for beat in 0..12 {
+        let state = runner.state();
+        let view = engine::game::play_trace_view(state).expect("a play trace");
+        for &span in &view.named[named..] {
+            if span.cause != NamingCause::MandatoryRecurrence {
+                continue;
+            }
+            let before = play_trace_counters();
+            let Some((_, profile)) = mandatory_reading_for_tests(state, span) else {
+                continue;
+            };
+            assert_eq!(
+                play_trace_counters().since(before).confirm_drives,
+                1,
+                "reading {span:?} replays it once and proves nothing"
+            );
+            assert!(
+                [LoopDecision::Decision, LoopDecision::Random]
+                    .iter()
+                    .all(|member| profile.members.contains(member)),
+                "{profile:?}"
+            );
+            refused.get_or_insert((state.clone(), span));
+        }
+        named = view.named.len();
+        let action = archer_beat(state, beat, animate).expect("the loop runs");
+        let before = play_trace_counters();
+        runner.act(action).expect("legal");
+        let drives = play_trace_counters().since(before).confirm_drives;
+        assert!(
+            drives <= 1,
+            "beat {beat}: deciding reads a span once: {drives}"
+        );
+        decided += drives;
+    }
+    assert!(decided > 1, "reach: spans were decided");
+    let (state, span) = refused.expect("reach: a mandatory span was read");
+    let before = play_trace_counters();
+    mandatory_offered_count_for_tests(&state, span).expect("the span reads");
+    assert!(
+        play_trace_counters().since(before).confirm_drives > 1,
+        "reach: the count its offer names runs the forced-outcome proof"
     );
 }
 
