@@ -12,7 +12,8 @@ import { getOpponentDisplayName } from "../../../stores/multiplayerStore";
 import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
-import { ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
+import { useIsCompactHeight } from "../../../hooks/useIsCompactHeight.ts";
+import { ChoiceHeaderConfirm, ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
 import { CHOICE_CARD_IMAGE_CLASS, useReorderCards } from "./shared";
 
 type ScryChoice = Extract<WaitingFor, { type: "ScryChoice" }>;
@@ -151,9 +152,11 @@ export function ReorderableTopChoice({
   keepTone: "emerald" | "blue";
   exactKeepCount?: number;
 }) {
+  const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
+  const isCompactHeight = useIsCompactHeight();
   const { order, setOrder, move, canMove } = useReorderCards(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
@@ -218,12 +221,20 @@ export function ReorderableTopChoice({
   const keepBadge = keepTone === "emerald" ? "bg-emerald-500/90" : "bg-blue-500/90";
   const keepOrder = order.filter((id) => !restSet.has(id));
 
+  // On a short screen (a landscape phone) every line of chrome takes height from
+  // the cards and their move buttons: one header line carries the instruction
+  // and the confirm, as the other card choices do.
+  const overlayChrome = isCompactHeight
+    ? {
+        title: t("choiceOverlay.titleWithInstruction", { title, instruction: subtitle }),
+        headerActions: <ChoiceHeaderConfirm onClick={handleConfirm} />,
+      }
+    : { title, subtitle, footer: <ConfirmButton onClick={handleConfirm} /> };
+
   return (
     <ChoiceOverlay
-      title={title}
-      subtitle={subtitle}
+      {...overlayChrome}
       maxWidthClassName={overlayWidthClassName}
-      footer={<ConfirmButton onClick={handleConfirm} />}
     >
       <div ref={scrollRef} className="flex min-h-0 flex-1 overflow-x-auto">
         <Reorder.Group

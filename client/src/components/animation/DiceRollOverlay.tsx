@@ -131,6 +131,8 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
   const logDocksBelow = !useMediaQuery("(min-width: 1024px)");
   const coarsePointer = useMediaQuery("(pointer: coarse)");
   const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
+  // The starting-player roll on a short screen packs its heading, dice, winner and hint into the height (see ContestDice).
+  const startingContestShort = isCompactHeight && diceRoll?.context === "startingPlayer";
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));
@@ -206,7 +208,7 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
             } ${BANNER_TITLE_GUTTERS}`}
             style={boardBox ?? FULL_SCREEN}
           >
-          <div className={`relative flex w-full flex-col items-center ${tightHeight ? "gap-2" : "gap-6"}`}>
+          <div className={`relative flex w-full flex-col items-center ${tightHeight || startingContestShort ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
               and by `animate` so a roll that falls back to its static face
@@ -219,7 +221,7 @@ export function DiceRollOverlay({ boardRef }: { boardRef?: RefObject<HTMLElement
           </DiceRollBoundary>
           {!yieldsToPrompt && (
             <motion.span
-              className={`pointer-events-none text-center font-medium uppercase tracking-[0.2em] text-slate-300 ${tightHeight ? "text-sm" : "text-[clamp(1rem,1.6vmin+0.5rem,2rem)]"}`}
+              className={`pointer-events-none text-center font-medium uppercase tracking-[0.2em] text-slate-300 ${tightHeight ? "text-sm" : startingContestShort ? "text-xs" : "text-[clamp(1rem,1.6vmin+0.5rem,2rem)]"}`}
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               transition={{ delay: 1, duration: 0.5 }}
@@ -549,13 +551,14 @@ function ContestDice({
         : t("diceRoll.playerWonRoll", { name: getOpponentDisplayName(winner) })
       : null;
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
-  const { rowRef, size } = useFittedDieSize(currentRolls.length, CONTEST_DIE_GAP);
+  const shortScreen = useIsCompactHeight();
+  const { rowRef, size } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
 
   return (
-    <div className="relative flex w-full flex-col items-center gap-8 select-none">
+    <div className={`relative flex w-full flex-col items-center select-none ${shortScreen ? "gap-2" : "gap-8"}`}>
       <motion.span
         key={roundIndex}
-        className="text-sm font-semibold uppercase tracking-[0.25em] text-slate-400"
+        className={`${shortScreen ? "text-xs" : "text-sm"} font-semibold uppercase tracking-[0.25em] text-slate-400`}
         initial={{ opacity: 0, y: -8 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4 }}
@@ -567,7 +570,7 @@ function ContestDice({
       <div
         data-testid="dice-row"
         className="flex flex-wrap items-center justify-center"
-        style={{ gap: CONTEST_DIE_GAP }}
+        style={{ gap: shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP }}
       >
         {currentRolls.map((roll) => {
           const isWinner = roll.playerId === winner;
@@ -576,7 +579,7 @@ function ContestDice({
             // physically rerolls (new 3D throw) for the tied group.
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
-              className="flex flex-col items-center gap-3"
+              className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,
@@ -586,7 +589,7 @@ function ContestDice({
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
             >
               <span
-                className="text-center text-balance text-base font-bold uppercase tracking-wide transition-colors"
+                className={`text-center text-balance font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"}`}
                 style={{ color: revealed && isWinner ? `rgb(${GOLD})` : "#cbd5e1" }}
               >
                 {playerLabel(roll.playerId)}
@@ -625,12 +628,12 @@ function ContestDice({
           appears. A long name that wraps grows the row instead of spilling out.
           As wide as the overlay inside its gutters, the caption's line, even
           when three or four seats' dice run wider than a phone. */}
-      <div className="flex min-h-10 w-full items-center justify-center">
+      <div className={`flex w-full items-center justify-center ${shortScreen ? "min-h-8" : "min-h-10"}`}>
         <AnimatePresence>
           {revealed && caption && (
             <motion.span
               ref={captionRef}
-              className="text-center text-balance text-4xl font-extrabold uppercase tracking-wider"
+              className={`text-center text-balance font-extrabold uppercase tracking-wider ${shortScreen ? "text-2xl" : "text-4xl"}`}
               style={{
                 color: `rgb(${GOLD})`,
                 textShadow: `0 0 22px rgba(${GOLD},0.6), 0 2px 4px rgba(0,0,0,0.5)`,
@@ -716,6 +719,10 @@ function InGameDice({
 /** Space between in-game dice (Tailwind `gap-10`) and contest dice (`gap-8`). */
 const IN_GAME_DIE_GAP = 40;
 const CONTEST_DIE_GAP = 32;
+/** The same gap on a short screen, where four dice must fit a phone's width. */
+const CONTEST_DIE_GAP_SHORT = 12;
+/** Room kept at a short row's ends for the winner's scale-up and glow. */
+const SHORT_ROW_INSET = 24;
 /** The smallest a die shrinks to; a row narrower than that many dice wraps. */
 const MIN_FITTED_DIE_SIZE = 56;
 
@@ -727,7 +734,7 @@ const MIN_FITTED_DIE_SIZE = 56;
  * wraps). Before the row is measured, and where layout reports no width, the
  * dice keep their full size.
  */
-function useFittedDieSize(count: number, gap: number) {
+function useFittedDieSize(count: number, gap: number, inset = 0) {
   const rowRef = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState<number | null>(null);
   useLayoutEffect(() => {
@@ -745,7 +752,7 @@ function useFittedDieSize(count: number, gap: number) {
   }, []);
   const fitted = width === null || count === 0
     ? DIE_SIZE
-    : Math.floor((width - gap * (count - 1)) / count);
+    : Math.floor((width - inset - gap * (count - 1)) / count);
   return { rowRef, size: Math.max(MIN_FITTED_DIE_SIZE, Math.min(DIE_SIZE, fitted)) };
 }
 

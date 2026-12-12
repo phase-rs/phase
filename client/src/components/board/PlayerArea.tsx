@@ -575,7 +575,8 @@ export function PlayerArea({
       // `flexGrow` overrides `flex-1`'s grow so the lands/support boundary sits
       // at the stored ratio; shrink/basis from `flex-1` are unchanged.
       className: `z-10 flex gap-2 pl-2 ${middleCellWidth} flex-1 ${landAlignClass}`,
-      style: { ...landStyle, flexGrow: landSupportRatio },
+      // `--land-share` lets a phone held upright widen this track from the player's own ratio.
+      style: { ...landStyle, flexGrow: landSupportRatio, ["--land-share" as string]: landSupportRatio },
       debugLabel: "Lands",
       flexZone: isOwnArea ? "lands-col" : undefined,
       labelKey: "battlefieldOverflow.lands.label",

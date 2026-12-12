@@ -52,6 +52,7 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { usePhonePilesReserve } from "../hooks/usePhonePilesReserve.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -1052,6 +1053,7 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
+  usePhonePilesReserve();
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
@@ -2044,6 +2046,7 @@ function GamePageContent({
                 onView={(launcher) =>
                   handleViewZone("library", perspectivePlayerId, launcher)
                 }
+                phoneHitArea
               />
             </div>
           </DraggableWidget>
@@ -2121,7 +2124,7 @@ function GamePageContent({
             data-tap-through
             className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
           >
-            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
+            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
@@ -3123,7 +3126,7 @@ function MulliganDecisionPrompt({
             >
               <button
                 onClick={() => onChoose("mulligan")}
-                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {nextMulliganFree
                   ? t("gamePage.mulligan.freeMulligan")
@@ -3132,7 +3135,7 @@ function MulliganDecisionPrompt({
               {freeRevealOffered && (
                 <button
                   onClick={() => onChoose("freeReveal")}
-                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-white/12 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 transition hover:bg-white/8 hover:text-white touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.freeRevealDescription")}
                 >
                   {t("gamePage.mulligan.freeReveal")}
@@ -3144,7 +3147,7 @@ function MulliganDecisionPrompt({
                 <button
                   key={oid}
                   onClick={() => onChoose(`powder:${oid}`)}
-                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                  className="rounded-[10px] border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/20 hover:text-amber-100 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
                   title={t("gamePage.mulligan.powderTooltip")}
                 >
                   {t("gamePage.mulligan.usePowder", {
@@ -3154,7 +3157,7 @@ function MulliganDecisionPrompt({
               ))}
               <button
                 onClick={() => onChoose("keep")}
-                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
+                className="rounded-[10px] bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 shadow-[0_14px_34px_rgba(6,182,212,0.28)] transition hover:bg-cyan-400 touch-phone:min-h-11 lg:min-h-11 lg:rounded-[16px] lg:px-5 lg:py-3 lg:text-base"
               >
                 {t("gamePage.mulligan.keepHand")}
               </button>
@@ -3201,7 +3204,7 @@ function MulliganDecisionPrompt({
                   ownerPrinting={obj.printing}
                   ownerPrintedRef={obj.printed_ref}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3294,7 +3297,7 @@ function CompanionRevealPrompt({
                 <CardImage
                   cardName={choice.name}
                   size="normal"
-                  className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                  className="mulligan-card h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                 />
               </motion.div>
             ))}
@@ -3402,7 +3405,7 @@ function MulliganBottomCardsPrompt({
       }
       footer={
         <motion.div
-          className="flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+          className="mulligan-bottom-footer flex w-full flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ delay: 0.12, duration: 0.22 }}
@@ -3469,7 +3472,7 @@ function MulliganBottomCardsPrompt({
                     ownerPrinting={obj.printing}
                     ownerPrintedRef={obj.printed_ref}
                     size="normal"
-                    className="h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
+                    className="mulligan-card mulligan-card-bottom h-[clamp(200px,40vh,360px)] w-[clamp(143px,28.6vh,257px)]"
                   />
                 </motion.button>
               );
@@ -3750,7 +3753,7 @@ export function GameOverScreen({
       {isVictory && <VictoryParticles />}
 
       <motion.h2
-        className="relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
+        className="game-over-title relative z-10 text-4xl font-black tracking-[0.24em] text-center sm:text-6xl sm:tracking-widest"
         style={{ color: titleColor, textShadow }}
         initial={{ scale: 0.5, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
@@ -3768,7 +3771,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
+            className="game-over-summary relative z-10 mt-6 rounded-[10px] border border-white/10 bg-slate-950/82 px-5 py-4 text-center"
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4 }}
@@ -3810,7 +3813,7 @@ export function GameOverScreen({
       <AnimatePresence>
         {buttonsVisible && (
           <motion.div
-            className="relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
+            className="game-over-actions relative z-10 mt-8 flex w-full max-w-[min(28rem,calc(100vw-2rem))] flex-col gap-3 rounded-[10px] border border-white/10 bg-[#0b1020] p-2 shadow-[0_12px_32px_rgba(0,0,0,0.38)] sm:w-auto sm:max-w-fit sm:flex-row sm:flex-wrap sm:items-center sm:justify-center"
             initial={{ opacity: 0, y: 20 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.15, duration: 0.3 }}

@@ -284,7 +284,7 @@ describe("DiceRollOverlay fits a wide roll inside the board", () => {
     const { ref } = boardColumn(() => window.innerWidth);
     render(<DiceRollOverlay boardRef={ref} />);
     await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
-    // Two dice and one 32 px gap in 200 px.
-    expect(dieSizes()).toEqual([84, 84]);
+    // The 320 px screen is short, so the roll packs tighter: two dice, one 12 px gap and a 24 px margin in 200 px.
+    expect(dieSizes()).toEqual([82, 82]);
   });
 });

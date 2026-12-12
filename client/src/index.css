@@ -12,6 +12,36 @@
   }
 }
 
+/* A touch screen too small for `touch-tablet`: a phone, in either orientation
+   (either side at 699px or less). The two variants never both apply, because
+   this one stops at 699px and `touch-tablet` starts at 700px. They are not
+   exact complements: a fractional viewport between 699px and 700px is a touch
+   screen that matches neither. */
+@custom-variant touch-phone {
+  @media (pointer: coarse) and (max-width: 699px) { @slot; }
+  @media (pointer: coarse) and (max-height: 699px) { @slot; }
+}
+
+/* A tap area of 44x44px or more on a phone, centred on the control and drawn
+   by the control's own ::before, so the control keeps its size and look. A tap
+   on the area is a tap on the control. The control must be positioned. The area
+   sits at the bottom of the control's own stacking context (`isolate`), under
+   the control's content: a badge or button inside the control, and a control
+   drawn beside it, keep their own taps. */
+@utility phone-hit {
+  @variant touch-phone {
+    isolation: isolate;
+    &::before {
+      content: "";
+      position: absolute;
+      z-index: -1;
+      /* Reach out by half of what the control lacks of 44px on each axis;
+         none where it is already 44px or more. */
+      inset: min(0px, calc((100% - 44px) / 2));
+    }
+  }
+}
+
 /* A touch screen of tablet size, in either orientation. Phones are excluded:
    their action panel stays compact. */
 @custom-variant touch-tablet {
@@ -740,6 +770,106 @@ select.select-dark option {
   :root {
     --card-base: clamp(3.5rem, 6vw, 5.25rem);
     --art-crop-base: clamp(5.25rem, 7.75vw, 7.25rem);
+  }
+}
+
+/* DialogShell on a short screen (a phone on its side): the header packs tighter
+   (the eyebrow and title flow on one line where they fit, the subtitle below)
+   and a footer that would stack its buttons puts them in a row, wrapping only
+   when it must, so the list between them gets more height. These three short-screen blocks are for
+   touch screens only: taller screens and short mouse windows keep each dialog's
+   own header and footer. */
+@media (pointer: coarse) and (max-height: 500px) {
+  .dialog-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 0.625rem;
+    padding-block: 0.375rem;
+    /* The title shares its line with the Close button and the peek tab. */
+    padding-right: 7rem;
+  }
+  .dialog-header > h2 {
+    margin-top: 0;
+  }
+  .dialog-header > p {
+    flex-basis: 100%;
+    margin-top: 0;
+  }
+  .dialog-footer {
+    padding-block: 0.375rem;
+  }
+  /* A row that spreads its ends (a count beside a button) is already one row. */
+  .dialog-footer > div:not(.justify-between) {
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 0.5rem;
+  }
+  /* Side by side, the buttons still share the footer's whole width. */
+  .dialog-footer > div:not(.justify-between) > button {
+    flex: 1 1 auto;
+  }
+}
+
+/* Opening-hand and bottom-card prompts on a short screen: the cards give up
+   height so the title, the card row and the buttons all fit (header, footer
+   and the panel's padding take about 11rem). The cards keep their usual 200px
+   from 376px tall (392px in the bottom-card prompt); only a shorter screen
+   shrinks them. */
+@media (pointer: coarse) and (max-height: 500px) {
+  /* The count and the confirm share a line, as the buttons of the opening-hand prompt do. */
+  .mulligan-bottom-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .mulligan-card {
+    --mulligan-chrome: 11rem;
+    height: clamp(96px, calc(100dvh - var(--mulligan-chrome)), 200px);
+    width: clamp(69px, calc((100dvh - var(--mulligan-chrome)) * 0.715), 143px);
+  }
+  /* The bottom-cards prompt has a longer subtitle (two lines on a phone) and a count beside its confirm. */
+  .mulligan-card-bottom {
+    --mulligan-chrome: 12rem;
+  }
+}
+
+/* Game-over screen on a screen too short for it (a phone on its side, 320px
+   tall): a smaller title and tighter spacing, so the title, the results and all
+   three buttons stay on screen. The buttons keep their size. Taller screens keep
+   the usual spacing. */
+@media (pointer: coarse) and (max-height: 340px) {
+  .game-over-title {
+    font-size: 1.5rem;
+    line-height: 1;
+    letter-spacing: 0.2em;
+  }
+  .game-over-summary {
+    margin-top: 0.25rem;
+    padding: 0.5rem 1rem;
+  }
+  .game-over-actions {
+    margin-top: 0.375rem;
+    gap: 0.375rem;
+  }
+}
+
+/* Phone portrait: the player's piles are lifted into the board's lower left
+   (`--game-mobile-pile-lift`), where the lands lane starts. The lane starts to
+   the right of them instead (`usePhonePilesReserve` publishes how far they
+   reach), so the library, graveyard and exile are seen and tapped, and no land
+   is drawn under a pile. To leave room for the lands beside them, the lands
+   lane's grow factor is tripled: three times the support lane's at the default
+   split, and still following the player's own lands/support split. Neither lane
+   override applies while the flex-layout editor is open (its cells carry
+   `cursor-grab`): its divider turns the pointer's place across the two cells
+   into the split, which the padding and the tripled factor would throw off. */
+@media (pointer: coarse) and (max-width: 699px) and (orientation: portrait) {
+  [data-flex-zone="lands-col"]:not(.cursor-grab) {
+    padding-left: max(0.5rem, var(--phone-piles-reserve, 0px));
+    flex-grow: calc(var(--land-share, 0.5) * 3) !important;
   }
 }
 

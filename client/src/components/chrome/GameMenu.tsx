@@ -180,7 +180,9 @@ export function GameMenu({
           onClick={() => {
             setOpen(!open);
           }}
-          className={`flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+          // The phone tap area reaches only to the ring's edge on the left and top and
+          // the rest to the right and down, so a tap in the screen's corner is not the menu's.
+          className={`phone-hit touch-phone:before:!-left-[5px] touch-phone:before:!-top-[5px] touch-phone:before:!-right-[13px] touch-phone:before:!-bottom-[13px] relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
             open
               ? "border-cyan-200/80 bg-cyan-300/18 text-cyan-50"
               : "border-white/15 bg-white/7 text-gray-100 hover:border-cyan-200/70 hover:bg-cyan-300/14"
