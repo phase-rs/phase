@@ -21,6 +21,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -140,7 +141,10 @@ fn resolving_type_grant_joins_an_earlier_lords_set() {
     let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
-        mana(&[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green], false),
+        mana(
+            &[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green],
+            false,
+        ),
     );
     let mut runner = build(scenario);
     assert_eq!(pt(&runner, merfolk), (Some(1), Some(1)), "premise");
@@ -1027,9 +1031,25 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     assert_eq!(pt(&runner, forest), (Some(1), Some(1)));
 
     // Cast Flickerwisp targeting Life and Limb
-    let commit = runner.cast(flickerwisp).target_object(life_and_limb).commit();
+    let mut commit = runner
+        .cast(flickerwisp)
+        .target_object(life_and_limb)
+        .commit();
     // Resolve Flickerwisp spell: it enters battlefield, ETB trigger goes on stack
-    commit.resolve();
+    // Pass priority until the spell resolves (stack shrinks from 1 to 0)
+    let initial_stack_len = commit.state().stack.len();
+    while commit.state().stack.len() >= initial_stack_len {
+        match commit.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                commit.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::TriggerTargetSelection { .. } => break,
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(commit.state_mut());
+            }
+            _ => break,
+        }
+    }
     // Drive until the ETB trigger is on the stack at a priority window
     pump_until_trigger_on_stack(&mut runner);
 
@@ -1041,7 +1061,10 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // Flickerwisp is on battlefield, Forest is a creature (Life and Limb still there)
     // Volatile Claws gives both +2/+0 and all creature types
     let flickerwisp_obj = runner.state().objects[&flickerwisp].clone();
-    assert!(flickerwisp_obj.card_types.core_types.contains(&CoreType::Creature));
+    assert!(flickerwisp_obj
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
     // Flickerwisp should have many creature types from Claws
     assert!(flickerwisp_obj.card_types.subtypes.len() > 5);
 
@@ -1049,6 +1072,31 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // (Flickerwisp's delayed return trigger fires at beginning of end step)
     runner.advance_to_phase(Phase::End);
     runner.advance_until_stack_empty();
+
+    // DEBUG: Check that Life and Limb returned
+    let life_and_limb_obj = runner.state().objects.get(&life_and_limb);
+    eprintln!(
+        "Life and Limb after end step: {:?}",
+        life_and_limb_obj.map(|o| (&o.name, o.zone))
+    );
+    assert!(life_and_limb_obj.is_some(), "Life and Limb should exist");
+    assert_eq!(
+        life_and_limb_obj.unwrap().zone,
+        Zone::Battlefield,
+        "Life and Limb should be on battlefield"
+    );
+
+    // DEBUG: Check Forest
+    let forest_obj = runner.state().objects.get(&forest);
+    eprintln!(
+        "Forest after end step: {:?}",
+        forest_obj.map(|o| (
+            &o.name,
+            o.zone,
+            &o.card_types.core_types,
+            &o.card_types.subtypes
+        ))
+    );
 
     // Life and Limb has returned with a newer timestamp (CR 613.7d)
     // Dependency loop: Claws (older timestamp) vs Life and Limb (newer)
@@ -1060,22 +1108,29 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // After Life and Limb returns and before cleanup:
     let forest_obj = &runner.state().objects[&forest];
     // Forest should only have Saproling as creature subtype (from Life and Limb)
+    // Use the game state's all_creature_types which includes token types like Saproling
     let creature_subtypes: Vec<_> = forest_obj
         .card_types
         .subtypes
         .iter()
-        .filter(|s| {
-            // Filter to creature types (simplified check)
-            db().creature_type_vocabulary().contains(&s.to_string())
-        })
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
         .cloned()
         .collect();
     // Should only have Saproling (from Life and Limb), not all creature types
-    assert_eq!(creature_subtypes, vec!["Saproling".to_string()], "Forest should only have Saproling: {:?}", forest_obj.card_types.subtypes);
+    assert_eq!(
+        creature_subtypes,
+        vec!["Saproling".to_string()],
+        "Forest should only have Saproling: {:?}",
+        forest_obj.card_types.subtypes
+    );
 
     // Flickerwisp should have every creature type (from Volatile Claws)
     let flickerwisp_obj = &runner.state().objects[&flickerwisp];
-    assert!(flickerwisp_obj.card_types.subtypes.len() > 20, "Flickerwisp should have many creature types: {:?}", flickerwisp_obj.card_types.subtypes);
+    assert!(
+        flickerwisp_obj.card_types.subtypes.len() > 20,
+        "Flickerwisp should have many creature types: {:?}",
+        flickerwisp_obj.card_types.subtypes
+    );
 }
 
 /// CR 611.2c: Volatile Claws ("creatures you control get +2/+0 and gain all
@@ -1090,7 +1145,18 @@ fn volatile_claws_does_not_affect_later_entrants() {
     let grizzly_bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
     scenario.with_mana_pool(
         P0,
-        mana(&[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green], false),
+        mana(
+            &[
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Green,
+            ],
+            false,
+        ),
     );
     let mut runner = build(scenario);
 
@@ -1112,10 +1178,12 @@ fn volatile_claws_does_not_affect_later_entrants() {
         .card_types
         .subtypes
         .iter()
-        .filter(|s| {
-            db().creature_type_vocabulary().contains(&s.to_string())
-        })
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
         .count();
-    assert_eq!(creature_subtype_count, 1, "Grizzly Bears should only have Bear subtype, got: {:?}", bears_obj.card_types.subtypes);
+    assert_eq!(
+        creature_subtype_count, 1,
+        "Grizzly Bears should only have Bear subtype, got: {:?}",
+        bears_obj.card_types.subtypes
+    );
     assert!(!has_keyword(&runner, grizzly_bears, &Keyword::Changeling));
 }

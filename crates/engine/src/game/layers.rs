@@ -11256,25 +11256,32 @@ fn live_creature_type_grant_dependencies(
                     grant.grant(),
                     &reach.iter().copied().collect(),
                 );
-            let changes_what_it_applies_to = can_change_selection && {
-                let without: BTreeSet<ObjectId> = grant.recipients.iter().copied().collect();
-                let with = read_with_type_effect_applied(
-                    state,
-                    &reach,
-                    &provider_entries,
-                    |state: &GameState| {
-                        prospective_affected_ids(
-                            state,
-                            grant.grant(),
-                            restrict_to,
-                            abilities_suppressed,
-                            &mut zone_cache,
-                            started_effect_sets,
-                        )
-                    },
-                );
-                with.into_iter().collect::<BTreeSet<_>>() != without
-            };
+            // CR 611.2c + CR 613.8a: For a grant with a fixed affected set (layer-4
+            // type grant from a resolving spell/ability), the affected set is fixed at
+            // resolution and never changes, so the provider cannot change what it applies
+            // to. Only for grants without a fixed set (static abilities like Maskwood
+            // Nexus) do we preview whether the provider changes the grant's filter
+            // selection by applying the provider to its live reach.
+            let changes_what_it_applies_to =
+                can_change_selection && grant.grant().fixed_affected_set.is_none() && {
+                    let without: BTreeSet<ObjectId> = grant.recipients.iter().copied().collect();
+                    let with = read_with_type_effect_applied(
+                        state,
+                        &reach,
+                        &provider_entries,
+                        |state: &GameState| {
+                            prospective_affected_ids(
+                                state,
+                                grant.grant(),
+                                restrict_to,
+                                abilities_suppressed,
+                                &mut zone_cache,
+                                started_effect_sets,
+                            )
+                        },
+                    );
+                    with.into_iter().collect::<BTreeSet<_>>() != without
+                };
             if changes_what_it_does || changes_its_existence || changes_what_it_applies_to {
                 dependencies.push((grant.position, provider_position));
             }
@@ -13576,6 +13583,31 @@ fn prospective_affected_ids(
     ) {
         return Vec::new();
     }
+    // CR 611.2c: For effects with a fixed affected set (layer-4 type grants),
+    // use the fixed set for dependency preview as well, to avoid fabricating
+    // false dependencies from later entrants (e.g., a Forest played after
+    // Volatile Claws resolving should not create a Claws dependency on Life and Limb).
+    if let Some(ref fixed_set) = effect.fixed_affected_set {
+        let mut ids: Vec<ObjectId> = fixed_set
+            .iter()
+            .filter_map(|incarnation_ref| {
+                state
+                    .objects
+                    .get(&incarnation_ref.object_id)
+                    .and_then(|obj| {
+                        if obj.incarnation == incarnation_ref.incarnation {
+                            Some(obj.id)
+                        } else {
+                            None
+                        }
+                    })
+            })
+            .collect();
+        if let Some(restrict) = restrict_to {
+            ids.retain(|id| restrict.contains(id));
+        }
+        return ids;
+    }
     scan_affected_ids(state, effect, restrict_to, zone_cache)
 }
 
@@ -13626,27 +13658,51 @@ fn apply_continuous_effect_filtered(
         return None;
     }
 
-    let newly_affected_ids;
+    let mut newly_affected_ids: Vec<ObjectId>;
     let affected_ids: &[ObjectId] = if let Some(retained) = retained_affected_ids {
-        retained
+        // CR 611.2c + CR 613.6: In a restricted pass (new entrant), intersect
+        // the retained set with the restricted recipients so additive modifications
+        // (e.g., AddPower) don't re-apply to original recipients.
+        if let Some(restrict) = restrict_to {
+            newly_affected_ids = retained
+                .iter()
+                .copied()
+                .filter(|id| restrict.contains(id))
+                .collect();
+            newly_affected_ids.as_slice()
+        } else {
+            retained
+        }
     } else if let Some(ref fixed_set) = effect.fixed_affected_set {
         // CR 611.2c: For broadcast transient effects, use the affected set
         // captured at resolution time. Resolve incarnation refs to current IDs,
         // filtering out objects that no longer exist or have changed incarnation
         // (CR 400.7). This fixed set is used for the entire duration of the
         // effect and is not re-scanned each layer pass.
+        //
+        // CR 611.2c + CR 613.6: In a restricted pass (new entrant), intersect
+        // the fixed set with the restricted recipients so additive modifications
+        // (e.g., AddPower) don't re-apply to original recipients.
         newly_affected_ids = fixed_set
             .iter()
             .filter_map(|incarnation_ref| {
-                state.objects.get(&incarnation_ref.object_id).and_then(|obj| {
-                    if obj.incarnation == incarnation_ref.incarnation {
-                        Some(obj.id)
-                    } else {
-                        None
-                    }
-                })
+                state
+                    .objects
+                    .get(&incarnation_ref.object_id)
+                    .and_then(|obj| {
+                        if obj.incarnation == incarnation_ref.incarnation {
+                            Some(obj.id)
+                        } else {
+                            None
+                        }
+                    })
             })
             .collect();
+        // Intersect with restrict_to for incremental passes (CR 611.2c: the set
+        // won't change, but the restricted pass only applies to new entrants).
+        if let Some(restrict) = restrict_to {
+            newly_affected_ids.retain(|id| restrict.contains(id));
+        }
         if let Some(key) = group_key {
             started_effect_sets
                 .entry(key)

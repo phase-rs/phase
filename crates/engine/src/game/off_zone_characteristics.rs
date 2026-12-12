@@ -650,6 +650,23 @@ fn off_zone_keyword_effect_applies(
     zone: Zone,
     effect: &ActiveContinuousEffect,
 ) -> bool {
+    // CR 611.2c: For transient continuous effects with a fixed affected set
+    // (broadcast effects from resolution), the affected set is determined at
+    // resolution time and does not change. Off-zone keyword evaluation must
+    // respect this fixed set.
+    if let Some(ref fixed_set) = effect.fixed_affected_set {
+        let in_fixed_set = fixed_set.iter().any(|incarnation_ref| {
+            state
+                .objects
+                .get(&incarnation_ref.object_id)
+                .is_some_and(|obj| {
+                    obj.id == object_id && obj.incarnation == incarnation_ref.incarnation
+                })
+        });
+        if !in_fixed_set {
+            return false;
+        }
+    }
     let condition_controller = active_effect_condition_controller(state, effect);
     let ctx = FilterContext::from_source_with_controller(effect.source_id, condition_controller);
     effect.layer == Layer::Ability

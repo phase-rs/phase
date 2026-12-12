@@ -313,7 +313,15 @@ fn install_transient(
     modifications: Vec<ContinuousModification>,
     condition: Option<StaticCondition>,
     bound_actor: Option<PlayerId>,
+    fixed_affected_set: Option<Vec<ObjectIncarnationRef>>,
 ) -> Option<u64> {
+    // CR 611.2c: if the fixed affected set is empty at resolution time, there
+    // are no objects to affect, so no continuous effect is installed.
+    if let Some(set) = fixed_affected_set.as_ref() {
+        if set.is_empty() {
+            return None;
+        }
+    }
     let mut modifications = modifications;
     // CR 201.5a + CR 400.7 + CR 113.7: a grant names the object whose ability resolved, as
     // it was then; a resolving spell is still on the stack (CR 608.2n).
@@ -332,6 +340,10 @@ fn install_transient(
     // CR 400.7 + CR 611.2c: These object rules and keyword removals apply to
     // the recipient's incarnation at resolution, including when the
     // recipient was selected as part of a battlefield-wide effect.
+    // For broadcast effects with a fixed affected set, `affected` is a Typed/Or/And
+    // filter (never SpecificObject), so affected_recipient is None.
+    // For split RemoveKeyword broadcasts, `affected` is SpecificObject and we bind
+    // the recipient for the cast-offer fast path.
     let affected_recipient = match &affected {
         TargetFilter::SpecificObject { id }
             if modifications.iter().any(|modification| {
@@ -360,75 +372,7 @@ fn install_transient(
         TransientContinuousEffectBindings {
             granting_object: ability.context.granting_object,
             affected_recipient,
-            ..TransientContinuousEffectBindings::default()
-        },
-        bound_actor,
-        // CR 113.7a: an event deadline is bound to the creating ability's own
-        // source (or its last known information), not to whatever now holds the id.
-        Some(ability),
-    )
-}
-
-/// Variant of `install_transient` that includes a pre-captured fixed affected set
-/// for broadcast effects (CR 611.2c). The fixed set is stored on the TCE and used
-/// by the layer system instead of re-evaluating the filter each pass.
-fn install_transient_with_fixed_set(
-    state: &mut GameState,
-    end_permission: Option<&EndEffectPermission>,
-    ability: &ResolvedAbility,
-    duration: Duration,
-    affected: TargetFilter,
-    modifications: Vec<ContinuousModification>,
-    condition: Option<StaticCondition>,
-    bound_actor: Option<PlayerId>,
-    fixed_affected_set: Vec<ObjectIncarnationRef>,
-) -> Option<u64> {
-    let mut modifications = modifications;
-    // CR 201.5a + CR 400.7 + CR 113.7: a grant names the object whose ability resolved, as
-    // it was then; a resolving spell is still on the stack (CR 608.2n).
-    if let Some(granter) = ability.source_ref(state) {
-        crate::game::layers::latch_grants(
-            &mut modifications,
-            granter,
-            // CR 601.2i + CR 707.10: the caster is fixed when the spell became cast; a copy
-            // that was not cast has none.
-            ability
-                .cast_occurrence
-                .as_ref()
-                .map(|occurrence| occurrence.caster),
-        );
-    }
-    // CR 400.7 + CR 611.2c: a rule effect on a specific object applies to
-    // the recipient as it was when the effect resolved; a blinked or otherwise
-    // re-created object is a new object it no longer reaches.
-    let affected_recipient = match &affected {
-        TargetFilter::SpecificObject { id }
-            if modifications.iter().any(|modification| {
-                is_live_object_rule_effect(modification)
-                    || crate::game::layers::transient_relative_blocker_filter(modification)
-                        .is_some()
-            }) =>
-        {
-            state
-                .objects
-                .get(id)
-                .map(crate::types::identifiers::ObjectIncarnationRef::from_object)
-        }
-        _ => None,
-    };
-    state.add_transient_continuous_effect_inner(
-        ability.source_id,
-        ability.controller,
-        duration,
-        affected,
-        modifications,
-        condition,
-        end_permission.cloned(),
-        // CR 201.5a: a granted ability's effect names the object that granted it.
-        TransientContinuousEffectBindings {
-            granting_object: ability.context.granting_object,
-            affected_recipient,
-            fixed_affected_set: Some(fixed_affected_set),
+            fixed_affected_set,
             ..TransientContinuousEffectBindings::default()
         },
         bound_actor,
@@ -550,6 +494,7 @@ fn bind_transient_effect(
             modifications,
             static_def.condition.clone(),
             bound_actor,
+            None,
         );
         return;
     }
@@ -584,6 +529,7 @@ fn bind_transient_effect(
                 modifications,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
             return;
         }
@@ -622,6 +568,7 @@ fn bind_transient_effect(
                 modifications,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
             return;
         }
@@ -656,6 +603,7 @@ fn bind_transient_effect(
                 modifications,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
             return;
         }
@@ -711,6 +659,7 @@ fn bind_transient_effect(
                     modifications,
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
                 return;
             }
@@ -784,6 +733,7 @@ fn bind_transient_effect(
                     live,
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
                 if !rest.is_empty() {
                     bind_transient_effect(
@@ -825,6 +775,7 @@ fn bind_transient_effect(
                 rules,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
             if !characteristics.is_empty() {
                 bind_transient_effect(
@@ -872,6 +823,7 @@ fn bind_transient_effect(
                 modifications,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
             return;
         }
@@ -920,6 +872,7 @@ fn bind_transient_effect(
             modifications,
             static_def.condition.clone(),
             bound_actor,
+            None,
         );
         return;
     }
@@ -941,6 +894,7 @@ fn bind_transient_effect(
                 modifications.clone(),
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
         }
         return;
@@ -976,6 +930,7 @@ fn bind_transient_effect(
                 modifications,
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
         }
         return;
@@ -1075,6 +1030,7 @@ fn bind_transient_effect(
                 modifications.clone(),
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
         }
         return;
@@ -1094,6 +1050,7 @@ fn bind_transient_effect(
                 modifications.clone(),
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
         }
     };
@@ -1147,6 +1104,7 @@ fn bind_transient_effect(
                 modifications.clone(),
                 static_def.condition.clone(),
                 bound_actor,
+                None,
             );
         }
         // CR 608.2c + CR 102.1: a reference that names exactly one player binds that
@@ -1173,6 +1131,7 @@ fn bind_transient_effect(
                         modifications.clone(),
                         static_def.condition.clone(),
                         bound_actor,
+                        None,
                     );
                 }
                 None => tracing::debug!(
@@ -1264,6 +1223,7 @@ fn bind_transient_effect(
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
             }
         }
@@ -1299,6 +1259,7 @@ fn bind_transient_effect(
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
             }
         }
@@ -1322,6 +1283,7 @@ fn bind_transient_effect(
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
             }
         }
@@ -1347,6 +1309,7 @@ fn bind_transient_effect(
                     modifications.clone(),
                     static_def.condition.clone(),
                     bound_actor,
+                    None,
                 );
             }
         }
@@ -1362,9 +1325,14 @@ fn bind_transient_effect(
             // The layer system will use this fixed set for the effect's duration,
             // preventing later entrants from being affected. This also preserves a
             // single continuous_effect_id for dependency ordering (CR 613.8b).
+            // For RemoveKeyword broadcasts, split to SpecificObject to bind
+            // affected_recipient for the cast-offer fast path (CR 611.2c).
             // For complex filters (Or, And, Not, or Typed with TargetPlayer/etc.) or
             // targeted effects (ability has targets), fall back to resolution-time binding
             // to SpecificObject filters.
+            let is_remove_keyword = modifications
+                .iter()
+                .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. }));
             if ability.targets.is_empty() && is_simple_broadcast_filter(&filter) {
                 let ctx = filter::FilterContext::from_ability(ability);
                 let affected_ids = affected_object_ids(state, &filter, &ctx);
@@ -1372,17 +1340,37 @@ fn bind_transient_effect(
                     .iter()
                     .filter_map(|id| state.objects.get(id).map(ObjectIncarnationRef::from_object))
                     .collect();
-                install_transient_with_fixed_set(
-                    state,
-                    end_permission,
-                    ability,
-                    duration.clone(),
-                    filter,
-                    modifications.clone(),
-                    static_def.condition.clone(),
-                    bound_actor,
-                    fixed_affected_set,
-                );
+                if is_remove_keyword {
+                    // RemoveKeyword broadcast: split to SpecificObject for affected_recipient binding
+                    // (cast-offer fast path requires SpecificObject + affected_recipient).
+                    for obj_id in affected_ids {
+                        install_transient(
+                            state,
+                            end_permission,
+                            ability,
+                            duration.clone(),
+                            TargetFilter::SpecificObject { id: obj_id },
+                            modifications.clone(),
+                            static_def.condition.clone(),
+                            bound_actor,
+                            None,
+                        );
+                    }
+                } else {
+                    // Layer-4 type grants and other non-RemoveKeyword broadcasts:
+                    // keep filter intact on one TCE with fixed affected set.
+                    install_transient(
+                        state,
+                        end_permission,
+                        ability,
+                        duration.clone(),
+                        filter,
+                        modifications.clone(),
+                        static_def.condition.clone(),
+                        bound_actor,
+                        Some(fixed_affected_set),
+                    );
+                }
             } else {
                 let ctx = filter::FilterContext::from_ability(ability);
                 for obj_id in affected_object_ids(state, &filter, &ctx) {
@@ -1395,6 +1383,7 @@ fn bind_transient_effect(
                         modifications.clone(),
                         static_def.condition.clone(),
                         bound_actor,
+                        None,
                     );
                 }
             }
@@ -2244,7 +2233,6 @@ mod tests {
         Duration, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter, TargetRef,
         TypedFilter,
     };
-    use crate::types::TypeFilter;
     use crate::types::card_type::{CoreType, SubtypeSet};
     use crate::types::events::GameEvent;
     use crate::types::game_state::{StackEntry, StackEntryKind};
@@ -2253,6 +2241,7 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::triggers::AttackTargetFilter;
     use crate::types::zones::Zone;
+    use crate::types::TypeFilter;
 
     /// CR 508.1c: the subtype-defended scope is controller-anchored
     /// (the matcher compares against `source_controller`), not
@@ -3392,8 +3381,15 @@ mod tests {
             .iter()
             .map(|effect| effect.affected.clone())
             .collect();
-        assert_eq!(bound.len(), 1, "exactly one transient effect for broadcast filter");
-        assert_eq!(bound[0], affected, "broadcast filter kept intact: {bound:?}");
+        assert_eq!(
+            bound.len(),
+            1,
+            "exactly one transient effect for broadcast filter"
+        );
+        assert_eq!(
+            bound[0], affected,
+            "broadcast filter kept intact: {bound:?}"
+        );
         // The layer system will correctly evaluate the Or filter at application time,
         // selecting only the objects that match each clause in its named zone.
         for unbound in [

@@ -350,8 +350,8 @@ fn every_instant_and_sorcery_in_the_graveyard_gains_flashback() {
     );
     assert_eq!(
         grants_from(&runner, past_in_flames),
-        3,
-        "one grant per instant or sorcery card"
+        1,
+        "one broadcast grant with fixed set of all instant/sorcery cards"
     );
 }
 
@@ -539,7 +539,7 @@ fn the_grant_ends_at_cleanup() {
     assert_eq!(runner.state().phase, Phase::End);
     assert_settled(&runner);
     fund(&mut runner, "CR");
-    assert_eq!(grants_from(&runner, past_in_flames), 3);
+    assert_eq!(grants_from(&runner, past_in_flames), 1);
     assert_eq!(
         flashbacks(&runner, pyretic_ritual),
         vec![granted_flashback()]
