@@ -29403,8 +29403,9 @@ pub struct PendingLifelinkGain {
 
 /// CR 510.2 + CR 615.13 + CR 120.3: the in-flight combat-damage prevention
 /// aggregate — prevented amount per shield AND per recipient, for the duration of
-/// one simultaneous batch. `PreventedDamageEntry` is the serialized `Vec` form the
-/// same data takes once the batch is parked or drained.
+/// one simultaneous batch. CR 122.1c + CR 615.12: a shield-counter entry can
+/// carry zero to record a removal owed for unpreventable damage.
+/// `PreventedDamageEntry` is the serialized `Vec` form once the batch is parked or drained.
 pub type CombatPreventionTally = HashMap<(AppliedReplacementKey, TargetRef), PreventedDamage>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29415,9 +29416,15 @@ pub struct PreventedDamage {
 
 impl PreventedDamage {
     pub(crate) fn merge(&mut self, other: Self) {
-        self.amount += other.amount;
-        if self.damage_source != other.damage_source {
-            self.damage_source = None;
+        // CR 615.12 + CR 615.13: a removal-only application contributes no
+        // prevented damage, so it cannot change the source of prevented damage.
+        if self.amount == 0 {
+            *self = other;
+        } else if other.amount != 0 {
+            self.amount += other.amount;
+            if self.damage_source != other.damage_source {
+                self.damage_source = None;
+            }
         }
     }
 }

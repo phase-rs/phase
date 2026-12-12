@@ -574,6 +574,112 @@ fn counter_guards_shield_only_while_a_counter_is_on_the_host() {
     assert_eq!(prevented(&events), 0);
 }
 
+/// CR 615.5 + CR 615.12 + CR 704.5g: Shock deals two damage through
+/// Leyline. Removing the landfall counter then makes that damage lethal.
+#[test]
+fn undergrowth_champion_removes_its_landfall_counter_for_unpreventable_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    let champion = scenario.add_real_card(P0, "Undergrowth Champion", Zone::Battlefield, db);
+    let mountain = scenario.add_real_card(P0, "Mountain", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&mountain].card_id;
+    let mut events = runner
+        .act(GameAction::PlayLand {
+            object_id: mountain,
+            card_id,
+        })
+        .expect("play the Mountain and trigger landfall")
+        .events;
+    drive(&mut runner, &mut vec![], &mut events);
+    assert_settled(&runner);
+    assert_eq!(plus_counters(&runner, champion), 1);
+
+    let events = cast(&mut runner, shock, vec![TargetRef::Object(champion)]);
+    assert_settled(&runner);
+    assert_eq!(prevented(&events), 0);
+    let damage = dealt(&events, shock, champion);
+    let removed = removed_plus_counters(&events, champion);
+    assert!(
+        matches!((damage.as_slice(), removed.as_slice()), ([(hit, 2)], [(remove, 1)]) if hit < remove),
+        "damage: {damage:?}, counter removal: {removed:?}"
+    );
+    assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
+}
+
+/// CR 122.1c + CR 510.2 + CR 615.12: one shield effect covers both hits.
+/// Its counter comes off once, including when neither hit can be prevented.
+#[test]
+fn one_shield_counter_is_removed_for_simultaneous_damage_to_palace_guard() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    for unpreventable in [false, true] {
+        let mut scenario = rider_board();
+        if unpreventable {
+            scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+        }
+        let guard = scenario.add_real_card(P1, "Palace Guard", Zone::Battlefield, db);
+        let first = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let second = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+        let boons = [
+            scenario.add_real_card(P0, "Boon of Safety", Zone::Hand, db),
+            scenario.add_real_card(P0, "Boon of Safety", Zone::Hand, db),
+        ];
+        for _ in 0..2 {
+            scenario.add_basic_land(P0, ManaColor::White);
+        }
+        let mut runner = scenario.build();
+        for boon in boons {
+            runner.cast(boon).target_object(guard).resolve();
+            assert_settled(&runner);
+        }
+        assert_eq!(
+            runner.state().objects[&guard].counters[&CounterType::Shield],
+            2
+        );
+
+        let combat = fight(
+            &mut runner,
+            &[first, second],
+            &[(guard, first), (guard, second)],
+            None,
+        );
+        assert_batch_settled(&runner);
+        let hits = damage_dealt_to(&combat.events, guard);
+        if unpreventable {
+            assert_eq!(hits, vec![1, 1]);
+            assert_eq!(prevented(&combat.events), 0);
+        } else {
+            assert!(hits.is_empty());
+            assert!(combat.events.iter().any(|event| matches!(
+                event,
+                GameEvent::DamagePrevented { target: TargetRef::Object(id), amount: 2, .. }
+                    if *id == guard
+            )));
+            assert_eq!(prevented(&combat.events), 1);
+        }
+        let removals: Vec<_> = combat
+            .events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::CounterRemoved {
+                    object_id,
+                    counter_type: CounterType::Shield,
+                    count,
+                    ..
+                } if *object_id == guard => Some(*count),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(removals, vec![1], "unpreventable: {unpreventable}");
+        let guard = &runner.state().objects[&guard];
+        assert_eq!(guard.counters.get(&CounterType::Shield), Some(&1));
+        assert_eq!(guard.zone, Zone::Battlefield);
+    }
+}
+
 /// CR 510.2 + Undergrowth Champion's ruling ("its prevention effect will apply once to all that
 /// damage"): double-blocked with one counter, both blockers' damage is prevented.
 #[test]
@@ -4367,6 +4473,31 @@ fn channel_harms_may_is_asked_after_the_batch() {
             "{label}"
         );
     }
+}
+
+#[test]
+fn channel_harm_does_not_offer_its_rider_for_unpreventable_combat_damage() {
+    let mut scenario = rider_board();
+    scenario.add_enchantment_from_oracle(
+        P0,
+        "Leyline of Punishment",
+        "Players can't gain life. Damage can't be prevented.",
+    );
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let channel_harm = spell(&mut scenario, "Channel Harm", CHANNEL_HARM, true);
+    let mut runner = scenario.build();
+    cast(&mut runner, channel_harm, vec![TargetRef::Object(giant)]);
+
+    let combat = fight(&mut runner, &[bears], &[(giant, bears)], None);
+    assert_batch_settled(&runner);
+    assert_eq!(prevented(&combat.events), 0);
+    assert!(matches!(
+        dealt(&combat.events, giant, bears).as_slice(),
+        [(_, 3)]
+    ));
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&giant].damage_marked, 2);
 }
 
 /// Answers Abundance ("If you would draw a card, you may instead choose land or nonland and

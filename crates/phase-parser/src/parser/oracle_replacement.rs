@@ -60,9 +60,9 @@ use super::oracle_util::{
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, CastVariantPaid, ChoiceType, ChooseOneOfKind,
-    CoinFlipRun, CombatDamageScope, Comparator, ContinuousModification, ControllerRef,
-    CopyManaValueLimit, CountScope, CounterReplacementSubject, DamageModification,
+    AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, CastVariantPaid, ChoiceType,
+    ChooseOneOfKind, CoinFlipRun, CombatDamageScope, Comparator, ContinuousModification,
+    ControllerRef, CopyManaValueLimit, CountScope, CounterReplacementSubject, DamageModification,
     DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, DieRollIgnoreRule,
     DrawReplacementScope, Duration, Effect, EffectScope, FilterProp, LibraryInstructionActor,
     LibraryPosition, ManaModification, ManaReplacementScope, ManaSpendPermission,
@@ -16784,7 +16784,7 @@ fn parse_damage_prevention_replacement_with_provenance(
     // consumes the damage. Class members: Phyrexian Hydra, Vigor, Stormwild
     // Capridor, Hostility.
     let mut history = Vec::new();
-    if let Some(followup) = extract_prevention_followup(original_text) {
+    if let Some((followup, condition)) = extract_prevention_followup(original_text) {
         // CR 608.2k: Static self-prevention replacements split into two
         // anaphor cohorts depending on what the rider counter/effect targets:
         //
@@ -16816,7 +16816,7 @@ fn parse_damage_prevention_replacement_with_provenance(
         // CR 615.5: the additional effect continues this prevention effect.
         // In particular, a spell-driven shield may already declare a target.
         let lowered = parse_effect_chain_with_context_and_provenance(
-            &followup,
+            followup,
             AbilityKind::Spell,
             &mut followup_ctx,
         );
@@ -16868,6 +16868,12 @@ fn parse_damage_prevention_replacement_with_provenance(
             if recipient_is_object {
                 rewrite_self_ref_to_post_replacement_damage_target(&mut followup_def);
             }
+        }
+        if let Some(condition) = condition {
+            followup_def.condition = Some(crate::parser::oracle::merge_ability_condition(
+                followup_def.condition.take(),
+                condition,
+            ));
         }
         def = def.execute(followup_def);
     }
@@ -17386,20 +17392,15 @@ fn rewrite_replacement_event_recipient(def: &mut AbilityDefinition, in_player_fa
 /// trimmed and ready for `parse_effect_chain`. Returns `None` when there is no
 /// follow-up (the common case: pure prevention).
 ///
-/// CR 615.5: Strips an optional `"(when|if) damage is prevented this way, "`
-/// prelude before returning the body. The prelude restates the firing condition
-/// the replacement's `execute` hook already encodes — `Prevented` arm at
-/// `replacement.rs:2207` only stashes `post_replacement_continuation` when
-/// prevention actually occurred — so the prelude is semantically a no-op and normalizes
-/// to a bare effect chain. Documenting this here preempts a future contributor
-/// adding a redundant "when damage is prevented" trigger arm in
-/// `oracle_trigger.rs`.
+/// CR 615.5 + CR 615.12: Return the rider body with a condition for an explicit
+/// prevented-this-way prelude. Unpreventable damage can run the replacement's
+/// additional instructions with a prevented amount of zero.
 ///
 /// Out of scope: one-shot prevention spells (Acolyte's Reward, Channel Harm,
 /// Comeuppance, Bandage-style "Prevent the next N damage. Draw a card.") use a
 /// different parser branch (spell-side `parse_effect_chain`) that does not
 /// route through this helper.
-fn extract_prevention_followup(original_text: &str) -> Option<String> {
+fn extract_prevention_followup(original_text: &str) -> Option<(&str, Option<AbilityCondition>)> {
     let lower = original_text.to_lowercase();
     let (_, after) = split_once_on_lower(original_text, &lower, "prevent that damage. ")
         .or_else(|| {
@@ -17427,26 +17428,36 @@ fn extract_prevention_followup(original_text: &str) -> Option<String> {
         return None;
     }
     let after_lower = trimmed.to_lowercase();
-    let body = match nom_on_lower(trimmed, &after_lower, |i| {
+    let (body, condition) = match nom_on_lower(trimmed, &after_lower, |i| {
         value(
             (),
             preceded(
                 alt((
                     tag::<_, _, OracleError<'_>>("when "),
-                    tag::<_, _, OracleError<'_>>("if "),
+                    tag("whenever "),
+                    tag("if "),
                 )),
-                tag::<_, _, OracleError<'_>>("damage is prevented this way, "),
+                tag("damage is prevented this way, "),
             ),
         )
         .parse(i)
     }) {
-        Some((_, rest)) => rest.trim(),
-        None => trimmed,
+        Some((_, rest)) => (rest.trim(), Some(damage_was_prevented_condition())),
+        None => (trimmed, None),
     };
-    if body.is_empty() {
-        return None;
+    (!body.is_empty()).then_some((body, condition))
+}
+
+/// CR 615.12 + CR 608.2c: An explicit prevention rider runs only when its shield
+/// actually prevented damage. The event amount in that rider is the amount prevented.
+pub(super) fn damage_was_prevented_condition() -> AbilityCondition {
+    AbilityCondition::QuantityCheck {
+        lhs: QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        },
+        comparator: Comparator::GT,
+        rhs: QuantityExpr::Fixed { value: 0 },
     }
-    Some(body.to_string())
 }
 
 /// CR 615.5: True when a clause is introduced by a
@@ -20010,9 +20021,11 @@ mod tests {
             extract_prevention_followup(
                 "If damage would be dealt to ~, prevent that damage. \
                  Put a -1/-1 counter on ~ for each 1 damage prevented this way."
-            )
-            .as_deref(),
-            Some("Put a -1/-1 counter on ~ for each 1 damage prevented this way.")
+            ),
+            Some((
+                "Put a -1/-1 counter on ~ for each 1 damage prevented this way.",
+                None
+            ))
         );
     }
 
@@ -20022,9 +20035,11 @@ mod tests {
             extract_prevention_followup(
                 "Prevent the next 3 damage that would be dealt to target creature this turn. \
                  For each 1 damage prevented this way, put a +1/+1 counter on that creature."
-            )
-            .as_deref(),
-            Some("For each 1 damage prevented this way, put a +1/+1 counter on that creature.")
+            ),
+            Some((
+                "For each 1 damage prevented this way, put a +1/+1 counter on that creature.",
+                None
+            ))
         );
     }
 
@@ -20034,9 +20049,11 @@ mod tests {
             extract_prevention_followup(
                 "Prevent all damage target spell would deal this turn. \
                  You gain life equal to the damage prevented this way."
-            )
-            .as_deref(),
-            Some("You gain life equal to the damage prevented this way.")
+            ),
+            Some((
+                "You gain life equal to the damage prevented this way.",
+                None
+            ))
         );
     }
 
@@ -21631,9 +21648,11 @@ mod tests {
             extract_prevention_followup(
                 "If damage would be dealt to ~, prevent that damage. \
                  When damage is prevented this way, sacrifice an Equipment attached to ~."
-            )
-            .as_deref(),
-            Some("sacrifice an Equipment attached to ~.")
+            ),
+            Some((
+                "sacrifice an Equipment attached to ~.",
+                Some(damage_was_prevented_condition())
+            ))
         );
     }
 
@@ -21643,9 +21662,8 @@ mod tests {
             extract_prevention_followup(
                 "If a source would deal damage to ~, prevent that damage. \
                  If damage is prevented this way, you draw a card."
-            )
-            .as_deref(),
-            Some("you draw a card.")
+            ),
+            Some(("you draw a card.", Some(damage_was_prevented_condition())))
         );
     }
 
@@ -21657,7 +21675,13 @@ mod tests {
             "If damage would be dealt to ~, prevent that damage. \
              When damage is prevented this way, ~ deals 2 damage to any target.",
         );
-        assert_eq!(result.as_deref(), Some("~ deals 2 damage to any target."));
+        assert_eq!(
+            result,
+            Some((
+                "~ deals 2 damage to any target.",
+                Some(damage_was_prevented_condition())
+            ))
+        );
     }
 
     #[test]
@@ -21892,26 +21916,17 @@ mod tests {
             ),
             "Channel Harm's \"by sources you don't control\" filter must not be dropped"
         );
-        // The bare rider has no source-type gate (it is not qualified).
         let rider = parsed.abilities[0]
             .sub_ability
             .as_ref()
             .expect("Channel Harm rider present");
-        assert!(
-            rider.condition.is_none()
-                || !matches!(
-                    rider.condition.as_ref(),
-                    Some(crate::types::ability::AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. })
-                ),
-            "bare rider must not carry a source-type gate"
-        );
+        assert_eq!(rider.condition, Some(damage_was_prevented_condition()));
     }
 
-    /// CR 615.5: Deflecting Palm's unqualified rider parse is unchanged — a bare
-    /// prevented-this-way rider that reflects to the source's controller, with no
-    /// source-type gate (regression guard for the qualifier extension).
+    /// CR 615.5 + CR 615.12: Deflecting Palm's unqualified rider reflects to
+    /// the source's controller only if its shield prevented damage.
     #[test]
-    fn deflecting_palm_unqualified_rider_unchanged() {
+    fn deflecting_palm_unqualified_rider_requires_prevention() {
         use crate::types::ability::SubAbilityLink;
         let parsed = parse_oracle_text(
             "The next time a source of your choice would deal damage to you this turn, \
@@ -21926,10 +21941,7 @@ mod tests {
         assert!(matches!(*prevent.effect, Effect::PreventDamage { .. }));
         let rider = prevent.sub_ability.as_ref().expect("rider present");
         assert_eq!(rider.sub_link, SubAbilityLink::ContinuationStep);
-        assert!(
-            rider.condition.is_none(),
-            "Deflecting Palm's bare rider carries no source-type gate"
-        );
+        assert_eq!(rider.condition, Some(damage_was_prevented_condition()));
         assert!(matches!(
             &*rider.effect,
             Effect::DealDamage {

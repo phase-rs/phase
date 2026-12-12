@@ -4979,11 +4979,21 @@ fn apply_shield_counter_replacement(
                 applied,
             };
 
-            // CR 615.12: Damage that can't be prevented is still subject to the
-            // prevention effect, but no damage is prevented. The shield counter's
-            // additional "remove a counter" effect still happens.
+            let applied_key = AppliedReplacementKey::for_event(&event, rid);
+            // CR 122.1c + CR 510.2 + CR 615.12: the single shield effect owes
+            // one counter removal for the recipient across the simultaneous
+            // batch. Record the application with zero prevented damage.
             if is_prevention_disabled(state, &event) {
-                consume_shield_counter(state, rid.source, events);
+                if let Some(tally) = state.combat_prevention_tally.as_mut() {
+                    tally
+                        .entry((applied_key, target))
+                        .or_insert(PreventedDamage {
+                            amount: 0,
+                            damage_source: None,
+                        });
+                } else {
+                    consume_shield_counter(state, rid.source, events);
+                }
                 return Ok(event);
             }
 
@@ -4995,13 +5005,7 @@ fn apply_shield_counter_replacement(
             // it parked, so the resumed entry joins the SAME aggregate
             // application (one counter at drain) instead of burning a counter
             // immediately plus a second at drain.
-            if accumulate_batch_prevention(
-                state,
-                AppliedReplacementKey::for_event(&event, rid),
-                source_id,
-                &target,
-                amount,
-            ) {
+            if accumulate_batch_prevention(state, applied_key, source_id, &target, amount) {
                 return Err(ApplyResult::Prevented);
             }
 
