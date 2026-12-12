@@ -1615,6 +1615,8 @@
       "destinationTop": "上に置く の あなたの ライブラリー",
       "destinationBattlefield": "の上へ 戦場",
       "destinationHand": "あなたの手札へ",
+      "titleGraveyardOrder": "墓地に置くカードの順番",
+      "hintGraveyardOrder": "カードを下から上の順に並べてください。",
       "titleSplit": "残りのカードを分ける",
       "subtitleSplit_one": "{{count}}枚をライブラリーの一番上に置く順に並べ、残りの{{remaining}}枚を一番下に置く",
       "subtitleSplit_other": "{{count}}枚をライブラリーの一番上に置く順に並べ、残りの{{remaining}}枚を一番下に置く",
@@ -2729,6 +2731,13 @@
     "keep": "維持"
   },
   "separatePiles": {
+    "faceDown": "裏向き",
+    "faceUp": "表向き",
+    "chooseFaceDown": "裏向きの束を選ぶ",
+    "chooseFaceUp": "表向きの束を選ぶ",
+    "partitionLibrarySubtitle": "カードを2つの束に分ける。{{chooser}}が一方を選ぶ。",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "対戦相手１人",
     "chooserName": "プレイヤー{{number}}",
     "partitionTitle": "2つの束に分ける",
     "partitionSubtitle": "あなたのクリーチャーを2つの束に分ける。{{chooser}}が1つを選ぶ。",

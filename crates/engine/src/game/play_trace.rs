@@ -390,6 +390,23 @@ pub struct TraceEntry {
     /// The object-id counter when the entry was made, so a replay can tell an object minted
     /// since then from one that existed.
     pub next_object_id: u64,
+    pub pile_disclosure: Option<Box<crate::types::events::LibraryPileDisclosure>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl TraceEntry {
+    /// The public history of a pile answer, with private components projected
+    /// using the seats that could see them when it was answered.
+    pub fn for_viewer(&self, viewer: Option<PlayerId>) -> Self {
+        let mut entry = self.clone();
+        if let (Some(disclosure), EntryKind::Answer { action, .. }) =
+            (&mut entry.pile_disclosure, &mut entry.kind)
+        {
+            **disclosure = disclosure.for_viewer(viewer);
+            disclosure.project_action(action);
+        }
+        entry
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1460,6 +1477,7 @@ pub(crate) fn begin_action(
                     depth,
                     prompt,
                     next_object_id,
+                    pile_disclosure: None,
                 };
                 // It will stand above every activation suspended at the prompt it begins at.
                 let begins = match locus {
@@ -1475,6 +1493,11 @@ pub(crate) fn begin_action(
                 let point = state.waiting_for.option_point();
                 let ordered = crate::game::period_confirm::ordered_labels(state, action);
                 let asking = asking_node(state, at);
+                let pile_disclosure =
+                    super::effects::separate_piles::private_library::submitted_disclosure(
+                        state, action,
+                    )
+                    .map(Box::new);
                 cost = CostChoices::at(state, action).map(|choices| (at, choices));
                 let trace = trace_mut(state);
                 let asked_by = asking.map(|key| trace.intern(key));
@@ -1491,6 +1514,7 @@ pub(crate) fn begin_action(
                     depth,
                     prompt,
                     next_object_id,
+                    pile_disclosure,
                 };
                 let continues = state
                     .waiting_for
@@ -1705,6 +1729,7 @@ pub(crate) fn note_remembered(state: &mut GameState, seat: PlayerId) {
         depth,
         prompt: PromptClass::Other,
         next_object_id,
+        pile_disclosure: None,
     };
     if let Some(held) = trace.held.as_mut() {
         held.push((during, entry));
@@ -1754,6 +1779,7 @@ pub(crate) fn record_resolutions(state: &mut GameState, before: &BeforeResolutio
                         depth: before.stack.len() - resolved,
                         prompt: PromptClass::Priority,
                         next_object_id: before.next_object_id,
+                        pile_disclosure: None,
                     },
                     None,
                 );
@@ -2363,6 +2389,7 @@ pub fn install_plays_for_tests(state: &mut GameState, plays: &[(PlayerId, PlayLo
             depth: 0,
             prompt: PromptClass::Priority,
             next_object_id: state.next_object_id,
+            pile_disclosure: None,
         });
     }
     state.play_trace = Some(Box::new(trace));
@@ -2862,6 +2889,7 @@ mod tests {
                     depth: 2,
                     prompt: PromptClass::Priority,
                     next_object_id: 0,
+                    pile_disclosure: None,
                 };
                 trace.record(&prior, entry, None);
                 let before = stack(&[beneath, top]);

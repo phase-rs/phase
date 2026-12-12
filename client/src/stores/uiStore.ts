@@ -413,9 +413,10 @@ interface UiStoreActions {
   selectObject: (id: ObjectId | null) => void;
   hoverObject: (id: ObjectId | null) => void;
   /** `timing` defaults to "hover" (subject to the configurable preview latency);
-   *  "immediate" bypasses the delay for explicit-intent triggers (long-press). */
+   *  "immediate" bypasses the delay for explicit-intent triggers (long-press).
+   *  A string target is a published card name without a game object. */
   inspectObject: (
-    id: ObjectId | null,
+    target: ObjectId | string | null,
     faceIndex?: number,
     timing?: "hover" | "immediate",
     placement?: PreviewPlacement,
@@ -594,10 +595,13 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setDebugHighlightedPlayerId: (id) => set({ debugHighlightedPlayerId: id }),
   setAltHeld: (held) => set({ altHeld: held }),
   setShiftHeld: (held) => set({ shiftHeld: held }),
-  isPreviewShownOrPending: () => get().inspectedObjectId != null || pendingShow != null,
+  isPreviewShownOrPending: () =>
+    get().inspectedObjectId != null || get().inspectedCardName != null || pendingShow != null,
   previewRequestMark: () => previewRequestCount,
-  inspectObject: (id, faceIndex, timing = "hover", placement = "cursor", source) => {
-    if (id != null) {
+  inspectObject: (target, faceIndex, timing = "hover", placement = "cursor", source) => {
+    if (target != null) {
+      const id = typeof target === "number" ? target : null;
+      const name = typeof target === "string" ? target : null;
       previewRequestCount += 1;
       // Setting a new inspection target: cancel any pending clear, and drop a
       // pending delayed-show for a previous target before scheduling this one.
@@ -609,7 +613,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       const applyInspect = () =>
         set((s) => ({
           inspectedObjectId: id,
-          inspectedCardName: null,
+          inspectedCardName: name,
           inspectedFaceIndex: faceIndex ?? 0,
           previewPlacement: placement,
           previewSource: source ?? null,
@@ -618,7 +622,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           // Alt has to be pressed again to expand it. Re-inspecting the SAME
           // object (e.g. a face flip or a re-hover) preserves the pin so the
           // reader isn't kicked out mid-scroll.
-          altHeld: s.inspectedObjectId === id ? s.altHeld : false,
+          altHeld: (id != null ? s.inspectedObjectId === id : s.inspectedCardName === name)
+            ? s.altHeld
+            : false,
         }));
       // Configurable hover latency (cardPreviewHoverDelayMs). The delay gates only
       // the FIRST appearance on a hover-capable device: while a preview is already
@@ -634,7 +640,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         canHover &&
         timing !== "immediate" &&
         prefs.cardPreviewMode !== "shift" &&
-        get().inspectedObjectId == null
+        !get().isPreviewShownOrPending()
           ? prefs.cardPreviewHoverDelayMs
           : 0;
       if (delay > 0) {

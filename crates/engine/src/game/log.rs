@@ -440,6 +440,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::ExtraTurnCreated { .. }
         | GameEvent::PriorityPassed { .. }
@@ -610,6 +611,7 @@ fn tone(event: &GameEvent) -> LogTone {
         GameEvent::Milled { .. }
         | GameEvent::LifeChanged { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::CreatureExploited { .. }
         | GameEvent::TurnStarted { .. }
@@ -967,6 +969,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         // already names the milled card and this event exists for mill triggers.
         GameEvent::Milled { .. }
         | GameEvent::GameStarted
+        | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::GameOver { .. }
         // CR 732.2: a halted runaway resolution is game-flow control, grouped
@@ -1157,6 +1160,23 @@ fn categorize(event: &GameEvent) -> LogCategory {
 fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
     match event {
         GameEvent::GameStarted => vec![text("Game started")],
+        GameEvent::LibraryPileDisclosed(disclosure) => {
+            use crate::types::events::LibraryPileOperation;
+            let count = disclosure.private_cards.len();
+            let description = match disclosure.operation {
+                LibraryPileOperation::Partition => format!(
+                    " separated the cards into piles of {count} face down and {} face up",
+                    disclosure.face_up_names.len(),
+                ),
+                LibraryPileOperation::BottomOrder | LibraryPileOperation::GraveyardOrder => {
+                    format!(" ordered {count} cards")
+                }
+                LibraryPileOperation::BottomPlacement => {
+                    format!(" put {count} cards on the bottom of their library")
+                }
+            };
+            vec![player_seg(state, disclosure.player), text(&description)]
+        }
         GameEvent::HiddenSearchViewed { .. } => vec![],
         GameEvent::ExtraTurnCreated { .. } => vec![],
         // CR 701.17a + CR 701.17c: never narrated, because the paired `ZoneChanged`

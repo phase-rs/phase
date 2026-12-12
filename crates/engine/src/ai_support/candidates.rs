@@ -7550,7 +7550,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: im::Vector::new(),
             completed: im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: crate::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,

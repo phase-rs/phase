@@ -523,6 +523,7 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // field `derive_display_state` computes. Grouped explicitly (never
             // `_ => {}`) so a new event variant must be classified to compile.
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::ExtraTurnCreated { .. }
             // CR 701.17a: the milled object's display is already marked dirty by

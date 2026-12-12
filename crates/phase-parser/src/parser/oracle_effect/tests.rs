@@ -87204,6 +87204,9 @@ fn counter_gate_rebind_reaches_separate_into_piles_both_sides() {
     let gate_qty = gate_qty_fixture();
     let mut effect = Effect::SeparateIntoPiles {
         partition_subject: VoterScope::EachOpponent,
+        separator: None,
+        pile_chooser: None,
+        pile_faces: None,
         object_filter: TargetFilter::Any,
         chooser: PlayerScope::Controller,
         chosen_pile_effect: Box::new(AbilityDefinition::new(

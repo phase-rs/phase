@@ -1574,6 +1574,8 @@
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
+      "titleGraveyardOrder": "Ordene os cards para o seu cemitério",
+      "hintGraveyardOrder": "Organize estes cards de baixo para cima.",
       "titleSplit": "Dividir as Cartas Restantes",
       "subtitleSplit_one": "Organize as cartas: {{count}} vai para o topo de seu grimório; as outras {{remaining}} vão para o fundo",
       "subtitleSplit_other": "Organize as cartas: {{count}} vão para o topo de seu grimório; as outras {{remaining}} vão para o fundo",
@@ -2688,6 +2690,13 @@
     "keep": "Manter"
   },
   "separatePiles": {
+    "faceDown": "Voltado para baixo",
+    "faceUp": "Voltado para cima",
+    "chooseFaceDown": "Escolher o monte voltado para baixo",
+    "chooseFaceUp": "Escolher o monte voltado para cima",
+    "partitionLibrarySubtitle": "Separe os cards em dois montes. {{chooser}} escolherá um.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Um oponente",
     "chooserName": "Jogador {{number}}",
     "partitionTitle": "Separar em Duas Pilhas",
     "partitionSubtitle": "Separe suas criaturas em duas pilhas. {{chooser}} escolherá uma.",

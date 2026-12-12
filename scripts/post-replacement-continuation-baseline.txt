@@ -54,3 +54,5 @@ crates/engine/src/game/replacement.rs	liminal_entry_awaits_own_entry_settlement	
 crates/engine/src/game/replacement.rs	stash_damage_substitute	stash	2
 crates/engine/src/game/stack.rs	finish_stack_resolution	consumer	1
 crates/engine/src/game/zone_pipeline.rs	apply_zone_delivery_tail	consumer	1
+crates/engine/src/types/game_state.rs	approved_library_shuffle	resolved	1
+crates/engine/src/types/game_state.rs	approved_library_shuffle	template	1

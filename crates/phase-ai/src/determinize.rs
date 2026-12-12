@@ -145,9 +145,11 @@ fn pinned_known_ids(state: &GameState, ai_player: PlayerId) -> HashSet<ObjectId>
     // One-shot reveals, never cleared.
     ids.extend(state.public_revealed_cards.iter().copied());
     // CR 701.20e: a looked-at card is known only to the looking player.
-    if state.private_look_player == Some(ai_player) {
-        ids.extend(state.private_look_ids.iter().copied());
-    }
+    ids.extend(engine::game::visibility::privately_looked_at_ids(
+        state,
+        ai_player,
+        &|looker| looker == ai_player,
+    ));
     ids.extend(
         state
             .objects
@@ -300,6 +302,58 @@ mod tests {
             }),
             "the bystander must be able to resample an unknown card"
         );
+    }
+
+    #[test]
+    fn fortunes_favor_separator_keeps_the_four_looked_at_faces_in_samples() {
+        use engine::database::card_db::CardDatabase;
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::game_state::WaitingFor;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, "Fortune's Favor", Zone::Hand, &db);
+        let hidden = scenario.add_card_to_library_top(P0, "Unknown");
+        for name in ["Island", "Forest", "Mountain", "Plains"] {
+            scenario.add_card_to_library_top(P0, name);
+        }
+        scenario.with_mana_pool(
+            P0,
+            [
+                ManaType::Blue,
+                ManaType::Colorless,
+                ManaType::Colorless,
+                ManaType::Colorless,
+            ]
+            .into_iter()
+            .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .collect(),
+        );
+        let mut runner = scenario.build();
+        runner.cast(spell).target_player(P1).resolve();
+        set_deck(runner.state_mut(), P0, vec![deck_entry("Sampled", 5)]);
+        let state = runner.state();
+        let WaitingFor::SeparatePilesPartition {
+            player: P1,
+            eligible,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!("targeted opponent must be the separator");
+        };
+        assert_eq!(eligible.len(), 4);
+        assert!(!eligible.contains(&hidden));
+        for seed in 0..4 {
+            let sample = determinize_opponents(state, P1, &mut rng(seed));
+            for &card in eligible {
+                assert_eq!(name_of(&sample, card), name_of(state, card));
+            }
+            assert_eq!(name_of(&sample, hidden), "Sampled");
+        }
     }
 
     fn rng(seed: u64) -> ChaCha20Rng {

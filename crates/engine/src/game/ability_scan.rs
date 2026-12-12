@@ -1490,6 +1490,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::SeparateIntoPiles {
             partition_subject: _,
+            separator,
+            pile_chooser: _,
+            pile_faces: _,
             object_filter,
             chooser,
             chosen_pile_effect,
@@ -1500,6 +1503,16 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
                 .or(scan_target_filter(object_filter, target_ctx, mode))
                 .or(scan_player_scope(chooser))
                 .or(ability_definition_axes(chosen_pile_effect, mode));
+            match separator {
+                Some(crate::types::ability::PileSeparator::TargetOpponent { target }) => {
+                    acc = acc.or(scan_target_filter(target, target_ctx, mode));
+                }
+                Some(
+                    crate::types::ability::PileSeparator::Controller
+                    | crate::types::ability::PileSeparator::ElectedOpponent,
+                )
+                | None => {}
+            }
             if let Some(e) = unchosen_pile_effect {
                 acc = acc.or(ability_definition_axes(e, mode));
             }

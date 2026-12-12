@@ -9544,17 +9544,18 @@ fn parse_graveyard_redirect_replacement(
     // (Dauthi Voidwalker's void counter) is lifted onto the redirect's
     // `enter_with_counters`, which `event_modifiers_for_ability` →
     // `extract_etb_counters` reads and applies as the object enters exile.
-    let redirect_counters = match &outcome {
+    use crate::types::ability::LibraryShuffleMode;
+    let (redirect_counters, library_shuffle) = match &outcome {
         Outcome::Exile {
             enter_with_counters,
-        } => enter_with_counters.clone(),
-        Outcome::ShuffleBack { .. } => vec![],
+        } => (enter_with_counters.clone(), LibraryShuffleMode::PerObject),
+        Outcome::ShuffleBack { .. } => (vec![], LibraryShuffleMode::TerminalShuffle),
     };
 
     // Build the ChangeZone redirect. `event_modifiers_for_ability` extracts the
     // `destination` field (and `enter_with_counters`, when present) from this
-    // top-level ChangeZone — other fields here (owner_library, etc.) are inert
-    // metadata along the redirect path.
+    // top-level ChangeZone. The shuffle-back redirect also carries the terminal
+    // mode so its Shuffle rider owns the single randomization.
     let redirect = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::ChangeZone {
@@ -9563,7 +9564,7 @@ fn parse_graveyard_redirect_replacement(
             origin: None,
             target: TargetFilter::SelfRef,
             owner_library: false,
-            library_shuffle: Default::default(),
+            library_shuffle,
             enter_transformed: false,
             enters_under: None,
             enter_tapped: crate::types::zones::EtbTapState::Unspecified,
@@ -22482,6 +22483,13 @@ mod tests {
         .expect("no-reveal shuffle-back must parse");
 
         let execute = def.execute.as_ref().unwrap();
+        assert!(matches!(
+            *execute.effect,
+            Effect::ChangeZone {
+                library_shuffle: crate::types::ability::LibraryShuffleMode::TerminalShuffle,
+                ..
+            }
+        ));
         // No Reveal step — Shuffle hangs directly off the redirect ChangeZone.
         let shuffle = execute.sub_ability.as_ref().expect("shuffle sub_ability");
         assert!(matches!(

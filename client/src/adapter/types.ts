@@ -3603,7 +3603,7 @@ export type WaitingFor =
       eligible: ObjectId[];
       remaining_subjects: [PlayerId, ObjectId[]][];
       completed: PileResult[];
-      chooser: PlayerId;
+      chooser: { kind: "Seat"; player: PlayerId } | { kind: "Opponent" };
       source_id: ObjectId;
     } }
   // CR 700.3 + CR 101.4c: Chooser picks pile A or pile B per completed
@@ -4155,6 +4155,12 @@ export type StackResolutionOutcome =
 
 export type GameEvent =
   | { type: "GameStarted" }
+  | { type: "LibraryPileDisclosed"; data: {
+      operation: "Partition" | "BottomOrder" | "GraveyardOrder" | "BottomPlacement";
+      player: PlayerId;
+      face_up_names: string[];
+      private_cards: ObjectId[];
+    } }
   | {
       type: "HiddenSearchViewed";
       data: { searcher: PlayerId; cards: LibrarySearchCardView[]; audience: PlayerId[] };
@@ -5062,6 +5068,14 @@ export interface DerivedViews {
    * place its name appears. Display only.
    */
   stack_revealed_cards?: Record<string, string[]>;
+  public_pile_back_catalog_names?: Record<string, string>;
+  arrangement_destination?: "Graveyard";
+  graveyard_arrangement_names?: Record<ObjectId, string>;
+  private_library_pile?: {
+    faces: "FaceDownFirst";
+    face_down_count: number;
+    face_up_names: string[];
+  };
   /**
    * CR 702.40a: public, table-wide number of copies the current Storm trigger
    * will create, or a newly cast Storm spell would create. Engine-authored;

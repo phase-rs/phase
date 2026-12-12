@@ -3741,7 +3741,7 @@ fn drain_pending_change_zone_iteration(state: &mut GameState, events: &mut Vec<G
         // in place, so the whole-library reorder it performed settles before the
         // logical cleanup and before the completion/continuation run.
         if let Some(library_reorder) = library_reorder {
-            library_reorder.finish(state);
+            let _ = library_reorder.finish(state);
         }
         crate::game::triggers::complete_logical_zone_trigger_collection_for(
             state,
@@ -7441,6 +7441,24 @@ pub(super) fn waits_for_instruction_choice(waiting_for: &WaitingFor) -> bool {
         | WaitingFor::ReturnAsAuraTarget { .. }
         // CR 608.2c: token creation still needs its host, then any entry replacement choices.
         | WaitingFor::ChooseTokenHost { .. } => true,
+        // CR 608.2c + CR 608.2d: the private library pile instruction owns
+        // every prompt through disposition. Its sibling instruction must wait.
+        WaitingFor::SeparatePilesChooseOpponent { pile_source, .. }
+        | WaitingFor::SeparatePilesPartition { pile_source, .. }
+        | WaitingFor::SeparatePilesChoice { pile_source, .. } => matches!(
+            pile_source,
+            crate::types::ability::PileSource::RevealedFromLibraryTop {
+                disclosure: crate::types::ability::LibraryTopDisclosure::LookedAtBySeparator,
+                ..
+            }
+        ),
+        WaitingFor::DigRestSplitChoice {
+            completion: Some(crate::types::game_state::LibraryPlacementContinuation::Requests(completion)),
+            ..
+        } => matches!(
+            completion.as_ref(),
+            crate::types::game_state::BatchCompletion::PrivateLibraryPiles
+        ),
         _ => false,
     }
 }
@@ -8093,7 +8111,8 @@ fn batch_completion_matches(
                         if definition_chain_matches(winner_effect, query)
                 )
         }
-        BatchCompletion::RecordInstructionZoneResult { .. }
+        BatchCompletion::PrivateLibraryPiles
+        | BatchCompletion::RecordInstructionZoneResult { .. }
         | BatchCompletion::ReturnAsAuraNoTargetComplete { .. }
         | BatchCompletion::ExploreLandDeliveryComplete { .. }
         | BatchCompletion::CloakExileDeliveryComplete { .. }
@@ -25724,6 +25743,7 @@ fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[Game
                 });
             }
             GameEvent::GameStarted
+            | GameEvent::LibraryPileDisclosed(_)
             | GameEvent::HiddenSearchViewed { .. }
             | GameEvent::TurnStarted { .. }
             | GameEvent::ExtraTurnCreated { .. }
@@ -65930,6 +65950,9 @@ mod tests {
                 "piles chosen",
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: payload(),
@@ -65941,6 +65964,9 @@ mod tests {
                 "piles unchosen",
                 Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter: TargetFilter::Any,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(AbilityDefinition::new(
@@ -66574,6 +66600,9 @@ mod tests {
                 "SeparateIntoPiles.object_filter",
                 effect_row(|object_filter| Effect::SeparateIntoPiles {
                     partition_subject: VoterScope::EachOpponent,
+                    separator: None,
+                    pile_chooser: None,
+                    pile_faces: None,
                     object_filter,
                     chooser: PlayerScope::Controller,
                     chosen_pile_effect: Box::new(AbilityDefinition::new(

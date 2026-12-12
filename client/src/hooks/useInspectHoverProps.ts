@@ -22,7 +22,7 @@ import type { ObjectId } from "../adapter/types.ts";
  *
  * Because hooks can't run per-item, a single shared long-press timer serves the
  * whole list: only one pointer is active at a time, so each card's onPointerDown
- * records its id in pressedIdRef and the timer reads it when it fires. The click
+ * records its object ID or public card name for the timer to read. The click
  * a browser synthesizes after a long press is
  * swallowed in the CAPTURE phase (which runs before the caller's bubble-phase
  * onClick), so the preview gesture never also toggles selection — callers keep a
@@ -38,16 +38,16 @@ export function useInspectHoverProps() {
   const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
 
   // Which card most recently began a press — lets the single shared long-press
-  // timer resolve the correct id on fire (one active pointer at a time).
-  const pressedIdRef = useRef<ObjectId | null>(null);
+  // timer resolve the correct target on fire (one active pointer at a time).
+  const pressedTargetRef = useRef<ObjectId | string | null>(null);
   const pressedPlacementRef = useRef<PreviewPlacement>("cursor");
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback(() => {
-      if (pressedIdRef.current != null) {
+      if (pressedTargetRef.current != null) {
         // Long-press is explicit intent (a hold past the timer), so bypass hover
         // latency and show the sticky preview immediately, mirroring useCardHover.
         inspectObject(
-          pressedIdRef.current,
+          pressedTargetRef.current,
           undefined,
           "immediate",
           pressedPlacementRef.current,
@@ -63,7 +63,7 @@ export function useInspectHoverProps() {
   const cancelLongPress = longPressHandlers.onPointerLeave;
 
   return useCallback(
-    (id: ObjectId) => ({
+    (target: ObjectId | string) => ({
       // Spread first so the composed handlers below deterministically win the
       // `onPointerDown` / `onPointerLeave` key collisions.
       ...longPressHandlers,
@@ -76,7 +76,7 @@ export function useInspectHoverProps() {
       // known finger gets the long-press substitute.
       onPointerDown: (e: React.PointerEvent) => {
         if (e.pointerType !== "touch" || !e.isPrimary || e.button !== 0) return;
-        pressedIdRef.current = id;
+        pressedTargetRef.current = target;
         pressedPlacementRef.current = e.currentTarget.closest("[data-card-preview-dock='side']")
           ? "side"
           : "cursor";
@@ -85,7 +85,7 @@ export function useInspectHoverProps() {
       onPointerEnter: (e: React.PointerEvent) => {
         if (e.pointerType === "touch") return;
         inspectObject(
-          id,
+          target,
           undefined,
           "hover",
           e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor",

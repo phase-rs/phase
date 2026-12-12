@@ -259,6 +259,11 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! #12011 measured 16,928 B on x86_64-unknown-linux-gnu (`nightly-2026-11-18`,
+//! merged with `main` at `88a3ddbe20`). Lazily boxing the staged library shuffle
+//! capture stack and boxing the lexical replacement-destruction consult
+//! brought `GameState` to 16,896 B, at the existing ceiling.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

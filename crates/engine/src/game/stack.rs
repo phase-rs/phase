@@ -6921,22 +6921,32 @@ pub fn stack_display_groups(state: &GameState) -> Vec<StackDisplayGroup> {
 /// on an occurrence that has since changed zones names nothing). This is the
 /// public, unindexed presentation of the lease map; read it from rules state.
 pub(crate) fn stack_revealed_card_names(state: &GameState) -> BTreeMap<ObjectId, Vec<String>> {
-    state
-        .stack_bound_reveals
-        .iter()
-        .filter_map(|(entry, occurrences)| {
-            let names: Vec<String> = occurrences
-                .iter()
-                .filter_map(|occurrence| {
-                    state.objects.get(&occurrence.object_id).and_then(|object| {
-                        (ObjectIncarnationRef::from_object(object) == *occurrence)
-                            .then(|| object.name.clone())
-                    })
-                })
-                .collect();
-            (!names.is_empty()).then_some((*entry, names))
-        })
-        .collect()
+    let mut publications = BTreeMap::<_, Vec<_>>::new();
+    for (entry, occurrences) in state.stack_bound_reveals.iter() {
+        let names = occurrences.iter().filter_map(|occurrence| {
+            state.objects.get(&occurrence.object_id).and_then(|object| {
+                (ObjectIncarnationRef::from_object(object) == *occurrence)
+                    .then(|| object.name.clone())
+            })
+        });
+        let mut names = names.peekable();
+        if names.peek().is_some() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    for (entry, occurrences) in state.unindexed_library_pile_reveals.iter().chain(
+        state
+            .private_library_piles
+            .iter()
+            .map(|frame| (&frame.reveal_anchor, &frame.face_up)),
+    ) {
+        let names =
+            super::effects::separate_piles::private_library::public_pile_names(state, occurrences);
+        if !names.is_empty() {
+            publications.entry(*entry).or_default().extend(names);
+        }
+    }
+    publications
 }
 
 /// [`stack_display_groups`] over a viewer projection, with the public reveal

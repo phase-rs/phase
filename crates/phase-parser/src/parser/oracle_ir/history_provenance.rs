@@ -1013,7 +1013,7 @@ mod tests {
     #[test]
     fn pile_followup_history_belongs_to_the_chosen_pile_chain() {
         let text = "Each opponent separates the creatures they control into two piles. For each opponent, you choose one of their piles. Each opponent sacrifices the creatures in their chosen pile. Tap all creatures ~ blocked this turn.";
-        let pile = crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
+        let (pile, _) = crate::parser::oracle_separate_piles::parse_separate_into_piles_ir(
             text,
             AbilityKind::Spell,
             &source_context(),

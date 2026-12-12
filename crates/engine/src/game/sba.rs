@@ -11,9 +11,7 @@ use crate::types::ability::{ControllerRef, FilterProp, TargetFilter, TypedFilter
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
-use crate::types::game_state::{
-    GameState, ReplacementDestructionConsult, WaitingFor, ZoneChangeAnnouncement,
-};
+use crate::types::game_state::{GameState, WaitingFor, ZoneChangeAnnouncement};
 use crate::types::identifiers::ObjectId;
 use crate::types::match_config::MatchPhase;
 use crate::types::player::PlayerId;
@@ -1175,9 +1173,7 @@ fn perform_creature_deaths(
         let mut deliveries: Vec<(ObjectId, Option<ObjectId>, Option<ApprovedZoneChange>, bool)> =
             Vec::with_capacity(to_die.len());
         let mut paused = false;
-        let outer_destructions = state
-            .replacement_destructions
-            .replace(ReplacementDestructionConsult::default());
+        let outer_destructions = state.replacement_destructions.replace(Box::default());
 
         for &death in to_die {
             if state.pending_replacement.is_some() {

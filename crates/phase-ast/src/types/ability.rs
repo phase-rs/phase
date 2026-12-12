@@ -26270,6 +26270,15 @@ pub enum Effect {
         /// `EachOpponent` is the Make-an-Example shape; Liliana −6 will
         /// extend this with a `TargetPlayers`-style variant on `VoterScope`.
         partition_subject: VoterScope,
+        /// CR 608.2d / CR 115.1: Explicit separator role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        separator: Option<PileSeparator>,
+        /// CR 608.2d: Explicit chooser role for private library piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_chooser: Option<PileChooser>,
+        /// CR 700.3: Face assignment for the two piles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pile_faces: Option<PileFaceAssignment>,
         /// Filter applied to each subject's eligible object set (the
         /// resolver constrains the controller to the subject before applying
         /// this filter). Typically `Typed(Creature)` for Make an Example.
@@ -32657,13 +32666,61 @@ fn default_voter_scope_all() -> VoterScope {
 pub enum PileSource {
     /// Objects come from the battlefield (Make an Example shape).
     Battlefield,
-    /// Objects are revealed from the top of the controller's library
-    /// (Fact or Fiction shape). `count` is the number of cards to reveal.
-    RevealedFromLibraryTop { count: u32 },
+    /// Objects come from the top of the controller's library.
+    /// The disclosure determines who can see the cards before partitioning.
+    RevealedFromLibraryTop {
+        count: u32,
+        #[serde(default, skip_serializing_if = "LibraryTopDisclosure::is_revealed")]
+        disclosure: LibraryTopDisclosure,
+    },
     /// Objects were exiled earlier in the same resolution chain
     /// (Boneyard Parley shape). The eligible set is derived from
     /// `linked_exile_cards_for_source` keyed on the ability's source.
     ExiledThisWay,
+}
+
+/// CR 701.20: Who sees the library cards before they are partitioned.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LibraryTopDisclosure {
+    /// CR 701.20a: All players see the cards.
+    #[default]
+    Revealed,
+    /// CR 701.20e: Only the separator looks at the cards.
+    LookedAtBySeparator,
+}
+
+impl LibraryTopDisclosure {
+    fn is_revealed(&self) -> bool {
+        matches!(self, Self::Revealed)
+    }
+}
+
+/// CR 700.3: Face assignment for piles A and B.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileFaceAssignment {
+    /// CR 701.20a: Pile B is face-up and shown to all players.
+    FaceDownFirst,
+}
+
+/// CR 700.3: The player who separates private library cards.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum PileSeparator {
+    /// CR 608.2d: The controller partitions the cards.
+    Controller,
+    /// CR 608.2d: The controller chooses a separator during resolution.
+    ElectedOpponent,
+    /// CR 115.1: The separator is a player targeted on announcement.
+    TargetOpponent { target: TargetFilter },
+}
+
+/// CR 608.2d: The player who chooses a private library pile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PileChooser {
+    /// CR 608.2d: The controller chooses the pile.
+    Controller,
+    /// CR 608.2d: The controller chooses an opponent to choose the pile.
+    ElectedOpponent,
 }
 
 /// Default pile source is Battlefield (backward-compatible with Make an Example).
@@ -35162,6 +35219,11 @@ impl Effect {
                 ..
             } => Some(&TargetFilter::Player),
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             // --- Effects with a `target: TargetFilter` field ---
             Effect::DealDamage { target, .. }
             // CR 115.1 + CR 725.1: "target opponent becomes the monarch". The
@@ -35742,8 +35804,6 @@ impl Effect {
             // slot — `chooser` is a player ref resolved like `PayCost.payer`, and
             // `filter` constrains the interactive selection, not a targeting slot.
             | Effect::ChooseObjectsIntoTrackedSet { .. }
-            // CR 700.3b: SeparateIntoPiles has no targeting slot — partitioning
-            // is a resolution-time set computation against `object_filter`.
             | Effect::SeparateIntoPiles { .. }
             | Effect::ExileTopCardContest { .. }
             // CR 701.20a: RevealFromHand implicitly targets the controller's own hand;
@@ -35849,6 +35909,11 @@ impl Effect {
                 ..
             } => None,
             Effect::ChooseFromZone { .. } => None,
+            // CR 115.1: Only an announced separator supplies a target slot.
+            Effect::SeparateIntoPiles {
+                separator: Some(PileSeparator::TargetOpponent { target }),
+                ..
+            } => Some(target),
             Effect::DealDamage { target, .. }
             | Effect::BecomeMonarch { target }
             | Effect::Draw { target, .. }

@@ -419,6 +419,13 @@ fn choose_action_with_session_inner(
         _ => {}
     }
 
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+            .and_then(bind_specialist)
+    {
+        return direct(Some(action));
+    }
+
     if durable_pact_routes {
         retain_live_pact_route(state, ai_player, session);
     }
@@ -2895,9 +2902,10 @@ pub fn fallback_action(
                 pile_a: engine::ai_support::balanced_pile_partition(state, &eligible),
             })
         }
-        WaitingFor::SeparatePilesChoice { .. } => Some(GameAction::ChoosePile {
-            pile: engine::types::game_state::PileSide::A,
-        }),
+        WaitingFor::SeparatePilesChoice { .. } => {
+            crate::policies::pile_partition::choose_private_library_pile(state, contract.semantic_owner)
+                .or(Some(GameAction::ChoosePile { pile: engine::types::game_state::PileSide::A }))
+        }
         WaitingFor::MoveCountersDistribution { .. } => {
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
@@ -3069,6 +3077,18 @@ pub(crate) fn score_candidates_with_session(
     config: &AiConfig,
     session: &Arc<AiSession>,
 ) -> Vec<(GameAction, f64)> {
+    // Both scored and direct decisions evaluate the original public piles.
+    // A determinized library can replace an unindexed reveal with a random face.
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        let contract = AiDecisionContract::issue(state, ai_player);
+        return contract
+            .contains_action(state, &action)
+            .then_some((action, 1.0))
+            .into_iter()
+            .collect();
+    }
     // A certified lethal line — its next step at priority, or the mode, X, and
     // target that keep it lethal at its prompts — outranks every candidate
     // scored in isolation. Decided once for the whole ensemble, inside its
@@ -4643,6 +4663,11 @@ pub(crate) fn deterministic_choice(
     actions: &[GameAction],
     context: Option<&AiContext>,
 ) -> Option<GameAction> {
+    if let Some(action) =
+        crate::policies::pile_partition::choose_private_library_pile(state, ai_player)
+    {
+        return Some(action);
+    }
     if let Some(action) = resolving_effect_mana_choice(state, ai_player, actions)
         .or_else(|| evoke_variant_choice(state, ai_player))
         .or_else(|| {
@@ -18174,7 +18199,7 @@ mod tests {
             eligible: eligible.iter().copied().collect(),
             remaining_subjects: engine::im::Vector::new(),
             completed: engine::im::Vector::new(),
-            chooser: PlayerId(1),
+            chooser: engine::types::game_state::PileChooserRole::Seat(PlayerId(1)),
             chosen_pile_effect: Box::new(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Proliferate,
@@ -18191,6 +18216,94 @@ mod tests {
             }),
             "MVs 5,4,3,2,1 balance as 5+2+1 against 4+3"
         );
+    }
+
+    fn assert_private_library_pile_choice(
+        spell_name: &str,
+        hidden_card: Option<&str>,
+        chooser: PlayerId,
+        expected: engine::types::game_state::PileSide,
+    ) {
+        let mut config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        config.search.determinization_samples = 2;
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let spell = scenario.add_real_card(P0, spell_name, Zone::Hand, db);
+        let pile_a: Vec<_> = hidden_card
+            .map(|name| scenario.add_real_card(P0, name, Zone::Library, db))
+            .into_iter()
+            .collect();
+        for _ in pile_a.len()..4 {
+            scenario.add_real_card(P0, "Island", Zone::Library, db);
+        }
+        scenario.with_mana_pool(
+            P0,
+            [ManaType::Blue, ManaType::Black, ManaType::Colorless]
+                .into_iter()
+                .flat_map(|color| {
+                    (0..4).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![]))
+                })
+                .collect(),
+        );
+        let mut runner = scenario.build();
+        let cast = runner.cast(spell);
+        if spell_name == "Fortune's Favor" {
+            cast.target_player(P1).resolve();
+        } else {
+            cast.resolve();
+        }
+        runner
+            .act(GameAction::SubmitPilePartition {
+                pile_a: pile_a.clone(),
+            })
+            .unwrap();
+        let state = runner.state();
+        assert!(matches!(
+            &state.waiting_for,
+            WaitingFor::SeparatePilesChoice { player, current, .. }
+                if *player == chooser && current.pile_a.len() == pile_a.len()
+                    && current.pile_b.len() == 4 - pile_a.len()
+        ));
+        let answer = GameAction::ChoosePile { pile: expected };
+        assert_eq!(
+            choose_action(
+                state,
+                chooser,
+                &config,
+                &mut rand::rngs::StdRng::seed_from_u64(42),
+            ),
+            Some(answer.clone()),
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+        assert_eq!(
+            score_candidates(state, chooser, &config),
+            [(answer, 1.0)],
+            "{spell_name}, hidden card {hidden_card:?}",
+        );
+    }
+
+    #[test]
+    fn private_library_pile_choice_is_independent_of_hidden_cards() {
+        use engine::types::game_state::PileSide;
+
+        for secret in ["Mountain", "Darksteel Colossus"] {
+            assert_private_library_pile_choice("Fortune's Favor", Some(secret), P0, PileSide::B);
+            assert_private_library_pile_choice(
+                "Riddles in the Dark",
+                Some(secret),
+                P1,
+                PileSide::A,
+            );
+        }
+    }
+
+    #[test]
+    fn private_library_pile_choice_with_empty_face_down_pile_respects_recipient() {
+        use engine::types::game_state::PileSide;
+
+        assert_private_library_pile_choice("Riddles in the Dark", None, P1, PileSide::A);
+        assert_private_library_pile_choice("Fortune's Favor", None, P0, PileSide::B);
     }
 
     /// CR 601.2d + CR 704.5g: `WaitingFor::DistributeAmong` is settled

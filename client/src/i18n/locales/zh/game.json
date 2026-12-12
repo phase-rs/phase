@@ -601,6 +601,8 @@
       "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
+      "titleGraveyardOrder": "排列将进入你坟墓场的牌",
+      "hintGraveyardOrder": "将这些牌按从底到顶的顺序排列。",
       "titleSplit": "分配剩余的牌"
     },
     "discard": {
@@ -2675,12 +2677,19 @@
     "you": "你"
   },
   "separatePiles": {
+    "faceDown": "牌面朝下",
+    "faceUp": "牌面朝上",
+    "chooseFaceDown": "选择牌面朝下的一堆",
+    "chooseFaceUp": "选择牌面朝上的一堆",
+    "partitionLibrarySubtitle": "将这些牌分成两堆。{{chooser}}将选择其中一堆。",
+    "faceAria": "{{name}} — {{pile}}",
     "choosePileA": "选择牌堆 A",
     "choosePileB": "选择牌堆 B",
     "chooseSubtitle": "选择{{subject}}的其中一个牌堆。",
     "chooseSubtitleRemaining_one": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseSubtitleRemaining_other": "选择{{subject}}的其中一个牌堆。（此后还有{{count}}次分堆）",
     "chooseTitle": "选择一个牌堆",
+    "opponentChooserName": "一位对手",
     "chooserName": "牌手 {{number}}",
     "empty": "（空）",
     "partitionInstruction": "{{chooser}}选择其中一个",

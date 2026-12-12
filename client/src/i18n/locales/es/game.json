@@ -1574,6 +1574,8 @@
       "destinationTop": "en la parte superior de tu biblioteca",
       "destinationBattlefield": "en el campo de batalla",
       "destinationHand": "en tu mano",
+      "titleGraveyardOrder": "Ordena las cartas para tu cementerio",
+      "hintGraveyardOrder": "Ordena estas cartas de abajo arriba.",
       "titleSplit": "Reparte las cartas restantes",
       "subtitleSplit_one": "Ordena las cartas: {{count}} va a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
       "subtitleSplit_other": "Ordena las cartas: {{count}} van a la parte superior de tu biblioteca; las otras {{remaining}} van al fondo",
@@ -2688,6 +2690,13 @@
     "keep": "Conservar"
   },
   "separatePiles": {
+    "faceDown": "Boca abajo",
+    "faceUp": "Boca arriba",
+    "chooseFaceDown": "Elegir boca abajo",
+    "chooseFaceUp": "Elegir boca arriba",
+    "partitionLibrarySubtitle": "Separa las cartas en dos montones. {{chooser}} elegirá uno.",
+    "faceAria": "{{name}} — {{pile}}",
+    "opponentChooserName": "Un oponente",
     "chooserName": "Jugador {{number}}",
     "partitionTitle": "Separar en dos montones",
     "partitionSubtitle": "Separa tus criaturas en dos montones. {{chooser}} elegirá uno.",

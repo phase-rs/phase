@@ -655,6 +655,7 @@ mod printed_alternative_cost_from_exile;
 mod printed_damage_prevention_survives_turn;
 mod printed_spell_graveyard_triggers;
 mod priority_window_identity;
+mod private_library_pile_separation;
 mod proctor_of_potential_restriction;
 mod professor_hojo_activation_cost;
 mod proft_eidetic_memory;

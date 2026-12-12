@@ -938,6 +938,9 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const destination = useGameStore((s) => s.gameState?.derived?.arrangement_destination);
+  const graveyard = destination === "Graveyard";
+  const arrivalNames = useGameStore((s) => s.gameState?.derived?.graveyard_arrangement_names);
   const hoverProps = useInspectHoverProps();
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
 
@@ -987,11 +990,13 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
 
   return (
     <ChoiceOverlay
-      title={t("cardChoice.dig.titleSplit")}
-      subtitle={t("cardChoice.dig.subtitleSplit", {
-        count: data.top_count,
-        remaining: data.bottom_count,
-      })}
+      title={t(graveyard ? "cardChoice.dig.titleGraveyardOrder" : "cardChoice.dig.titleSplit")}
+      subtitle={graveyard
+        ? t("cardChoice.dig.hintGraveyardOrder")
+        : t("cardChoice.dig.subtitleSplit", {
+          count: data.top_count,
+          remaining: data.bottom_count,
+        })}
       maxWidthClassName="max-w-[38rem] sm:max-w-[48rem] lg:max-w-[58rem]"
       footer={<ConfirmButton onClick={handleConfirm} />}
     >
@@ -1007,13 +1012,14 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
           {order.map((id, index) => {
             const obj = objects[id];
             if (!obj) return null;
+            const arrivalName = arrivalNames?.[id];
             const goesOnTop = index < data.top_count;
             return (
               <ReorderCardItem
                 key={id}
                 id={id}
                 index={index}
-                cardName={obj.name}
+                cardName={arrivalName ?? obj.name}
                 move={move}
                 canMove={canMove}
               >
@@ -1025,6 +1031,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                 >
                   <CardImage
                     {...objectImageProps(obj)}
+                    {...(arrivalName ? { cardName: arrivalName } : {})}
                     size="normal"
                     className={CHOICE_CARD_IMAGE_CLASS}
                   />
@@ -1034,7 +1041,9 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
                         goesOnTop ? "bg-emerald-500/90" : "bg-slate-600/90"
                       }`}
                     >
-                      {goesOnTop
+                      {graveyard
+                        ? t("cardChoice.badges.graveyard")
+                        : goesOnTop
                         ? t("cardChoice.dig.badgeTop", { order: index + 1 })
                         : t("cardChoice.dig.badgeBottom")}
                     </span>
@@ -1045,11 +1054,13 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
           })}
         </Reorder.Group>
       </div>
-      <p className="mt-1 shrink-0 text-center text-xs text-slate-400">
-        {boundaryIsLocked
-          ? t("cardChoice.dig.hintSplitOrderOnly")
-          : t("cardChoice.dig.hintSplit")}
-      </p>
+      {!graveyard && (
+        <p className="mt-1 shrink-0 text-center text-xs text-slate-400">
+          {boundaryIsLocked
+            ? t("cardChoice.dig.hintSplitOrderOnly")
+            : t("cardChoice.dig.hintSplit")}
+        </p>
+      )}
     </ChoiceOverlay>
   );
 }
