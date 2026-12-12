@@ -537,19 +537,25 @@ impl TournamentHostingManager {
         ready
     }
 
-    /// Drop every binding for a whole tournament and return the freed game
-    /// runtime keys, so a lifecycle teardown (tournament expiry/deletion) can remove
-    /// their sessions. The core's durable `hosted` provenance is untouched —
+    /// Drop every binding for a whole tournament, except the tables in `keep`,
+    /// and return the freed game runtime keys, so a lifecycle teardown
+    /// (tournament expiry/deletion) can remove their sessions. A kept table is
+    /// one whose retirement has not landed yet: it stays bound, so the hosted
+    /// sweep retries it. The core's durable `hosted` provenance is untouched —
     /// this only releases the server-layer bindings and hands back the games to
     /// reap.
-    pub fn forget_tournament(&mut self, code: &str) -> Vec<FullSessionKey> {
+    pub fn forget_tournament(
+        &mut self,
+        code: &str,
+        keep: &[FullSessionKey],
+    ) -> Vec<FullSessionKey> {
         self.pending_rehosts.remove(code);
         self.reclaimed.remove(code);
         let keys: Vec<(String, PairingId)> = self
             .active_matches
-            .keys()
-            .filter(|(c, _)| c == code)
-            .cloned()
+            .iter()
+            .filter(|((c, _), hosted)| c == code && !keep.contains(&hosted.key))
+            .map(|(pairing, _)| pairing.clone())
             .collect();
         keys.into_iter()
             .filter_map(|key| self.active_matches.remove(&key))
@@ -951,8 +957,38 @@ mod tests {
             "a new table clears the mark"
         );
         hosting.reclaim_unclaimed(&key(4));
-        hosting.forget_tournament("T");
+        hosting.forget_tournament("T", &[]);
         assert!(!hosting.reopen_reclaimed("T", pairing_id));
+    }
+
+    /// Forgetting a tournament keeps exactly the tables it is told to, still
+    /// bound under their pairings, and frees the rest.
+    #[test]
+    fn forgetting_a_tournament_keeps_the_tables_it_is_told_to() {
+        let env = FakeEnv::new();
+        let tournaments = ready_tournament(&env, 4);
+        let pairings = &tournaments.get("T").expect("t").pairings;
+        let (kept, freed) = (pairings[0].id, pairings[1].id);
+        let key = |generation: u64| FullSessionKey {
+            game_code: format!("GAME0{generation}"),
+            generation,
+        };
+        let mut hosting = TournamentHostingManager::new();
+        hosting.bind("T", kept, key(1), Vec::new());
+        hosting.bind("T", freed, key(2), Vec::new());
+        hosting.bind("U", freed, key(3), Vec::new());
+
+        assert_eq!(hosting.forget_tournament("T", &[key(1)]), vec![key(2)]);
+        assert_eq!(
+            hosting.tournament_for_session(&key(1)),
+            Some(("T".to_string(), kept))
+        );
+        assert_eq!(hosting.tournament_for_session(&key(2)), None);
+        assert_eq!(
+            hosting.tournament_for_session(&key(3)),
+            Some(("U".to_string(), freed)),
+            "another tournament's tables are untouched"
+        );
     }
 
     /// An empty card database cannot legality-check or resolve the submitted

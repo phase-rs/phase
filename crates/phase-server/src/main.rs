@@ -8091,7 +8091,9 @@ async fn finish_lobby_expiry_sweep(
     // binding until its own retirement passes through the hosted-result
     // handoff, so a finish already in flight either records its result first
     // or meets the ended event there. Only then are the event's bindings
-    // forgotten. The core's durable `hosted` provenance is untouched.
+    // forgotten, except a table whose retirement did not land: it stays bound,
+    // and the hosted sweep retries it through the same handoff on its next
+    // tick. The core's durable `hosted` provenance is untouched.
     if !expired_tournaments.is_empty() {
         let orphaned: Vec<_> = tournament_hosting
             .lock()
@@ -8101,8 +8103,9 @@ async fn finish_lobby_expiry_sweep(
             .filter(|table| expired_tournaments.contains(&table.code))
             .map(|table| table.key)
             .collect();
+        let mut unretired = Vec::new();
         for key in &orphaned {
-            retire_orphaned_hosted_game(
+            let retired = retire_orphaned_hosted_game(
                 game_state,
                 connections,
                 spectators,
@@ -8113,10 +8116,13 @@ async fn finish_lobby_expiry_sweep(
                 key,
             )
             .await;
+            if !retired {
+                unretired.push(key.clone());
+            }
         }
         let mut hosting = tournament_hosting.lock().await;
         for code in &expired_tournaments {
-            hosting.forget_tournament(code);
+            hosting.forget_tournament(code, &unretired);
         }
         drop(hosting);
         if !orphaned.is_empty() {
@@ -8147,9 +8153,10 @@ async fn finish_lobby_expiry_sweep(
 /// the match with no result, and a finish that reached the handoff first has
 /// already retired the table.
 ///
-/// If the commit fails and the database still holds `key` active, the game
-/// stays in memory, an ordinary game without a table, rather than be lost from
-/// memory while a restart would restore it.
+/// Returns `false` only when the commit did not land and the database still
+/// holds `key` active. The game then stays in memory as the database has it,
+/// and the caller keeps its table bound so the hosted sweep retries the
+/// retirement. A game that is gone, or no longer `key`, needs nothing more.
 #[allow(clippy::too_many_arguments)]
 async fn retire_orphaned_hosted_game(
     game_state: &SharedState,
@@ -8160,16 +8167,16 @@ async fn retire_orphaned_hosted_game(
     tournament_hosting: &SharedTournamentHosting,
     game_db: &SharedGameDb,
     key: &server_core::FullSessionKey,
-) {
+) -> bool {
     let Ok(mut session) = lock_session(game_state, &key.game_code).await else {
-        return;
+        return true;
     };
     if !session
         .full_runtime
         .as_ref()
         .is_some_and(|runtime| runtime.key == *key)
     {
-        return;
+        return true;
     }
     let mut artifact = match terminal_artifact(
         &session,
@@ -8180,7 +8187,7 @@ async fn retire_orphaned_hosted_game(
         Ok(artifact) => artifact,
         Err(error) => {
             error!(game = %key.game_code, %error, "expired hosted game terminal artifact failed");
-            return;
+            return false;
         }
     };
     let committed = commit_full_terminal(
@@ -8193,12 +8200,18 @@ async fn retire_orphaned_hosted_game(
         TableClosure::Forget,
     )
     .await;
-    let Ok(deliveries) = recover_committed_terminal(game_db, key, &session, committed.deliveries)
+    let Ok(deliveries) = recover_committed_terminal(
+        game_db,
+        key,
+        &session,
+        committed.deliveries,
+        committed.retired,
+    )
         .inspect_err(|error| {
             error!(game = %key.game_code, %error, "expired hosted game terminal preparation failed")
         })
     else {
-        return;
+        return false;
     };
     let routes = remove_current_session_and_routes(
         game_state,
@@ -8212,6 +8225,7 @@ async fn retire_orphaned_hosted_game(
     if let Some(routes) = routes {
         send_terminal_deliveries(&routes, deliveries);
     }
+    true
 }
 
 #[derive(Debug, Clone)]
@@ -8625,14 +8639,19 @@ async fn close_hosted_table(
     .await;
     // Keep the table unless its result is committed, by this commit or by
     // another path's, in which case only the memory half is left.
-    let deliveries =
-        match recover_committed_terminal(game_db, &table.key, &session, committed.deliveries) {
-            Ok(deliveries) => deliveries,
-            Err(error) => {
-                error!(game = %game_code, %error, "hosted table terminal preparation failed");
-                return;
-            }
-        };
+    let deliveries = match recover_committed_terminal(
+        game_db,
+        &table.key,
+        &session,
+        committed.deliveries,
+        committed.retired,
+    ) {
+        Ok(deliveries) => deliveries,
+        Err(error) => {
+            error!(game = %game_code, %error, "hosted table terminal preparation failed");
+            return;
+        }
+    };
     let routes = remove_current_session_and_routes(
         state,
         connections,
@@ -8652,6 +8671,10 @@ struct TerminalCommit {
     /// The deliveries, or why there are none.
     deliveries:
         Result<Vec<(PlayerId, server_core::CurrentTerminalDelivery)>, TerminalPreparationFailure>,
+    /// Whether this game's exact Full key is retired: the commit landed, or
+    /// the database shows the key no longer active. The one decision the
+    /// settlement, the table closure and the caller's retirement all follow.
+    retired: bool,
     /// The match end the event's settlement imposed on the session, for the
     /// caller to publish in place of the game's own completion frame.
     settled: Option<(u64, HandledAction)>,
@@ -8699,8 +8722,10 @@ async fn commit_full_terminal(
     let Some((code, pairing_id)) = hosting.tournament_for_session(&artifact.key) else {
         drop(hosting);
         drop(broker);
+        let deliveries = prepare_full_terminal_with_commit_status(game_db, artifact.clone()).await;
         return TerminalCommit {
-            deliveries: prepare_full_terminal_with_commit_status(game_db, artifact.clone()).await,
+            retired: terminal_retired(game_db, &artifact.key, &deliveries),
+            deliveries,
             settled: None,
         };
     };
@@ -8733,6 +8758,7 @@ async fn commit_full_terminal(
                         deliveries: Err(TerminalPreparationFailure::BeforeTerminalCommit(format!(
                             "Could not apply the tournament's settlement: {error}"
                         ))),
+                        retired: false,
                         settled: None,
                     };
                 }
@@ -8744,16 +8770,7 @@ async fn commit_full_terminal(
         None => artifact.clone(),
     };
     let deliveries = prepare_full_terminal_with_commit_status(game_db, committing).await;
-    let retired = match &deliveries {
-        Ok(_) | Err(TerminalPreparationFailure::AfterTerminalCommit(_)) => true,
-        // A commit error can be indeterminate: only the database can say
-        // whether this lifetime is over. If it is, the game is over for good
-        // and the tournament must not keep waiting for it.
-        Err(TerminalPreparationFailure::BeforeTerminalCommit(_)) => matches!(
-            game_db.load_active_full_key(&key.game_code),
-            Ok(active) if active.as_ref() != Some(&key)
-        ),
-    };
+    let retired = terminal_retired(game_db, &key, &deliveries);
     let mut settled = None;
     if retired {
         if let Some((staged, rebuilt)) = staged {
@@ -8766,7 +8783,28 @@ async fn commit_full_terminal(
     }
     TerminalCommit {
         deliveries,
+        retired,
         settled,
+    }
+}
+
+/// Whether a terminal commit left `key` retired. A commit error can be
+/// indeterminate: only the database can say whether this lifetime is over,
+/// and if it is the game is over for good. A failed read keeps the game.
+fn terminal_retired(
+    game_db: &SharedGameDb,
+    key: &server_core::FullSessionKey,
+    deliveries: &Result<
+        Vec<(PlayerId, server_core::CurrentTerminalDelivery)>,
+        TerminalPreparationFailure,
+    >,
+) -> bool {
+    match deliveries {
+        Ok(_) | Err(TerminalPreparationFailure::AfterTerminalCommit(_)) => true,
+        Err(TerminalPreparationFailure::BeforeTerminalCommit(_)) => matches!(
+            game_db.load_active_full_key(&key.game_code),
+            Ok(active) if active.as_ref() != Some(key)
+        ),
     }
 }
 
@@ -8835,7 +8873,8 @@ fn apply_table_closure(
 
 /// The deliveries of a terminal commit whose outcome a caller must act on. A
 /// commit that landed (only reading its deliveries back failed), or one the
-/// database shows is no longer active, has ended this game for good: `Ok`,
+/// database showed no longer active (`retired`, the commit's own decision,
+/// never a second read), has ended this game for good: `Ok`,
 /// with whatever stored deliveries can be read, so the caller retires the
 /// session rather than strand it. `Ok` decides retirement, never whether the
 /// list is empty: every read can fail, and a later reconnect reads the stored
@@ -8849,6 +8888,7 @@ fn recover_committed_terminal(
         Vec<(PlayerId, server_core::CurrentTerminalDelivery)>,
         TerminalPreparationFailure,
     >,
+    retired: bool,
 ) -> Result<Vec<(PlayerId, server_core::CurrentTerminalDelivery)>, String> {
     match committed {
         Ok(deliveries) => Ok(deliveries),
@@ -8856,15 +8896,11 @@ fn recover_committed_terminal(
             error!(game = %key.game_code, %error, "terminal delivery failed after its commit");
             Ok(stored_terminal_deliveries(game_db, key, session))
         }
-        Err(TerminalPreparationFailure::BeforeTerminalCommit(error)) => {
-            match game_db.load_active_full_key(&key.game_code) {
-                Ok(active) if active.as_ref() != Some(key) => {
-                    error!(game = %key.game_code, %error, "terminal preparation failed, but this Full key is no longer active");
-                    Ok(stored_terminal_deliveries(game_db, key, session))
-                }
-                Ok(_) | Err(_) => Err(error),
-            }
+        Err(TerminalPreparationFailure::BeforeTerminalCommit(error)) if retired => {
+            error!(game = %key.game_code, %error, "terminal preparation failed, but this Full key is no longer active");
+            Ok(stored_terminal_deliveries(game_db, key, session))
         }
+        Err(TerminalPreparationFailure::BeforeTerminalCommit(error)) => Err(error),
     }
 }
 
@@ -11828,6 +11864,7 @@ async fn run_contest_driver(
         match terminal {
             Ok(Some((artifact, commit))) => {
                 let terminal_key = artifact.key.clone();
+                let retired = commit.retired;
                 let committed = commit.deliveries;
                 // A retry commits exactly what this attempt did, including an
                 // outcome the tournament settled.
@@ -11865,23 +11902,12 @@ async fn run_contest_driver(
                         }
                         return;
                     }
-                    // The commit never landed, or its outcome is unknown: only the
-                    // database can say whether this exact Full key is still active.
+                    // The commit never landed, or its outcome is unknown: the
+                    // handoff's one read of the database decided whether this
+                    // exact Full key is still active.
                     Err(TerminalPreparationFailure::BeforeTerminalCommit(error)) => {
                         error!(game = %game_code, %error, "contest terminal preparation failed");
-                        let persistence = game_db.clone();
-                        let code = game_code.clone();
-                        let admission = executor.admit_persistence_io().await;
-                        let current = tokio::task::spawn_blocking(move || {
-                            let _admission = admission;
-                            persistence.load_active_full_key(&code)
-                        })
-                        .await;
-                        let still_active = matches!(
-                            current,
-                            Ok(Ok(Some(active_key))) if active_key == terminal_key
-                        );
-                        if !still_active {
+                        if retired {
                             // Retired elsewhere (or committed despite the error): the game
                             // is over for good, so retire it in memory too rather than
                             // retry a commit that can never apply.
@@ -12536,7 +12562,13 @@ async fn handle_full_concession(
                 revision = settled_revision;
                 result = settled.result;
             }
-            match recover_committed_terminal(game_db, &artifact.key, &lease, committed.deliveries) {
+            match recover_committed_terminal(
+                game_db,
+                &artifact.key,
+                &lease,
+                committed.deliveries,
+                committed.retired,
+            ) {
                 Ok(deliveries) => Some(deliveries),
                 Err(message) => {
                     let message = match scope {
@@ -12926,8 +12958,13 @@ async fn finish_full_ai_continuation(
             )
             .await;
             settled = committed.settled;
-            match recover_committed_terminal(game_db, &artifact.key, &session, committed.deliveries)
-            {
+            match recover_committed_terminal(
+                game_db,
+                &artifact.key,
+                &session,
+                committed.deliveries,
+                committed.retired,
+            ) {
                 Ok(deliveries) => Some(deliveries),
                 Err(message) => {
                     let _ = reply.send(ServerMessage::ActionFailed { message });
@@ -28862,8 +28899,9 @@ mod game_submission_tests {
 
     /// An expiry whose terminal cannot be written, with the game still active,
     /// leaves the match exactly as the database has it: still being played in
-    /// memory, by a returning entrant, and after a restart. The table is no
-    /// longer the event's, so it goes on as an ordinary game.
+    /// memory, by a returning entrant, and after a restart. The table stays
+    /// bound, and once the terminal can be written the hosted sweep ends the
+    /// match with no result.
     #[tokio::test]
     async fn a_failed_expiry_leaves_the_match_in_play() {
         use engine::types::game_state::WaitingFor;
@@ -28894,6 +28932,7 @@ mod game_submission_tests {
                 )
             };
 
+            let key_for_retry = key.clone();
             app.game_db
                 .plant_terminal_conflict(&key)
                 .expect("plant the terminal conflict");
@@ -28927,7 +28966,11 @@ mod game_submission_tests {
                     WaitingFor::Priority { .. }
                 ));
             }
-            assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
+            assert_eq!(
+                hosted_game_code(&app, code, event.pairing_id).await,
+                Some(game_code.clone()),
+                "the table stays bound for the sweep to retry"
+            );
 
             // After a restart: the same match.
             let snapshot = app
@@ -29004,10 +29047,125 @@ mod game_submission_tests {
             while handle.lock().await.state_revision == revision {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
+            drop(handle);
+
+            // The fault clears: the sweep's retry ends the match with no result.
+            app.game_db
+                .clear_terminal_conflict(&key_for_retry)
+                .expect("clear the terminal conflict");
+            // A tick skips a table whose session a transition still holds,
+            // as the action just sent may; the next tick takes it.
+            while app.sessions.lock().await.contains_game(&game_code) {
+                sweep_tables_at(&app, Instant::now()).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            for seat in [&mut back, &mut other] {
+                let display = terminal_display(seat).await;
+                assert_eq!(display.winner, None);
+                assert_eq!(display.reason, SettledBy::EventEnded.reason());
+            }
+            assert!(!app.sessions.lock().await.contains_game(&game_code));
+            assert_eq!(app.game_db.load_active_full_key(&game_code).unwrap(), None);
+            assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
         })
         .await;
         server.abort();
-        result.expect("a failed expiry must leave the match playable");
+        result.expect("a failed expiry must leave the match playable, then retire it");
+    }
+
+    /// A disconnect forfeit whose terminal cannot be written leaves its match
+    /// over in memory. When the event then expires, the table stays bound, so
+    /// the hosted sweep keeps retrying; once the terminal can be written, the
+    /// match ends with no result and the table is retired for good.
+    #[tokio::test]
+    async fn an_unwritten_forfeit_is_retired_once_its_expired_event_can_be() {
+        use engine::types::game_state::WaitingFor;
+        use lobby_broker::tournament::TournamentStatus;
+
+        let (db, deck) = hosted_tournament_deck_fixture();
+        let (url, server, _temp_dir, app) = spawn_full_mode_server_with_db(db).await;
+        let code = "TOURNEY";
+        let result = tokio::time::timeout(Duration::from_secs(25), async {
+            let mut event = host_one_pairing(&app, &url, code, &deck).await;
+            let game_code = hosted_game_code(&app, code, event.pairing_id)
+                .await
+                .expect("hosted");
+            let leaver = claim_and_attach(&app, &url, code, &event, &event.players[0]).await;
+            let mut stayer = claim_and_attach(&app, &url, code, &event, &event.players[1]).await;
+            let key = lock_session(&app.sessions, &game_code)
+                .await
+                .expect("session")
+                .full_runtime
+                .as_ref()
+                .expect("runtime")
+                .key
+                .clone();
+            leave_table(&app, &game_code, leaver, PlayerId(0)).await;
+            backdate_absence(
+                &app,
+                &game_code,
+                PlayerId(0),
+                Duration::from_secs(300),
+                Duration::from_secs(120),
+            )
+            .await;
+
+            // The forfeit is applied, but its terminal cannot be written.
+            app.game_db
+                .plant_terminal_conflict(&key)
+                .expect("plant the terminal conflict");
+            sweep_tables_at(&app, Instant::now()).await;
+            assert!(
+                matches!(
+                    lock_session(&app.sessions, &game_code)
+                        .await
+                        .expect("the game stays")
+                        .state
+                        .waiting_for,
+                    WaitingFor::GameOver { .. }
+                ),
+                "reach guard: the forfeit ended the match in memory"
+            );
+
+            expire_events(&app).await;
+            assert_eq!(
+                app.lobby
+                    .lock()
+                    .await
+                    .tournaments()
+                    .get(code)
+                    .expect("kept")
+                    .status,
+                TournamentStatus::Abandoned,
+                "reach guard: the event expired"
+            );
+            assert!(app.sessions.lock().await.contains_game(&game_code));
+            assert_eq!(
+                app.game_db.load_active_full_key(&game_code).unwrap(),
+                Some(key.clone())
+            );
+            assert_eq!(
+                hosted_game_code(&app, code, event.pairing_id).await,
+                Some(game_code.clone()),
+                "the table stays bound for the sweep to retry"
+            );
+
+            app.game_db
+                .clear_terminal_conflict(&key)
+                .expect("clear the terminal conflict");
+            sweep_tables_at(&app, Instant::now()).await;
+            let display = terminal_display(&mut stayer).await;
+            assert_eq!(display.winner, None);
+            assert_eq!(display.reason, SettledBy::EventEnded.reason());
+            assert!(!app.sessions.lock().await.contains_game(&game_code));
+            assert_eq!(app.game_db.load_active_full_key(&game_code).unwrap(), None);
+            assert_eq!(hosted_game_code(&app, code, event.pairing_id).await, None);
+            let view = get_tournament_view(&mut event.actor, code).await;
+            assert_eq!(view.pairings[0].outcome, None);
+        })
+        .await;
+        server.abort();
+        result.expect("an unwritten forfeit must not freeze an expired table");
     }
 
     /// A game action or a game concession that ends a match commits its
