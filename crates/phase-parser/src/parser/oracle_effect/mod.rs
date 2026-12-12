@@ -27513,6 +27513,35 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
         }
     }
 
+    // CR 608.2c: Counted card-zone carry-forward for compound actions.
+    // "You may exile this spell and four cards named Sphinx's Approach from
+    // your graveyard" (Sphinx's Approach, Dragon's Approach) splits on " and "
+    // into the verbless sub-text "four cards named … from your graveyard" — a
+    // counted card phrase, not an instruction of its own. Prepend the primary
+    // verb so the counted-exile branch parses "exile four cards named … from
+    // your graveyard" and keeps the printed count on the link's `multi_target`.
+    if matches!(sub_clause.effect, Effect::Unimplemented { .. })
+        && starts_counted_card_object(sub_lower.as_str())
+    {
+        if let Some(verb) = extract_effect_verb(&primary_effect) {
+            let reparsed_text = format!("{verb} {sub_text}");
+            let mut reparsed = parse_imperative_effect(&reparsed_text, &mut continuation_ctx);
+            if !matches!(reparsed.effect, Effect::Unimplemented { .. }) {
+                // CR 107.1: the reparse lowers the effect only, so recover the
+                // printed count onto the link from the conjunct's own prefix —
+                // the same recovery the counted-counter arm performs above, via
+                // the counted-exile prefix authority.
+                if reparsed.multi_target.is_none() {
+                    reparsed.multi_target =
+                        imperative::parse_exile_count_prefix(sub_text, sub_lower.as_str())
+                            .map(|(count, _)| MultiTargetSpec::exact(count));
+                }
+                sub_clause = reparsed;
+                shares_primary_verb = true;
+            }
+        }
+    }
+
     // CR 301.5 + CR 303.4: a mass leg qualified by an attachment relation ("and
     // all Auras attached to it") names the Auras/Equipment attached to the
     // primary object. No `TargetFilter` expresses that relation, so the
@@ -31477,6 +31506,30 @@ fn starts_counted_counter_placement(sub_lower: &str) -> bool {
     };
     nom_primitives::scan_contains(after_count, "counter on")
         || nom_primitives::scan_contains(after_count, "counters on")
+}
+
+/// CR 608.2c: a verbless counted card-zone conjunct — a count (article, number
+/// word, digit or X, all read by `parse_number_or_x`) followed by the card noun,
+/// with no verb of its own: "four cards named Sphinx's Approach from your
+/// graveyard" (Sphinx's Approach, Dragon's Approach), "two cards from your
+/// graveyard". The singular and plural noun are one axis. Counter conjuncts open
+/// with the same count shape but are claimed by
+/// [`starts_counted_counter_placement`] first, so this is the card sibling of
+/// that count-led arm.
+fn starts_counted_card_object(sub_lower: &str) -> bool {
+    let Ok((after_count, _)) = terminated(
+        nom_primitives::parse_number_or_x,
+        tag::<_, _, OracleError<'_>>(" "),
+    )
+    .parse(sub_lower) else {
+        return false;
+    };
+    alt((
+        value((), tag::<_, _, OracleError<'_>>("card")),
+        value((), tag::<_, _, OracleError<'_>>("cards")),
+    ))
+    .parse(after_count)
+    .is_ok()
 }
 
 /// Check if text contains anaphoric pronouns referencing a previously mentioned object.

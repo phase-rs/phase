@@ -5652,6 +5652,118 @@ fn compound_verb_carry_forward_up_to_prefix() {
     }
 }
 
+/// CR 608.2c: a verbless counted card-zone conjunct takes the primary verb.
+/// Sphinx's Approach and Dragon's Approach print "You may exile this spell and
+/// four cards named <this card> from your graveyard." The trailing conjunct is
+/// a counted card phrase ("four cards named … from your graveyard"), not an
+/// instruction of its own, so it must re-head with the primary "exile" and keep
+/// the printed count on the chained link's `multi_target`.
+#[test]
+fn compound_verb_carry_forward_counted_named_graveyard_set() {
+    let clause = parse_effect_clause(
+        "exile this spell and four cards named Sphinx's Approach from your graveyard",
+        &mut ParseContext::default(),
+    );
+    assert!(
+        matches!(
+            clause.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "primary clause must exile the spell itself, got {:?}",
+        clause.effect
+    );
+    let sub = clause
+        .sub_ability
+        .expect("the counted card set must chain as a further slot");
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Exile,
+        target: TargetFilter::Typed(filter),
+        ..
+    } = sub.effect.as_ref()
+    else {
+        panic!(
+            "expected a graveyard→exile ChangeZone for the counted set, got {:?}",
+            sub.effect
+        );
+    };
+    assert!(
+        filter.properties.contains(&FilterProp::Named {
+            name: "Sphinx's Approach".to_string()
+        }),
+        "the counted set must keep the printed name, got {filter:?}"
+    );
+    assert_eq!(
+        sub.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the printed count must ride the link's multi_target"
+    );
+}
+
+/// CR 608.2c: the same carry-forward on the whole card. Sphinx's
+/// Approach's optional head stays the self-exile, the counted set chains under
+/// it, and the "If you do" search remains gated on the optional outcome. No
+/// clause may fall back to `Unimplemented`.
+#[test]
+fn counted_named_graveyard_set_keeps_the_approach_class_supported() {
+    let parsed = parse_oracle_text(
+        "Draw two cards. Then you may exile this spell and four cards named Sphinx's Approach \
+         from your graveyard. If you do, search your library for a Sphinx creature card, put it \
+         onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's \
+         Approach.",
+        "Sphinx's Approach",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let draw = parsed
+        .abilities
+        .first()
+        .expect("Sphinx's Approach is a spell ability");
+    assert!(
+        !tree_has_unimplemented(draw),
+        "the whole card must parse without a gap, got {:#?}",
+        draw
+    );
+    let exile_spell = draw
+        .sub_ability
+        .as_deref()
+        .expect("the optional self-exile follows the draw");
+    assert!(
+        exile_spell.optional,
+        "the printed 'you may' is the optional head"
+    );
+    let exile_cards = exile_spell
+        .sub_ability
+        .as_deref()
+        .expect("the counted set chains under the optional head");
+    assert!(
+        matches!(
+            &*exile_cards.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        ),
+        "expected the counted graveyard exile, got {:?}",
+        exile_cards.effect
+    );
+    let search = exile_cards
+        .sub_ability
+        .as_deref()
+        .expect("the gated search follows the counted set");
+    assert!(
+        matches!(*search.effect, Effect::SearchLibrary { .. }),
+        "expected the Sphinx search, got {:?}",
+        search.effect
+    );
+}
+
 #[test]
 fn compound_verb_carry_forward_return_target_only_tail_aether_tradewinds() {
     let clause = parse_effect_clause(
