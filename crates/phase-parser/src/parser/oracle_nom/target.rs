@@ -296,6 +296,8 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
             ControllerSubject::Direct(ControllerRef::Opponent),
             tag("an opponent"),
         ),
+        // CR 102.2 / CR 102.3: Opponents exclude the ability controller
+        // and, in team games, that player's teammates.
         value(
             ControllerSubject::Direct(ControllerRef::Opponent),
             tag("each opponent"),
