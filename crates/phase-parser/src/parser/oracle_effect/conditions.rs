@@ -18451,10 +18451,10 @@ mod tests {
 
     /// Walks `root` and its `sub_ability` chain to the first node whose effect
     /// satisfies `is_match`.
-    fn find_chain_node<'a>(
-        root: &'a AbilityDefinition,
+    fn find_chain_node(
+        root: &AbilityDefinition,
         is_match: impl Fn(&Effect) -> bool,
-    ) -> Option<&'a AbilityDefinition> {
+    ) -> Option<&AbilityDefinition> {
         std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
             .find(|node| is_match(node.effect.as_ref()))
     }
