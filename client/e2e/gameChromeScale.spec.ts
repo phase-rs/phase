@@ -3,7 +3,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { expectBandsFillPanel, expectCleanPanel, measureCornerPanel } from "./cornerPanelAudit.ts";
+import { expectBandsFillPanel, expectCleanPanel, labelled, measureCornerPanel } from "./cornerPanelAudit.ts";
 
 // The saved-preference shapes this spec writes. Importing them from the store
 // would pull the whole app graph into the Node project's type check.
@@ -1882,7 +1882,7 @@ for (const view of cornerViews) {
       // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
       const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
       expect(m.panel!.w).toBeCloseTo(view.panel[0], 1);
-      expect(m.panel!.h, `${offers} offer rows: ${shown} shown`).toBeCloseTo(view.panel[1] + shown * (view.offer + view.gap) + stacked, 1);
+      labelled(m.panel!.h, `${offers} offer rows: ${shown} shown`).toBeCloseTo(view.panel[1] + shown * (view.offer + view.gap) + stacked, 1);
       const h = heights(m);
       expect(h.primary).toEqual([view.primary]);
       expect(h.secondary).toEqual([view.secondary]);

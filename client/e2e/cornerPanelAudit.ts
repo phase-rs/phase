@@ -3,6 +3,29 @@
 /// <reference lib="dom" />
 import { expect, type Page } from "@playwright/test";
 
+/**
+ * expect() with a label that follows the matcher's own message. Playwright prepends a custom expect() message, and mcheck's
+ * red-leg gate counts a failure as an assertion only when the error text starts with "expect(", so the label goes after it.
+ */
+export function labelled<T>(value: T, label: string): ReturnType<typeof expect<T>> {
+  const wrap = (target: any): any => new Proxy(target, {
+    get(obj, key) {
+      const member = obj[key];
+      if (key === "not") return wrap(member);
+      if (typeof member !== "function") return member;
+      return (...args: unknown[]) => {
+        try {
+          return member.apply(obj, args);
+        } catch (error) {
+          if (error instanceof Error) error.message += `\n(${label})`;
+          throw error;
+        }
+      };
+    },
+  });
+  return wrap(expect(value));
+}
+
 /** Runs in the page: boxes and text measurements of the corner panel. */
 export function measurePanel() {
   const rect = (el: Element | null) => {
@@ -132,39 +155,39 @@ export async function measureCornerPanel(page: Page): Promise<PanelMeasure> {
  * a whole row at a time; they are checked after they are scrolled into view.
  */
 export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean }) {
-  expect(m.panel, "the panel exists").not.toBeNull();
+  labelled(m.panel, "the panel exists").not.toBeNull();
   const panel = m.panel!;
-  expect(panel.x, "panel inside the viewport (left)").toBeGreaterThanOrEqual(-0.5);
-  expect(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
-  expect(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
-  expect(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
+  labelled(panel.x, "panel inside the viewport (left)").toBeGreaterThanOrEqual(-0.5);
+  labelled(panel.y, "panel inside the viewport (top)").toBeGreaterThanOrEqual(-0.5);
+  labelled(panel.x + panel.w, "panel inside the viewport (right)").toBeLessThanOrEqual(m.viewport.w + 0.5);
+  labelled(panel.y + panel.h, "panel inside the viewport (bottom)").toBeLessThanOrEqual(m.viewport.h + 0.5);
   const minFont = m.viewport.w >= 1024 ? 12 : 11;
   const seen = shownInOffers(m);
   const shown = m.buttons.filter(seen);
-  expect(shown.length, "some control is shown").toBeGreaterThan(0);
+  labelled(shown.length, "some control is shown").toBeGreaterThan(0);
   for (const button of m.buttons) {
     const name = button.name;
-    expect(button.brokenWords, `"${name}": no word breaks across lines`).toEqual([]);
-    expect(button.outsideWords, `"${name}": every word is inside its button`).toEqual([]);
+    labelled(button.brokenWords, `"${name}": no word breaks across lines`).toEqual([]);
+    labelled(button.outsideWords, `"${name}": every word is inside its button`).toEqual([]);
     // 1px is the disabled button's dimmed fill, drawn over its own border; no text is ever outside (above).
-    expect(button.scrollW, `"${name}" does not overflow sideways`).toBeLessThanOrEqual(button.clientW + 1);
-    expect(button.scrollH, `"${name}" does not overflow vertically`).toBeLessThanOrEqual(button.clientH + 1);
-    expect(Number.parseFloat(button.fontSize), `"${name}" text size`).toBeGreaterThanOrEqual(minFont);
+    labelled(button.scrollW, `"${name}" does not overflow sideways`).toBeLessThanOrEqual(button.clientW + 1);
+    labelled(button.scrollH, `"${name}" does not overflow vertically`).toBeLessThanOrEqual(button.clientH + 1);
+    labelled(Number.parseFloat(button.fontSize), `"${name}" text size`).toBeGreaterThanOrEqual(minFont);
     for (const glyph of button.glyphs) {
-      expect(glyph.inside, `"${name}": glyph inside the button`).toBe(true);
-      expect(glyph.overlapsText, `"${name}": glyph does not cover text`).toBe(false);
+      labelled(glyph.inside, `"${name}": glyph inside the button`).toBe(true);
+      labelled(glyph.overlapsText, `"${name}": glyph does not cover text`).toBe(false);
     }
-    if (/^Pass turn/.test(button.text)) expect(button.lineCount, "Pass turn stays on one line").toBe(1);
+    if (/^Pass turn/.test(button.text)) labelled(button.lineCount, "Pass turn stays on one line").toBe(1);
   }
   for (const button of shown) {
     const b = button.box!;
-    expect(b.x, `"${button.name}" inside the panel`).toBeGreaterThanOrEqual(panel.x - 0.5);
+    labelled(b.x, `"${button.name}" inside the panel`).toBeGreaterThanOrEqual(panel.x - 0.5);
     expect(b.x + b.w).toBeLessThanOrEqual(panel.x + panel.w + 0.5);
     expect(b.y).toBeGreaterThanOrEqual(panel.y - 0.5);
     expect(b.y + b.h).toBeLessThanOrEqual(panel.y + panel.h + 0.5);
     if (touch) {
-      expect(b.w, `"${button.name}" is a 44px target wide`).toBeGreaterThanOrEqual(43.5);
-      expect(b.h, `"${button.name}" is a 44px target tall`).toBeGreaterThanOrEqual(43.5);
+      labelled(b.w, `"${button.name}" is a 44px target wide`).toBeGreaterThanOrEqual(43.5);
+      labelled(b.h, `"${button.name}" is a 44px target tall`).toBeGreaterThanOrEqual(43.5);
     }
   }
   // Whatever the tree says, the pointer at the centre and just inside each edge of every shown button lands on that button.
@@ -174,11 +197,11 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
     const points = [[b.x + b.w / 2, b.y + b.h / 2], [b.x + 3, b.y + b.h / 2], [b.x + b.w - 3, b.y + b.h / 2], [b.x + b.w / 2, b.y + 3], [b.x + b.w / 2, b.y + b.h - 3]];
     for (const [x, y] of points) {
       const hit = m.hits.find((entry) => entry.x === Math.round(x * 10) / 10 && entry.y === Math.round(y * 10) / 10);
-      expect(hit?.label, `the pointer at ${x.toFixed(0)},${y.toFixed(0)} lands on "${button.name}"`).toBe(button.name);
+      labelled(hit?.label, `the pointer at ${x.toFixed(0)},${y.toFixed(0)} lands on "${button.name}"`).toBe(button.name);
     }
   }
   for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
-    expect(intersects(shown[i].box!, shown[j].box!), `"${shown[i].name}" and "${shown[j].name}" do not overlap`).toBe(false);
+    labelled(intersects(shown[i].box!, shown[j].box!), `"${shown[i].name}" and "${shown[j].name}" do not overlap`).toBe(false);
   }
   for (const row of m.rows.filter((r) => r.kind === "secondary" && r.buttons.length > 1)) {
     const tops = new Set(row.buttons.map((b) => Math.round(b.box!.y * 10)));
@@ -186,19 +209,19 @@ export function expectCleanPanel(m: PanelMeasure, { touch }: { touch: boolean })
     const widths = new Set(row.buttons.map((b) => Math.round(b.box!.w * 10)));
     const heights = new Set(row.buttons.map((b) => Math.round(b.box!.h * 10)));
     // Side by side they share one top; on a 152px portrait rail they stack, sharing one left edge and width.
-    expect(tops.size === 1 || (lefts.size === 1 && widths.size === 1), "buttons of the secondary row sit side by side or stack in one column").toBe(true);
-    expect(heights.size, "buttons of a row share one height").toBe(1);
+    labelled(tops.size === 1 || (lefts.size === 1 && widths.size === 1), "buttons of the secondary row sit side by side or stack in one column").toBe(true);
+    labelled(heights.size, "buttons of a row share one height").toBe(1);
   }
   // DOM order is reading order: each next control is below, or to the right on the same row.
   for (let i = 0; i + 1 < shown.length; i++) {
     const a = shown[i].box!, b = shown[i + 1].box!;
-    expect(b.y > a.y + 2 || (Math.abs(b.y - a.y) <= 2 && b.x >= a.x - 1), `"${shown[i].name}" then "${shown[i + 1].name}" reads in DOM order`).toBe(true);
+    labelled(b.y > a.y + 2 || (Math.abs(b.y - a.y) <= 2 && b.x >= a.x - 1), `"${shown[i].name}" then "${shown[i + 1].name}" reads in DOM order`).toBe(true);
   }
   expectBandsFillPanel(m);
   // The rail floats over the board by design, so battlefield cards under it are not a defect;
   // the stack, the hand, the player's plate and dialogs must stay clear of it.
   for (const other of m.others.filter((o) => ["playerHandRow", "stack", "stackPanel", "hud", "playerHud", "dialog"].includes(o.zone ?? ""))) {
-    expect(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
+    labelled(intersects(panel, other.box!), `the panel clears ${other.tag} ${other.id} (${other.zone})`).toBe(false);
   }
 }
 
