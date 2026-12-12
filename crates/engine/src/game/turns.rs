@@ -2520,9 +2520,6 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     state.current_combat_attacker_restriction_source = None;
     // CR 700.14: Reset cumulative mana spent on spells for Expend triggers.
     state.mana_spent_on_spells_this_turn.clear();
-    // CR 601.2f: Clear one-shot cost reductions and spell modifiers from the previous turn.
-    state.pending_spell_cost_reductions.clear();
-    state.pending_next_spell_modifiers.clear();
     // CR 614.1c: Pending ETB counters are turn-scoped (e.g., "this turn" effects).
     state.pending_etb_counters.clear();
     state.modal_modes_chosen_this_turn.clear();
@@ -4391,6 +4388,9 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 514.2: Prune "until end of turn" transient continuous effects.
     super::layers::prune_end_of_turn_effects(state);
     end_turn_limited_combat_phase_skips(state);
+    // CR 514.2: Unused "this turn" next-spell effects expire before cleanup can grant priority.
+    state.pending_spell_cost_reductions.clear();
+    state.pending_next_spell_modifiers.clear();
     // CR 514.2: EndOfTurn mana retention survives the End → Cleanup phase
     // boundary and expires as part of this cleanup action. The units remain in
     // the pool until the ordinary CR 500.5 / CR 703.4q cleanup-exit drain.

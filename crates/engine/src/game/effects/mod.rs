@@ -26644,7 +26644,8 @@ fn target_choice_positions_read_created_referent(
     let constraint_reads = target_constraints
         .iter()
         .any(|constraint| match constraint {
-            TargetSelectionConstraint::TotalManaValue {
+            TargetSelectionConstraint::Total {
+                property: _,
                 comparator: _,
                 value,
             } => has_quantity(value),
@@ -39722,24 +39723,27 @@ fn resolve_reduce_next_spell_cost(
     ability: &crate::types::ability::ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let (amount, spell_filter) = match &ability.effect {
-        Effect::ReduceNextSpellCost {
-            amount,
-            spell_filter,
-        } => (*amount, spell_filter.clone()),
-        _ => {
-            return Err(crate::types::ability::EffectError::MissingParam(
-                "ReduceNextSpellCost".to_string(),
-            ))
-        }
+    let Effect::ReduceNextSpellCost {
+        amount,
+        spell_filter,
+    } = &ability.effect
+    else {
+        return Err(crate::types::ability::EffectError::MissingParam(
+            "ReduceNextSpellCost".to_string(),
+        ));
     };
-    state
-        .pending_spell_cost_reductions
-        .push(crate::types::game_state::PendingSpellCostReduction {
-            player: ability.controller,
-            amount,
-            spell_filter,
-        });
+    // CR 608.2h: Lock the amount using current information or source LKI.
+    let amount =
+        crate::game::quantity::resolve_quantity_with_targets(state, amount, ability).max(0) as u32;
+    if amount > 0 {
+        state.pending_spell_cost_reductions.push(
+            crate::types::game_state::PendingSpellCostReduction {
+                player: ability.controller,
+                amount,
+                spell_filter: spell_filter.clone(),
+            },
+        );
+    }
     events.push(GameEvent::EffectResolved {
         kind: crate::types::ability::EffectKind::ReduceNextSpellCost,
         source_id: ability.source_id,
@@ -68023,7 +68027,8 @@ mod tests {
                 "granted ability target_constraints TotalManaValue",
                 effect_row(Box::new(move |filter| {
                     let mut ability = granted();
-                    ability.target_constraints = vec![TargetSelectionConstraint::TotalManaValue {
+                    ability.target_constraints = vec![TargetSelectionConstraint::Total {
+                        property: crate::types::ability::ObjectProperty::ManaValue,
                         comparator: Comparator::LE,
                         value: count_of(filter),
                     }];
