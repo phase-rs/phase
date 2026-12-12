@@ -4535,7 +4535,7 @@ fn a_manual_doubling_cube_doubles_the_mana_the_player_did_not_pay_with() {
 /// P0 floats {B}{R} beside Rakdos Signet and has cast Grizzly Bears; P1's Mana
 /// Leak ("Counter target spell unless its controller pays {3}.") resolves and
 /// asks P0 to pay. Returns at that `UnlessPayment` prompt.
-fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId) {
+fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId, ObjectId) {
     let mut scenario = scenario_at_main();
     let forests = [
         add(&mut scenario, P0, "Forest", Zone::Battlefield),
@@ -4569,18 +4569,21 @@ fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId) {
     pass(&mut runner);
 
     let card_id = runner.state().objects[&mana_leak].card_id;
-    act(
-        &mut runner,
-        GameAction::CastSpell {
+    let mut opening_events = runner
+        .act(GameAction::CastSpell {
             object_id: mana_leak,
             card_id,
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
-        },
-    );
+        })
+        .unwrap()
+        .events;
     while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-        pass(&mut runner);
+        opening_events.extend(runner.act(GameAction::PassPriority).unwrap().events);
     }
+    assert!(!opening_events.iter().any(|event| matches!(event,
+        GameEvent::StackResolved { object_id, .. } if *object_id == bears || *object_id == mana_leak
+    )));
     let waiting_for = runner.state().waiting_for.clone();
     assert!(
         is_unless_payment(&waiting_for),
@@ -4597,7 +4600,7 @@ fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId) {
         "reach guard: the Signet is unused"
     );
     let index = mana_ability_index(&runner, signet);
-    (runner, signet, index, bears)
+    (runner, signet, index, bears, mana_leak)
 }
 
 /// CR 605.3a + CR 117.1d + CR 118.12a: an unless cost asks for a mana payment,
@@ -4606,7 +4609,7 @@ fn mana_leak_unless_board() -> (GameRunner, ObjectId, usize, ObjectId) {
 /// the player then pays.
 #[test]
 fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
-    let (mut runner, signet, index, bears) = mana_leak_unless_board();
+    let (mut runner, signet, index, bears, mana_leak) = mana_leak_unless_board();
 
     let waiting_for = activate_index(&mut runner, signet, index, CastPaymentMode::Manual);
     assert!(
@@ -4630,10 +4633,43 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
         "the pinned {{R}} paid the {{1}}"
     );
 
-    act(&mut runner, GameAction::PayUnlessCost { pay: true });
+    let mut events = runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .unwrap()
+        .events;
+    let resolved: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } => Some((*object_id, *outcome)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        resolved,
+        [(
+            mana_leak,
+            engine::types::events::StackResolutionOutcome::Resolved
+        )]
+    );
     while !runner.state().stack.is_empty() {
-        pass(&mut runner);
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
     }
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::SpellCountered {object_id, ..} if *object_id == bears)
+    ));
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == bears => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     assert!(
         in_zone(&runner, bears, Zone::Battlefield),
         "Mana Leak's {{3}} was paid"
@@ -4646,13 +4682,13 @@ fn a_manual_signet_during_an_unless_payment_opens_its_own_window_and_returns() {
 /// the Signet untapped and the pool as it was.
 #[test]
 fn an_auto_or_withdrawn_signet_during_an_unless_payment_returns_to_the_prompt() {
-    let (mut runner, signet, index, _) = mana_leak_unless_board();
+    let (mut runner, signet, index, _, _) = mana_leak_unless_board();
     let waiting_for = activate_index(&mut runner, signet, index, CastPaymentMode::Auto);
     assert!(is_unless_payment(&waiting_for), "{waiting_for:?}");
     assert!(tapped(&runner, signet), "the Signet paid {{T}}");
     assert_eq!(pool(&runner, P0).values().sum::<usize>(), 3);
 
-    let (mut runner, signet, index, _) = mana_leak_unless_board();
+    let (mut runner, signet, index, _, _) = mana_leak_unless_board();
     let waiting_for = activate_index(&mut runner, signet, index, CastPaymentMode::Manual);
     assert!(is_mana_ability_payment(&waiting_for), "{waiting_for:?}");
     let red = pips_of(&runner, ManaType::Red)[0];

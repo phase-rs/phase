@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Add ProhibitedActivity::BlockWithMoreThan (per-player blocker cap restriction) to serialized ability definitions and active game restrictions"
+}

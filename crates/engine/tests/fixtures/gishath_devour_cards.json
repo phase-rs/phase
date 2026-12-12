@@ -1,0 +1,265 @@
+{
+  "data": {
+    "Dinosaur Egg": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "ac4d5a97-6177-4eac-b0f2-cf10531ad879"
+        },
+        "keywords": [
+          "Discover",
+          "Evolve"
+        ],
+        "layout": "normal",
+        "manaCost": "{1}{G}",
+        "manaValue": 2.0,
+        "name": "Dinosaur Egg",
+        "power": "0",
+        "subtypes": [
+          "Dinosaur",
+          "Egg"
+        ],
+        "supertypes": [],
+        "text": "Evolve (Whenever a creature you control enters, if that creature has greater power or toughness than this creature, put a +1/+1 counter on this creature.)\nWhen this creature dies, you may discover X, where X is its toughness.",
+        "toughness": "3",
+        "type": "Creature \u2014 Dinosaur Egg",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Forest": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [],
+        "identifiers": {
+          "scryfallOracleId": "b34bb2dc-c1af-4d77-b0b3-a0fb342a5fc6"
+        },
+        "layout": "normal",
+        "manaValue": 0.0,
+        "name": "Forest",
+        "subtypes": [
+          "Forest"
+        ],
+        "supertypes": [
+          "Basic"
+        ],
+        "text": "({T}: Add {G}.)",
+        "type": "Basic Land \u2014 Forest",
+        "types": [
+          "Land"
+        ]
+      }
+    ],
+    "Gishath, Sun's Avatar": [
+      {
+        "colorIdentity": [
+          "G",
+          "R",
+          "W"
+        ],
+        "colors": [
+          "G",
+          "R",
+          "W"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "a311daab-40dc-4433-9ed8-feab7c558bbf"
+        },
+        "keywords": [
+          "Haste",
+          "Trample",
+          "Vigilance"
+        ],
+        "layout": "normal",
+        "manaCost": "{5}{R}{G}{W}",
+        "manaValue": 8.0,
+        "name": "Gishath, Sun's Avatar",
+        "power": "7",
+        "subtypes": [
+          "Dinosaur",
+          "Avatar"
+        ],
+        "supertypes": [
+          "Legendary"
+        ],
+        "text": "Vigilance, trample, haste\nWhenever Gishath deals combat damage to a player, reveal that many cards from the top of your library. Put any number of Dinosaur creature cards from among them onto the battlefield and the rest on the bottom of your library in a random order.",
+        "toughness": "6",
+        "type": "Legendary Creature \u2014 Dinosaur Avatar",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Grizzly Bears": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "14c8f55d-d177-4c25-a931-ebeb9e6062a0"
+        },
+        "layout": "normal",
+        "manaCost": "{1}{G}",
+        "manaValue": 2.0,
+        "name": "Grizzly Bears",
+        "power": "2",
+        "subtypes": [
+          "Bear"
+        ],
+        "supertypes": [],
+        "toughness": "2",
+        "type": "Creature \u2014 Bear",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "High Market": [
+      {
+        "colorIdentity": [],
+        "colors": [],
+        "identifiers": {
+          "scryfallOracleId": "86fb3749-37d6-48a6-8524-71e996850307"
+        },
+        "layout": "normal",
+        "manaValue": 0.0,
+        "name": "High Market",
+        "subtypes": [],
+        "supertypes": [],
+        "text": "{T}: Add {C}.\n{T}, Sacrifice a creature: You gain 1 life.",
+        "type": "Land",
+        "types": [
+          "Land"
+        ]
+      }
+    ],
+    "Hill Giant": [
+      {
+        "colorIdentity": [
+          "R"
+        ],
+        "colors": [
+          "R"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "342199e0-15b6-4824-83da-25caef2592b3"
+        },
+        "layout": "normal",
+        "manaCost": "{3}{R}",
+        "manaValue": 4.0,
+        "name": "Hill Giant",
+        "power": "3",
+        "subtypes": [
+          "Giant"
+        ],
+        "supertypes": [],
+        "toughness": "3",
+        "type": "Creature \u2014 Giant",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Llanowar Elves": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "68954295-54e3-4303-a6bc-fc4547a4e3a3"
+        },
+        "layout": "normal",
+        "manaCost": "{G}",
+        "manaValue": 1.0,
+        "name": "Llanowar Elves",
+        "power": "1",
+        "subtypes": [
+          "Elf",
+          "Druid"
+        ],
+        "supertypes": [],
+        "text": "{T}: Add {G}.",
+        "toughness": "1",
+        "type": "Creature \u2014 Elf Druid",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Ravenous Tyrannosaurus": [
+      {
+        "colorIdentity": [
+          "G",
+          "R"
+        ],
+        "colors": [
+          "G",
+          "R"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "9cfac390-4638-4654-8b50-65c0f0886b18"
+        },
+        "keywords": [
+          "Devour"
+        ],
+        "layout": "normal",
+        "manaCost": "{4}{R}{G}",
+        "manaValue": 6.0,
+        "name": "Ravenous Tyrannosaurus",
+        "power": "6",
+        "subtypes": [
+          "Dinosaur"
+        ],
+        "supertypes": [],
+        "text": "Devour 3 (As this creature enters, you may sacrifice any number of creatures. It enters with three times that many +1/+1 counters on it.)\nWhenever this creature attacks, it deals damage equal to its power to up to one other target creature. Excess damage is dealt to that creature's controller instead.",
+        "toughness": "6",
+        "type": "Creature \u2014 Dinosaur",
+        "types": [
+          "Creature"
+        ]
+      }
+    ],
+    "Sunfrill Imitator": [
+      {
+        "colorIdentity": [
+          "G"
+        ],
+        "colors": [
+          "G"
+        ],
+        "identifiers": {
+          "scryfallOracleId": "2f618a4a-8b76-4c87-baa7-fb6a17f6f51c"
+        },
+        "layout": "normal",
+        "manaCost": "{2}{G}",
+        "manaValue": 3.0,
+        "name": "Sunfrill Imitator",
+        "power": "3",
+        "subtypes": [
+          "Dinosaur"
+        ],
+        "supertypes": [],
+        "text": "Whenever this creature attacks, you may have it become a copy of another target Dinosaur you control, except its name is Sunfrill Imitator and it has this ability.",
+        "toughness": "3",
+        "type": "Creature \u2014 Dinosaur",
+        "types": [
+          "Creature"
+        ]
+      }
+    ]
+  }
+}

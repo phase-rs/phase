@@ -2268,6 +2268,7 @@ fn r8_1_return_then_hand_back(scenario: &mut GameScenario, owner: PlayerId) -> O
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
     )
     .sub_ability(hand_back);

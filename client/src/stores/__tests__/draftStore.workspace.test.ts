@@ -54,7 +54,7 @@ const wasm = vi.hoisted(() => ({
   start_sealed_draft: vi.fn(),
   start_quick_cube_draft: vi.fn(),
   import_draft_session: vi.fn(),
-  load_card_database: vi.fn((_json: string) => 0),
+  load_card_database: vi.fn((_cardData: Uint8Array) => 0),
   set_draft_pick_enhancements: vi.fn(),
   submit_pick: vi.fn(),
   submit_pick_with_draft_effect: vi.fn(),
@@ -584,8 +584,8 @@ describe("draft store workspace authority", () => {
 
   it("loads the typed database before a fresh difficulty-2 Quick match requests a bot deck", async () => {
     let databaseLoaded = false;
-    wasm.load_card_database.mockImplementationOnce((database: string) => {
-      expect(database).toBe("typed database");
+    wasm.load_card_database.mockImplementationOnce((database: Uint8Array) => {
+      expect(new TextDecoder().decode(database)).toBe("typed database");
       databaseLoaded = true;
       return 0;
     });
@@ -611,8 +611,8 @@ describe("draft store workspace authority", () => {
 
   it("loads the typed database before a resumed difficulty-2 Quick match requests a bot deck", async () => {
     let databaseLoaded = false;
-    wasm.load_card_database.mockImplementationOnce((database: string) => {
-      expect(database).toBe("typed database");
+    wasm.load_card_database.mockImplementationOnce((database: Uint8Array) => {
+      expect(new TextDecoder().decode(database)).toBe("typed database");
       databaseLoaded = true;
       return 0;
     });
@@ -1956,7 +1956,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resume before a Sealed run's first match keeps launching with the remembered format", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue({
       id: "sealed-pre-run-id",
       setCode: "TST",
@@ -1989,7 +1989,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("persists a nondefault format picker choice before the first match and restores it on resume", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     const poolView = {
       ...view([card("c1", "C1"), card("c2", "C2")]),
       kind: "Sealed" as const,
@@ -2041,7 +2041,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resumes an interrupted first-match launch from the durable run (stale launching meta)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // Crash between publishInitialDraftMatch's run write and meta write:
     // meta still says "launching", but the durable run is committed with an
     // active staged match. Resume must show Between Matches, not the picker.
@@ -2090,7 +2090,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("resumes a terminal run as complete (stale playing meta)", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // Crash between recordDraftMatchResult's run write and meta write: meta
     // still says "playing", but the durable run has hit the 3-loss limit.
     // Resume must show RunComplete — Between Matches would reject Next Match.
@@ -2136,7 +2136,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("records a resumed run's result with legacy metadata lacking runFormat", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     // ActiveQuickDraftMeta deliberately permits an absent runFormat (legacy
     // metadata shape). Resume restores the format from the durable run —
     // result recording must not gate out on the absent meta field and drop
@@ -2232,7 +2232,7 @@ describe("draft store workspace authority", () => {
     wasm.submit_deck.mockReturnValue({ ...view(), status: "Pairing" });
     await useDraftStore.getState().submitDeck();
 
-    expect(wasm.submit_deck).toHaveBeenCalledWith(JSON.stringify(expected), JSON.stringify([]));
+    expect(wasm.submit_deck).toHaveBeenCalledWith(JSON.stringify(expected), "[]", null, JSON.stringify(["spell", ...addLands.map(() => null)]));
   });
 
   it("excludes sideboard virtual lands from the submitted deck", async () => {
@@ -2251,7 +2251,7 @@ describe("draft store workspace authority", () => {
     wasm.submit_deck.mockReturnValue({ ...view(), status: "Pairing" });
     await useDraftStore.getState().submitDeck();
 
-    expect(wasm.submit_deck).toHaveBeenCalledWith(JSON.stringify(["Spell", "Plains"]), JSON.stringify([]));
+    expect(wasm.submit_deck).toHaveBeenCalledWith(JSON.stringify(["Spell", "Plains"]), "[]", null, '["spell",null]');
   });
 
   it("projects custom addables as spells for persistence and land suggestions", async () => {
@@ -2284,8 +2284,7 @@ describe("draft store workspace authority", () => {
     wasm.submit_deck.mockReturnValue({ ...view(), status: "Pairing" });
     await useDraftStore.getState().submitDeck();
     expect(wasm.submit_deck).toHaveBeenCalledWith(
-      JSON.stringify(["Wind Drake", "Academy Ruins"]),
-      JSON.stringify([]),
+      JSON.stringify(["Wind Drake", "Academy Ruins"]), "[]", null, '["spell",null]',
     );
   });
 
@@ -2374,7 +2373,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("publishes_monotonic_generations_across_lifecycle_invocations", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     wasm.start_quick_draft.mockReturnValue({ owner: 11, view: fifoView() });
     wasm.start_sealed_draft.mockReturnValue({ ...view(), kind: "Sealed", status: "Deckbuilding" });
     wasm.start_quick_cube_draft.mockReturnValue({ owner: 12, view: fifoView() });
@@ -2671,7 +2670,7 @@ describe("draft store workspace authority", () => {
       face_up_draft_cards: [],
     }];
     if (Array.isArray(pool)) {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       await restoreLegacyQuick({ view: draftView, meta: { setCode: "custom-cube", setName: "Same label" } });
     } else {
       await restoreLegacyQuick({ view: draftView });
@@ -2764,7 +2763,7 @@ describe("draft store workspace authority", () => {
       expect(formatGate.evaluate).toHaveBeenCalledWith(expect.objectContaining({
         main_deck: ["Bolt", "Plains"], sideboard: [], commander: [],
       }));
-      expect(wasm.submit_deck).toHaveBeenLastCalledWith(JSON.stringify(["Bolt", "Plains"]), JSON.stringify([]));
+      expect(wasm.submit_deck).toHaveBeenLastCalledWith(JSON.stringify(["Bolt", "Plains"]), "[]", null, '["bolt",null]');
       const saved = loadSavedDeck("[Autosave] Quick Draft");
       expect(saved?.main).toEqual(expect.arrayContaining([
         { name: "Bolt", count: 1 }, { name: "Plains", count: 1 },
@@ -2773,7 +2772,7 @@ describe("draft store workspace authority", () => {
     });
 
     it("saves a solo sealed submission as the Sealed autosave", async () => {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       const sealedView = { ...view([card("bolt", "Bolt")]), kind: "Sealed" as const, status: "Deckbuilding" as const };
       wasm.start_sealed_draft.mockReturnValue(sealedView);
       await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);
@@ -2787,7 +2786,7 @@ describe("draft store workspace authority", () => {
     });
 
     it("saves a solo cube submission as the Cube Draft autosave, not the Quick Draft one", async () => {
-      vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
       const cubeView = view([card("bolt", "Bolt")]);
       await restoreLegacyQuick({ view: cubeView, meta: { setCode: "custom-cube", setName: "Cube" } });
       useDraftStore.getState().setWorkspacePlacement("bolt", { zone: "deck", row: 0, column: 0, order: 0 });
@@ -3258,7 +3257,7 @@ describe("draft store workspace authority", () => {
   });
 
   it("publishes an immediate nondefault Sealed Full Run choice and reloads it from the durable run", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "database" })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("database", { status: 200 })));
     const sealedView = { ...view([card("human", "Forest")]), kind: "Sealed" as const, status: "Deckbuilding" as const };
     wasm.start_sealed_draft.mockReturnValue(sealedView);
     await useDraftStore.getState().startSealedDraft("pool", "TST", "Test", 2);
@@ -3763,7 +3762,12 @@ describe("draft store workspace authority", () => {
     await useDraftStore.getState().submitDeck();
     expect(wasm.submit_deck).toHaveBeenCalledOnce();
     vi.spyOn(Math, "random").mockReturnValue(0);
-    wasm.get_bot_deck.mockImplementation((seat) => ({ main_deck: [`Bot ${seat}`], lands: {} }));
+    const opponentDeck = ["Walking Corpse"];
+    const rowsFor = (seat: number) => [{
+      section: "main_deck", name: "Walking Corpse", count: 1,
+      printing: { set_code: "ISD", collector_number: "126", ...(seat === 1 ? { finish: { foil: "standard" } } : {}) },
+    }];
+    wasm.get_bot_deck.mockImplementation((seat) => ({ main_deck: opponentDeck, lands: {}, main_printings: rowsFor(seat) }));
     let durable: DraftRunState | null = null;
     persistence.loadDraftRun.mockImplementation(async () => durable);
     persistence.publishInitialDraftMatch.mockImplementationOnce(async (input) => {
@@ -3785,7 +3789,7 @@ describe("draft store workspace authority", () => {
     const navigate = vi.fn();
     await expect(useDraftStore.getState().launchMatch(navigate)).rejects.toThrow("metadata failed");
     expect(durable).toMatchObject({ lastOpponentSeat: 1, draft_set_codes: codes,
-      activeMatch: { botSeat: 1, opponentDeck: ["Bot 1"] } });
+      opponentMainPrintings: rowsFor(1), activeMatch: { botSeat: 1, opponentDeck, opponentMainPrintings: rowsFor(1) } });
     // Durable publication wins over both the display label and a newer view.
     useDraftStore.setState((state) => ({ view: { ...state.view!, draft_set_codes: ["OTHER"] } }));
     await useDraftStore.getState().launchMatch(navigate);
@@ -3793,13 +3797,13 @@ describe("draft store workspace authority", () => {
     await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
     await useDraftStore.getState().launchNextMatch(navigate);
     expect(useDraftStore.getState().runState).toMatchObject({ usedBotSeats: [1, 4],
-      lastOpponentSeat: 4, opponentDeck: ["Bot 4"], activeMatch: { botSeat: 4 } });
+      lastOpponentSeat: 4, opponentDeck, opponentMainPrintings: rowsFor(4), activeMatch: { botSeat: 4, opponentMainPrintings: rowsFor(4) } });
     if (finalSeat === 1) {
       await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
       await useDraftStore.getState().launchNextMatch(navigate);
     }
     expect(useDraftStore.getState().runState).toMatchObject({ usedBotSeats: [1, 4],
-      lastOpponentSeat: finalSeat, opponentDeck: [`Bot ${finalSeat}`], draft_set_codes: codes });
+      lastOpponentSeat: finalSeat, opponentDeck, opponentMainPrintings: rowsFor(finalSeat), draft_set_codes: codes });
     await useDraftStore.getState().recordMatchResult(useDraftStore.getState().runState!.activeMatch!.gameId, "draw");
     persistence.loadQuickDraftSession.mockResolvedValue(null);
     expect(await useDraftStore.getState().resumeDraft()).toEqual({ status: "resumed", draftId });
@@ -3812,8 +3816,14 @@ describe("draft store workspace authority", () => {
     expect(formatGate.evaluate).toHaveBeenCalledTimes(1 + 2 * (rounds + 2));
     for (const [request] of formatGate.evaluate.mock.calls) expect(request).toMatchObject({ draft_set_codes: codes });
     expect(useDraftStore.getState().runState).toMatchObject({ lastOpponentSeat: finalSeat,
-      draft_set_codes: codes, opponentDeck: [`Bot ${finalSeat}`],
-      activeMatch: { botSeat: finalSeat, opponentDeck: [`Bot ${finalSeat}`] } });
+      draft_set_codes: codes, opponentDeck, opponentMainPrintings: rowsFor(finalSeat),
+      activeMatch: { botSeat: finalSeat, opponentDeck, opponentMainPrintings: rowsFor(finalSeat) } });
+    const coherent = structuredClone(useDraftStore.getState().runState!);
+    persistence.loadDraftRun.mockResolvedValue({
+      ...coherent, activeMatch: { ...coherent.activeMatch!, opponentMainPrintings: rowsFor(finalSeat === 1 ? 4 : 1) },
+    });
+    await expect(useDraftStore.getState().launchNextMatch(navigate)).rejects.toThrow(i18n.t("draft:run.resumeUnavailable"));
+    expect(navigate).toHaveBeenCalledTimes(rounds + 1);
   });
 
   it.each([undefined, [] as string[], ["Stored+Token"]])("latches only absent run codes from a restored view (%j)", async (stored) => {
@@ -4324,9 +4334,65 @@ describe("draft store workspace authority", () => {
 
       await useDraftStore.getState().submitDeck();
 
-      expect(wasm.local_fifo_submit_deck).toHaveBeenCalledExactlyOnceWith(7, JSON.stringify(main), "[]", 1_700_000_000_000n);
+      expect(wasm.local_fifo_submit_deck).toHaveBeenCalledExactlyOnceWith(7, JSON.stringify(main), "[]", 1_700_000_000_000n, null, '["human"]');
       expect(wasm.submit_deck).not.toHaveBeenCalled();
       expect(useDraftStore.getState()).toMatchObject({ view: submitted, phase: "launching" });
+    });
+
+    it.each([false, true])("freezes the accepted deck through a stale workspace and checks retry rows (next=%s)", async (next) => {
+      const printing = { set_code: "ISD", collector_number: "126", finish: { foil: "standard" } };
+      const corpse = {
+        ...card("corpse", "Walking Corpse"),
+        set_code: printing.set_code, collector_number: printing.collector_number, printing,
+      };
+      const ordinary = {
+        ...corpse, instance_id: "ordinary",
+        printing: { set_code: corpse.set_code, collector_number: corpse.collector_number },
+      };
+      await resumeFifo({ view: fifoView({ pool: [corpse, ordinary] }) });
+      useDraftStore.getState().setWorkspacePlacement("ordinary", { zone: "sideboard", row: 0, column: 0, order: 0 });
+      const state = useDraftStore.getState();
+      const row = { section: "main_deck" as const, name: corpse.name, count: 1, printing };
+      const accepted = {
+        ...state.view!, status: "Complete" as const,
+        submitted_main_deck: ["Walking Corpse", "Swamp"],
+        submitted_main_printings: [row],
+      };
+      wasm.local_fifo_submit_deck.mockReturnValue(accepted);
+      state.addBasicLand("Swamp");
+      const submittedWorkspace = useDraftStore.getState().workspaceState!;
+      await state.submitDeck();
+      useDraftStore.setState({ workspaceState: state.workspaceState });
+      wasm.local_fifo_bot_deck.mockReturnValue({ main_deck: ["Forest"], lands: {} });
+
+      const navigate = vi.fn();
+      await useDraftStore.getState().launchMatch(navigate);
+      const publication = persistence.publishInitialDraftMatch.mock.calls[0]![0] as {
+        run: DraftRunState;
+        payload: { player: { main_deck: string[] } };
+      };
+      expect(publication.run.playerDeck).toEqual(accepted.submitted_main_deck);
+      expect(publication.run.playerMainPrintings).toEqual([row]);
+      expect(publication.payload.player).not.toHaveProperty("printings");
+      expect(publication.payload.player.main_deck).toEqual(accepted.submitted_main_deck);
+
+      const run: DraftRunState = structuredClone(publication.run);
+      // This workspace keeps the same names but now points at the ordinary twin.
+      const { placements } = submittedWorkspace;
+      useDraftStore.setState({ workspaceState: {
+        ...submittedWorkspace,
+        placements: { ...placements, corpse: placements.ordinary, ordinary: placements.corpse },
+      } });
+      persistence.loadDraftRun.mockResolvedValue(run);
+      const retry = next ? state.launchNextMatch : state.launchMatch;
+      await retry(navigate);
+      expect(navigate).toHaveBeenLastCalledWith(expect.stringContaining(run.activeMatch!.gameId));
+
+      persistence.loadDraftRun.mockResolvedValue({
+        ...run, playerMainPrintings: [{ ...row, printing: { set_code: "ISD", collector_number: "126" } }],
+      });
+      await expect(retry(navigate)).rejects.toThrow(i18n.t("draft:run.startUnavailable"));
+      expect(navigate).toHaveBeenCalledTimes(2);
     });
 
     it("launches_a_fifo_match_through_its_owner", async () => {

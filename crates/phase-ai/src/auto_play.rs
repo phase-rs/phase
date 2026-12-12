@@ -733,6 +733,7 @@ mod tests {
                 description: None,
                 source_name: "Declined Trigger".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -928,7 +929,8 @@ mod tests {
             events.iter().any(|event| matches!(
                 event,
                 GameEvent::StackResolved {
-                    object_id: ObjectId(70_001)
+                    object_id: ObjectId(70_001),
+                    ..
                 }
             )),
             "P1 is standing-passed over its own entry inside P0's dispatch"
@@ -1413,6 +1415,9 @@ mod tests {
                     up_to: false,
                     unless_filter: None,
                     discard_frame: None,
+                    occurrence_owner: Some(
+                        engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
+                    ),
                 },
             ),
         ];

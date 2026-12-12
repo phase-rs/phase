@@ -28,6 +28,7 @@ import type { FormatConfig, TakebackEvent, TakebackResolution } from "../../adap
 import type { WsAdapterEvent } from "../../adapter/ws-adapter";
 import type { P2PAdapterEvent } from "../../adapter/p2p-adapter";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
+import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -70,6 +71,7 @@ const {
     gameMode: null as unknown,
     waitingFor: null as unknown,
     activationBlockReasons: {} as Record<string, Array<{ ability_index: number; type: string }>>,
+    legalActionsByObject: {} as Record<string, unknown[]>,
   },
 }));
 
@@ -85,6 +87,7 @@ const { mockMultiplayerState, mockUseMultiplayerStore } = vi.hoisted(() => {
     playerAvatars: new Map<string, string>(),
     connectionStatus: "disconnected",
     isSpectator: false,
+    spectators: [] as string[],
     // Keyed Map, matching the real store — ConnectionToast reads `.size`.
     toasts: new Map<string, { message: string; expiresAt: number; showCountdown: boolean }>(),
     hostGameCode: null,
@@ -172,11 +175,13 @@ vi.mock("../../stores/gameStore", async () => {
     gameState: storeOverrides.gameState,
     gameMode: storeOverrides.gameMode,
     waitingFor: storeOverrides.waitingFor,
+    gameSessionGeneration: 0,
+    pendingUndoId: null,
     legalActions: [],
     endContinuousEffectOffers: [],
     autoPassRecommended: false,
     spellCosts: {},
-    legalActionsByObject: {},
+    legalActionsByObject: storeOverrides.legalActionsByObject,
     // CR 118.3: the acting-player "can't pay this cost right now" read-out.
     // Mutable so a test can seed it; reset in `beforeEach` alongside the
     // other `storeOverrides` fields.
@@ -191,7 +196,13 @@ vi.mock("../../stores/gameStore", async () => {
     useGameStore: Object.assign(
       vi.fn((selector: (s: Record<string, unknown>) => unknown) => selector(snapshot())),
       // The real `useKeyboardShortcuts` listener reads the store imperatively.
-      { getState: snapshot, setState: mockSetGameState },
+      {
+        getState: () => ({ ...snapshot(), gameSessionGeneration: 0 }),
+        setState: mockSetGameState,
+        // Snapshot-only fixture: no store publications, but subscriptions can be released.
+        // The shared priority clock observes store transitions.
+        subscribe: vi.fn(() => vi.fn()),
+      },
     ),
     clearGame: vi.fn(),
     // The real predicate, and `importActual` is what makes that claim true.
@@ -231,6 +242,8 @@ vi.mock("../../stores/gameStore", async () => {
 // importing the real module.
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: mockUseMultiplayerStore,
+  getPlayerDisplayName: () => "Guest",
+  getOpponentDisplayName: () => "Guest",
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
@@ -286,6 +299,14 @@ vi.mock("../../components/board/GameBoard", () => ({
       />
     );
   },
+}));
+
+// The slim bar mounts the local HUD under GamePage itself (it used to ride
+// inside the board, which is mocked above). The HUD has its own tests; this
+// file is about the page's modals and wiring, so it gets a marker, not the
+// store-heavy plate.
+vi.mock("../../components/hud/PlayerHud", () => ({
+  PlayerHud: () => <div data-testid="player-hud-stub" />,
 }));
 
 vi.mock("../../components/hand/PlayerHand", () => ({
@@ -476,6 +497,7 @@ beforeEach(() => {
   storeOverrides.gameMode = null;
   storeOverrides.waitingFor = null;
   storeOverrides.activationBlockReasons = {};
+  storeOverrides.legalActionsByObject = {};
   useUiStore.setState({ pendingAbilityChoice: null });
   mockIsMobile.mockReturnValue(false);
   usePreferencesStore.setState({
@@ -564,6 +586,19 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
     });
 
     expect(screen.queryByText("Connection lost")).toBeNull();
+  });
+
+  it("gates board input, tap-through included, only while reconnecting", () => {
+    renderGamePage();
+    const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    expect(grid().className).not.toContain("pointer-events-none");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
+    // handTaps.spec.ts proves what these two classes block in a real browser.
+    expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
+
+    act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
+    expect(grid().className).not.toContain("tap-through-events");
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {
@@ -728,6 +763,35 @@ describe("GamePage — takeback rewind signal", () => {
 });
 
 describe("GamePage — P2P pause resume control", () => {
+  it.each(["attachment", "live drop"])("localizes a reserved draft disconnect on %s", async (delivery) => {
+    const originalLanguage = i18n.language;
+    await i18n.changeLanguage("de");
+    try {
+      const host = new P2PHostAdapter({}, {} as TransportPeer, () => () => {}, 2);
+      Object.assign(host, {
+        gameRunState: "paused-disconnect",
+        disconnectedSeats: new Map([[1, { disconnectedAt: Date.now(), timer: null }]]),
+      });
+      storeOverrides.adapter = host;
+      storeOverrides.gameMode = "draft-match";
+      renderGamePage("/game/test-game-123?mode=draft-match");
+      expect(capturedOnP2PEvent).toBeTypeOf("function");
+      const listener = capturedOnP2PEvent!;
+      act(() => {
+        if (delivery === "attachment") host.publishPendingDisconnect(listener);
+        else {
+          const unsubscribe = host.onEvent(listener);
+          (host as unknown as { announceSeatAway(seat: number): void }).announceSeatAway(1);
+          unsubscribe();
+        }
+      });
+      expect(screen.getByText("Spiel pausiert — Guest getrennt")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(originalLanguage);
+    }
+  });
+
   it("wires Resume to a P2P host adapter", async () => {
     const requestResume = vi.fn();
     const host = Object.create(P2PHostAdapter.prototype) as P2PHostAdapter;
@@ -773,14 +837,14 @@ describe("GamePage — Room unlock labels", () => {
       });
     storeOverrides.gameState = gameState;
     storeOverrides.waitingFor = gameState.waiting_for;
+    const roomActions = [
+      { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Left" } },
+      { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Right" } },
+    ] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    storeOverrides.legalActionsByObject = { [String(roomCopy.id)]: roomActions };
     useUiStore.setState({
-      pendingAbilityChoice: {
-        objectId: roomCopy.id,
-        actions: [
-          { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Left" } },
-          { type: "UnlockRoomDoor", data: { object_id: roomCopy.id, door: "Right" } },
-        ],
-      },
+      pendingAbilityChoice: { objectId: roomCopy.id, actions: roomActions },
     });
 
     renderGamePage();
@@ -824,14 +888,12 @@ describe("GamePage — CR 118.3 unaffordable-ability rows in the ability picker"
     storeOverrides.gameState = gameState;
     storeOverrides.waitingFor = gameState.waiting_for;
     storeOverrides.activationBlockReasons = activationBlockReasons;
-    useUiStore.setState({
-      pendingAbilityChoice: {
-        objectId: ENGINE_ID,
-        actions: [
-          { type: "ActivateAbility", data: { source_id: ENGINE_ID, ability_index: 0 } },
-        ],
-      },
-    });
+    const actions = [
+      { type: "ActivateAbility", data: { source_id: ENGINE_ID, ability_index: 0 } },
+    ] as never;
+    // The chooser stays open only while the engine publishes actions for its object.
+    storeOverrides.legalActionsByObject = { [String(ENGINE_ID)]: actions };
+    useUiStore.setState({ pendingAbilityChoice: { objectId: ENGINE_ID, actions } });
     renderGamePage();
   }
 
@@ -1483,6 +1545,55 @@ class FakeWebSocketAdapter extends WebSocketAdapter {
   }
 }
 
+describe("GamePage — priority mode chips", () => {
+  it("keeps inline mode buttons and the separate Manual toggle out of the normal desktop action rail", () => {
+    renderGamePage("/game/test-game-123?mode=ai");
+    const column = screen.getByTestId("action-column");
+    expect(column.querySelector('button[aria-pressed]')).toBeNull();
+    expect(column.querySelector('[data-testid="bar-mode-chip"]')).toBeNull();
+  });
+
+  it("puts the two chips above the pass button in a short desktop window", () => {
+    const height = window.innerHeight;
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 450 });
+    try {
+      renderGamePage("/game/test-game-123?mode=ai");
+      const chip = screen.getByTestId("bar-mode-chip");
+      expect(screen.getByTestId("action-column")).toContainElement(chip);
+      expect(screen.getByRole("button", { name: "Manual" })).toBeInTheDocument();
+    } finally {
+      cleanup();
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
+    }
+  });
+
+  it("withholds it from a spectator, who has no priority to pass", () => {
+    mockMultiplayerState.isSpectator = true;
+    try {
+      renderGamePage("/game/test-game-123?mode=spectate");
+
+      // Reach guard: the page itself rendered (the spectator branch of the
+      // action rail), so the missing control is the gate, not an empty page.
+      expect(capturedGameMenuProps).toBeDefined();
+      expect(screen.queryByTestId("bar-mode-chip")).toBeNull();
+      expect(screen.queryByTestId("bar-manual")).toBeNull();
+
+      // The F shortcut is the control's other way in: a spectator pressing it
+      // must not replace the mode saved for the next game they join.
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+      const stored = localStorage.getItem("phase-preferences");
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
+      });
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+      expect(localStorage.getItem("phase-preferences")).toBe(stored);
+    } finally {
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));
+      mockMultiplayerState.isSpectator = false;
+    }
+  });
+});
+
 describe("GamePage — takeback is a transport capability", () => {
   it("offers takeback for a WebSocketAdapter in desktop-solo mode", () => {
     storeOverrides.adapter = new FakeWebSocketAdapter();
@@ -1521,6 +1632,35 @@ describe("GamePage — takeback is a transport capability", () => {
     // undefined prop can only come from the spectate half.
     expect(capturedGameMenuProps?.isOnlineMode).toBe(true);
     expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+  });
+
+  it("withholds takeback and Concede once the game has ended", () => {
+    // After the game the menu stays reachable (View Board on the results), so
+    // it must not offer what the engine refuses at GameOver: a takeback
+    // (`game/takeback.rs`) or a concession: the game has ended (CR 104.1), so
+    // there is no game left to concede (CR 104.3a).
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+    const gameState = gameStateFactory.withPlayers(0, 1).gameOver(0).build();
+    storeOverrides.gameState = gameState;
+    storeOverrides.waitingFor = gameState.waiting_for;
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    // Reach guard: the same transport and mode offer takeback mid-game (the
+    // desktop-solo case above), so the undefined prop can only be the GameOver
+    // half of the gate.
+    expect(capturedGameMenuProps?.isOnlineMode).toBe(false);
+    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    expect(capturedGameMenuProps?.gameOver).toBe(true);
+  });
+
+  it("offers Concede while the game is unfinished", () => {
+    // Paired positive for the case above: `gameOver` is not "always on".
+    storeOverrides.adapter = new FakeWebSocketAdapter();
+
+    renderGamePage("/game/test-game-123?mode=ai");
+
+    expect(capturedGameMenuProps?.gameOver).toBe(false);
   });
 
   it("keeps offering takeback to online play", () => {
@@ -1650,16 +1790,18 @@ describe("GamePage — takeback on P2P seats", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("withholds the request where the page routes no adapter events (draft-match)", () => {
-    const adapter = P2P_SEATS[0].build();
+  it.each(P2P_SEATS)("routes takeback requests and events for a draft-match $kind", ({ build }) => {
+    const { request } = mountSeat(build(), "draft-match");
 
-    mountSeat(adapter, "draft-match");
-    expect(capturedGameMenuProps).toBeDefined();
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    const onRequestTakeback = capturedGameMenuProps?.onRequestTakeback;
+    expect(onRequestTakeback).toBeTypeOf("function");
+    act(() => (onRequestTakeback as () => void)());
+    expect(request).toHaveBeenCalledExactlyOnceWith();
 
-    cleanup();
-    mountSeat(adapter, "p2p-host");
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeTypeOf("function");
+    act(() => capturedOnP2PEvent?.({
+      type: "takebackRequested", requester: 1, requesterName: "opponent", voters: [0],
+    }));
+    expect(screen.getByText("opponent requests a takeback")).toBeInTheDocument();
   });
 
   const STREAMS = [

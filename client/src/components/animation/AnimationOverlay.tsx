@@ -27,6 +27,7 @@ import type {
   DeathClone,
   PendingDeath,
 } from "../../animation/presenters/types.ts";
+import { stepLandings } from "../../animation/stepLandings.ts";
 import type { StepEffect } from "../../animation/types.ts";
 import { usePresentationPace } from "../../hooks/usePresentationPace.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
@@ -101,6 +102,7 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   const particleRef = useRef<ParticleCanvasHandle>(null);
   const cardVfxRef = useRef<CardVfxLayerHandle>(null);
   const stepTimeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const presentationLifetimeRef = useRef<AbortController | null>(null);
   const [activeFloats, setActiveFloats] = useState<ActiveFloat[]>([]);
   const [activeDeathClones, setActiveDeathClones] = useState<DeathClone[]>([]);
   const [activeVignette, setActiveVignette] = useState<{
@@ -249,6 +251,35 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
     ],
   );
 
+  const latestPresentation = useRef({ context, classicPresenter });
+  useLayoutEffect(() => {
+    latestPresentation.current = { context, classicPresenter };
+  }, [context, classicPresenter]);
+
+  // Explicit invalidation is independent of natural step promotion/drain.
+  useLayoutEffect(() => {
+    const cancel = () => {
+      const step = useAnimationStore.getState().activeStep;
+      if (step) stepLandings(step.effects).cancel();
+      presentationLifetimeRef.current?.abort();
+      presentationLifetimeRef.current = null;
+    };
+    const unsubscribeAnimation = useAnimationStore.subscribe((next, previous) => {
+      if (next.presentationCancellationGeneration !== previous.presentationCancellationGeneration
+          || next.abandonedSnapshotSeq !== previous.abandonedSnapshotSeq) cancel();
+    });
+    const unsubscribeGame = useGameStore.subscribe((next, previous) => {
+      if (next.pendingUndoId !== previous.pendingUndoId
+          || next.rewindCount !== previous.rewindCount
+          || next.gameSessionGeneration !== previous.gameSessionGeneration) cancel();
+    });
+    return () => {
+      unsubscribeAnimation();
+      unsubscribeGame();
+      cancel();
+    };
+  }, []);
+
   useEffect(() => director.attachPresenter(), []);
 
   // The overlay owns every lifted swing for the life of its run. A cleared
@@ -269,18 +300,29 @@ export function AnimationOverlay({ containerRef }: AnimationOverlayProps) {
   // so they cannot outlive it.
   useEffect(() => {
     if (!activeStep) return;
+    const { context, classicPresenter } = latestPresentation.current;
+    presentationLifetimeRef.current ??= new AbortController();
+    const landings = stepLandings(activeStep.effects);
+    const cancelLandings = () => landings.cancel();
+    presentationLifetimeRef.current.signal.addEventListener("abort", cancelLandings, { once: true });
+    const capturedContext = {
+      ...context,
+      presentationLifetime: presentationLifetimeRef.current.signal,
+    };
 
     for (const effect of activeStep.effects) {
-      presentEffect(effect, context);
+      presentEffect(effect, capturedContext);
     }
     director.presented(activeStep);
 
     return () => {
+      presentationLifetimeRef.current?.signal.removeEventListener("abort", cancelLandings);
+      landings.cancel();
       for (const stepTimeout of stepTimeoutsRef.current) clearTimeout(stepTimeout);
       stepTimeoutsRef.current = [];
       classicPresenter.clearVignette();
     };
-  }, [activeStep, context, classicPresenter]);
+  }, [activeStep]);
 
   const handleFloatComplete = useCallback((id: number) => {
     setActiveFloats((prev) => prev.filter((f) => f.id !== id));

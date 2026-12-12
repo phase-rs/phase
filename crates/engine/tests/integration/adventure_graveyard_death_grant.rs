@@ -131,7 +131,7 @@ fn resolve_death_trigger(runner: &mut GameRunner, card: ObjectId, trigger_id: Ob
         );
     }
     assert!(trigger_resolution.iter().any(|event| matches!(
-        event, GameEvent::StackResolved { object_id } if *object_id == trigger_id
+        event, GameEvent::StackResolved { object_id, outcome: _ } if *object_id == trigger_id
     )));
     pass_priority_round(runner);
     assert!(runner.state().stack.is_empty());
@@ -736,7 +736,7 @@ fn sacrifice_on_shared_turn(runner: &mut GameRunner, feeder: ObjectId, card: Obj
     assert_eq!(runner.state().stack.last().unwrap().id, trigger);
     let resolution = runner.pass_holding_team().expect("the other team passes");
     assert!(resolution.iter().any(|event| matches!(
-        event, GameEvent::StackResolved { object_id } if *object_id == trigger
+        event, GameEvent::StackResolved { object_id, outcome: _ } if *object_id == trigger
     )));
     for _ in 0..2 {
         runner

@@ -25,7 +25,7 @@ const wasm = vi.hoisted(() => ({
   })(),
   default: vi.fn(async () => undefined),
   start_quick_draft: vi.fn(),
-  load_card_database: vi.fn(() => 0),
+  load_card_database: vi.fn((_cardData: Uint8Array) => 0),
   set_draft_pick_enhancements: vi.fn(),
   submit_pick: vi.fn(),
   submit_pick_with_draft_effect: vi.fn(),
@@ -174,7 +174,7 @@ async function renderDraft(initialView = view()) {
   wasm.start_quick_draft.mockReturnValue({ owner: 7, view: initialView });
   await useDraftStore.getState().startDraft("pool", "TST", "Test", 2);
   expect(fetch).toHaveBeenCalledWith(__CARD_DATA_URL__);
-  expect(wasm.load_card_database).toHaveBeenLastCalledWith("{}");
+  expect(new TextDecoder().decode(wasm.load_card_database.mock.lastCall![0])).toBe("{}");
   render(<MemoryRouter><DraftPage /></MemoryRouter>);
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await screen.findByTestId("pack-sequence");

@@ -8,6 +8,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance } from "../../../adapter/draft-adapter";
+import { CardFoilImage } from "../../animation/cardVfx/CardFoilOverlay";
 import { useDraftCardFace } from "../DraftCardFace.tsx";
 import type { WorkspaceCardEntryModel } from "./workspacePlacement";
 import type {
@@ -94,9 +95,10 @@ export function WorkspaceCard({
   dragHidden = false,
 }: WorkspaceCardProps) {
   const { t } = useTranslation("draft");
-  const { src, displayName, hasAlternateFace, toggleFace, advanceFailedSource } = useDraftCardFace(
+  const { src, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
     card.image.cardName,
     card.image.sourcePrinting,
+    card.image.printing,
   );
   const [hoverRevealed, setHoverRevealed] = useState(false);
   const updateHoverReveal = (event: PointerEvent<HTMLButtonElement>) => {
@@ -117,7 +119,7 @@ export function WorkspaceCard({
         ref={registerCard}
         type="button"
         disabled={interactionLocked}
-        className={`block w-full overflow-hidden rounded-md bg-neutral-900 text-left shadow-lg focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-300 ${drag?.touchDragEnabled ? drag.touchScrollEnabled ? "touch-pan-y" : "touch-none" : ""}`}
+        className={`${ownerFace ? "relative " : ""}block w-full overflow-hidden rounded-md bg-neutral-900 text-left shadow-lg focus-visible:z-10 focus-visible:outline-2 focus-visible:outline-amber-300 ${drag?.touchDragEnabled ? drag.touchScrollEnabled ? "touch-pan-y" : "touch-none" : ""}`}
         aria-label={t("workspace.card.inspect", { card: card.name })}
         onMouseEnter={() => onHover?.(card)}
         onMouseLeave={() => {
@@ -177,8 +179,9 @@ export function WorkspaceCard({
             {card.name}
           </span>
         ) : (
-          <img
+          <CardFoilImage
             key={src}
+            ownerFace={ownerFace}
             src={src}
             alt={displayName}
             draggable={card.image.draggable}

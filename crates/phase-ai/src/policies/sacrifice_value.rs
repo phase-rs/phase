@@ -729,12 +729,15 @@ mod tests {
             trigger_event: None,
             trigger_events: Vec::new(),
             trigger_match_count: None,
+            damage_total: None,
             return_result_occurrence: None,
             replacement_action: None,
+            prompt_owner: engine::types::OptionalEffectPromptOwner::Frame,
         });
         state.waiting_for = WaitingFor::OptionalEffectChoice {
             player: PlayerId(0),
             source_id: source,
+            source_display_name: Default::default(),
             decision_subject_id: None,
             description: Some("You may sacrifice a creature. If you do, draw a card.".to_string()),
             may_trigger_key: None,
@@ -1254,15 +1257,18 @@ mod tests {
             waiting_for: WaitingFor::WardSacrificeChoice {
                 player: PlayerId(0),
                 permanents: vec![land, artifact],
-                pending_effect: Box::new(ResolvedAbility::new(
-                    Effect::Draw {
-                        count: QuantityExpr::Fixed { value: 1 },
-                        target: engine::types::ability::TargetFilter::Controller,
-                    },
-                    Vec::new(),
-                    ObjectId(200),
-                    PlayerId(1),
-                )),
+                pending_effect: Box::new(
+                    ResolvedAbility::new(
+                        Effect::Draw {
+                            count: QuantityExpr::Fixed { value: 1 },
+                            target: engine::types::ability::TargetFilter::Controller,
+                        },
+                        Vec::new(),
+                        ObjectId(200),
+                        PlayerId(1),
+                    )
+                    .into(),
+                ),
                 remaining: 1,
                 min_total_power: None,
                 trigger_event: None,

@@ -260,7 +260,9 @@ impl Envelope {
             | ServerMessage::TournamentListUpdate { .. }
             | ServerMessage::TournamentActionAck { .. }
             | ServerMessage::TournamentActionRejected { .. }
-            | ServerMessage::TournamentCredentialRenewed { .. } => return OverBound::Skip(reason),
+            | ServerMessage::TournamentCredentialRenewed { .. }
+            | ServerMessage::HostedSeatGranted { .. }
+            | ServerMessage::HostedSeatRefused { .. } => return OverBound::Skip(reason),
         };
         OverBound::Retry(Box::new(Envelope {
             message: replacement.unwrap_or(message),
@@ -581,7 +583,7 @@ mod tests {
             &crate::game_executor::StateUpdateSource {
                 revision: 6,
                 state: &state,
-                events: &events,
+                events: std::borrow::Cow::Borrowed(&events),
                 log_entries: &log,
                 decision: None,
             },

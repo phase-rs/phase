@@ -33,8 +33,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
-    AbilityDefinition, AbilityKind, DelayedTriggerCondition, Effect, ReplacementDefinition,
-    ReplacementMode, ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition, TypedFilter,
+    AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerLifetime, Effect,
+    ReplacementDefinition, ReplacementMode, ResolvedAbility, TargetFilter, TargetRef,
+    TriggerDefinition, TypedFilter,
 };
 use engine::types::ability::{
     ControllerRef, EffectKind, FaceDownProfile, LibraryShuffleMode, QuantityExpr,
@@ -1303,6 +1304,7 @@ fn c11_random_order_bottom_placement_has_no_prompt_and_exact_region() {
             library_position: Some(engine::types::ability::LibraryPosition::Bottom),
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: true,
+            host_restriction: None,
         },
         vec![],
         ObjectId(9_900),
@@ -1367,6 +1369,7 @@ fn c2_structural_mass_entry_applies_counters_and_profile_once() {
             library_position: None,
             library_shuffle: LibraryShuffleMode::TerminalShuffle,
             random_order: false,
+            host_restriction: None,
         },
         vec![],
         source,
@@ -1442,6 +1445,7 @@ fn c13a_mass_hand_exile_counts_only_moved_members() {
                 library_position: None,
                 library_shuffle: LibraryShuffleMode::TerminalShuffle,
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             source,
@@ -5014,6 +5018,7 @@ fn d29_delayed_dies_watcher_fires_once_across_pause_save_and_resume() {
         .push(DelayedTrigger::new(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: victim },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             Box::new(ResolvedAbility::new(
                 Effect::GainLife {

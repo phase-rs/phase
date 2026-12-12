@@ -10,6 +10,7 @@ use engine::analysis::resource::{ResourceAxis, ResourceVector};
 use engine::game::derived_views::{derive_views, DisplayMagnitude, UnboundedResourceView};
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::actions::GameAction;
+use engine::types::events::LifeProjection;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, GameState, LoopDetectionMode, PersistentAxisMaterialization, WaitingFor,
@@ -23,7 +24,8 @@ use crate::loop_shortcut::{
     setup_2p_drain,
 };
 use crate::play_trace::{
-    ability, activate, altar_board_with, cast, chooses_color, is_offer, names, place, settle,
+    ability, activate, altar_board_in, altar_board_with, cast, chooses_color, is_offer, names,
+    place, settle,
 };
 use crate::support::shared_card_db;
 
@@ -105,7 +107,10 @@ fn pass_to_boundary(runner: &mut GameRunner) {
         if state.phase != take_phase || !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
             break;
         }
-        runner.act(GameAction::PassPriority).expect("pass priority");
+        // CR 805.5b: every living member must pass before a shared team yields.
+        runner
+            .pass_holding_team()
+            .expect("the holding team passes priority");
     }
 }
 
@@ -160,6 +165,10 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     }
     let unbounded_p0 = BTreeMap::from([(P0, DisplayMagnitude::Unbounded)]);
     assert_eq!(views.life_magnitude, unbounded_p0);
+    // A non-Commander table: the unbounded seat keeps its tier and has no bar,
+    // while its neighbour is still measured.
+    assert_eq!(views.life_projections[&P0], LifeProjection::UNBOUNDED);
+    assert!(views.life_projections[&P1].bar.is_some());
 
     pass_to_boundary(&mut runner);
     let state = runner.state();
@@ -179,6 +188,9 @@ fn own_life_growth_reads_unbounded_until_the_collapse_lands() {
     assert_eq!(life(state, P0), offer_life + 3);
     assert!(state.unbounded_resources.is_empty());
     assert!(derive_views(state, None).life_magnitude.is_empty());
+    assert!(derive_views(state, None).life_projections[&P0]
+        .bar
+        .is_some());
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 
     let committed: serde_json::Value =
@@ -533,13 +545,17 @@ fn crowned_drains_read_only_the_gaining_seat_as_unbounded() {
 /// CR 732.2a: the rising subset is `unbounded_axes_for` minus every axis the delta drives down.
 #[test]
 fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
+    let state = GameState::new(FormatConfig::free_for_all(), 3, 7);
     let delta = ResourceVector {
         life: BTreeMap::from([(P0, 1), (P1, 1), (P2, -1)]),
         library_delta: BTreeMap::from([(P1, -2), (P2, 3)]),
         ..Default::default()
     };
     let all: BTreeSet<ResourceAxis> = delta.unbounded_axes_for(P0).into_iter().collect();
-    let rising: BTreeSet<ResourceAxis> = delta.rising_unbounded_axes_for(P0).into_iter().collect();
+    let rising: BTreeSet<ResourceAxis> = delta
+        .rising_unbounded_axes_for(P0, &state)
+        .into_iter()
+        .collect();
     assert_eq!(
         all,
         BTreeSet::from([
@@ -572,7 +588,7 @@ fn rising_axes_are_the_unbounded_axes_the_delta_drives_up() {
         vec![ResourceAxis::Life(P1)]
     );
     assert_eq!(
-        own_loss.rising_unbounded_axes_for(P0),
+        own_loss.rising_unbounded_axes_for(P0, &state),
         vec![ResourceAxis::Life(P1)]
     );
 }
@@ -633,4 +649,205 @@ fn a_pre_field_mark_keeps_its_badge_and_claims_no_unbounded_life() {
         axis: l0,
     }));
     assert!(views.life_magnitude.is_empty());
+}
+
+/// Blood Artist: "Whenever this creature or another creature dies, target player
+/// loses 1 life and you gain 1 life." Soul Warden: "Whenever another creature
+/// enters, you gain 1 life." The real Altar/Gravecrawler drive is shared by both.
+fn shared_altar_offer(payoff: &str, victim: Option<PlayerId>) -> (GameRunner, LoopCertificate) {
+    use engine::types::ability::TargetRef;
+    let scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7);
+    let (mut runner, altar, crawler) = altar_board_in(
+        scenario,
+        Some(payoff),
+        shared_card_db().expect("required integration fixture"),
+    );
+    let score = |a: &GameAction| {
+        2 * names(&[crawler])(a)
+            + chooses_color(ManaType::Black)(a)
+            + 4 * i32::from(matches!(a, GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(p))
+            } if Some(*p) == victim))
+    };
+    for _ in 0..6 {
+        cast(&mut runner, crawler, vec![], CastPaymentMode::Auto);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+        let index = ability(runner.state(), altar, true);
+        activate(&mut runner, altar, index);
+        settle(&mut runner, &score);
+        if is_offer(runner.state()) {
+            break;
+        }
+    }
+    let WaitingFor::LoopShortcut {
+        proposer,
+        certificate,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "expected a real shared Altar offer: {:?}",
+            runner.state().waiting_for
+        )
+    };
+    assert_eq!(proposer, P0);
+    (runner, certificate)
+}
+
+/// CR 810.9 + CR 810.9a: individual gross gain/loss remains attributed even
+/// when Blood Artist's teammate target leaves the displayed pool unchanged.
+#[test]
+fn blood_artist_loop_counts_the_signed_change_to_the_shared_pool() {
+    use engine::types::game_state::PersistedGameState;
+    for victim in [P1, P2] {
+        let (mut runner, certificate) = shared_altar_offer("Blood Artist", Some(victim));
+        assert!(certificate.unbounded.contains(&ResourceAxis::Life(P0)));
+        assert_eq!(
+            certificate.rising.contains(&ResourceAxis::Life(P0)),
+            victim == P2
+        );
+        let mut marked = runner.state().clone();
+        marked.mark_unbounded_loop(P0, &certificate.unbounded, &certificate.rising);
+        assert_eq!(
+            derive_views(&marked, None).life_magnitude,
+            if victim == P2 {
+                unbounded(&[P0, P1])
+            } else {
+                BTreeMap::new()
+            }
+        );
+        let totals = |state: &GameState| {
+            [P0, P2].map(|seat| engine::game::players::team_life_total(state, seat))
+        };
+        let before = totals(runner.state());
+        let gained = runner.state().players[0].life_gained_this_turn;
+        let lost = runner.state().players[usize::from(victim.0)].life_lost_this_turn;
+        let WaitingFor::LoopShortcut { declaration, .. } = &runner.state().waiting_for else {
+            unreachable!()
+        };
+        let template = declaration.clone();
+        runner
+            .act(GameAction::DeclareShortcut {
+                count: IterationCount::Fixed(3),
+                template,
+            })
+            .unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::RespondToShortcut { .. }
+        ));
+        accept_every_responder(&mut runner);
+        let saved =
+            serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let restored = serde_json::from_slice::<PersistedGameState>(&saved)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let swing = if victim == P2 { 3 } else { 0 };
+        for state in [runner.state(), &restored] {
+            assert_eq!(totals(state), [before[0] + swing, before[1] - swing]);
+            assert_eq!(state.players[0].life_gained_this_turn, gained + 3);
+            assert_eq!(
+                state.players[usize::from(victim.0)].life_lost_this_turn,
+                lost + 3
+            );
+            assert!(derive_views(state, None).life_magnitude.is_empty());
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        }
+        pass_to_boundary(&mut runner);
+        assert!(derive_views(runner.state(), None).life_magnitude.is_empty());
+    }
+}
+
+/// CR 732.2a + CR 732.2c + CR 810.9a: actual accepted Warden marks fan out,
+/// survive checked restore, and clear when the finite collapse lands.
+#[test]
+fn accepted_shared_warden_mark_reads_unbounded_on_both_members_until_collapse() {
+    use engine::types::game_state::PersistedGameState;
+    let (mut runner, certificate) = shared_altar_offer("Soul Warden", None);
+    assert!(certificate.rising.contains(&ResourceAxis::Life(P0)));
+    let before = engine::game::players::team_life_total(runner.state(), P0);
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(3),
+            template: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::RespondToShortcut { .. }
+    ));
+    accept_every_responder(&mut runner);
+    assert!(runner
+        .state()
+        .unbounded_rising
+        .get(&P0)
+        .unwrap()
+        .contains(&ResourceAxis::Life(P0)));
+    let views = derive_views(runner.state(), None);
+    assert_eq!(views.life_magnitude, unbounded(&[P0, P1]));
+    assert_eq!(views.life_projections[&P0], LifeProjection::UNBOUNDED);
+    assert_eq!(views.life_projections[&P1], LifeProjection::UNBOUNDED);
+    assert!(views.life_projections[&P2].bar.is_some());
+    let saved = serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+    let restored = serde_json::from_slice::<PersistedGameState>(&saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    assert_eq!(
+        derive_views(&restored, None).life_magnitude,
+        unbounded(&[P0, P1])
+    );
+    runner = GameRunner::from_state(restored);
+    pass_to_boundary(&mut runner);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::PayAmountChoice { player, .. } if player == P0)
+    );
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 3 })
+        .unwrap();
+    assert_eq!(
+        engine::game::players::team_life_total(runner.state(), P0),
+        before + 3
+    );
+    assert!(runner.state().unbounded_resources.is_empty());
+    assert!(runner.state().unbounded_rising.is_empty());
+    let views = derive_views(runner.state(), None);
+    assert!(views.life_magnitude.is_empty());
+    assert_eq!(views.shared_life[0].current, before + 3);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
+#[test]
+fn archived_four_player_game_projects_its_established_turn_and_life() {
+    let state = restore_dump(&gunzip_dump(include_bytes!(
+        "../fixtures/tenacity_exquisite_blood_4p.json.gz"
+    )));
+    assert_eq!(state.players.len(), 4);
+    assert_eq!((state.turn_number, state.active_player), (36, P0));
+    for viewer in state.players.iter().map(|p| Some(p.id)).chain([None]) {
+        let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+            &state, viewer,
+        ))
+        .unwrap();
+        assert_eq!(
+            wire["derived"]["turn"]["owner"],
+            serde_json::json!({"type":"Individual","data":0})
+        );
+        for player in &state.players {
+            assert_eq!(
+                wire["derived"]["starting_life"][player.id.0.to_string()],
+                40
+            );
+        }
+    }
 }

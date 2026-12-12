@@ -641,7 +641,7 @@ fn counter_tail_failure_is_visible_in_full_activated_oracle_and_never_executes_a
         }
         assert!(
             events.iter().any(|event| matches!(event,
-                GameEvent::StackResolved { object_id } if *object_id == entry_id
+                GameEvent::StackResolved { object_id, .. } if *object_id == entry_id
             )),
             "{clause}: {events:?}"
         );

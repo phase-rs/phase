@@ -2,7 +2,7 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::{OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_until};
-use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
+use nom::combinator::{all_consuming, map, opt, peek, recognize, rest, value, verify};
 use nom::multi::separated_list1;
 use nom::sequence::{preceded, separated_pair, terminated};
 use nom::Parser;
@@ -238,7 +238,7 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
     // damage clause references a chosen object no cost ever produces. Surface an
     // honest unimplemented cost so coverage stays red. Scoped to exactly this
     // prefix shape so ordinary "X or Y" alternative costs are unaffected.
-    if is_choose_behold_prefix(body_lower) {
+    if is_spelled_out_behold_prefix(body_lower) {
         return Some(AdditionalCost::Required(AbilityCost::Unimplemented {
             description: body_raw.to_string(),
         }));
@@ -249,6 +249,15 @@ pub fn parse_additional_cost_line(lower: &str, raw: &str) -> Option<AdditionalCo
         let opt_raw = &body_raw[body_raw.len() - opt_lower.len()..];
         let cost =
             super::oracle_cost::parse_single_cost_in(opt_raw, CostChannel::SpellAdditionalCost);
+        if is_spelled_out_behold_prefix(opt_lower) && !matches!(cost, AbilityCost::Behold { .. }) {
+            return Some(AdditionalCost::Optional {
+                cost: AbilityCost::Unimplemented {
+                    description: opt_raw.to_string(),
+                },
+                printed_additional_cost_ordinal: None,
+                repeatability: crate::types::ability::AdditionalCostRepeatability::Once,
+            });
+        }
         if !matches!(cost, AbilityCost::Unimplemented { .. })
             || (names_this_spell
                 && preceded(
@@ -430,8 +439,8 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
     None
 }
 
-/// CR 701.4a: Detect the *opening* of a spelled-out choose-behold cost —
-/// "choose a/an <type> you control or " — on an already-lowercase body slice.
+/// CR 701.4a: Detect the opening of a spelled-out Behold disjunction in
+/// either leg order on an already-lowercase body slice.
 ///
 /// `parse_choose_or_reveal_behold_cost` (oracle_cost.rs) recognizes the FULL
 /// shape "choose a/an <type> you control or reveal a/an <type> card from your
@@ -440,17 +449,25 @@ fn parse_additional_cost_alternatives(body: &str) -> Option<Vec<AbilityCost>> {
 /// Encounter's "a warped creature card you own in exile"), the line is
 /// unambiguously a choose-behold cost the engine cannot model. This guard lets
 /// the caller surface an honest unimplemented cost instead of misparsing the
-/// fragment. The bare `take_until` for the type phrase keeps the prefix as
-/// narrow as possible — any line lacking " you control or " falls through.
-fn is_choose_behold_prefix(body_lower: &str) -> bool {
-    fn parse(i: &str) -> nom::IResult<&str, (), OracleError<'_>> {
-        let (i, _) = tag("choose ").parse(i)?;
-        let (i, _) = alt((tag("a "), tag("an "))).parse(i)?;
-        let (i, _) = take_until(" you control or ").parse(i)?;
-        let (i, _) = tag(" you control or ").parse(i)?;
-        Ok((i, ()))
-    }
-    parse(body_lower).is_ok()
+/// fragment. The guard anchors the first leg to its zone qualifier and the
+/// alternative boundary so it leaves standalone reveal and choose costs alone.
+fn is_spelled_out_behold_prefix(body_lower: &str) -> bool {
+    alt((
+        recognize((
+            tag::<_, _, OracleError<'_>>("choose "),
+            alt((tag("a "), tag("an "))),
+            take_until(" you control or "),
+            tag(" you control or "),
+        )),
+        recognize((
+            tag("reveal "),
+            alt((tag("a "), tag("an "))),
+            take_until(" card from your hand or choose "),
+            tag(" card from your hand or choose "),
+        )),
+    ))
+    .parse(body_lower)
+    .is_ok()
 }
 
 /// A conditional payment to cast this spell replaces its mana cost (CR 118.9).
@@ -1900,6 +1917,25 @@ Trample";
         }
     }
 
+    #[test]
+    fn additional_cost_instead_declines_mismatched_reveal_or_choose() {
+        // Synthetic: every printed choose-or-reveal cost names the same quality in
+        // both legs (nearest: Dragon's Fire). A mismatched Goblin leg tests that
+        // the grammar rejects different filters instead of dropping one leg.
+        let raw = "As an additional cost to cast this spell, you may reveal a Dragon card from your hand or choose a Goblin you control.";
+        let cost = parse_additional_cost_line(&raw.to_ascii_lowercase(), raw);
+        assert!(
+            matches!(
+                cost,
+                Some(AdditionalCost::Optional {
+                    cost: AbilityCost::Unimplemented { .. },
+                    ..
+                })
+            ),
+            "{cost:?}"
+        );
+    }
+
     /// CR 701.4a + CR 601.2b/f (coverage honesty): a choose-behold cost whose
     /// alternative leg is NOT a recognized behold-reveal alternative (Close
     /// Encounter: "or a warped creature card you own in exile") must surface an
@@ -2284,6 +2320,55 @@ Trample";
                 repeatability: AdditionalCostRepeatability::Once,
             }) if sac.requirement == SacrificeRequirement::Variable => {}
             other => panic!("Expected Optional(Sacrifice any number), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_additional_cost_optional_exile_any_number_from_hand() {
+        // March of Otherworldly Light, verbatim: the "any number" quantity
+        // lowers to the typed exile sentinel instead of the EffectCost
+        // fallback, so card data records the quantity the Oracle text prints.
+        let raw = "As an additional cost to cast this spell, you may exile any number of white cards from your hand.";
+        let lower = raw.to_lowercase();
+        match parse_additional_cost_line(&lower, raw) {
+            Some(AdditionalCost::Optional {
+                cost:
+                    AbilityCost::Exile {
+                        count,
+                        zone,
+                        filter,
+                    },
+                printed_additional_cost_ordinal: None,
+                repeatability: AdditionalCostRepeatability::Once,
+            }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
+                assert_eq!(zone, Some(crate::types::zones::Zone::Hand));
+                assert!(filter.is_some());
+            }
+            other => panic!("Expected Optional(Exile any number), got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn parse_additional_cost_optional_exile_any_number_from_graveyard() {
+        // Gorex, the Tombshell, verbatim: the graveyard sibling of the March
+        // shape lowers to the same sentinel with its own zone and filter.
+        let raw = "As an additional cost to cast this spell, you may exile any number of creature cards from your graveyard.";
+        let lower = raw.to_lowercase();
+        match parse_additional_cost_line(&lower, raw) {
+            Some(AdditionalCost::Optional {
+                cost:
+                    AbilityCost::Exile {
+                        count,
+                        zone,
+                        filter,
+                    },
+                printed_additional_cost_ordinal: None,
+                repeatability: AdditionalCostRepeatability::Once,
+            }) if count == crate::types::ability::EXILE_COST_ANY_NUMBER => {
+                assert_eq!(zone, Some(crate::types::zones::Zone::Graveyard));
+                assert!(filter.is_some());
+            }
+            other => panic!("Expected Optional(Exile any number), got {:?}", other),
         }
     }
 

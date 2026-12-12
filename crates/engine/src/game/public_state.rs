@@ -504,6 +504,20 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
                 mark_public_state_all_dirty(state);
                 return;
             }
+            // CR 506.1 + CR 602.5: Phase-scoped `CantActivateDuring` statics
+            // (Yuriko, Blade of the Mighty; Hand to Hand — `DuringCombat`) flip
+            // `blocked_abilities` (and mana availability when non-exempt) on
+            // combat entry/exit with no layer change. O(1) presence gate keeps
+            // normal games free of extra display sweeps.
+            GameEvent::PhaseChanged { .. } | GameEvent::PhaseChangedFor { .. } => {
+                if super::functioning_abilities::static_kind_present(
+                    state,
+                    crate::types::statics::StaticModeKind::CantActivateDuring,
+                ) {
+                    mark_battlefield_display_dirty(state);
+                    mark_mana_display_dirty(state);
+                }
+            }
             // No display-field impact, OR already covered by `layers_dirty`
             // (Gate 1) / a paired object event above. These events change no
             // field `derive_display_state` computes. Grouped explicitly (never
@@ -515,8 +529,6 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
             // the paired `ZoneChanged` in the same batch, and no player-level
             // display field depends on the mill itself.
             | GameEvent::Milled { .. }
-            | GameEvent::PhaseChanged { .. }
-            | GameEvent::PhaseChangedFor { .. }
             | GameEvent::PriorityPassed { .. }
             | GameEvent::SpellCast { .. }
             | GameEvent::SpellCopied { .. }
@@ -624,6 +636,21 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
 
 pub fn bump_state_revision(state: &mut GameState) {
     state.state_revision = state.state_revision.wrapping_add(1);
+}
+
+/// Presentation identity, not a rules fact: increments once at each applied boundary that opens a
+/// decision and ends at ordinary Priority: a Fresh action boundary (a private standing-preference
+/// write such as `SetAutoPass` counts only when its pass moved the game), the concession
+/// departure, the explicit resume of restored stack automation, and the Resolve All remainder
+/// whose drive advanced. The rules authorities are CR 117.3c after a cast,
+/// activation or special action, CR 117.3d after a pass, and CR 800.4a when a departing player
+/// held priority. The takeback and between-games restart carry it. This is the single
+/// incrementing writer (the viewer projection zeroes the clone and `GameState::new` starts at
+/// 0). A boundary ending at any other wait advances nothing.
+pub fn advance_priority_window(state: &mut GameState) {
+    if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+        state.priority_windows_opened = state.priority_windows_opened.saturating_add(1);
+    }
 }
 
 pub fn clear_public_state_dirty(state: &mut GameState) {

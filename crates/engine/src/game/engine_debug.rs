@@ -1175,6 +1175,7 @@ fn enter_battlefield_with_etb(
         enter_transformed: false,
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         co_entrants: None,
         merged_departure: None,
         face_down_in_exile: crate::types::ability::ExileConcealment::Public,
@@ -1502,7 +1503,14 @@ pub fn create_debug_cards(
         player_id: actor,
         description,
     });
-    result.log_entries = super::log::resolve_log_entries(&result.events, &before, state);
+    super::engine::finalize_action_rules_state(state, &mut result.events);
+    result.waiting_for = state.waiting_for.clone();
+    super::engine::publish_applied_boundary(
+        &before,
+        state,
+        &mut result,
+        super::engine::PublicFinalizeMode::Immediate,
+    );
     Ok(result)
 }
 
@@ -3371,7 +3379,8 @@ mod tests {
                         player_id,
                         amount,
                         new_total,
-                    } => Some((*player_id, *amount, new_total.0)),
+                        ..
+                    } => Some((*player_id, *amount, new_total.total())),
                     _ => None,
                 })
                 .collect()

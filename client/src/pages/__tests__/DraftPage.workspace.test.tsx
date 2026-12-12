@@ -255,7 +255,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     useDraftStore.getState().reset();
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 900 });
-    vi.stubGlobal("fetch", vi.fn(async () => ({ text: async () => "db" }) as unknown as Response));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("db", { status: 200 })));
     localStorage.clear();
   });
 
@@ -308,7 +308,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     wasm.local_fifo_submit_deck.mockReturnValue(fifoView({ status: "Pairing" }));
     await act(async () => { await controller!.onSubmitDeck(); });
     expect(wasm.local_fifo_submit_deck).toHaveBeenCalledWith(
-      7, JSON.stringify(["Grizzly Bears", "Plains"]), "[]", expect.any(BigInt),
+      7, JSON.stringify(["Grizzly Bears", "Plains"]), "[]", expect.any(BigInt), null, '["c1",null]',
     );
   });
 

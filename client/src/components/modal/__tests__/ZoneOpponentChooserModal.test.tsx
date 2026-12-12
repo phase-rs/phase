@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -56,6 +56,47 @@ describe("ZoneOpponentChooserModalContent", () => {
     expect(dispatch).toHaveBeenCalledWith({
       type: "ChooseZoneOpponentChooser",
       data: { opponent: 2 },
+    });
+  });
+
+  it("keeps public answers in order while the elector chooses a seat", () => {
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Alice"], [2, "Bob"], [3, "Cara"]]) });
+    const prompt = zoneOpponentChooserWaitingFor();
+    prompt.data.purpose = "PerPlayerChoiceOrder";
+    const chosen = { id: 73, public_name: "Removed" };
+    prompt.data.prior_choices = [
+      { player: 1, chosen }, { player: 2, chosen: null }, { player: 3, chosen },
+      { player: 0, chosen: { id: 41, public_name: "Removed" } },
+      { player: 1, chosen: { id: 20, public_name: null } },
+    ];
+    const dispatch = renderModal(prompt);
+    const list = screen.getByRole("list", { name: "Previous choices" });
+    expect(within(list).getAllByRole("listitem").map((row) => row.textContent)).toEqual([
+      "Alice — Removed · Object #73", "Bob — Declined", "Cara — Removed · Object #73",
+      "You — Removed · Object #41", "Alice — Object #20",
+    ]);
+    fireEvent.click(within(list).getByText("Object #20"));
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Bob" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseZoneOpponentChooser", data: { opponent: 2 },
+    });
+  });
+
+  it("identifies unnamed teammates by seat when ordering their choices", () => {
+    const prompt = zoneOpponentChooserWaitingFor();
+    prompt.data.purpose = "PerPlayerChoiceOrder";
+    prompt.data.candidates = [2, 0];
+    prompt.data.prior_choices = [{ player: 1, chosen: { id: 37, public_name: null } }];
+    const dispatch = renderModal(prompt);
+
+    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Seat 3", "You"]);
+    const prior = screen.getByRole("list", { name: "Previous choices" });
+    expect(within(prior).getByRole("listitem")).toHaveTextContent("Seat 2 — Object #37");
+    fireEvent.click(screen.getByRole("button", { name: "Seat 3" }));
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseZoneOpponentChooser", data: { opponent: 2 },
     });
   });
 

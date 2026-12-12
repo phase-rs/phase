@@ -465,7 +465,8 @@ fn parked_created_ids(runner: &GameRunner) -> Option<Vec<ObjectId>> {
         .iter()
         .filter_map(|frame| match frame {
             ResolutionFrame::CopyToken(owner) => Some(owner.created_ids.clone()),
-            ResolutionFrame::AbilityContinuation(_)
+            ResolutionFrame::UnlessCompletion(_)
+            | ResolutionFrame::AbilityContinuation(_)
             | ResolutionFrame::RepeatFor(_)
             | ResolutionFrame::RepeatUntil(_)
             | ResolutionFrame::RepeatedOptionalPayment(_)

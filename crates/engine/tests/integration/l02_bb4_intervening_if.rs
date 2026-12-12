@@ -225,7 +225,8 @@ fn sharp_eyed_condition_is_entering_pt_vs_source_disjunction() {
                             comparator: Comparator::GT,
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
-                                    scope: ObjectScope::Source
+                                    scope: ObjectScope::Source,
+                                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                                 }
                             },
                         },

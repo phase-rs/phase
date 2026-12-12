@@ -18,6 +18,7 @@ import type {
   DraftPickPlacementHint,
   PendingDraftPickIntent,
 } from "../../stores/draftStore";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { useDraftCardFace } from "./DraftCardFace.tsx";
@@ -253,9 +254,10 @@ function PackCard({
   makeDropSource(): PackDropSource | null;
 }) {
   const { t } = useTranslation("draft");
-  const { src, isLoading, displayName, hasAlternateFace, toggleFace, advanceFailedSource } = useDraftCardFace(
+  const { src, isLoading, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
     card.name,
     { setCode: card.set_code, collectorNumber: card.collector_number },
+    card.printing,
   );
   const touchStart = useRef<{ x: number; y: number } | null>(null);
   const touchMoved = useRef(false);
@@ -428,12 +430,14 @@ function PackCard({
           if (event.detail !== 0 && Date.now() < ignoreCompatibilityClickUntil.current) return;
           if (!longPress.firedRef.current && !local?.dragController.consumeCompatibilityActivation(compatibilityActivation(event, "click", card.instance_id))) onSelect();
         }}
-        className="block h-full w-full overflow-hidden rounded-md disabled:cursor-not-allowed"
+        className="relative block h-full w-full overflow-hidden rounded-md disabled:cursor-not-allowed"
       >
         {isLoading || !src ? (
           <span className="flex h-full items-center justify-center bg-white/5 px-2 text-center text-xs text-white/50">{card.name}</span>
         ) : (
-          <img
+          <CardFoilImage
+            key={src}
+            ownerFace={ownerFace}
             src={src}
             alt={displayName}
             draggable={false}

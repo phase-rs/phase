@@ -10,7 +10,6 @@ import type { CardPrinting, DeckPrinting } from "../types";
  */
 import { activateGameSleeve, createHostedSleeveDisplay, gameSleeveImageForSeat, useGameSleeveImage } from "../../services/gameSleeves";
 import { libraryBack, resolveBack, sleeveAsset } from "../../services/sleeves";
-import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import * as customSleeves from "../../services/customSleeves";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import React from "react";
@@ -21,6 +20,7 @@ import type { DataConnection } from "peerjs";
 import { ContestOverlay } from "../../components/contest/ContestOverlay";
 import { useContestStore } from "../../stores/contestStore";
 import { useGameStore } from "../../stores/gameStore";
+import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import { P2PGuestAdapter, P2PHostAdapter, playerSlotsFromSeatView, type P2PAdapterEvent } from "../p2p-adapter";
 import { AdapterError, AdapterErrorCode, supportsAiDecisionDiagnostics, supportsMatchConcede, supportsTakeback, supportsTurnRewind, type EngineSnapshot, type FormatConfig, type GameAction, type GameEvent, type GameLogEntry, type GameState, type PersistedGameState, type RestoredGameStateResult, type TakebackReply, type TakebackVote } from "../types";
 import { PROTOCOL_VERSION, type WsAdapterEvent } from "../ws-adapter";
@@ -28,7 +28,8 @@ import type { InteractionChoiceId, InteractionId, InteractionSubmission } from "
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 import type { SeatKind, SeatState } from "../../multiplayer/seatTypes";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
-import { PEER_CONNECT_OPTIONS } from "../../network/connection";
+import { PEER_CONNECT_OPTIONS, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS } from "../../network/connection";
+import { draftRoomHostProof, type DraftRoomBinding } from "../../network/draftProtocol";
 import { WIRE_PROTOCOL_VERSION, encodeWireMessage, type P2PMessage } from "../../network/protocol";
 import type * as Protocol from "../../network/protocol";
 import { buildGameObject } from "../../test/factories/gameObjectFactory";
@@ -40,6 +41,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore";
 import { submitDeckList, type SubmissionDeck } from "../../services/deckSubmission";
 import type { PrintingEntry } from "../../services/scryfall";
 import type * as Scryfall from "../../services/scryfall";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 
 const ownerArt = vi.hoisted(() => ({ face: vi.fn(), printings: vi.fn() }));
 vi.mock("../../services/scryfall", async (original) => ({
@@ -2251,6 +2253,76 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each(["valid", "invalid"] as const)("retries reserved admission after a proof timeout and checks the next %s proof", async (proofKind) => {
+    const endpoint = {
+      roomId: "draft-endpoint-10000000-0000-4000-8000-000000000001",
+      proofKey: "20000000-0000-4000-8000-000000000002",
+    };
+    const binding: DraftRoomBinding = {
+      route: "OrdinaryLimited", roomCode: "ABCDE", lifetime: crypto.randomUUID(), hostEndpoint: endpoint,
+      match: {
+        podId: "pod", matchId: "match", round: 1, sessionKey: "match-session", lease: "lease",
+        nonce: "nonce", revision: 1, matchAuthoritySeat: 0,
+      },
+      minimumDeckSize: 40, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+    };
+    const hostPeerId = peerIdForRoom(endpoint.roomId);
+    const guestPeerId = "returning-guest";
+    const first = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const retry = Object.assign(new FakeDataConnection(), { peer: hostPeerId });
+    const peer = Object.assign(createFakePeer().peer, { id: guestPeerId, connect: vi.fn(() => retry) });
+    const token = "retained-seat-token";
+    const credential = "private-credential";
+    const guest = new P2PGuestAdapter(
+      { player: { main_deck: ["Forest"], sideboard: [] } }, peer as unknown as Peer,
+      hostPeerId, first as unknown as DataConnection, token, undefined, credential,
+      undefined, undefined, false, { playerId: 1, binding },
+    );
+    const events = vi.fn();
+    guest.onEvent(events);
+    const setup = guest.initializeGame();
+    void setup.catch(() => {});
+    const challengeWithoutAdmission = (conn: FakeDataConnection) => vi.waitFor(async () => {
+      const sent = await conn.getSentMessages() as P2PMessage[];
+      const challenge = sent.find((message) => message.type === "draft_room_challenge");
+      if (!challenge) throw new Error("Expected the proof challenge");
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "guest_deck" }));
+      expect(sent).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+      expect(JSON.stringify(sent)).not.toContain(token);
+      expect(JSON.stringify(sent)).not.toContain(credential);
+      return challenge;
+    });
+    try {
+      await guest.initialize();
+      await challengeWithoutAdmission(first);
+      await vi.advanceTimersByTimeAsync(RECONNECT_DIAL_TIMEOUT_MS + 1_000);
+      expect(peer.connect).toHaveBeenCalledOnce();
+      expect(events).toHaveBeenCalledWith({ type: "reconnecting", attempt: 1 });
+      expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "reconnectFailed" }));
+      const { challenge } = await challengeWithoutAdmission(retry);
+      const proof = proofKind === "valid"
+        ? await draftRoomHostProof(binding, challenge, guestPeerId) : "0".repeat(64);
+      await retry.simulateData({ type: "draft_room_proof", challenge, proof });
+      if (proofKind === "invalid") {
+        await expect(setup).rejects.toThrow("host proof");
+        expect(await retry.getSentMessages()).not.toContainEqual(expect.objectContaining({ type: "reconnect" }));
+        return;
+      }
+      await vi.waitFor(async () => expect(await retry.getSentMessages()).toContainEqual(expect.objectContaining({
+        type: "reconnect", playerToken: token,
+      })));
+      await retry.simulateData({
+        type: "reconnect_ack", assignedPlayerId: 1, wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        state: remoteState("restored"), legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+        authority: { sessionKey: "restored-session", hostIncarnation: "restored-host" },
+      });
+      await expect(setup).resolves.toEqual({ events: [] });
+      expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: "bootstrapDelivered" }));
+    } finally {
+      guest.dispose();
+    }
   });
 
   it("exposes decision diagnostics only on the browser WASM host", () => {
@@ -5360,6 +5432,95 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }));
   });
 
+  describe("a browser host that runs the AI before answering its own seat", () => {
+    const aiSeat = {
+      type: "SetKind",
+      data: { seatIndex: 1, kind: { type: "Ai", data: { difficulty: "Medium", deck: { type: "Random" } } } },
+    } as const;
+
+    async function startedHost() {
+      const { adapter } = makeHost(2);
+      await adapter.initialize();
+      await adapter.applySeatMutation(aiSeat as never);
+      await adapter.initializeGame();
+      (mocks.getAiActionProposal as ReturnType<typeof vi.fn>).mockReset();
+      mocks.submitAiActionProposal.mockClear();
+      (mocks.getState as ReturnType<typeof vi.fn>).mockReset();
+      return adapter;
+    }
+
+    /** The AI holds priority until its one proposal is applied, then the host seat does again. */
+    function aiHoldsPriorityOnce() {
+      let aiActed = false;
+      (mocks.getState as ReturnType<typeof vi.fn>).mockImplementation(async () => ({
+        ...gameStateFactory.withPlayers(0, 1).onTurn(3).build(),
+        waiting_for: { type: "Priority", data: { player: aiActed ? 0 : 1 } },
+        priority_player: aiActed ? 0 : 1,
+        // Which board this is: the host's own pass leaves the AI to act; the AI's follow-up leaves the host to.
+        marker: aiActed ? "ai-follow-up" : "host-pass",
+      }));
+      mockGetAiActionProposal.mockResolvedValueOnce({
+        token: "proposal-follow-up",
+        semanticOwner: 1,
+        actor: 1,
+        action: { type: "PassPriority" },
+      });
+      (mocks.submitAiActionProposal as ReturnType<typeof vi.fn>).mockImplementationOnce(async () => {
+        aiActed = true;
+        return { status: "applied", result: { events: [], log_entries: [] } };
+      });
+    }
+
+    it("marks a submitted action advanced when the AI's follow-up published a board first", async () => {
+      const adapter = await startedHost();
+      aiHoldsPriorityOnce();
+      const result = await adapter.submitAction({ type: "PassPriority" } as never, 0);
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledOnce();
+      expect(result.delivery).toBe("advanced");
+    });
+
+    it("marks a submitted interaction advanced when the AI's follow-up published a board first", async () => {
+      const adapter = await startedHost();
+      aiHoldsPriorityOnce();
+      const result = await adapter.submitInteraction({} as never, 0);
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledOnce();
+      expect(result.delivery).toBe("advanced");
+    });
+
+    it("through dispatch reads and accepts the AI's board, and reports the host's pass as superseded by it", async () => {
+      const { dispatchActionWithOutcome } = await import("../../game/dispatch");
+      const adapter = await startedHost();
+      aiHoldsPriorityOnce();
+      useGameStore.setState({
+        adapter, gameMode: "p2p-host", gameId: null, gameSessionGeneration: 1, lastCommittedSeq: 0,
+        // A remote-authority game submits its pass as the engine's bound interaction.
+        gameState: {
+          ...gameStateFactory.withPlayers(0, 1).onTurn(3).build(),
+          waiting_for: { type: "Priority", data: { player: 0 } },
+          marker: "before",
+          derived: { pass_submission: { interactionId: "host-pass", response: { type: "choose", data: { choiceId: "pass" } } } },
+        } as never,
+        waitingFor: { type: "Priority", data: { player: 0 } },
+      });
+      const outcome = await dispatchActionWithOutcome({ type: "PassPriority" }, 0);
+      expect(outcome).toEqual({ status: "superseded", cause: "later-board" });
+      expect(mocks.submitAiActionProposal).toHaveBeenCalledOnce();
+      expect(mocks.submitInteraction).toHaveBeenCalledOnce();
+      // The board the store accepted is the AI's, not the host pass's.
+      expect((useGameStore.getState().gameState as unknown as { marker: string }).marker).toBe("ai-follow-up");
+    });
+
+    it("leaves the result plain when the AI had nothing to add", async () => {
+      const adapter = await startedHost();
+      mockGetState.mockResolvedValue({ waiting_for: { type: "Priority", data: { player: 0 } } });
+      const action = await adapter.submitAction({ type: "PassPriority" } as never, 0);
+      const interaction = await adapter.submitInteraction({} as never, 0);
+      expect(mocks.submitAiActionProposal).not.toHaveBeenCalled();
+      expect(action.delivery).toBeUndefined();
+      expect(interaction.delivery).toBeUndefined();
+    });
+  });
+
   it("bounds repeated stale AI proposals", async () => {
     const { adapter } = makeHost(2);
     await adapter.initialize();
@@ -6179,7 +6340,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       for (const frame of later) await conn.simulateData(frame);
       expect(await guest.getState()).toEqual(later[0].state);
       await vi.waitFor(() => expect(resolved).toHaveBeenCalledOnce());
-      expect(resolved).toHaveBeenCalledWith({ events: [], log_entries: [] });
+      expect(resolved).toHaveBeenCalledWith({ events: [], log_entries: [], delivery: "advanced" });
       expect(rejected).not.toHaveBeenCalled();
       expect(updates.filter((event) => event.type === "stateChanged")).toEqual([
         expect.objectContaining({ events: secondEvents, logEntries }),
@@ -7593,6 +7754,37 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(stateUpdate!.logEntries).toEqual(logEntries);
   });
 
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+    "guest forwards StackResolved outcome %s unchanged", async (outcome) => {
+      const { peer } = createFakePeer();
+      const conn = new FakeDataConnection();
+      const adapter = new P2PGuestAdapter(
+        { player: { main_deck: [], sideboard: [] } }, peer as unknown as Peer,
+        "host-peer", conn as unknown as DataConnection,
+      );
+      await adapter.initialize();
+      await conn.simulateData({
+        type: "game_setup", wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+        assignedPlayerId: 1, playerToken: "seat-token", state: remoteState("setup"),
+        events: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      await adapter.initializeGame();
+      const events: GameEvent[] = [{
+        type: "StackResolved",
+        data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+      }];
+      const pending = adapter.submitAction({ type: "PassPriority" }, 1);
+      const requestId = await lastRequestId(conn, "action");
+      await conn.simulateData({
+        type: "state_update", requestId, state: remoteState("completed"), events,
+        logEntries: [], legalActions: [], autoPassRecommended: false, manaPaymentShortcutActions: [],
+      });
+      const result = await pending;
+      expect(result.events).toEqual(events);
+      adapter.dispose();
+    },
+  );
+
   it("guest receive path exposes state_update log entries for pending and unsolicited updates", async () => {
     const { peer } = createFakePeer();
     const conn = new FakeDataConnection();
@@ -7767,7 +7959,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(emitted.filter((e) => e.type === "stateDelivery")).toEqual([
       { type: "stateDelivery", withheld: { revision: 6, reason: P2P_WITHHELD_REASON } },
     ]);
-    expect(settled).toEqual({ events: [], log_entries: [] });
+    expect(settled).toEqual({ events: [], log_entries: [], delivery: "withheld" });
 
     await conn.simulateData({
       type: "reconnect_ack",
@@ -7928,7 +8120,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       )
       .map((m) => m.revision);
     expect(acked).toEqual([3, 4]);
-    await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
+    await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [], delivery: "advanced" }));
   });
 
   it("guest receive path resolves action_noop without replacing its cached snapshot", async () => {
@@ -7976,7 +8168,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     }, 1);
     await conn.simulateData({ type: "action_noop", requestId: await lastRequestId(conn, "action") });
 
-    await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(pending).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     expect(await adapter.getSnapshot()).toBe(cachedSnapshot);
     expect(emitted).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "stateChanged" }),
@@ -8304,7 +8496,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await conn.simulateData({ type: "action_noop", requestId: displacedId });
     expect(settled).not.toHaveBeenCalled();
     await conn.simulateData({ type: "action_noop", requestId: await lastRequestId(conn, "interaction") });
-    await expect(displacing).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(displacing).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
   });
 
   it("guest timeout from a settled submission never rejects a later, unrelated one", async () => {
@@ -8313,7 +8505,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     const first = adapter.submitAction({ type: "PassPriority" }, 1);
     const firstId = await lastRequestId(conn, "action");
     await conn.simulateData({ type: "action_noop", requestId: firstId });
-    await expect(first).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(first).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
 
     // Sit just short of the FIRST submission's original 30s deadline, then park
     // a second submission. A timeout armed on park but cleared only in the
@@ -8324,7 +8516,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     await vi.advanceTimersByTimeAsync(2_000);
 
     await conn.simulateData({ type: "action_noop", requestId: await lastRequestId(conn, "interaction") });
-    await expect(second).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(second).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
   });
 
   it("applies ambient state without resolving the action that the host later refuses", async () => {
@@ -8374,7 +8566,9 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
           : { type, revision: 7, completedRequestId: requestId };
         await conn.simulateData(frame);
         await vi.waitFor(() => expect(resolved).toHaveBeenCalledOnce());
-        await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+        await expect(pending).resolves.toEqual(type === "state_withheld"
+          ? { events: [], log_entries: [], delivery: "withheld" }
+          : { events: [], log_entries: [], delivery: "advanced" });
         const state = await adapter.getState();
         const successor = adapter.submitAction({ type: "PassPriority" }, 1);
         const successorId = await lastRequestId(conn, "action", requestId);
@@ -8390,7 +8584,11 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         // Discard the old board/notice, not the completion carried alongside it.
         await conn.simulateData({ ...frame, revision: 6, completedRequestId: successorId });
         await vi.waitFor(() => expect(successorResolved).toHaveBeenCalledOnce());
-        await expect(successor).resolves.toEqual({ events: [], log_entries: [] });
+        // An older notice is covered only by a delivered board: a state_update
+        // delivered one at revision 7, a notice has not.
+        await expect(successor).resolves.toEqual(type === "state_withheld"
+          ? { events: [], log_entries: [], delivery: "withheld" }
+          : { events: [], log_entries: [], delivery: "advanced" });
         expect(await adapter.getState()).toEqual(state);
         expect(await conn.getSentMessages()).toContainEqual({
           type: "state_ack", revision: 7, completedRequestId: successorId,
@@ -8401,6 +8599,140 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       }
     },
   );
+
+  describe("a correlated state_withheld completion is classified by the delivered board", () => {
+    /** The command's own board. */
+    const board = (requestId: number, revision: number): P2PMessage => ({
+      type: "state_update", revision, requestId, state: remoteState(`board-${revision}`),
+      events: [], logEntries: [], legalActions: [], autoPassRecommended: false,
+    });
+    /** A later board that also acknowledges an earlier command. */
+    const laterBoard = (requestId: number, revision: number): P2PMessage => ({
+      type: "state_update", revision, completedRequestId: requestId, state: remoteState(`later-${revision}`),
+      events: [], logEntries: [], legalActions: [], autoPassRecommended: false,
+    });
+
+    it("keeps a notice older than the last notice withheld while no board covers it", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData({ type: "state_withheld", revision: 10, completedRequestId: firstId });
+        await expect(first).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        // Revision 9 is below the cached notice, yet the guest still holds only its earlier board.
+        await conn.simulateData({ type: "state_withheld", revision: 9, completedRequestId: secondId });
+        await expect(second).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("recognises a notice older than a delivered board as already covered", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 9));
+        await expect(first).resolves.toEqual({ events: [], log_entries: [] });
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 8, completedRequestId: secondId });
+        await expect(second).resolves.toEqual({ events: [], log_entries: [] });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("recognises a notice at the delivered board's own revision as already covered", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 9));
+        await first;
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 9, completedRequestId: secondId });
+        await expect(second).resolves.toEqual({ events: [], log_entries: [] });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("keeps a dropped older board withheld when only a notice, not a board, advanced the cached revision", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 5));
+        await first;
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 7, completedRequestId: secondId });
+        await second;
+        const third = adapter.submitAction({ type: "PassPriority" }, 1);
+        const thirdId = await lastRequestId(conn, "action", secondId);
+        // Revision 6 is below the cached notice, yet this guest holds only board 5.
+        await conn.simulateData(board(thirdId, 6));
+        await expect(third).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("settles a command answered by a later board as advanced, with the later board cached", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(laterBoard(firstId, 9));
+        await expect(first).resolves.toEqual({ events: [], log_entries: [], delivery: "advanced" });
+        expect(JSON.stringify((await adapter.getSnapshot()).state)).toContain("later-9");
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("settles a command as exact when its own board arrives, and as advanced when a newer board is already delivered", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 9));
+        await expect(first).resolves.toEqual({ events: [], log_entries: [] });
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        // The command's own view arrives after a newer board was delivered: dropped, and not its pair.
+        await conn.simulateData(board(secondId, 8));
+        await expect(second).resolves.toEqual({ events: [], log_entries: [], delivery: "advanced" });
+        const third = adapter.submitAction({ type: "PassPriority" }, 1);
+        const thirdId = await lastRequestId(conn, "action", secondId);
+        // A dropped view at the delivered board's own revision is that board.
+        await conn.simulateData(board(thirdId, 9));
+        await expect(third).resolves.toEqual({ events: [], log_entries: [] });
+      } finally {
+        adapter.dispose();
+      }
+    });
+
+    it("keeps a newer notice withheld after a board", async () => {
+      const { adapter, conn } = await joinedGuest();
+      try {
+        const first = adapter.submitAction({ type: "PassPriority" }, 1);
+        const firstId = await lastRequestId(conn, "action");
+        await conn.simulateData(board(firstId, 9));
+        await first;
+        const second = adapter.submitAction({ type: "PassPriority" }, 1);
+        const secondId = await lastRequestId(conn, "action", firstId);
+        await conn.simulateData({ type: "state_withheld", revision: 10, completedRequestId: secondId });
+        await expect(second).resolves.toEqual({ events: [], log_entries: [], delivery: "withheld" });
+      } finally {
+        adapter.dispose();
+      }
+    });
+  });
 
   it("ignores foreign, missing and duplicate completion ids while retaining the successor's timeout", async () => {
     const { adapter, conn } = await joinedGuest();
@@ -8436,7 +8768,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
       await conn.simulateData({ type: "action_noop", requestId: nextId });
       expect(retrySettled).not.toHaveBeenCalled();
       await conn.simulateData({ type: "action_noop", requestId: retryId });
-      await expect(retry).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(retry).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     } finally {
       adapter.dispose();
     }
@@ -8530,7 +8862,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
     const next = adapter.submitAction({ type: "PassPriority" }, 1);
     await conn.simulateData({ type: "action_noop", requestId: await lastRequestId(conn, "action") });
-    await expect(next).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(next).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     adapter.dispose();
   });
 
@@ -8750,7 +9082,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         && (message as { senderPlayerId?: number }).senderPlayerId === 3,
     )).toBe(true);
     await secondConn.simulateData({ type: "action_noop", requestId: await lastRequestId(secondConn, "action") });
-    await expect(action).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(action).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
 
     const interaction = adapter.submitInteraction({} as never, 3);
     await flushPromises();
@@ -8759,7 +9091,7 @@ describe("P2PHostAdapter — 3-4p multiplayer", () => {
         && (message as { senderPlayerId?: number }).senderPlayerId === 3,
     )).toBe(true);
     await secondConn.simulateData({ type: "action_noop", requestId: await lastRequestId(secondConn, "interaction") });
-    await expect(interaction).resolves.toEqual({ events: [], log_entries: [] });
+    await expect(interaction).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
 
     const preview = adapter.previewManaPayment({ type: "PassPriority" }, 3);
     await flushPromises();
@@ -10430,7 +10762,7 @@ describe("P2PHostAdapter — native withheld delivery", () => {
         expect(frame).not.toHaveProperty("reason");
         await real.feed([frame]);
         await flushPromises();
-        expect(parked).toEqual({ settled: true, value: { events: [], log_entries: [] } });
+        expect(parked).toEqual({ settled: true, value: { events: [], log_entries: [], delivery: "withheld" } });
         expect(await real.acks()).toContain(revision);
       }
       expect((await gameFrames(conn)).map((m) => m.type)).toEqual(["game_setup", "state_withheld", "state_withheld"]);
@@ -14115,7 +14447,7 @@ describe("P2P takeback transport", () => {
       for (const ack of acks) await t.p1.simulateData(ack);
       for (const frame of later) await conn.simulateData(frame);
       await vi.waitFor(() => expect(resolved).toHaveBeenCalledOnce());
-      expect(resolved).toHaveBeenCalledWith({ events: [], log_entries: [] });
+      expect(resolved).toHaveBeenCalledWith({ events: [], log_entries: [], delivery: "advanced" });
       expect(rejected).not.toHaveBeenCalled();
       expect(updates.filter((event) => event.type === "stateChanged")).toEqual([
         expect.objectContaining({ events: secondEvents, logEntries }),
@@ -14205,7 +14537,7 @@ describe("P2P takeback transport", () => {
       expect(frames).toEqual([expect.objectContaining({ type: "action_noop", requestId })]);
       expect(await t.p2.getSentMessages()).not.toContainEqual(expect.objectContaining({ requestId }));
       for (const frame of frames) await conn.simulateData(frame);
-      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [] }));
+      await vi.waitFor(() => expect(resolved).toHaveBeenCalledExactlyOnceWith({ events: [], log_entries: [], delivery: "no-op" }));
       expect(rejected).not.toHaveBeenCalled();
       expect((await guest.getSnapshot()).state).toEqual(remoteState("newer board"));
     } finally {
@@ -14595,12 +14927,12 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
   usePreferencesStore.setState({ showOwnerPrintings: true, language: "en" });
   const response = (input: string) => {
     const faces = (i: number) => foilCatalog[i].names.map((_, face) => ({ normal: exactFoilUrl(i, face === 1) }));
-    if (input.includes("scryfall-printings")) {
-      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
-        id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
-        released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
-      }]])));
-    }
+    if (input.includes("scryfall-printings-singletons")) return Response.json({});
+    const printings = printingsFixtureResponse(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
+      id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
+      released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
+    }]])), input);
+    if (printings) return printings;
     if (input.includes("scryfall-data")) {
       return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, {
         oracle_id: row.oracle, name: row.names[0], face_names: row.names.map((name) => name.toLowerCase()),

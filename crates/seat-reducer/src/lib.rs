@@ -1,5 +1,7 @@
 pub mod types;
 
+use engine::types::format::{FormatConfig, GameFormat};
+
 use types::{ReducerCtx, SeatDelta, SeatError, SeatKind, SeatMutation, SeatState};
 
 /// Apply a seat mutation to the current state.
@@ -122,6 +124,25 @@ fn apply_set_kind(
     }
 }
 
+/// The format as the session rebuilds it once `seat` is removed. A Horde room
+/// anchors its Horde through [`FormatConfig::horde_anchor`], so the anchor must
+/// be recomputed over the smaller roster rather than read from the room's
+/// current format.
+fn roster_after_removal(state: &SeatState, seat: usize) -> FormatConfig {
+    let mut format = state.format.clone();
+    if format.format != GameFormat::Horde {
+        return format;
+    }
+    let mut is_ai: Vec<bool> = state
+        .seats
+        .iter()
+        .map(|kind| matches!(kind, SeatKind::Ai { .. }))
+        .collect();
+    is_ai.remove(seat);
+    format.archenemy_player = format.horde_anchor(&is_ai);
+    format
+}
+
 fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, SeatError> {
     let seat = seat_index as usize;
     if seat == 0 || seat >= state.seats.len() {
@@ -136,6 +157,17 @@ fn apply_remove(state: &mut SeatState, seat_index: u8) -> Result<SeatDelta, Seat
         SeatKind::HostHuman => return Err(SeatError::SeatImmutable),
         SeatKind::Ai { .. } | SeatKind::WaitingHuman => {}
     }
+
+    // The smaller roster must still be one the format can deal: Horde sizes the
+    // survivor pool by seat count, so a ruleset admitted at N seats can have a
+    // pool below 1 at N-1. Refuse here, before any seat is dropped, so the
+    // session rebuild never sees a roster the engine would panic on. This runs
+    // after the seat-kind checks so an unremovable seat keeps its own error.
+    // The check reads the format the session will rebuild, not the one the
+    // room holds now: removing a lower seat moves the Horde down with it.
+    roster_after_removal(state, seat)
+        .validate_restored_for_player_count((state.seats.len() - 1) as u8)
+        .map_err(SeatError::InvalidRoster)?;
 
     let removed_kind = state.seats.remove(seat);
     state.tokens.remove(seat);

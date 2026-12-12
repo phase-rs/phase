@@ -60,6 +60,39 @@ fn fresh_reference(id: ObjectId) -> crate::types::ability::ResolvedAbility {
 }
 
 #[test]
+fn missing_top_component_refuses_a_merge_before_mutating_the_pile() {
+    // Malformed internal pile: the card referenced as topmost has no object row.
+    // No printed card creates this state. The prior layer and all participating
+    // objects must survive the refusal exactly as they were.
+    let mut scenario = GameScenario::new();
+    let host = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let existing = scenario.add_creature(P0, "Gemrazer", 4, 4).id();
+    let incoming = scenario.add_creature(P0, "Migratory Greathorn", 3, 4).id();
+    let mut state = scenario.state;
+    let mut events = Vec::new();
+    assert!(merge_object_onto(
+        &mut state,
+        existing,
+        host,
+        MergeSide::Top,
+        &mut events
+    ));
+    assert!(state.objects[&host].merge_layer_effect_id.is_some());
+    state.objects.remove(&existing);
+    let before = state.clone();
+    let prefix = events.clone();
+    assert!(!merge_object_onto(
+        &mut state,
+        incoming,
+        host,
+        MergeSide::Bottom,
+        &mut events
+    ));
+    assert_eq!(state, before);
+    assert_eq!(events, prefix);
+}
+
+#[test]
 fn merge_top_uses_riders_characteristics_and_keeps_target_id() {
     // CR 730.2c: the merged permanent keeps the TARGET's ObjectId.
     // CR 730.2a: on TOP, the rider supplies the copiable characteristics.
@@ -1512,8 +1545,7 @@ mod cast_pipeline {
         id
     }
 
-    /// Build a mutate spell stack entry targeting `target`, mirroring the real
-    /// cast (the spell object is on the stack, not the battlefield list).
+    /// Lower-level primitive fixture, not printed-card casting coverage.
     fn push_mutate_spell(
         state: &mut GameState,
         spell: ObjectId,
@@ -1528,21 +1560,20 @@ mod cast_pipeline {
             obj.mutate_form = Some(crate::game::game_object::MutateFormState);
         }
         state.players[0].hand.retain(|&id| id != spell);
+        let mut ability = ResolvedAbility::new(
+            Effect::NoOp,
+            vec![TargetRef::Object(target)],
+            spell,
+            controller,
+        );
+        ability.announce_target_pins(state);
         state.stack.push_back(StackEntry {
             id: spell,
             source_id: spell,
             controller,
             kind: StackEntryKind::Spell {
                 card_id: CardId(card_id),
-                ability: Some(Box::new(ResolvedAbility::new(
-                    Effect::Unimplemented {
-                        name: "Mutate creature".to_string(),
-                        description: None,
-                    },
-                    vec![TargetRef::Object(target)],
-                    spell,
-                    controller,
-                ))),
+                ability: Some(Box::new(ability)),
                 casting_variant: CastingVariant::Mutate,
                 actual_mana_spent: 0,
             },

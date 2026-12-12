@@ -524,9 +524,16 @@ fn kharn_reversion_with_discard_stacks_once_after_the_discard() {
     );
     assert_eq!(
         controller(&runner, kharn),
-        P0,
-        "REACH: the reversion was already published"
+        P1,
+        "CR 514.1: selection precedes the until-end-of-turn control reversion"
     );
+    let saved = engine::types::game_state::PersistedGameState::capture(runner.state().clone());
+    let saved = serde_json::to_value(saved).expect("serialize cleanup selection");
+    let restored = serde_json::from_value::<engine::types::game_state::PersistedGameState>(saved)
+        .expect("decode cleanup selection")
+        .into_game_state()
+        .expect("restore cleanup selection");
+    runner = GameRunner::from_state(restored);
 
     runner
         .act(GameAction::SelectCards {

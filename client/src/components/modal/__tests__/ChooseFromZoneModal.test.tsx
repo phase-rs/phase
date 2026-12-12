@@ -1,7 +1,7 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChooseFromZoneConstraint, GameObject } from "../../../adapter/types.ts";
+import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -25,15 +25,15 @@ function artifactCreature(id: number, manaValue: number) {
 }
 
 function seed(cards: GameObject[], {
-  count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1,
+  count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
-  player?: number; sourceId?: number;
+  player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
 } = {}) {
   const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
     .chooseFromZoneChoice({
       player, source_id: sourceId, cards: cards.map((card) => card.id),
-      count, up_to: upTo, constraint,
+      count, up_to: upTo, constraint, prior_choices: priorChoices,
     }).build();
   setGameStoreForTest({ gameState, gameMode: "online" });
 }
@@ -71,6 +71,47 @@ describe("ChooseFromZone modal", () => {
     render(<CardChoiceModal />);
     cards.forEach(select);
     confirm(cards.map((card) => card.id));
+  });
+
+  it.each([false, true])("matches identical candidates by their public IDs (face down: %s)", async (faceDown) => {
+    const cards = [41, 73].map((id) => gameObjectFactory.creature().onBattlefield()
+      .withId(id).named(faceDown ? "Private face" : "Same creature")
+      .params({ face_down: faceDown }).build());
+    const chosen = { id: 73, public_name: faceDown ? null : "Same creature" };
+    useMultiplayerStore.setState({ playerNames: new Map([[1, "Alice"], [2, "Bob"], [3, "Cara"]]) });
+    seed(cards, { count: 1, upTo: false, constraint: null, priorChoices: [
+      { player: 1, chosen }, { player: 2, chosen: null }, { player: 3, chosen },
+      { player: 0, chosen: { id: 92, public_name: "Removed" } },
+    ] });
+    render(<CardChoiceModal />);
+    const list = screen.getByRole("list", { name: "Previous choices" });
+    const rows = within(list).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      `Alice — ${faceDown ? "" : "Same creature · "}Object #73`, "Bob — Declined",
+      `Cara — ${faceDown ? "" : "Same creature · "}Object #73`, "You — Removed · Object #92",
+    ]);
+    expect(list).not.toHaveTextContent("Private face");
+    const label = within(rows[0]).getByText("Object #73").textContent!;
+    fireEvent.click(rows[0]);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Confirm" })).toBeDisabled();
+    for (const id of [41, 73]) {
+      const button = screen.getByRole("button", { name: new RegExp(`Object #${id}`) });
+      await waitFor(() => expect(within(button).getByText(`Object #${id}`)).toBeVisible());
+    }
+    const match = screen.getByRole("button", { name: new RegExp(label) });
+    fireEvent.click(match);
+    expect(within(match).getByText(label)).toBeVisible();
+    confirm([73]);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([undefined, []])("omits empty history and candidate IDs", async (priorChoices) => {
+    seed([artifactCreature(41, 1)], { priorChoices });
+    render(<CardChoiceModal />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm" })).toBeVisible());
+    expect(screen.queryByRole("list", { name: "Previous choices" })).toBeNull();
+    expect(screen.queryByText("Object #41")).toBeNull();
   });
 
   it("submits an empty selection with visible eligible candidates", () => {

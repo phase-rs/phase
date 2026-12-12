@@ -2,14 +2,15 @@
 //!
 //! Exercises all four building blocks together through the full engine pipeline:
 //! - Adventure casting (face choice, exile-on-resolve, countered-to-graveyard)
-//! - Casting creature from exile with AdventureCreature permission
+//! - Playing the card from exile with AdventureCreature permission (creature cast, land play)
 //! - BecomesTarget trigger with event-context target resolution
 //! - Damage prevention restriction (AddRestriction effect)
 //! - Full Bonecrusher Giant lifecycle
 
-use engine::ai_support::legal_actions;
+use engine::ai_support::{candidate_actions, legal_actions};
 use engine::game::game_object::BackFaceData;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, CastingPermission, Effect, GameRestriction, QuantityExpr,
@@ -26,6 +27,8 @@ use engine::types::player::PlayerId;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use std::sync::Arc;
+
+use crate::support::shared_card_db;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -248,7 +251,7 @@ fn land_front_adventure_offers_only_its_castable_spell_face() {
 // Test 2: Adventure spell resolves to exile
 // ---------------------------------------------------------------------------
 
-/// CR 715.4: When an Adventure spell resolves, the card goes to exile
+/// CR 715.3d: When an Adventure spell resolves, the card goes to exile
 /// (not graveyard) with AdventureCreature permission.
 #[test]
 fn adventure_exile_on_resolve() {
@@ -311,7 +314,7 @@ fn adventure_exile_on_resolve() {
 // Test 3: Countered Adventure goes to graveyard
 // ---------------------------------------------------------------------------
 
-/// CR 715.4: If an Adventure spell is countered (moved from stack to graveyard
+/// CR 715.3d: If an Adventure spell is countered (moved from stack to graveyard
 /// without resolving), it goes to graveyard (not exile) and does NOT get
 /// AdventureCreature permission.
 ///
@@ -381,7 +384,7 @@ fn adventure_countered_to_graveyard() {
 // Test 4: Cast creature from exile
 // ---------------------------------------------------------------------------
 
-/// CR 715.5: A card in exile with AdventureCreature permission can be cast
+/// CR 715.3d: A card in exile with AdventureCreature permission can be cast
 /// as a creature from exile. No face choice is prompted (always creature).
 #[test]
 fn adventure_cast_creature_from_exile() {
@@ -664,6 +667,22 @@ fn bonecrusher_full_flow() {
     // --- Turn 2: Cast creature from exile ---
     add_mana(&mut runner, P0, ManaType::Red, 3);
 
+    // CR 715.3d + CR 305.1: a creature-front adventurer is played from exile by
+    // casting it; the land-play route stays closed to a nonland card.
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == obj_id)
+        ),
+        "the exiled creature face must be offered as a cast; legal actions: {actions:?}"
+    );
+    assert!(
+        !actions.iter().any(
+            |action| matches!(action, GameAction::PlayLand { object_id, .. } if *object_id == obj_id)
+        ),
+        "a creature-front adventurer must not be offered as a land play"
+    );
+
     // Should not prompt for face choice from exile
     let result = runner
         .act(GameAction::CastSpell {
@@ -772,4 +791,305 @@ fn garenbrig_squire_triggers_only_for_adventure_creature_casts() {
     let squire_after_adventure = runner.state().objects.get(&squire).unwrap();
     assert_eq!(squire_after_adventure.power, Some(3));
     assert_eq!(squire_after_adventure.toughness, Some(3));
+}
+
+// ---------------------------------------------------------------------------
+// Test 9: Land-front Adventure played as a land from exile
+// ---------------------------------------------------------------------------
+
+/// Stages the real Lindblum, Industrial Regency // Mage Siege in P0's hand with
+/// `hand_extras` (each a real card put into its player's hand), casts Mage Siege
+/// as the Adventure and resolves it during P0's precombat main phase. Both
+/// libraries are seeded so later draw steps have cards. Returns the runner,
+/// Lindblum's id, and the extra cards' ids in order.
+fn lindblum_resolved_to_exile(
+    hand_extras: &[(PlayerId, &str)],
+) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["P0 Filler A", "P0 Filler B", "P0 Filler C"]);
+    scenario.with_library_top(P1, &["P1 Filler A", "P1 Filler B", "P1 Filler C"]);
+    let lindblum = scenario.add_real_card(P0, "Lindblum, Industrial Regency", Zone::Hand, db);
+    let extras = hand_extras
+        .iter()
+        .map(|&(player, name)| scenario.add_real_card(player, name, Zone::Hand, db))
+        .collect();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    add_mana(&mut runner, P0, ManaType::Red, 3);
+
+    runner.cast(lindblum).adventure_face(false).resolve();
+
+    let state = runner.state();
+    let obj = &state.objects[&lindblum];
+    assert_eq!(
+        obj.zone,
+        Zone::Exile,
+        "CR 715.3d: the resolved Adventure must be exiled"
+    );
+    assert!(
+        obj.card_types.core_types.contains(&CoreType::Land),
+        "CR 715.4: in exile the card has only its land characteristics"
+    );
+    assert!(
+        obj.casting_permissions
+            .contains(&CastingPermission::AdventureCreature),
+        "CR 715.3d: the resolved Adventure must carry its play-from-exile permission"
+    );
+    assert!(state.stack.is_empty(), "Mage Siege must have resolved");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority after Mage Siege resolves, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.lands_played_this_turn, 0);
+    (runner, lindblum, extras)
+}
+
+fn play_land(runner: &GameRunner, object_id: ObjectId) -> GameAction {
+    GameAction::PlayLand {
+        object_id,
+        card_id: runner.state().objects[&object_id].card_id,
+    }
+}
+
+fn lands_played_by(runner: &GameRunner, player: PlayerId) -> u8 {
+    runner
+        .state()
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .expect("player exists")
+        .lands_played_this_turn
+}
+
+/// Advances turn by turn to `player`'s precombat main phase, declaring no
+/// attackers at any declare-attackers prompt on the way. Callers assert the
+/// reached turn and phase.
+fn advance_to_precombat_main_of(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..6 {
+        if runner.state().active_player == player && runner.state().phase == Phase::PreCombatMain {
+            return;
+        }
+        if matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            runner
+                .declare_attackers(&[])
+                .expect("a player may declare no attackers");
+            runner.advance_until_stack_empty();
+            continue;
+        }
+        runner.advance_to_phase(Phase::End);
+        runner.advance_to_phase(Phase::PreCombatMain);
+    }
+}
+
+/// CR 715.3d + CR 116.2a: after Mage Siege resolves, its owner may play the
+/// exiled Lindblum as a land: the land special action is offered to the player
+/// and the AI, never a cast (CR 305.1), and it enters tapped from its own
+/// "This land enters tapped." (CR 614.1d) as the turn's land play.
+#[test]
+fn land_front_adventure_is_playable_as_a_land_from_exile() {
+    let (mut runner, lindblum, extras) = lindblum_resolved_to_exile(&[(P0, "Mountain")]);
+    let mountain = extras[0];
+    let play = play_land(&runner, lindblum);
+    let play_mountain = play_land(&runner, mountain);
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.contains(&play),
+        "CR 715.3d: the exiled land-front Adventure must be playable as a land; legal actions: {actions:?}"
+    );
+    assert!(
+        actions.contains(&play_mountain),
+        "reach guard: the hand land is offered before any land play"
+    );
+    assert!(
+        !actions.iter().any(
+            |action| matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == lindblum)
+        ),
+        "CR 305.1: a land card is never cast as a spell"
+    );
+    assert!(
+        candidate_actions(runner.state())
+            .iter()
+            .any(|candidate| candidate.action == play),
+        "the AI candidate surface must offer the exiled land play"
+    );
+
+    runner
+        .act(play)
+        .expect("the exiled land-front Adventure must be played as a land");
+
+    let state = runner.state();
+    let obj = &state.objects[&lindblum];
+    assert_eq!(obj.zone, Zone::Battlefield);
+    assert!(
+        obj.tapped,
+        "CR 614.1d: Lindblum's own replacement makes it enter tapped"
+    );
+    assert!(
+        !obj.casting_permissions
+            .contains(&CastingPermission::AdventureCreature),
+        "CR 400.7: the permission ends when the card leaves exile"
+    );
+    assert_eq!(state.lands_played_this_turn, 1);
+    assert_eq!(lands_played_by(&runner, P0), 1);
+    assert!(
+        state.stack.is_empty(),
+        "CR 116.2a: a land play uses no stack"
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 keeps priority after the land play, got {:?}",
+        state.waiting_for
+    );
+    assert!(
+        !legal_actions(state).contains(&play_mountain),
+        "CR 305.2b: the exiled land play spent the turn's land drop"
+    );
+}
+
+/// CR 305.2b + CR 715.3d: the exiled land-front Adventure obeys the normal land
+/// allowance; once the turn's land drop is used it can't be played.
+#[test]
+fn exiled_land_front_adventure_respects_the_used_land_drop() {
+    let (mut runner, lindblum, extras) = lindblum_resolved_to_exile(&[(P0, "Mountain")]);
+    let mountain = extras[0];
+    let play = play_land(&runner, lindblum);
+    let play_mountain = play_land(&runner, mountain);
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.contains(&play),
+        "reach guard: the exiled land play is offered while the drop is unused; legal actions: {actions:?}"
+    );
+    assert!(actions.contains(&play_mountain));
+
+    runner
+        .act(play_mountain)
+        .expect("the hand Mountain uses the turn's land drop");
+    assert_eq!(runner.state().objects[&mountain].zone, Zone::Battlefield);
+    assert_eq!(runner.state().lands_played_this_turn, 1);
+
+    assert!(
+        !legal_actions(runner.state()).contains(&play),
+        "CR 305.2b: no land play remains for the exiled Adventure"
+    );
+    assert!(
+        runner.act(play).is_err(),
+        "CR 305.2b: the action gate must refuse the exiled land play"
+    );
+    assert_eq!(runner.state().objects[&lindblum].zone, Zone::Exile);
+    assert_eq!(runner.state().lands_played_this_turn, 1);
+}
+
+/// CR 116.2a: the exiled land-front Adventure is played only while the stack
+/// is empty.
+#[test]
+fn exiled_land_front_adventure_waits_for_an_empty_stack() {
+    let (mut runner, lindblum, extras) = lindblum_resolved_to_exile(&[(P0, "Lightning Bolt")]);
+    let bolt = extras[0];
+    let play = play_land(&runner, lindblum);
+
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.contains(&play),
+        "reach guard: the exiled land play is offered on an empty stack; legal actions: {actions:?}"
+    );
+
+    add_mana(&mut runner, P0, ManaType::Red, 1);
+    let mut committed = runner.cast(bolt).target_player(P1).commit();
+    assert!(
+        !committed.state().stack.is_empty(),
+        "Lightning Bolt must be on the stack"
+    );
+    assert!(
+        matches!(committed.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority with Bolt on the stack, got {:?}",
+        committed.state().waiting_for
+    );
+    assert!(
+        !legal_actions(committed.state()).contains(&play),
+        "CR 116.2a: a land can't be played while the stack is non-empty"
+    );
+    assert!(
+        committed.act(play).is_err(),
+        "CR 116.2a: the action gate must refuse the land play on a non-empty stack"
+    );
+    assert_eq!(committed.state().objects[&lindblum].zone, Zone::Exile);
+}
+
+/// CR 305.3 + CR 715.3d: only that player (who cast Mage Siege, here also its
+/// owner) may play it, and only on their own turn; the permission lasts for as long as the card remains exiled, so
+/// it is still usable on the owner's next turn.
+#[test]
+fn exiled_land_front_adventure_is_played_only_on_its_owners_turn() {
+    let (mut runner, lindblum, extras) = lindblum_resolved_to_exile(&[(P1, "Mountain")]);
+    let p1_mountain = extras[0];
+    let play = play_land(&runner, lindblum);
+    let play_p1_mountain = play_land(&runner, p1_mountain);
+
+    advance_to_precombat_main_of(&mut runner, P1);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1 must hold priority in its main phase, got {:?}",
+        runner.state().waiting_for
+    );
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.contains(&play_p1_mountain),
+        "reach guard: P1's own land plays enumerate; legal actions: {actions:?}"
+    );
+    assert!(
+        !actions.contains(&play),
+        "CR 715.3d: only that player may play the exiled card, not the opponent"
+    );
+
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 may pass priority");
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must receive priority in P1's main phase, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !legal_actions(runner.state()).contains(&play),
+        "CR 305.3: P0 can't play a land on P1's turn"
+    );
+    assert!(
+        runner.act(play.clone()).is_err(),
+        "CR 305.3: the action gate must refuse a land play on the opponent's turn"
+    );
+    assert_eq!(runner.state().objects[&lindblum].zone, Zone::Exile);
+
+    advance_to_precombat_main_of(&mut runner, P0);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == P0),
+        "P0 must hold priority in its next main phase, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&lindblum].zone, Zone::Exile);
+    let actions = legal_actions(runner.state());
+    assert!(
+        actions.contains(&play),
+        "CR 715.3d: the permission lasts while the card remains exiled; legal actions: {actions:?}"
+    );
+    runner
+        .act(play)
+        .expect("P0 may play the exiled land on its next turn");
+    assert_eq!(runner.state().objects[&lindblum].zone, Zone::Battlefield);
 }

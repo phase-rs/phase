@@ -3105,90 +3105,28 @@ fn parse_legacy_replicate_mana(text: &str) -> Option<Keyword> {
     })))
 }
 
-/// CR 702.41a: Parse the text from "Affinity for [text]" into the permanents
-/// counted for the cost reduction.
-/// CR 205.2: Map a single (possibly plural) card-type word to its `TypeFilter`.
-/// Used by `parse_affinity_type` to recognize "affinity for planeswalkers" /
-/// "affinity for artifact creatures" as card types rather than subtypes. Returns
-/// `None` for any word that is not a card type (e.g. a creature subtype), so a
-/// multi-word phrase only becomes a type conjunction when every word is a type.
-fn affinity_card_type_word(word: &str) -> Option<super::ability::TypeFilter> {
-    use super::ability::TypeFilter;
-    // Singularize: "sorceries" → "sorcery"; otherwise strip a trailing plural 's'.
-    let singular = word
-        .strip_suffix("ies")
-        .map(|stem| format!("{stem}y"))
-        .unwrap_or_else(|| word.strip_suffix('s').unwrap_or(word).to_string());
-    Some(match singular.as_str() {
-        "artifact" => TypeFilter::Artifact,
-        "creature" => TypeFilter::Creature,
-        "land" => TypeFilter::Land,
-        "enchantment" => TypeFilter::Enchantment,
-        "planeswalker" => TypeFilter::Planeswalker,
-        "instant" => TypeFilter::Instant,
-        "sorcery" => TypeFilter::Sorcery,
-        "battle" => TypeFilter::Battle,
-        _ => return None,
-    })
-}
-
-fn parse_affinity_type(s: &str) -> Option<TypedFilter> {
-    use super::ability::TypeFilter;
-    // MTGJSON provides "Affinity for artifacts" — FromStr splits on first ':' giving
-    // param "for artifacts". Strip the "for " prefix if present.
+fn parse_affinity_type(s: &str) -> TypedFilter {
     let s = s.strip_prefix("for ").unwrap_or(s);
-    let lower = s.to_ascii_lowercase();
-    match lower.as_str() {
-        "artifacts" => Some(TypedFilter::new(TypeFilter::Artifact)),
-        "creatures" => Some(TypedFilter::creature()),
-        "lands" => Some(TypedFilter::land()),
-        "enchantments" => Some(TypedFilter::new(TypeFilter::Enchantment)),
-        "tokens" => Some(TypedFilter::creature().properties(vec![FilterProp::Token])),
-        "equipment" => {
-            Some(TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()))
-        }
-        _ => {
-            // CR 205.2 + CR 702.41a: "Affinity for <card type(s)>" — a card type
-            // ("planeswalkers", Tomik, Wielder of Law) or a type combination
-            // ("artifact creatures", Urza, Chief Artificer). Tokenize and map each
-            // singularized word to a card type; if EVERY word is a card type, build
-            // a conjunctive type filter (CR 205: all type constraints must match),
-            // not a bogus multi-word subtype. Otherwise fall through to subtype.
-            if let Some(types) = lower
-                .split_whitespace()
-                .map(affinity_card_type_word)
-                .collect::<Option<Vec<TypeFilter>>>()
-            {
-                if let Some((first, rest)) = types.split_first() {
-                    let mut filter = TypedFilter::new(first.clone());
-                    for ty in rest {
-                        filter = filter.with_type(ty.clone());
-                    }
-                    return Some(filter);
-                }
-            }
-            // CR 702.41a + CR 205.3: otherwise the text is a subtype. Use the shared
-            // subtype parser first so irregular plurals such as "Elves" are
-            // canonicalized to their rules name ("Elf"). Unknown names are still
-            // valid subtypes (for example, Daleks), so retain the generic fallback.
-            let subtype = super::text_grammar::parse_subtype(s)
-                .filter(|(_, consumed)| *consumed == s.len())
-                .map(|(subtype, _)| subtype)
-                .unwrap_or_else(|| {
-                    let capitalized = capitalize_first(s);
-                    // Unknown plural subtype words retain the legacy fallback
-                    // ("Daleks" → "Dalek"), while values returned by
-                    // `parse_subtype` above are already canonical and must not be
-                    // singularized again ("Fungus" and "Locus" stay unchanged).
-                    if capitalized.ends_with('s') && capitalized != "Plains" {
-                        capitalized[..capitalized.len() - 1].to_string()
-                    } else {
-                        capitalized
-                    }
-                });
-            Some(TypedFilter::default().subtype(subtype))
+    if let Ok((rest, filter)) = super::text_grammar::parse_affinity_payload(&s.to_lowercase()) {
+        if rest.trim().is_empty() {
+            return filter;
         }
     }
+
+    // The direct FromStr API retains its legacy open-ended subtype payload.
+    // Oracle routes call the grammar directly and check the remainder.
+    let subtype = super::text_grammar::parse_subtype(s)
+        .filter(|(_, consumed)| *consumed == s.len())
+        .map(|(subtype, _)| subtype)
+        .unwrap_or_else(|| {
+            let capitalized = capitalize_first(s);
+            if capitalized.ends_with('s') && capitalized != "Plains" {
+                capitalized[..capitalized.len() - 1].to_string()
+            } else {
+                capitalized
+            }
+        });
+    TypedFilter::default().subtype(subtype)
 }
 
 /// CR 303.4a + CR 702.5a: Parse an `Enchant <text>` MTGJSON parameter into the
@@ -3424,9 +3362,7 @@ impl FromStr for Keyword {
                         .unwrap_or_else(|| Keyword::Unknown(s.to_string())));
                 }
                 if kw == "affinity" {
-                    if let Some(tf) = parse_affinity_type(rest) {
-                        return Ok(Keyword::Affinity(tf));
-                    }
+                    return Ok(Keyword::Affinity(parse_affinity_type(rest)));
                 }
                 // CR 702.176a: "Impending N—{cost}" — space-separated form from Oracle
                 // text and MTGJSON keyword arrays (no colon). Extract N before the em-dash.
@@ -3570,10 +3506,7 @@ impl FromStr for Keyword {
                     )))
                 }
                 "affinity" => {
-                    if let Some(tf) = parse_affinity_type(p) {
-                        return Ok(Keyword::Affinity(tf));
-                    }
-                    // Fall through to Unknown for unrecognized affinity types
+                    return Ok(Keyword::Affinity(parse_affinity_type(p)));
                 }
                 "echo" => return Ok(Keyword::Echo(EchoCost::Mana(parse_keyword_mana_cost(p)))),
                 "outlast" => return Ok(Keyword::Outlast(parse_keyword_mana_cost(p))),
@@ -6877,7 +6810,8 @@ mod tests {
             quantity,
             Keyword::Firebending(QuantityExpr::Ref {
                 qty: crate::types::ability::QuantityRef::Power {
-                    scope: crate::types::ability::ObjectScope::Source
+                    scope: crate::types::ability::ObjectScope::Source,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 }
             })
         );

@@ -333,6 +333,18 @@ impl Player {
         self.sleeve = DisplayOnly::new(sleeve);
     }
 
+    /// CR 402.3: arrangement may change, but every hand occurrence must remain unique.
+    pub(crate) fn hand_matches(&self, cards: &[ObjectId]) -> bool {
+        if self.hand.len() != cards.len() {
+            return false;
+        }
+        if self.hand.iter().eq(cards) {
+            return true;
+        }
+        let mut remaining: HashSet<_> = self.hand.iter().copied().collect();
+        remaining.len() == cards.len() && cards.iter().all(|id| remaining.remove(id))
+    }
+
     /// CR 101.4 + CR 608.2d: The number this player most recently chose for a
     /// per-player `Effect::Choose { ChoiceType::NumberRange }` ("each player
     /// secretly chooses a number 0 or greater"). `None` when this player has

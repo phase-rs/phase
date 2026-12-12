@@ -723,7 +723,7 @@ fn scheming_symmetry_shape_resolves_from_deceptive_divinations_chaos_trigger() {
         assert_eq!(runner.state().library_of(seat).front(), Some(&pick));
     }
     assert_eq!(shuffled_seats(&events), [P0, P1]);
-    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == trigger)).count(), 1);
+    assert_eq!(events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == trigger)).count(), 1);
     assert_completion(&runner, plane, &events);
 }
 

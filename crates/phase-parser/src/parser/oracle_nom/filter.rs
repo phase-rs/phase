@@ -8,7 +8,7 @@ use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alphanumeric1, space0, space1};
 use nom::combinator::{map, not, opt, value};
-use nom::sequence::{preceded, terminated};
+use nom::sequence::{delimited, preceded, terminated};
 use nom::Parser;
 
 use super::error::OracleResult;
@@ -29,6 +29,60 @@ use crate::types::zones::Zone;
 pub use crate::types::text_grammar::{
     parse_card_type_count_property, parse_color_property, parse_property_filter, parse_zone_filter,
 };
+
+/// CR 608.2c: "not chosen this way" names the objects left out of the
+/// preceding instruction's choice. Callers handle the leading space and what follows.
+pub(crate) fn parse_not_chosen_this_way(input: &str) -> OracleResult<'_, &str> {
+    tag("not chosen this way").parse(input)
+}
+
+/// The cost slot an `{X}`-in-cost qualifier names: a spell's mana cost
+/// (CR 202.1) or an ability's activation cost (CR 602.1a: everything before
+/// the colon). A spell qualifier accepts only `Mana` and an activation
+/// qualifier only `Activation`, so the two slots never cross.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CostSlot {
+    Mana,
+    Activation,
+}
+
+pub(crate) fn parse_cost_slot(input: &str) -> OracleResult<'_, CostSlot> {
+    alt((
+        value(CostSlot::Mana, tag("mana")),
+        value(CostSlot::Activation, tag("activation")),
+    ))
+    .parse(input)
+}
+
+/// CR 107.3a + CR 202.1 / CR 602.1a: The shared filter grammar for an `{X}` in a
+/// spell's mana cost or in an ability's activation cost, after "with", in both
+/// printed forms: "(an) {x} in its/their <slot> cost(s)" (Brass Infiniscope,
+/// Magus Lucea Kane, Rosheen) and "a(n) <slot> cost that contains {x}"
+/// (Unbound Flourishing). Returns the named slot; callers decide which slot
+/// they accept.
+pub(crate) fn parse_x_in_cost_predicate(input: &str) -> OracleResult<'_, CostSlot> {
+    let cost = || terminated(tag(" cost"), opt(tag("s")));
+    terminated(
+        alt((
+            delimited(
+                (
+                    opt(tag("an ")),
+                    tag("{x} in "),
+                    alt((tag("its "), tag("their "))),
+                ),
+                parse_cost_slot,
+                cost(),
+            ),
+            delimited(
+                alt((tag("an "), tag("a "))),
+                parse_cost_slot,
+                (cost(), tag(" that contains {x}")),
+            ),
+        )),
+        not(alphanumeric1),
+    )
+    .parse(input)
+}
 
 /// CR 201.2 + CR 201.2a: "not named <name>" — a NAME predicate, lowered to
 /// `Not(Named)`. It's never a self-exclusion (`Another`): a different object
@@ -85,8 +139,9 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
     .parse(input)
 }
 
-/// Parse a *bare* zone name with NO preposition lead-in: "exile",
-/// "a graveyard", "their graveyard", "a library", "their library", "the stack".
+/// Parse a bare zone name with NO preposition lead-in: "exile", "graveyard",
+/// "hand", "library", "the stack", and the corresponding battlefield,
+/// command-zone, and plural forms.
 ///
 /// Companion to [`parse_zone_filter`] (which requires an "in/on/of/from <zone>"
 /// preposition) and [`parse_enters_origin_zone`] (which requires the "from
@@ -96,15 +151,39 @@ pub fn parse_enters_origin_zone(input: &str) -> OracleResult<'_, Zone> {
 /// `tag("from exile")` does not fit because the grammatical lead-in is "being
 /// cast from ". For the plain "would enter from <zone>" suffix, prefer
 /// [`parse_enters_origin_zone`] directly. Composed in the same
-/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`].
+/// `value(Zone::X, tag(...))` idiom as [`parse_zone_filter`]. Possessives are
+/// intentionally not part of this parser; callers that own the grammatical
+/// qualifier must parse it before calling this zone-name combinator.
 pub fn parse_zone_word(input: &str) -> OracleResult<'_, Zone> {
     alt((
-        value(Zone::Exile, tag("exile")),
-        value(Zone::Graveyard, tag("a graveyard")),
-        value(Zone::Graveyard, tag("their graveyard")),
-        value(Zone::Library, tag("a library")),
-        value(Zone::Library, tag("their library")),
-        value(Zone::Stack, tag("the stack")),
+        value(
+            Zone::Battlefield,
+            alt((
+                tag("the battlefield"),
+                tag("battlefields"),
+                tag("battlefield"),
+            )),
+        ),
+        // CR 408: the command zone is a shared zone and its printed name is
+        // commonly preceded by "the".
+        value(
+            Zone::Command,
+            alt((tag("the command zone"), tag("command zone"))),
+        ),
+        value(Zone::Graveyard, alt((tag("graveyards"), tag("graveyard")))),
+        value(
+            Zone::Exile,
+            alt((
+                tag("your exile"),
+                tag("their exile"),
+                tag("the exile"),
+                tag("exiles"),
+                tag("exile"),
+            )),
+        ),
+        value(Zone::Hand, alt((tag("hands"), tag("hand")))),
+        value(Zone::Library, alt((tag("libraries"), tag("library")))),
+        value(Zone::Stack, alt((tag("the stack"), tag("stack")))),
     ))
     .parse(input)
 }
@@ -958,6 +1037,27 @@ mod tests {
     #[test]
     fn test_parse_zone_filter_failure() {
         assert!(parse_zone_filter("under the rug").is_err());
+    }
+
+    /// The zone-token vocabulary is shared by target type suffixes and
+    /// cast-origin suffixes; grammatical possessives belong to the caller's
+    /// qualifier parser rather than to this zone-name combinator.
+    #[test]
+    fn test_parse_zone_word_shared_vocabulary() {
+        for (text, expected) in [
+            ("battlefield", Zone::Battlefield),
+            ("the battlefield", Zone::Battlefield),
+            ("hands", Zone::Hand),
+            ("graveyard", Zone::Graveyard),
+            ("exiles", Zone::Exile),
+            ("libraries", Zone::Library),
+            ("the command zone", Zone::Command),
+            ("the stack", Zone::Stack),
+        ] {
+            let (rest, actual) = parse_zone_word(text).unwrap_or_else(|_| panic!("{text}"));
+            assert!(rest.is_empty(), "{text} left remainder: {rest:?}");
+            assert_eq!(actual, expected, "{text}");
+        }
     }
 
     #[test]

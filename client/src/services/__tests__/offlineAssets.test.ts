@@ -401,11 +401,12 @@ describe("prepareOfflineAssets", () => {
       return Promise.reject(new Error(`Unexpected fetch: ${url}`));
     });
     vi.stubGlobal("fetch", fetchMock);
-    wasm.loadCardDatabase.mockImplementation(async (payload: string) => {
-      wasm.cardDatabasePayload = payload;
-      const cardData = JSON.parse(payload) as Record<string, unknown>;
+    wasm.loadCardDatabase.mockImplementation(async (payload: Uint8Array) => {
+      const text = new TextDecoder().decode(payload);
+      wasm.cardDatabasePayload = text;
+      const cardData = JSON.parse(text) as Record<string, unknown>;
       const lightningBolt = cardData["lightning bolt"];
-      wasm.cardDatabaseLoaded = payload === minimalCardDataExport
+      wasm.cardDatabaseLoaded = text === minimalCardDataExport
         && Object.keys(cardData).length > 0
         && typeof lightningBolt === "object"
         && lightningBolt !== null
@@ -441,7 +442,7 @@ describe("prepareOfflineAssets", () => {
         deckLibrary: { status: "not-installed" },
       },
     });
-    expect(wasm.loadCardDatabase).toHaveBeenCalledWith(minimalCardDataExport);
+    expect(new TextDecoder().decode(wasm.loadCardDatabase.mock.lastCall![0])).toBe(minimalCardDataExport);
     expect(wasm.cardDatabaseLoaded).toBe(true);
 
     fetchMock.mockClear();

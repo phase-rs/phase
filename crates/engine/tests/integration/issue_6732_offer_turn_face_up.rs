@@ -201,12 +201,23 @@ fn check_warbreak_morph_x() {
             .id();
         let mut runner = scenario.build();
         let card_id = runner.state().objects[&trumpet].card_id;
+        for _ in 0..3 {
+            runner.state_mut().players[P0.0 as usize]
+                .mana_pool
+                .add(ManaUnit::new(
+                    ManaType::Colorless,
+                    ObjectId(0),
+                    false,
+                    vec![],
+                ));
+        }
         runner
             .act(GameAction::PlayFaceDown {
                 object_id: trumpet,
                 card_id,
             })
             .expect("Warbreak is played face down");
+        runner.advance_until_stack_empty();
         runner.state_mut().players[P0.0 as usize]
             .mana_pool
             .add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));

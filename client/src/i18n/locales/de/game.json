@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Bisherige Entscheidungen",
+    "declined": "Verzichtet",
+    "object": "Objekt Nr. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "Warten",
@@ -232,7 +237,8 @@
     "resolveAll": "Alles auflösen",
     "resolveAllTooltip": "Gib die Priorität weiter ab, während sich der Stapel auflöst. Eine erforderliche Wahl oder ein Stopp kann es unterbrechen.",
     "priorityTooltip": "Priorität abgeben. Wenn der Stapel leer ist, rückt dies durch das aktuelle Prioritätsfenster vor. Tastenkürzel: Leertaste.",
-    "pass": "Abgeben",
+    "pass": "Zug abgeben",
+    "stopPassing": "Abgeben stoppen",
     "passToEndTooltip": "Bis zum Endschritt automatisch abgeben, sofern keine Wahl, kein Stopp oder die volle Kontrolle unterbricht. Tastenkürzel: Eingabe.",
     "autoPassing": "Automatisch bis zum Endschritt abgeben...",
     "resolvingStack": "Stapel wird aufgelöst..."
@@ -392,6 +398,7 @@
   },
   "player": {
     "opponent": "Geg {{seat}}",
+    "seat": "Platz {{seat}}",
     "cardsInHand": "Karten auf der Hand",
     "hand": "Hand",
     "creaturesAbbr": "Krt",
@@ -451,24 +458,16 @@
     "targetTotal_one": "{{count}} Angreifer · {{damage}} Schaden",
     "targetTotal_other": "{{count}} Angreifer · {{damage}} Schaden"
   },
-  "fullControl": {
-    "label": "Kontrolle",
-    "on": "Volle Kontrolle An",
-    "off": "Volle Kontrolle Aus",
-    "tooltip": "Prioritätsfenster halten, anstatt ruhige Stellen automatisch abgeben zu lassen. Tastenkürzel: F."
-  },
-  "passButton": {
-    "resolve": "Auflösen",
-    "done": "Fertig"
-  },
   "lifeTotal": {
     "playerLabel": "S{{seat}}",
+    "sharedTeam": "Gemeinsames Teamleben",
     "libraryLabel": "KARTEN",
     "libraryTooltip": "Die Horde hat keine Lebenspunkte — Schaden lässt sie stattdessen Karten von ihrer Bibliothek auf den Friedhof legen. Die Horde verliert, wenn ihre Bibliotheken leer sind und sie keine Kreaturen kontrolliert (dieses Deck: {{library}} Karten, {{creatures}} Kreaturen).",
     "creaturesLeft_one": "{{count}} Kreatur übrig",
     "creaturesLeft_few": "{{count}} Kreaturen übrig",
     "creaturesLeft_many": "{{count}} Kreaturen übrig",
-    "creaturesLeft_other": "{{count}} Kreaturen übrig"
+    "creaturesLeft_other": "{{count}} Kreaturen übrig",
+    "surplus": "{{life}} Lebenspunkte, {{surplus}} über dem Startwert"
   },
   "phaseStop": {
     "untapLabel": "Enttappschritt",
@@ -771,6 +770,7 @@
     "fillHint": "(Umschalt+Klick fügt alle einer Quelle hinzu)"
   },
   "hand": {
+    "reorderCard": "{{card}} zum Umsortieren ziehen",
     "viewFullHand_one": "Volle Hand ansehen ({{count}} Karte)",
     "viewFullHand_other": "Volle Hand ansehen ({{count}} Karten)",
     "handLabel": "Hand {{count}}",
@@ -883,6 +883,8 @@
     "dockLeft": "Stapel links andocken",
     "dockRight": "Stapel rechts andocken",
     "casting": "Wird gewirkt…",
+    "hideAbilityText": "Fähigkeitstext ausblenden",
+    "showAbilityText": "Fähigkeitstext anzeigen",
     "selectedModes": "Ausgewählte Modi",
     "next": "Weiter",
     "activated": "Aktiviert",
@@ -895,6 +897,7 @@
     "revealedCards": "Aufgedeckt: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} Mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} Farben",
     "paidKicked": "verstärkt",
     "paidKickedTimes": "verstärkt ×{{count}}",
@@ -962,8 +965,9 @@
       "orPlayer": "{{noun}} oder einen Spieler"
     },
     "confirmTap": "Tappen bestätigen ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Aktuelle Ziele behalten",
+    "keepRemainingCopyTargets": "Alle verbleibenden Ziele behalten",
     "keepCurrentTarget": "Dieses Ziel behalten",
+    "keepCurrentTargetAndContinue": "Dieses Ziel behalten und weiter",
     "skip": "Überspringen",
     "opponentChoice": "(nach Wahl des Gegners)",
     "chooseNewTarget": "Wähle das neue Ziel des Zauberspruchs",
@@ -1268,7 +1272,11 @@
       "backToDraft": "Zurück zum Draft",
       "continueRun": "Run fortsetzen",
       "backToLobby": "Zurück zur Lobby",
-      "rematch": "Revanche"
+      "rematch": "Revanche",
+      "viewBoard": "Spielfeld ansehen",
+      "showResults": "Ergebnis anzeigen",
+      "reviewBanner": "Spiel vorbei: Spielfeld wird angesehen",
+      "finalBoardUnavailable": "Endgültiges Spielfeld nicht verfügbar"
     },
     "abilityChoice": {
       "subtitleSneak": "Wähle, welcher Angreifer zurückkehrt (Sneak-Kosten)",
@@ -1410,7 +1418,8 @@
     "toasts": {
       "connectionFailed": "Verbindung fehlgeschlagen. Versuche es erneut oder ändere den Server in den Einstellungen.",
       "eliminatedSpectating": "Du bist ausgeschieden. Du schaust jetzt zu.",
-      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden"
+      "retainedTerminalUnreadable": "Die gespeicherte Zustellung des Endergebnisses konnte nicht gelesen werden",
+      "localSaveFailed": "Das aktuelle Spiel konnte nicht gespeichert werden."
     },
     "resumeReset": {
       "appUpdated": "Die App wurde aktualisiert und dein gespeichertes Spiel ist mit der neuen Version inkompatibel.",
@@ -1548,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Zum Umsortieren ziehen · die oberste Karte wird zuerst gezogen",
+    "moveCardEarlier": "{{card}} nach vorne verschieben",
+    "moveCardLater": "{{card}} nach hinten verschieben",
     "scry": {
       "title": "Hellsicht",
       "subtitle_one": "Sieh dir die oberste {{count}} Karte deiner Bibliothek an",
@@ -1561,6 +1572,8 @@
       "subtitleExact_other": "Wähle {{count}} Karten, um sie {{destination}} zu legen",
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte, um sie {{destination}} zu legen",
       "subtitleUpTo_other": "Wähle bis zu {{count}} Karten, um sie {{destination}} zu legen",
+      "subtitleManaValueUpTo_one": "Wähle bis zu {{count}} Karte mit einem Gesamtmanawert von {{value}} oder weniger, um sie {{destination}} zu legen",
+      "subtitleManaValueUpTo_other": "Wähle bis zu {{count}} Karten mit einem Gesamtmanawert von {{value}} oder weniger, um sie {{destination}} zu legen",
       "destinationTop": "oben auf deine Bibliothek",
       "destinationBattlefield": "auf das Schlachtfeld",
       "destinationHand": "auf deine Hand",
@@ -2243,7 +2256,7 @@
     "title": "Gegner wählen",
     "subtitle": "Wähle, welcher Gegner die Wahl trifft.",
     "orderTitle": "Nächsten Spieler wählen",
-    "orderSubtitle": "Wähle, für wen du als Nächstes auswählst.",
+    "orderSubtitle": "Wähle, wessen Auswahl als Nächstes ansteht.",
     "substituteTitle": "Spieler wählen",
     "substituteSubtitle": "Wähle, wer diese Wahl trifft."
   },
@@ -2584,6 +2597,7 @@
     "cost": {
       "card": "Karte",
       "cards": "Karten",
+      "countAnyNumber": "eine beliebige Anzahl",
       "filteredCard": "{{types}}-Karte",
       "filteredCards": "{{types}}-Karten",
       "nonType": "Nicht-{{type}}",
@@ -2762,7 +2776,7 @@
   "advance": {
     "resolve": "Auflösen",
     "passPriority": "Priorität abgeben",
-    "toPhase": "Zu {{phase}}"
+    "toNextTurn": "Nächster Zug"
   },
   "outsideGame": {
     "fromExile": "Aus dem Exil",
@@ -2896,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.",
     "aiDecisionVisibility": "KI-Entscheidungen anzeigen",
     "aiDecisionUnavailable": "KI-Entscheidungsdiagnosen sind für dieses Spiel nicht verfügbar."
   },
@@ -3174,5 +3189,36 @@
   },
   "triggerTag": {
     "more": "+{{n}} weitere"
+  },
+  "priorityControl": {
+    "label": "Prioritätssteuerung",
+    "FullControl": "Volle Kontrolle",
+    "Standard": "Normal",
+    "SkipLowUseWindows": "Weniger Stopps",
+    "AutoPass": "Auto-Passen",
+    "description": {
+      "FullControl": "Hält jedes Mal an, wenn du Priorität erhältst.",
+      "Standard": "Hält an, wenn du handeln kannst, und an deinen gesetzten Stopps.",
+      "SkipLowUseWindows": "Passt zusätzlich bei leerem Stapel im Versorgungs-, Zieh- und Endsegment in jedem Zug, auch mit einem Spontanzauber oder einer Fähigkeit. Deine Stopps gelten weiterhin.",
+      "AutoPass": "Passt in jedem Zeitfenster mit Priorität, auch bei Sprüchen und Fähigkeiten deiner Gegner. Hält nur bei Entscheidungen an, die das Spiel von dir verlangt, oder bis du den Modus ausschaltest."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Details zur Leiste",
+    "moreAria": "Weitere Details zur Leiste anzeigen"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Vor Zug 1",
+      "named": "{{player}} ist am Zug",
+      "noOwner": "Zug läuft weiter (kein aktiver Spieler)",
+      "teamNamed": "Zug von {{team}}",
+      "theirs": "Gegner ist am Zug",
+      "yourTeam": "Zug deines Teams",
+      "yours": "Du bist am Zug"
+    },
+    "status": {
+      "openingHands": "Starthände"
+    }
   }
 }

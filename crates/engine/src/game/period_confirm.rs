@@ -1284,7 +1284,7 @@ fn step(
     let before = outcomes_admitted().then(|| BeforeStep::of(replay));
     let from = events.len();
     events.extend(
-        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::Immediate)
+        apply_for_seat_with_mode(replay, seat, action, PublicFinalizeMode::RulesOnly)
             .map_err(|error| match error {
                 crate::game::engine::EngineError::LifeChangeUnrepresentable { player } => {
                     OfferRefusal::LifeChangeUnrepresentable { player }
@@ -1799,7 +1799,7 @@ fn decision_paths(prompt: &GameState, limit: usize) -> Option<(PromptKey, Vec<Ke
     for answer in answers {
         let mut next = prompt.clone();
         let action = answer_action(&next, &answer)?;
-        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::Immediate).ok()?;
+        apply_for_seat_with_mode(&mut next, seat, action, PublicFinalizeMode::RulesOnly).ok()?;
         let tails = if next.waiting_for.option_point().is_some() {
             decision_paths(&next, limit)?.1
         } else {
@@ -2614,8 +2614,7 @@ fn replay_base(frame: &GameState, holder: PlayerId) -> GameState {
 
 /// CR 117.3d: `state` with its standing-pass overlays cleared.
 fn without_standing_passes(mut state: GameState) -> GameState {
-    state.auto_pass.clear();
-    state.stack_resolution_session = None;
+    crate::game::priority::clear_pass_automation_for_probe(&mut state);
     state
 }
 
@@ -2976,12 +2975,6 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // self-copying tokens each trigger again, grows past the last repetition every time, so only
     // performing it counts the repetitions a take reaches: it is the counting replay's, as a spend
     // is.
-    let resolutions = |events: &[GameEvent]| {
-        events
-            .iter()
-            .filter(|event| matches!(event, GameEvent::StackResolved { .. }))
-            .count()
-    };
     let sign = match sign {
         Ok(PeriodSign::Unbounded(_))
             if second == CycleEnd::CameRound
@@ -2989,8 +2982,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                     != ObjectGrowthVerdict::ResourceRecurrence(Some(
                         RecurrenceCover::GrowthRead,
                     ))
-                && resolutions(&events[second_from..])
-                    > resolutions(&events[first_from..second_from]) =>
+                && super::engine_resolve_batch::stack_resolved_count(&events[second_from..])
+                    > super::engine_resolve_batch::stack_resolved_count(
+                        &events[first_from..second_from],
+                    ) =>
         {
             Ok(PeriodSign::Spend)
         }
@@ -4364,7 +4359,7 @@ pub fn performed_for_tests(state: &GameState) -> Option<Result<Vec<String>, Offe
     let items = period_items(play_trace::span_entries(state, span)?, span, state);
     let mut frame = state.clone();
     frame.waiting_for = WaitingFor::Priority { player: holder };
-    frame.auto_pass.clear();
+    crate::game::priority::clear_pass_automation_for_probe(&mut frame);
     let _probe = SimulationProbeGuard::enter();
     let frame = crate::game::visibility::proposer_hidden_view(&frame, holder);
     let end = FrameEnd::of(&frame, holder, span.reach);
@@ -4414,6 +4409,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

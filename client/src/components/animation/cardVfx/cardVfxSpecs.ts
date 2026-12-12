@@ -1,4 +1,4 @@
-import type { GameState, ManaColor, ObjectId, PlayerId, TargetRef } from "../../../adapter/types.ts";
+import type { ManaColor, ObjectId, PlayerId, TargetRef } from "../../../adapter/types.ts";
 import {
   type DamageCause,
   damageCauseOf,
@@ -6,8 +6,6 @@ import {
   resolvingSourceOf,
 } from "../../../animation/damageCause.ts";
 import type { AnimationEvent } from "../../../animation/types.ts";
-import { useAnimationStore } from "../../../stores/animationStore.ts";
-import { useGameStore } from "../../../stores/gameStore.ts";
 import { type AnimationImageSnapshot, visibleAnimationImageSnapshot } from "../ResolvedAnimationImage.tsx";
 import {
   type CardFlightSpec,
@@ -72,6 +70,8 @@ export interface DamageStrikeSpec {
   amount: number;
   pace: number;
   owningStepMs: number;
+  /** True while this hit has not landed. */
+  awaited?(): boolean;
 }
 
 /** A creature's blow landing where its slam strikes; the slam itself is the
@@ -87,6 +87,8 @@ export interface DamageBlowSpec {
   startMs: number;
   /** When the slam lands, after `startMs`, already paced. */
   impactDelayMs: number;
+  /** Only a blow no slam draws has it: whether the hit still waits to be shown. */
+  awaited?(): boolean;
 }
 
 /** A permanent a creature's slam strikes, rocking back from the blow; the
@@ -159,12 +161,6 @@ export type CardVfxSpec =
   | CounterChangeSpec
   | CoveredSpec;
 
-/** The pre-event state `damageCauseOf` reads, when a card VFX layer presents
- *  damage causes; `null` when every hit presents Classic. Hit timing reads it
- *  too, so a life total ticks when the strike lands. */
-export function damageCauseState(): GameState | null {
-  return useAnimationStore.getState().cardVfxReady ? useGameStore.getState().gameState : null;
-}
 
 /** Where the step reports `objectId` moving off the battlefield, if it does:
  *  the normalizer keeps a destruction's or sacrifice's move in its step. */

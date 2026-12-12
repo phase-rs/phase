@@ -26,9 +26,10 @@ use super::{capitalize, scan_contains_phrase, ParseContext};
 use crate::parser::oracle_ir::ast::{SearchLibraryDetails, SearchZoneList, SeekDetails};
 use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::{
-    AggregateFunction, Comparator, ControllerRef, FilterProp, ObjectProperty, ObjectScope,
-    QuantityExpr, QuantityRef, SearchDestinationSplit, SearchSelectionConstraint, SharedQuality,
-    SharedQualityRelation, TargetFilter, TypeFilter, TypedFilter,
+    AggregateFunction, ChooseFromZoneConstraint, Comparator, ControllerRef, FilterProp,
+    ObjectProperty, ObjectScope, QuantityExpr, QuantityRef, SearchDestinationSplit,
+    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter, TypeFilter,
+    TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 #[cfg(test)]
@@ -278,6 +279,26 @@ pub(crate) fn parse_total_mana_value_comparator(
     ))
     .parse(rest)?;
     Ok((rest, (comparator, amount as i32)))
+}
+
+/// CR 202.3 + CR 608.2d: "with total mana value <N> or less|greater" with a
+/// literal N — the whole-set budget a resolution-time chosen set carries.
+/// The numeric lookahead keeps X on the dynamic path (the shared comparator
+/// reads X as 0).
+pub(crate) fn parse_fixed_total_mana_value_budget(
+    input: &str,
+) -> OracleResult<'_, ChooseFromZoneConstraint> {
+    map(
+        preceded(
+            tag("with total mana value "),
+            preceded(
+                peek(nom_primitives::parse_number),
+                parse_total_mana_value_comparator,
+            ),
+        ),
+        |(comparator, value)| ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+    )
+    .parse(input)
 }
 
 fn parse_total_mana_value_constraint(
@@ -2316,7 +2337,7 @@ fn zone_for_scope(props: &[FilterProp]) -> Option<Zone> {
     })
 }
 
-fn owner_scope_non_battlefield_zones(filter: TargetFilter) -> TargetFilter {
+pub(super) fn owner_scope_non_battlefield_zones(filter: TargetFilter) -> TargetFilter {
     match filter {
         TargetFilter::Typed(mut typed) => {
             if let Some(controller) = typed.controller.clone() {
@@ -2682,9 +2703,7 @@ fn parse_search_filter_suffixes(
             }
         }
 
-        if let Some((prop, consumed)) =
-            parse_mana_value_suffix(remaining, &mut ParseContext::default())
-        {
+        if let Some((prop, consumed)) = parse_mana_value_suffix(remaining, ctx) {
             suffix.properties.push(prop);
             remaining = remaining[consumed..].trim_start();
             continue;
@@ -2705,37 +2724,20 @@ fn parse_search_filter_suffixes(
             continue;
         }
 
+        // CR 201.2c + CR 109.5: the comparison group is the permanents
+        // described by the entire noun phrase, including its controller.
         if let Ok((rest, _)) =
             tag::<_, _, OracleError<'_>>("with a different name than each ").parse(remaining)
         {
-            let end = rest
-                .find(" you control")
-                .unwrap_or_else(|| rest.find(',').unwrap_or(rest.len()));
-            let inner_type = rest[..end].trim();
-            let inner_filter = match inner_type {
-                "aura" => TargetFilter::Typed(
-                    TypedFilter::new(TypeFilter::Enchantment).subtype("Aura".to_string()),
-                ),
-                "creature" => TargetFilter::Typed(TypedFilter::creature()),
-                "enchantment" => TargetFilter::Typed(TypedFilter::new(TypeFilter::Enchantment)),
-                "artifact" => TargetFilter::Typed(TypedFilter::new(TypeFilter::Artifact)),
-                _ => {
-                    ctx.push_diagnostic(OracleDiagnostic::TargetFallback {
-                        context: "unrecognized inner type in different-name filter".into(),
-                        text: inner_type.into(),
-                        line_index: 0,
-                    });
-                    TargetFilter::Any
-                }
-            };
-            suffix.properties.push(FilterProp::DifferentNameFrom {
-                filter: Box::new(inner_filter),
-            });
-            let skip = rest
-                .find(" you control")
-                .map_or(end, |position| position + " you control".len());
-            remaining = rest[skip..].trim_start();
-            continue;
+            let (filter, rest) =
+                parse_type_phrase_folding_with_ctx(rest, &mut ctx.clone_player_antecedents());
+            if search_filter_has_meaningful_content(&filter) {
+                suffix.properties.push(FilterProp::DifferentNameFrom {
+                    filter: Box::new(filter),
+                });
+                remaining = rest.trim_start();
+                continue;
+            }
         }
 
         // Dispatch-loop diagnostic: unmatched trailing text indicates a parser gap
@@ -2902,10 +2904,83 @@ pub(super) fn parse_stated_search_destination(lower: &str) -> Option<Zone> {
 mod tests {
     use super::*;
     use crate::types::ability::{
-        AttachmentReferent, Comparator, QuantityRef, SharedQuality, SharedQualityRelation,
+        AttachmentReferent, Comparator, Effect, QuantityRef, SharedQuality, SharedQualityRelation,
     };
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost};
+
+    #[test]
+    fn light_paws_search_binds_the_entrant_and_the_name_comparison_controller() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Whenever an Aura you control enters, if you cast it, you may search your library for an Aura card with mana value less than or equal to that Aura and with a different name than each Aura you control, put that card onto the battlefield attached to Light-Paws, then shuffle.",
+            "Light-Paws, Emperor's Voice",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let search = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("search trigger");
+        let Effect::SearchLibrary {
+            filter: TargetFilter::Typed(filter),
+            ..
+        } = search.effect.as_ref()
+        else {
+            panic!("expected an Aura search, got {:?}", search.effect);
+        };
+        assert!(filter.properties.contains(&FilterProp::Cmc {
+            comparator: Comparator::LE,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::EventSource,
+                },
+            },
+        }));
+        assert!(filter.properties.iter().any(|property| matches!(
+            property,
+            FilterProp::DifferentNameFrom { filter } if matches!(
+                filter.as_ref(),
+                TargetFilter::Typed(TypedFilter {
+                    type_filters,
+                    controller: Some(ControllerRef::You),
+                    ..
+                }) if type_filters.contains(&TypeFilter::Subtype("Aura".into()))
+            )
+        )));
+    }
+
+    #[test]
+    fn disciple_of_deceit_comparison_keeps_its_discard_antecedent() {
+        let parsed = crate::parser::parse_oracle_text(
+            "Inspired — Whenever this creature becomes untapped, you may discard a nonland card. If you do, search your library for a card with the same mana value as that card, reveal it, put it into your hand, then shuffle.",
+            "Disciple of Deceit",
+            &[],
+            &["Creature".to_string()],
+            &[],
+        );
+        let discard = parsed.triggers[0]
+            .execute
+            .as_deref()
+            .expect("discard trigger");
+        assert!(matches!(discard.effect.as_ref(), Effect::Discard { .. }));
+        let search = discard.sub_ability.as_deref().expect("discard follow-up");
+        let Effect::SearchLibrary {
+            filter: TargetFilter::Typed(filter),
+            ..
+        } = search.effect.as_ref()
+        else {
+            panic!("expected a filtered search, got {:?}", search.effect);
+        };
+        assert!(filter.properties.contains(&FilterProp::Cmc {
+            comparator: Comparator::EQ,
+            value: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectManaValue {
+                    scope: ObjectScope::Target,
+                },
+            },
+        }));
+    }
 
     fn assert_exact_named_union(filter: &TargetFilter, expected: &[&str]) {
         let TargetFilter::Or { filters } = filter else {

@@ -97,7 +97,7 @@ fn forge_of_heroes_targets_only_commander_entered_this_turn() {
     }
     assert!(events.iter().any(|event| matches!(
         event,
-        GameEvent::StackResolved { object_id } if *object_id == activation_id
+        GameEvent::StackResolved { object_id, .. } if *object_id == activation_id
     )));
     assert!(matches!(
         runner.state().waiting_for,

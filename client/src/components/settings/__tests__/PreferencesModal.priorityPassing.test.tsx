@@ -24,7 +24,9 @@ describe("PreferencesModal priority passing", () => {
 
     expect(screen.getByText("Auto-Pass")).toBeInTheDocument();
     expect(
-      screen.getByText(/automatically pass your own empty-stack upkeep, draw, and end-step/i),
+      screen.getByText(
+        "Pass empty-stack upkeep, draw and end steps on every turn, even if you could cast an instant or use an ability. Phase stops and Full Control still pause.",
+      ),
     ).toBeInTheDocument();
     const checkbox = screen.getByRole("checkbox", {
       name: /skip low-use priority windows/i,

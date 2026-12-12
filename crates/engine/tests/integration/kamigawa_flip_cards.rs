@@ -213,6 +213,7 @@ fn resolve_trigger_body(
                 description: None,
                 source_name: source_name.to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

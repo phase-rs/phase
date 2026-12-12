@@ -19,6 +19,7 @@
 //! There is no synthetic `process_triggers` call.
 
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{DelayedTriggerCondition, Effect, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -28,7 +29,9 @@ use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
+use super::issue_3883_kari_zev_ragavan::choose_token_destination;
 use super::rules::AttackTarget;
+use super::support::shared_card_db;
 
 const DALKOVAN_ATTACK_ABILITY: &str =
     "{2}{W}, {T}: Whenever you attack this turn, create two 1/1 red \
@@ -164,10 +167,11 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    let encampment = scenario
-        .add_creature_from_oracle(P0, "Dalkovan Encampment", 0, 1, DALKOVAN_ATTACK_ABILITY)
-        .id();
-    let attacker = scenario.add_creature(P0, "Grizzly Bear", 2, 2).id();
+    let db = shared_card_db().expect("integration card fixture");
+    scenario.add_basic_land(P0, engine::types::mana::ManaColor::Red);
+    let encampment = scenario.add_real_card(P0, "Dalkovan Encampment", Zone::Battlefield, db);
+    let attacker = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let liliana = scenario.add_real_card(P1, "Liliana of the Veil", Zone::Battlefield, db);
 
     scenario.with_mana_pool(
         P0,
@@ -190,7 +194,9 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
         .position(|a| matches!(a.effect.as_ref(), Effect::CreateDelayedTrigger { .. }))
         .expect("Dalkovan Encampment must have a CreateDelayedTrigger ability");
 
-    runner.activate(encampment, ability_index).resolve();
+    let activated = runner.activate(encampment, ability_index).resolve();
+    assert_eq!(activated.mana_pool_total(P0), 0);
+    assert!(runner.state().objects[&encampment].tapped);
 
     runner.pass_both_players();
     runner
@@ -201,12 +207,21 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
         .expect("DeclareAttackers should succeed");
     runner.advance_until_stack_empty();
 
-    let warriors = warrior_ids_on_battlefield(&runner);
-    assert_eq!(
-        warriors.len(),
-        2,
-        "attack must create exactly two Warrior tokens before the end step"
-    );
+    let player = AttackTarget::Player(P1);
+    let walker = AttackTarget::Planeswalker(liliana);
+    let first = choose_token_destination(&mut runner, player, &[player, walker]);
+    let second = choose_token_destination(&mut runner, walker, &[player, walker]);
+    assert_ne!(first, second);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let mut warriors = warrior_ids_on_battlefield(&runner);
+    warriors.sort_unstable();
+    let mut expected = vec![first, second];
+    expected.sort_unstable();
+    assert_eq!(warriors, expected);
 
     let sacrifice_delayed = runner.state().delayed_triggers.iter().find(|dt| {
         matches!(
@@ -220,26 +235,23 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
             }
         )
     });
-    assert!(
-        sacrifice_delayed.is_some(),
-        "attack resolution must install an AtNextPhase{{End}} Sacrifice delayed trigger; \
-         got {:?}",
-        runner.state().delayed_triggers
+    let sacrifice_delayed =
+        sacrifice_delayed.expect("the Warrior batch installs its end-step sacrifice");
+    let mut bound = sacrifice_delayed.ability.targets.clone();
+    bound.sort_by_key(|target| match target {
+        TargetRef::Object(id) => *id,
+        TargetRef::Player(player) => panic!("unexpected player sacrifice target: {player:?}"),
+    });
+    assert_eq!(
+        bound,
+        warriors
+            .iter()
+            .copied()
+            .map(TargetRef::Object)
+            .collect::<Vec<_>>()
     );
-    let sacrifice_delayed = sacrifice_delayed.unwrap();
-    for &w in &warriors {
-        assert!(
-            sacrifice_delayed
-                .ability
-                .targets
-                .contains(&TargetRef::Object(w)),
-            "sacrifice delayed trigger must snapshot warrior token {w:?}"
-        );
-    }
 
-    runner.pass_both_players();
-    runner.advance_until_stack_empty();
-
+    let mut sacrificed = Vec::new();
     let mut guard = 0;
     while runner.state().delayed_triggers.iter().any(|dt| {
         matches!(
@@ -257,21 +269,36 @@ fn dalkovan_encampment_warriors_sacrificed_at_next_end_step() {
             runner.state().delayed_triggers.len(),
             runner.state().stack.len(),
         );
-        match &runner.state().waiting_for {
-            WaitingFor::DeclareBlockers { .. } => {
-                runner
-                    .act(GameAction::DeclareBlockers {
-                        assignments: vec![],
-                    })
-                    .expect("empty block declaration should succeed");
+        let result = match &runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { .. } => runner
+                .act(GameAction::DeclareBlockers {
+                    assignments: vec![],
+                })
+                .expect("empty block declaration should succeed"),
+            WaitingFor::Priority { .. } => runner
+                .act(GameAction::PassPriority)
+                .expect("priority pass while advancing to end step should succeed"),
+            waiting_for => {
+                panic!("unexpected waiting_for while advancing to end step: {waiting_for:?}")
             }
-            _ => {
-                runner
-                    .act(GameAction::PassPriority)
-                    .expect("priority pass while advancing to end step should succeed");
+        };
+        for event in result.events {
+            if let GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Battlefield),
+                to: Zone::Graveyard,
+                ..
+            } = event
+            {
+                sacrificed.push(object_id);
             }
         }
     }
+    sacrificed.sort_unstable();
+    assert_eq!(
+        sacrificed, warriors,
+        "the delayed trigger moves exactly the two Warriors"
+    );
 
     assert!(
         warrior_ids_on_battlefield(&runner).is_empty(),

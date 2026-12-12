@@ -437,38 +437,144 @@ fn awe_strike_cast_surfaces_single_creature_slot_and_source_scoped_shield() {
 /// the "that creature" one-shot prevention binds to the chosen creature.
 #[test]
 fn dazzling_reflection_target_power_gain_and_that_creature_prevent() {
-    const DAZZLING_REFLECTION: &str = "You gain life equal to target creature's power. The next time that creature would deal damage this turn, prevent that damage.";
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::CastPaymentMode;
+    use engine::types::zones::Zone;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let b1 = scenario.add_creature(P1, "B1", 5, 5).id();
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Dazzling Reflection", true, DAZZLING_REFLECTION)
-        .id();
+    let chosen = scenario.add_real_card(P0, "Triskelion", Zone::Battlefield, db);
+    let unchosen = scenario.add_real_card(P1, "Triskelion", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Dazzling Reflection", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::White, spell, false, vec![]),
+            ManaUnit::new(ManaType::White, spell, false, vec![]),
+        ],
+    );
 
     let mut runner = scenario.build();
+    // Shrink the chosen Triskelion to power 3 through its own ability, so a
+    // gain that read the unchosen (power 4) creature would fail below. Both
+    // keep counters to activate again afterward.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: chosen,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the chosen Triskelion");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("aim the chosen Triskelion at P1");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&chosen].power, Some(3));
+    assert_eq!(runner.state().objects[&unchosen].power, Some(4));
     let p0_before = runner.life(P0);
-    let _outcome = runner.cast(spell).target_objects(&[b1]).resolve();
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: runner.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Dazzling Reflection");
+    let WaitingFor::TargetSelection { target_slots, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected Dazzling Reflection's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert!(!target_slots[0].optional);
+    let legal = &target_slots[0].legal_targets;
+    assert_eq!(legal.len(), 2);
+    assert!(legal.contains(&TargetRef::Object(chosen)));
+    assert!(legal.contains(&TargetRef::Object(unchosen)));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(chosen)),
+        })
+        .expect("commit Dazzling Reflection's shared target");
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 
-    // The first instruction gains life equal to b1's power.
+    let after_gain = p0_before + 3;
     assert_eq!(
         runner.life(P0),
-        p0_before + 5,
-        "Dazzling Reflection's own gain-life must equal the target creature's power (5)"
+        after_gain,
+        "the gain reads the chosen Triskelion's power (3), not the unchosen one's (4)"
     );
 
-    // The one-shot prevention still protects the chosen creature.
-    let mut events = Vec::new();
-    deal_damage::resolve(
-        runner.state_mut(),
-        &damage_ability(b1, TargetRef::Player(P0), 2),
-        &mut events,
-    )
-    .expect("b1's damage resolves");
-    assert_eq!(
-        runner.life(P0),
-        p0_before + 5,
-        "the 'that creature' one-shot prevention must still prevent b1's damage"
-    );
+    // After the spell resolves, pass the active player's priority to P1.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("give P1 priority");
+    for source in [unchosen, chosen] {
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate Triskelion");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P0)),
+            })
+            .expect("aim Triskelion at P0");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.act(GameAction::PassPriority).expect("pass priority");
+        let resolution = runner
+            .act(GameAction::PassPriority)
+            .expect("resolve damage ability");
+        let damage_done = resolution.events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::DamageDealt { source_id, target: TargetRef::Player(P0), amount: 1, .. }
+                    if *source_id == source
+            )
+        });
+        let damage_prevented = resolution.events.iter().any(|event| {
+            matches!(
+                event,
+                GameEvent::DamagePrevented {
+                    target: TargetRef::Player(P0),
+                    amount: 1,
+                    ..
+                }
+            )
+        });
+        assert_eq!(damage_done, source == unchosen, "damage from {source:?}");
+        assert_eq!(
+            damage_prevented,
+            source == chosen,
+            "prevention for {source:?}"
+        );
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0, .. }
+        ));
+        assert_eq!(runner.life(P0), after_gain - 1, "damage from {source:?}");
+    }
 }
 
 /// CR 609.7 + CR 615.3: a Dromoka's Command source-scoped prevention shield

@@ -1084,6 +1084,7 @@ fn test_search_changezone_shuffle_continuation_completes() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1463,6 +1464,7 @@ fn test_earthbender_ascension_etb_completes_with_landfall() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -2038,6 +2040,7 @@ fn earthbend_return_skips_shock_land_pay_life_prompt() {
         enter_transformed: false,
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         co_entrants: None,
         merged_departure: None,
         face_down_in_exile: engine::types::ability::ExileConcealment::Public,
@@ -2127,6 +2130,7 @@ fn plain_shock_land_etb_still_prompts_for_life_payment() {
         enter_transformed: false,
         face_down_profile: None,
         with_entry_effect: None,
+        host_restriction: None,
         co_entrants: None,
         merged_departure: None,
         face_down_in_exile: engine::types::ability::ExileConcealment::Public,
@@ -2184,8 +2188,8 @@ fn build_earthbend_ability(
 ) -> ResolvedAbility {
     use engine::types::ability::TypeFilter;
     use engine::types::ability::{
-        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, TargetRef,
-        TypedFilter,
+        AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+        DelayedTriggerLifetime, TargetRef, TypedFilter,
     };
 
     // Inner delayed-trigger payload — an `AbilityDefinition` per the
@@ -2224,6 +2228,7 @@ fn build_earthbend_ability(
         Effect::CreateDelayedTrigger {
             condition: DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             effect: Box::new(return_effect_def),
             uses_tracked_set: false,
@@ -2299,6 +2304,7 @@ fn cast_synthetic_earthbend(
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -2598,6 +2604,7 @@ fn earthbended_land_returns_tapped_after_exile() {
             library_position: None,
             library_shuffle: Default::default(),
             random_order: false,
+            host_restriction: None,
         },
         vec![TargetRef::Object(land_id)],
         exile_source,
@@ -2617,6 +2624,7 @@ fn earthbended_land_returns_tapped_after_exile() {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -2808,7 +2816,7 @@ fn earthbend_registers_dies_or_exiled_delayed_trigger_on_target() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let trigger = &runner.state().delayed_triggers[0];
     match &trigger.condition {
-        DelayedTriggerCondition::WhenDiesOrExiled { filter } => match filter {
+        DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => match filter {
             TargetFilter::SpecificObject { id } => assert_eq!(*id, land_id),
             other => panic!(
                 "Expected SpecificObject filter bound to land_id, got {:?}",

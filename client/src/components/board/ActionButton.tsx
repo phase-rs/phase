@@ -4,8 +4,10 @@ import { useTranslation } from "react-i18next";
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { usePlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
-import { usePhaseInfo } from "../../hooks/usePhaseInfo.ts";
+import { dispatchPassTurn } from "../../game/passTurnRequest.ts";
+import { isPassWithheld } from "../../viewmodel/passAdmission.ts";
 import { usePriorityAttentionClass } from "../../hooks/usePriorityAttention.ts";
+import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
@@ -49,10 +51,23 @@ export function ActionButton() {
   const resolveAllTooltipId = useId();
   const passToEndTooltipId = useId();
   const playerId = usePlayerId();
+  const stateDisplay = useStateDisplay();
   const canActForWaitingState = useCanActForWaitingState();
   const gameState = useGameStore((s) => s.gameState);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const stackLength = useGameStore((s) => s.gameState?.stack.length ?? 0);
+  // CR 723.5: the engine names the seats whose turn-boundary request this
+  // viewer's CancelAutoPass would withdraw (null while no interaction is
+  // published). The viewer's own `auto_pass` entry cannot say: a controlled seat
+  // keeps an entry it cannot cancel, and a controller holds none for the seat
+  // it controls.
+  const cancelSeatCount = useGameStore((s) => s.viewerInteraction
+    ? (s.viewerInteraction.passTurnCancelSeats?.length ?? 0)
+    : null);
+  // A Pass turn the engine holds for a response is a live priority window: the
+  // real row stays, with Stop passing in it (PassPriority keeps the armed
+  // request).
+  const heldForResponse = useGameStore((s) => s.viewerInteraction?.passTurnResponseTo != null);
   const combatAttackers = useGameStore(
     (s) => s.gameState?.combat?.attackers,
   );
@@ -88,7 +103,24 @@ export function ActionButton() {
     (s) => s.endContinuousEffectOffers,
   );
 
-  const { advanceLabel } = usePhaseInfo();
+  // CR 117.4: the engine names where this pass leads; the client only formats
+  // it. A step reads as its own name, the button's own text naming what the
+  // pass does. Absent or `Unknown` reads as a plain pass. A pass the engine does
+  // not offer disables the pass control. The secondary's `SetAutoPass` has its
+  // own engine-published refusal.
+  const destination = useGameStore((s) => s.gameState?.derived?.pass_destination);
+  // CR 117.1 + CR 117.4: the engine publishes when the viewer's own Resolve
+  // All run waits on their explicit pass at this window. It only decides that
+  // Resolve is shown; `passWithheld` still decides whether it can be pressed.
+  const stackRunPause = useGameStore((s) => s.gameState?.derived?.stack_run_pause);
+  const passWithheld = useGameStore(isPassWithheld);
+  const autoPassRefused = useGameStore((s) => s.gameState?.derived?.auto_pass_refusal != null);
+  const passLabel =
+    destination?.type === "Step"
+      ? t(`phaseName.${destination.data}`)
+      : destination?.type === "NextTurn"
+        ? t("advance.toNextTurn")
+        : t("advance.passPriority");
 
   const mode = getActionButtonMode(waitingFor, stackLength, canActForWaitingState);
   const attentionClass = usePriorityAttentionClass(canActForWaitingState);
@@ -269,25 +301,79 @@ export function ActionButton() {
     setCombatMode("blockers");
   }
 
-  // Read auto-pass state from engine
-  const autoPass = gameState?.auto_pass?.[playerId];
-  const isEndingTurn = autoPass?.type === "UntilTurnBoundary";
-  // A committed human authorization is visible and revocable. AI recheck
-  // sessions use the same engine mechanism, but are an internal decision
-  // policy rather than a human-owned UI state.
-  const isResolvingStack = autoPass?.type === "UntilStackEmpty" &&
-    (autoPass.policy === "Committed" || autoPass.policy === undefined);
+  // The one displayed decision model classifies the armed auto-pass. A
+  // committed human authorization is visible and revocable; the AI's internal
+  // recheck session is a decision policy, not a human-owned UI state, and
+  // reads as no auto-pass.
+  // A Pass turn the engine holds for a response is classified as an ordinary
+  // priority window by the shared projection (`passTurnResponseTo`), so it
+  // arrives here as no auto-pass and draws the real priority row, whose Stop
+  // passing cancels it (PassPriority keeps the armed request).
+  const isEndingTurn = stateDisplay.autoPass === "turnBoundary" || stateDisplay.autoPass === "myNextTurn";
+  const isResolvingStack = stateDisplay.autoPass === "stackResolving";
+  // A stack window offers Resolve, and, during the viewer's own run, only when
+  // the engine says that run waits on the viewer's pass; the run's cancel
+  // stays beside it.
+  const showsStackResolve =
+    (mode === "priority-stack" && !isResolvingStack) || stackRunPause != null;
   const canActDuringAutoPass =
     mode === "combat-attackers" || mode === "combat-blockers";
+  // The cancel control follows the engine's answer; a viewer it cannot cancel
+  // for (the controlled seat) keeps the status as a plain note, not a button.
+  // Without a published interaction the viewer's own request decides, as before.
+  const turnCancelOffered = cancelSeatCount === null ? isEndingTurn : cancelSeatCount > 0 && !heldForResponse;
+  const showCancelButton = !canActDuringAutoPass && (isResolvingStack || turnCancelOffered);
+  const showAutoPassNote = !canActDuringAutoPass && isEndingTurn && !turnCancelOffered && !isResolvingStack;
 
   const actionPending = useMultiplayerStore((s) => s.actionPending);
   const actionBlocked = actionPending;
   const idle = mode === "hidden" && !isEndingTurn;
   const blocked = idle || actionBlocked;
   const panelClassName =
-    "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px]";
-  const primaryButtonClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px]";
-  const secondaryButtonClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px]";
+    "flex max-w-[min(32rem,calc(100vw-1.25rem))] flex-row flex-wrap items-center justify-end gap-1.5 rounded-[10px] border border-white/10 bg-slate-950/92 p-2 shadow-[0_12px_32px_rgba(15,23,42,0.45)] max-lg:portrait:w-full max-lg:portrait:max-w-none max-lg:portrait:flex-col max-lg:portrait:flex-nowrap max-lg:portrait:gap-1 max-lg:portrait:p-1.5 lg:max-w-none [@media(max-height:500px)]:gap-1 [@media(max-height:500px)]:p-1 [@media(max-height:500px)]:rounded-[8px] tight-rail:w-full tight-rail:gap-2 tight-rail:p-1.5";
+  const primaryBaseClass = "min-w-[10.5rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 lg:min-w-[12rem] [@media(max-height:500px)]:!min-w-[5.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+  const secondaryBaseClass = "min-w-[8rem] max-lg:portrait:w-full max-lg:portrait:!min-w-0 [@media(max-height:500px)]:!min-w-[4.5rem] [@media(max-height:500px)]:!min-h-7 [@media(max-height:500px)]:!px-2 [@media(max-height:500px)]:!py-0.5 [@media(max-height:500px)]:!text-[10px] [@media(pointer:coarse)_and_(min-height:501px)_and_(min-width:640px)]:!min-h-11";
+  // On a narrow table the lone pass buttons shrink. The spell window's row
+  // buttons already size by what they say, so they take only the 44px height.
+  const primaryButtonClass = `${primaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[6rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
+  const secondaryButtonClass = `${secondaryBaseClass} tight-rail:!min-h-11 tight-rail:!min-w-[4.5rem] tight-rail:flex-1 tight-rail:!px-2 tight-rail:!text-xs tight-rail:leading-tight`;
+
+  // Three controls share the spell window's row, so each gives up its minimum
+  // width and takes room by what it says: equal shares wrapped "Pass turn" in a
+  // wider system font and made this row taller than the empty-stack one.
+  const rowButtonClass = "!min-w-0 flex-auto !px-1.5 !text-xs leading-tight max-lg:portrait:flex-none max-lg:portrait:basis-auto max-sm:portrait:flex-1 max-sm:portrait:basis-0 tight-rail:!min-h-11";
+  const passTurnButton = (rowClass?: string) => (
+    <button
+      disabled={blocked || autoPassRefused}
+      onClick={() => void dispatchPassTurn()}
+      aria-describedby={passToEndTooltipId}
+      className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked || autoPassRefused, className: rowClass ? `${secondaryBaseClass} ${rowClass}` : secondaryButtonClass })}`}
+    >
+      <span className="flex items-center gap-1">
+        {t("actionButton.pass")}
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
+          <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
+        </svg>
+      </span>
+      <GameplayTooltip id={passToEndTooltipId} className="w-56">
+        {t("actionButton.passToEndTooltip")}
+      </GameplayTooltip>
+    </button>
+  );
+  // While a Pass turn is held for a response the row stays an ordinary priority
+  // window; this cancels the armed request (Enter does the same).
+  const stopPassingButton = (
+    <button
+      disabled={actionBlocked}
+      onClick={() => dispatchAction({ type: "CancelAutoPass" })}
+      className={gameButtonClass({ tone: "amber", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass}` })}
+    >
+      {t("actionButton.stopPassing")}
+    </button>
+  );
+  const stackTurnControl = heldForResponse
+    ? (cancelSeatCount ?? 0) > 0 ? stopPassingButton : null
+    : isEndingTurn ? null : passTurnButton(rowButtonClass);
 
   return (
     <>
@@ -367,9 +453,9 @@ export function ActionButton() {
           </>
         )}
 
-        {mode === "priority-stack" && !isResolvingStack && (
+        {showsStackResolve && (
           <>
-            {canCompanionToHand && (
+            {!isResolvingStack && canCompanionToHand && (
               <button
                 disabled={actionBlocked}
                 onClick={() => dispatchAction({ type: "CompanionToHand" })}
@@ -381,7 +467,7 @@ export function ActionButton() {
             {/* CR 116.2c: pay a continuous effect's printed termination cost.
                 No timing gate — the engine offers this at any priority window
                 for as long as the effect lives and the cost is payable. */}
-            {endContinuousEffectOffers.map((offer) => (
+            {!isResolvingStack && endContinuousEffectOffers.map((offer) => (
               <button
                 key={offer.data.group}
                 disabled={actionBlocked}
@@ -399,30 +485,41 @@ export function ActionButton() {
                 </span>
               </button>
             ))}
-            <button
-              disabled={actionBlocked}
-              onClick={() => dispatchAction({ type: "PassPriority" })}
-              aria-describedby={resolveTooltipId}
-              className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked, className: `${primaryButtonClass} group relative ${attentionClass}` })}
-            >
-              {t("actionButton.resolve")}
-              <GameplayTooltip id={resolveTooltipId}>
-                {t("actionButton.resolveTooltip")}
-              </GameplayTooltip>
-            </button>
-            <button
-              disabled={actionBlocked}
-              onClick={() => {
-                void dispatchResolveAll(playerId);
-              }}
-              aria-describedby={resolveAllTooltipId}
-              className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryButtonClass} group relative` })}
-            >
-              {t("actionButton.resolveAll")}
-              <GameplayTooltip id={resolveAllTooltipId}>
-                {t("actionButton.resolveAllTooltip")}
-              </GameplayTooltip>
-            </button>
+            {/* One row as wide and as tall as the two controls it replaces: a
+                second row grows the corner over the phase tiles, and a wrapping
+                panel would size itself to every control laid side by side. */}
+            <div className="flex w-[20.375rem] max-w-full items-stretch gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-col max-lg:portrait:gap-1 max-sm:portrait:flex-row max-sm:portrait:flex-wrap">
+              {/* CR 117.4: Resolve is the stack-window pass, so it follows the same
+                  engine offer as the empty-stack button: a withheld offer
+                  (`pass_destination: null`) leaves nothing to send. */}
+              <button
+                disabled={actionBlocked || passWithheld}
+                onClick={() => dispatchAction({ type: "PassPriority" })}
+                aria-describedby={resolveTooltipId}
+                className={gameButtonClass({ tone: "blue", size: "md", disabled: actionBlocked || passWithheld, className: `${primaryBaseClass} ${rowButtonClass} !grow-[1.3] max-sm:portrait:!basis-full group relative ${attentionClass}` })}
+              >
+                {t("actionButton.resolve")}
+                <GameplayTooltip id={resolveTooltipId}>
+                  {t("actionButton.resolveTooltip")}
+                </GameplayTooltip>
+              </button>
+              {stackTurnControl}
+              {!isResolvingStack && (
+                <button
+                  disabled={actionBlocked}
+                  onClick={() => {
+                    void dispatchResolveAll(playerId);
+                  }}
+                  aria-describedby={resolveAllTooltipId}
+                  className={gameButtonClass({ tone: "slate", size: "md", disabled: actionBlocked, className: `${secondaryBaseClass} ${rowButtonClass} group relative` })}
+                >
+                  {t("actionButton.resolveAll")}
+                  <GameplayTooltip id={resolveAllTooltipId}>
+                    {t("actionButton.resolveAllTooltip")}
+                  </GameplayTooltip>
+                </button>
+              )}
+            </div>
           </>
         )}
 
@@ -468,47 +565,38 @@ export function ActionButton() {
                 when the local player actually has the priority window. */}
             {!idle && (
               <button
-                disabled={blocked}
+                disabled={blocked || passWithheld}
                 onClick={() => dispatchAction({ type: "PassPriority" })}
                 aria-describedby={priorityTooltipId}
                 className={gameButtonClass({
                   tone: "emerald",
                   size: "md",
-                  disabled: blocked,
+                  disabled: blocked || passWithheld,
                   className: `${primaryButtonClass} group relative ${attentionClass}`,
                 })}
               >
-                {advanceLabel}
+                {passLabel}
                 <GameplayTooltip id={priorityTooltipId}>
                   {t("actionButton.priorityTooltip")}
                 </GameplayTooltip>
               </button>
             )}
-            <button
-              disabled={blocked}
-              onClick={() =>
-                dispatchAction({
-                  type: "SetAutoPass",
-                  data: { mode: { type: "UntilTurnBoundary", until: "EndOfCurrentTurn" } },
-                })
-              }
-              aria-describedby={passToEndTooltipId}
-              className={`group relative ${gameButtonClass({ tone: "slate", size: "md", disabled: blocked, className: secondaryButtonClass })}`}
-            >
-              <span className="flex items-center gap-1">
-                {t("actionButton.pass")}
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4">
-                  <path fillRule="evenodd" d="M2 10a.75.75 0 0 1 .75-.75h12.59l-2.1-1.95a.75.75 0 1 1 1.02-1.1l3.5 3.25a.75.75 0 0 1 0 1.1l-3.5 3.25a.75.75 0 1 1-1.02-1.1l2.1-1.95H2.75A.75.75 0 0 1 2 10Z" clipRule="evenodd" />
-                </svg>
-              </span>
-              <GameplayTooltip id={passToEndTooltipId} className="w-56">
-                {t("actionButton.passToEndTooltip")}
-              </GameplayTooltip>
-            </button>
+            {passTurnButton()}
           </>
         )}
 
-        {(isEndingTurn || isResolvingStack) && !canActDuringAutoPass && (
+        {showAutoPassNote && (
+          <div
+            role="status"
+            className={`${primaryButtonClass} flex min-h-9 items-center justify-center gap-1.5 rounded-[8px] border border-amber-300/25 bg-amber-950/40 px-3 text-sm font-semibold text-amber-200`}
+          >
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin" aria-hidden>
+              <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
+            </svg>
+            {t("actionButton.autoPassing")}
+          </div>
+        )}
+        {showCancelButton && (
           <button
             disabled={actionBlocked}
             onClick={() => dispatchAction({ type: "CancelAutoPass" })}
@@ -518,7 +606,7 @@ export function ActionButton() {
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 animate-spin">
                 <path fillRule="evenodd" d="M15.312 11.424a5.5 5.5 0 0 1-9.201 2.466l-.312-.311h2.451a.75.75 0 0 0 0-1.5H4.5a.75.75 0 0 0-.75.75v3.75a.75.75 0 0 0 1.5 0v-2.033l.364.363a7 7 0 0 0 11.712-3.138.75.75 0 0 0-1.449-.39Zm-10.624-2.85a5.5 5.5 0 0 1 9.201-2.465l.312.31H11.75a.75.75 0 0 0 0 1.5h3.75a.75.75 0 0 0 .75-.75V3.42a.75.75 0 0 0-1.5 0v2.033l-.364-.364A7 7 0 0 0 3.074 8.227a.75.75 0 0 0 1.449.39l.165-.044Z" clipRule="evenodd" />
               </svg>
-              {isEndingTurn ? t("actionButton.autoPassing") : t("actionButton.resolvingStack")}
+              {isResolvingStack ? t("actionButton.resolvingStack") : t("actionButton.autoPassing")}
             </span>
           </button>
         )}

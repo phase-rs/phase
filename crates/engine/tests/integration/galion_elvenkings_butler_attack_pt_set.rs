@@ -171,7 +171,8 @@ fn galion_attack_trigger_parses_choose_and_pt_set_shape() {
             ContinuousModification::SetPowerDynamic {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source,
+                        ..
                     }
                 }
             }

@@ -36,8 +36,8 @@ vi.mock("../../flexlayout/DraggableWidget.tsx", () => ({
 // A landscape phone, the device class of the report (#11004).
 const VIEWPORT_WIDTH = 844;
 const VIEWPORT_HEIGHT = 390;
-// Two ability entries at 844x390 make a 401px panel: 132x185 cards, a
-// full control-rail step, 14px padding on each side and a 44px header.
+// Three ability entries at 844x390 make a 324px panel: 112x156 cards, two
+// 48px name-strip steps, 14px padding on each side and a 44px header.
 // The viewport inset wins over the centred anchor on this short viewport.
 const UNCOVERED_TOP = 12;
 // The focused layout starts the prompt 0.25rem down; the split layout starts
@@ -88,7 +88,7 @@ type SeedOptions = {
   seatCount?: number;
 };
 
-function seed({ prompt = false, entryCount = 2, seatCount = 2 }: SeedOptions = {}) {
+function seed({ prompt = false, entryCount = 3, seatCount = 2 }: SeedOptions = {}) {
   // Abilities triggered by a permanent that has since left: the panel's
   // geometry depends only on how many entries it shows.
   const triggers = Array.from({ length: entryCount }, (_, index) =>
@@ -205,7 +205,7 @@ describe("StackDisplay under a targeting prompt", () => {
 
   it("leaves a panel that already sits below the prompt where it is", () => {
     // The centred panel remains well below the prompt's 64px bottom edge.
-    const lowerTop = 700 * 0.43 - 401 / 2;
+    const lowerTop = 700 * 0.43 - 324 / 2;
     setViewport(VIEWPORT_WIDTH, 700);
     mockPromptEdges(() => FOCUSED_PROMPT);
     seed();
@@ -273,18 +273,18 @@ describe("StackDisplay under a targeting prompt", () => {
   });
 
   it.each([
-    ["clears", 390, UNCOVERED_TOP],
-    ["overlaps", 462, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["clears", 10, 390, UNCOVERED_TOP],
+    ["overlaps", 5, 462, SPLIT_PROMPT.bottom + PROMPT_GAP],
   ] as const)(
-    "follows a same-size prompt move when the split header %s it (%ipx viewport height)",
-    (_case, viewportHeight, splitTop) => {
-      // The taller ability pile leaves the header above the moved prompt at
-      // 390px. At 462px the split anchor overlaps it and must follow below.
-      // Both cases must publish the move without a ResizeObserver callback.
+    "follows a same-size prompt move when the split header %s it (%i entries, %ipx viewport height)",
+    (_case, entryCount, viewportHeight, splitTop) => {
+      // A deep pile pins the header at the top inset, above the moved prompt,
+      // at 390px. At 462px a shorter pile's split anchor overlaps it and must
+      // follow below. Both must publish the move without a ResizeObserver callback.
       setViewport(VIEWPORT_WIDTH, viewportHeight);
       let promptEdges = FOCUSED_PROMPT;
       mockPromptEdges(() => promptEdges);
-      seed({ prompt: true, seatCount: 3 });
+      seed({ prompt: true, entryCount, seatCount: 3 });
       const view = render(board());
       expect(panelTop()).toBe(FOCUSED_PROMPT.bottom + PROMPT_GAP);
 
@@ -304,12 +304,13 @@ describe("StackDisplay under a targeting prompt", () => {
   // Exercise the header's gap boundary, not just wholly separated prompts.
   // Vary pile depth and viewport height to straddle the header-gap boundary.
   it.each([
+    // Ten entries make a 660px panel, seven 516px and five 420px.
     ["is pinned at the top inset, well clear of", 10, 390, 12, 12],
-    ["ends with room to spare above", 4, 686, 14, 14],
-    ["ends exactly the gap above", 4, 688, 16, 16],
-    ["ends inside the gap above", 4, 700, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["overlaps the top of", 3, 566, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
-    ["sits under", 2, 462, 49, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["ends with room to spare above", 10, 686, 14, 14],
+    ["ends exactly the gap above", 10, 688, 16, 16],
+    ["ends inside the gap above", 10, 700, 28, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["overlaps the top of", 7, 566, 38, SPLIT_PROMPT.bottom + PROMPT_GAP],
+    ["sits under", 5, 481, 49, SPLIT_PROMPT.bottom + PROMPT_GAP],
   ] as const)(
     "split layout: a header that %s the prompt",
     (_case, entryCount, viewportHeight, uncoveredTop, promptedTop) => {

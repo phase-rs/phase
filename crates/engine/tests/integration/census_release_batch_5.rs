@@ -353,6 +353,7 @@ fn cast_and_answer_yearling(
             player,
             decision_subject_id: _,
             source_id,
+            source_display_name: _,
             description,
             may_trigger_key: _,
             same_card_may_trigger_choice_available: _,

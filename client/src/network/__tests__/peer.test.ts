@@ -269,7 +269,7 @@ describe("PeerSession", () => {
     await conn.simulateData(actionMessage);
 
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith(actionMessage);
+    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number));
     session.close();
   });
 
@@ -288,7 +288,7 @@ describe("PeerSession", () => {
     await flushAsync();
 
     expect(handler).toHaveBeenCalledTimes(1);
-    expect(handler).toHaveBeenCalledWith(actionMessage);
+    expect(handler).toHaveBeenCalledWith(actionMessage, expect.any(Number));
     session.close();
   });
 
@@ -488,6 +488,7 @@ describe("PeerSession", () => {
     expect(handler).toHaveBeenCalledTimes(1);
     expect(handler).toHaveBeenCalledWith(
       expect.objectContaining({ type: "game_setup", wireProtocolVersion: 25 }),
+      expect.any(Number),
     );
     session.close();
   });

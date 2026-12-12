@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { GameAction, GameObject, WaitingFor } from "../../adapter/types.ts";
+import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import type { ActivationAffordances, ObjectActivation } from "../cardActionChoice.ts";
 import {
   collectObjectActions,
@@ -79,6 +80,18 @@ function tapLandAction(objectId: number): Extract<GameAction, { type: "TapLandFo
     },
   };
 }
+
+// Saw It Coming — {1}{U}{U} Instant, "Counter target spell. Foretell {1}{U}".
+const sawItComing = makeGameObject({
+  name: "Saw It Coming",
+  card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+  mana_cost: { type: "Cost", shards: ["Blue", "Blue"], generic: 1 },
+  keywords: [{ Foretell: { type: "Cost", shards: ["Blue"], generic: 1 } }],
+  color: ["Blue"],
+  base_color: ["Blue"],
+  back_face: undefined,
+});
+const foretellAction: GameAction = { type: "Foretell", data: { object_id: 1, card_id: 100 } };
 
 describe("collectObjectActions", () => {
   it("returns the engine-provided bucket for the requested object", () => {
@@ -234,6 +247,17 @@ describe("requiresConfirmation", () => {
     ).toBe(true);
   });
 
+  // #11675: a lone Foretell used to exile the card on a single tap.
+  it("flags Foretell, which pays {2} and exiles the card from hand (CR 702.143a)", () => {
+    // The gate is unconditional, not the `confirmActivations` preference.
+    usePreferencesStore.setState({ confirmActivations: false });
+    expect(requiresConfirmation(foretellAction, sawItComing)).toBe(true);
+  });
+
+  it("flags Foretell even when the object is not loaded", () => {
+    expect(requiresConfirmation(foretellAction, undefined)).toBe(true);
+  });
+
   it("does not flag when the object is undefined", () => {
     expect(
       requiresConfirmation(
@@ -289,6 +313,12 @@ describe("resolveSingleActionDispatch", () => {
   it("returns null for a lone CastPreparedCopy", () => {
     const preparedAction: GameAction = { type: "CastPreparedCopy", data: { source: 1 } };
     expect(resolveSingleActionDispatch([preparedAction], makeGameObject())).toBeNull();
+  });
+
+  // #11675 discriminating assertion — with the Foretell arm reverted this
+  // returns the action and one tap exiles the card.
+  it("returns null for a lone Foretell (#11675)", () => {
+    expect(resolveSingleActionDispatch([foretellAction], sawItComing)).toBeNull();
   });
 });
 
@@ -667,6 +697,26 @@ describe("deriveActivationAffordances", () => {
     for (const waitingFor of [
       { type: "UnlessPayment", data: { player: 0, cost: {}, pending_effect: null } },
       { type: "UnlessPaymentChooseCost", data: { player: 0, costs: [], pending_effect: null } },
+    ] as unknown as WaitingFor[]) {
+      const derived = deriveActivationAffordances(waitingFor, true, legalActionsByObject, objects);
+      expect(sorted(derived.activatableObjectIds)).toEqual([]);
+      expect(sorted(derived.manaTappableObjectIds)).toEqual([500]);
+    }
+
+    // CR 605.3a + CR 608.2d: an optional "you may pay {cost}" offer (Extort)
+    // enables the same mana input — the payer builds their pool before
+    // answering. The engine only exposes mana actions here when the offer's
+    // "may" pays mana, so a manaless may leaves the ring empty with the same
+    // gate.
+    for (const waitingFor of [
+      {
+        type: "OptionalEffectChoice",
+        data: { player: 0, source_id: 1, description: null },
+      },
+      {
+        type: "OptionalEffectChoice",
+        data: { player: 1, source_id: 1, description: null },
+      },
     ] as unknown as WaitingFor[]) {
       const derived = deriveActivationAffordances(waitingFor, true, legalActionsByObject, objects);
       expect(sorted(derived.activatableObjectIds)).toEqual([]);

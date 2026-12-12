@@ -229,7 +229,7 @@ fn copy_and_resolve_copy(board: &mut AngelBoard) {
         exile_node_resolved(&copy_events, board.angel)
             && copy_events.iter().any(|event| matches!(
                 event,
-                GameEvent::StackResolved { object_id } if *object_id == copy
+                GameEvent::StackResolved { object_id, .. } if *object_id == copy
             )),
         "reach-guard: the copy resolved its exile node"
     );

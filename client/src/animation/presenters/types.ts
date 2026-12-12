@@ -16,6 +16,7 @@ import type {
   DamageKnockbackSpec,
 } from "../../components/animation/cardVfx/cardVfxSpecs.ts";
 import type { StepEffect, VfxQuality } from "../types.ts";
+import type { StepLandings } from "../stepLandings.ts";
 
 export interface Point {
   x: number;
@@ -190,7 +191,7 @@ export interface ClassicPresenter {
   clearVignette(): void;
   /** A damage hit landing: its sound, number and shake, and for a player the
    *  vignette. The presenter adds its own particles. */
-  landDamageHit(position: Point, amount: number, isPlayerTarget: boolean): void;
+  landDamageHit(position: Point, amount: number, isPlayerTarget: boolean, showNumber?: boolean, shakeAmount?: number): void;
 
   readonly particles: ParticleEffectsPresenter;
   screenShake(intensity: ScreenShakeIntensity): void;
@@ -227,6 +228,7 @@ export interface CardVfxPresenter {
 }
 
 export interface ChoreographyContext {
+  readonly presentationLifetime?: AbortSignal;
   readonly stepEffects: readonly StepEffect[];
   readonly owningStepMs: number;
   /** Time since the effect was offered, when a presenter declined it late and
@@ -244,4 +246,4 @@ export interface ChoreographyContext {
 /** One event kind's Classic presentation. The registry only calls it for its
  *  own event type; each module narrows `effect.event` before reading the
  *  payload. */
-export type Choreography = (effect: StepEffect, context: ChoreographyContext) => void;
+export type Choreography = (effect: StepEffect, context: ChoreographyContext & { readonly landings: StepLandings }) => void;

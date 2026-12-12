@@ -676,6 +676,7 @@ fn exile_return_occurs_before_a_pending_resolution_choice() {
         player: PlayerId(0),
         decision_subject_id: None,
         source_id,
+        source_display_name: Default::default(),
         description: Some("Search your library for a land card".to_string()),
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -849,6 +850,7 @@ fn white_auracite_real_oracle_text_returns_exiled_card() {
             trigger_event: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1002,6 +1004,7 @@ fn haytham_kenway_per_opponent_exile_returns_when_source_leaves() {
             trigger_event: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1119,6 +1122,7 @@ fn journey_to_nowhere_two_trigger_oracle_returns_exiled_creature() {
             trigger_event: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -1292,8 +1296,9 @@ fn exile_return_fires_returned_creatures_etb_trigger() {
 #[test]
 fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind, Effect,
-        QuantityExpr, ResolvedAbility, TargetFilter, TriggerDefinition,
+        AbilityDefinition, AbilityKind, DelayedTriggerCondition, DelayedTriggerKind,
+        DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+        TriggerDefinition,
     };
     use crate::types::game_state::DelayedTrigger;
 
@@ -1377,6 +1382,7 @@ fn exile_return_combines_normal_and_delayed_triggers_in_one_ordering_prompt() {
     state.delayed_triggers.push(DelayedTrigger {
         condition: DelayedTriggerCondition::WhenEntersBattlefield {
             filter: TargetFilter::Any,
+            lifetime: DelayedTriggerLifetime::Persistent,
         },
         ability: Box::new(ResolvedAbility::new(
             *gain_life_definition("Delayed watcher gains 1 life").effect,
@@ -1967,6 +1973,7 @@ mod latch_window {
                 trigger_event,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },

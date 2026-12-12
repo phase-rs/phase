@@ -160,7 +160,7 @@ describe("DebugPanel — server-published turn rewind", () => {
     storeState.gameMode = "ai";
     storeState.adapter = rewindIncapableAdapter();
     storeState.turnCheckpoints = [
-      { turn_number: 4, active_player: 0, seat_order: [0, 1] },
+      { state: { turn_number: 4, active_player: 0, seat_order: [0, 1] }, scope: "local-test-scope" },
     ];
 
     render(<DebugPanel />);

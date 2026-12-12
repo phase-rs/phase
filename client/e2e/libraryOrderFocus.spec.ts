@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import type { LocalGamePosition, LocalSnapshotPair } from "../src/adapter/types.ts";
 import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
@@ -69,8 +70,7 @@ async function restoreChoice(page: Page, promptState = state, title = "Scry") {
   await page.keyboard.press("Backquote");
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(promptState));
   await page.getByRole("button", { name: "Restore", exact: true }).click();
-  // Rendering precedes the authoritative save. This status is published only
-  // after restoreGameState has awaited both the game and checkpoint writes.
+  // Rendering precedes the authoritative game-and-checkpoint transaction.
   await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
   await page.keyboard.press("Backquote");
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
@@ -148,15 +148,22 @@ test("library rest toggle keeps document focus on its card after canonicalizing 
 });
 
 type SavedView = {
+  game_number?: number;
   players: { id: number; library: number[]; graveyard: number[] }[];
   objects: Record<string, { zone: string }>;
   waiting_for: { type: string };
 };
+type SavedRecord = SavedView | { state: SavedView };
 
-// Observe the production autosave, not an injected store or mocked dispatch.
-async function readSavedState(page: Page): Promise<SavedView> {
-  return page.evaluate(() => {
-    const { promise, resolve, reject } = Promise.withResolvers<SavedView>();
+function savedView(record: SavedRecord): SavedView {
+  return "state" in record ? record.state : record;
+}
+
+async function readSavedPair(page: Page, seedPriorRing = false) {
+  return page.evaluate((seed) => {
+    const { promise, resolve, reject } = Promise.withResolvers<{
+      gameId: string; game: SavedRecord; ring: SavedRecord[] | undefined;
+    }>();
     const meta = JSON.parse(localStorage.getItem("phase-active-game") ?? "null") as { id: string } | null;
     if (!meta) {
       reject(new Error("No active game to inspect"));
@@ -166,21 +173,136 @@ async function readSavedState(page: Page): Promise<SavedView> {
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
-      const transaction = db.transaction("phase-game-state", "readonly");
-      const request = transaction.objectStore("phase-game-state").get(`phase-game:${meta.id}`);
-      request.onerror = () => reject(request.error);
-      request.onsuccess = () => {
-        const saved = request.result as SavedView | { state: SavedView } | undefined;
-        if (!saved) reject(new Error("Active game's autosave is missing"));
-        else resolve("state" in saved ? saved.state : saved);
+      const transaction = db.transaction("phase-game-state", seed ? "readwrite" : "readonly");
+      const store = transaction.objectStore("phase-game-state");
+      const ringKey = `phase-game-checkpoints:${meta.id}`;
+      const game = store.get(`phase-game:${meta.id}`);
+      const ring = store.get(ringKey);
+      if (seed) game.onsuccess = () => {
+        const prior = game.result as SavedRecord | undefined;
+        if (prior && "state" in prior) store.put([prior], ringKey);
+        else transaction.abort();
       };
-      transaction.oncomplete = () => db.close();
+      transaction.oncomplete = () => {
+        db.close();
+        if (!game.result) reject(new Error("Active game's autosave is missing"));
+        else resolve({ gameId: meta.id, game: game.result, ring: seed ? [game.result] : ring.result });
+      };
       transaction.onabort = () => {
         db.close();
         reject(transaction.error);
       };
     };
     return promise;
+  }, seedPriorRing);
+}
+
+async function readSavedState(page: Page): Promise<SavedView> {
+  return savedView((await readSavedPair(page)).game);
+}
+
+interface LibraryCaptureGate {
+  position?: LocalGamePosition;
+  held: string[];
+  captured: SavedRecord[];
+  release(): void;
+  close(): void;
+}
+
+declare global {
+  interface Window {
+    libraryCaptureGate?: LibraryCaptureGate;
+  }
+}
+
+async function holdSurveilWorkerCaptures(page: Page) {
+  await page.evaluate(() => {
+    const original = Worker.prototype.postMessage;
+    const pending: (() => void)[] = [];
+    const requests = new Map<number, string>();
+    const positions = new Set<string>();
+    let worker: Worker | undefined;
+    let originalOnMessage: Worker["onmessage"] = null;
+    let released = false;
+    let restored = false;
+    const gate: LibraryCaptureGate = {
+      held: [],
+      captured: [],
+      release() {
+        released = true;
+        for (const send of pending.splice(0)) send();
+      },
+      close() {
+        gate.release();
+        Worker.prototype.postMessage = original;
+        if (worker?.onmessage === handleReply) worker.onmessage = originalOnMessage;
+        delete window.libraryCaptureGate;
+      },
+    };
+    function onReply(event: MessageEvent) {
+      const { id, type, data } = event.data;
+      const request = requests.get(id);
+      requests.delete(id);
+      if (type !== "result") return;
+      if (request === "restoreState") restored = true;
+      if (request === "getSnapshot") {
+        const snapshot = data as LocalSnapshotPair | undefined;
+        // This listener sees the WASM envelope before the adapter unwraps it.
+        const wireState = snapshot?.state;
+        const state = wireState && "state" in wireState ? wireState.state : wireState;
+        const position = snapshot?.localPosition;
+        if (state?.waiting_for?.type === "SurveilChoice"
+          && position?.position && position.resumable && position.scope) {
+          gate.position ??= position;
+          if (position.installation === gate.position.installation) positions.add(position.position);
+        }
+      }
+      if (request === "mutateLocal" && data?.kind === "completed" && data.pair?.kind === "read"
+        && gate.position && data.after?.installation === gate.position.installation
+        && data.pair.snapshot.localPosition?.position === data.after.position) {
+        positions.add(data.after.position);
+      }
+      if (request === "captureLocalCheckpoint" && data?.kind === "captured"
+        && data.context.installation === gate.position?.installation && positions.has(data.context.position)) {
+        gate.captured.push(JSON.parse(data.json));
+      }
+    }
+    function handleReply(this: Worker, event: MessageEvent) {
+      try {
+        onReply(event);
+      } finally {
+        originalOnMessage?.call(this, event);
+      }
+    }
+    function trackRestore(target: Worker, id: number) {
+      worker = target;
+      originalOnMessage = target.onmessage;
+      // The client can post a follow-up in a microtask before a later listener runs.
+      target.onmessage = handleReply;
+      requests.set(id, "restoreState");
+    }
+    Worker.prototype.postMessage = function (
+      this: Worker, message: { type: string; id: number; source?: string; stateJson?: string; expectedPosition?: string },
+      options?: Transferable[] | StructuredSerializeOptions,
+    ) {
+      const send = () => Reflect.apply(original, this, [message, options]);
+      if (!worker && message.type === "restoreState" && message.source === "external" && message.stateJson) {
+        const proposed = JSON.parse(message.stateJson);
+        if ((proposed.state ?? proposed).waiting_for?.type === "SurveilChoice") {
+          trackRestore(this, message.id);
+        }
+      } else if (worker === this && restored) {
+        requests.set(message.id, message.type);
+        if (!released && message.type === "captureLocalCheckpoint" && message.expectedPosition
+          && positions.has(message.expectedPosition)) {
+          gate.held.push(message.expectedPosition);
+          pending.push(send);
+          return;
+        }
+      }
+      send();
+    };
+    window.libraryCaptureGate = gate;
   });
 }
 
@@ -197,56 +319,34 @@ test("Otherworldly Gaze drag reverses after a delayed import save and a rejected
       .build(),
   };
   await loadChoice(page);
-  // Hold every authority export until release: concurrent exports must not
-  // bypass the delay and persist the imported state. Keep real requests and
-  // their FIFO order; neither WASM responses nor IndexedDB are replaced.
-  const held = Promise.withResolvers<void>();
-  await page.exposeFunction("libraryOrderSaveHeld", () => held.resolve());
-  await page.evaluate(() => {
-    const original = Worker.prototype.postMessage;
-    const pending: (() => void)[] = [];
-    const gate = window as typeof window & {
-      libraryOrderSaveHeld(): Promise<void>;
-      releaseLibraryOrderSave(): void;
-    };
-    gate.releaseLibraryOrderSave = () => {
-      Worker.prototype.postMessage = original;
-      for (const send of pending) send();
-    };
-    Worker.prototype.postMessage = function (
-      this: Worker, message: unknown, options?: Transferable[] | StructuredSerializeOptions,
-    ) {
-      if (message && typeof message === "object" && "type" in message && message.type === "exportState") {
-        pending.push(() => Reflect.apply(original, this, [message, options]));
-        void gate.libraryOrderSaveHeld();
-        return;
-      }
-      Reflect.apply(original, this, [message, options]);
-    };
-  });
-  // Capture at the helper's return, not after release: removing its success
-  // wait must read the stale snapshot and fail the initial Surveil assertion.
-  const imported = restoreChoice(page, surveilState, "Surveil").then(() => readSavedState(page));
+  const prior = await readSavedPair(page, true);
+  expect(savedView(prior.game).waiting_for.type).toBe("ScryChoice");
+  expect(prior.ring).toEqual([prior.game]);
+  await holdSurveilWorkerCaptures(page);
+  let initial: SavedView;
   try {
-    await held.promise;
+    await page.keyboard.press("Backquote");
+    await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(surveilState));
+    await page.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => {
+      const gate = window.libraryCaptureGate;
+      return gate?.held.length ? gate.position?.gameNumber : undefined;
+    }), { timeout: 15_000 }).toBe(savedView(prior.game).game_number ?? 1);
     await expect(page.getByRole("heading", { name: "Surveil", exact: true })).toBeVisible();
     await expect(page.getByText("State restored from import", { exact: true })).toBeHidden();
-    expect((await readSavedState(page)).waiting_for.type).toBe("ScryChoice");
-    // Give a prematurely returned helper time to perform its initial read
-    // while the write is held. This is deliberate latency, not a readiness sleep.
-    const observationWindow = Promise.withResolvers<void>();
-    const timer = setTimeout(observationWindow.resolve, 1_000);
-    try {
-      await Promise.race([imported, observationWindow.promise]);
-    } finally {
-      clearTimeout(timer);
-    }
+    expect(await readSavedPair(page)).toEqual(prior);
+    await page.evaluate(() => window.libraryCaptureGate!.release());
+    await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
+    const saved = await readSavedPair(page);
+    expect(saved.gameId).toBe(prior.gameId);
+    expect(saved.ring).toEqual([]);
+    const captures = await page.evaluate(() => window.libraryCaptureGate!.captured);
+    expect(captures).toContainEqual(saved.game);
+    initial = savedView(saved.game);
+    await page.keyboard.press("Backquote");
   } finally {
-    await page.evaluate(() => {
-      (window as typeof window & { releaseLibraryOrderSave(): void }).releaseLibraryOrderSave();
-    });
+    await page.evaluate(() => window.libraryCaptureGate?.close());
   }
-  const initial = await imported;
   expect(initial.players.map((player) => player.id)).toEqual([0, 1]);
   expect(initial.players[0].library).toEqual([10, 11, 12]);
   expect(initial.waiting_for.type).toBe("SurveilChoice");
@@ -257,9 +357,8 @@ test("Otherworldly Gaze drag reverses after a delayed import save and a rejected
   // Hold the next priority window so quiet-window auto-pass cannot advance
   // the game before the autosave assertion observes this choice's outcome.
   await page.keyboard.press("f");
-  await expect(page.getByRole("button", {
-    name: "Full Control On", exact: true, includeHidden: true,
-  }).first()).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
   await expect(forest.getByRole("button", { name: "Graveyard", exact: true })).toBeVisible();
   await expect(mountain.getByRole("button", {
     name: "Move Mountain at position 2 earlier", exact: true,
@@ -444,9 +543,8 @@ test.describe("immovable library cards on touch screens", () => {
       await touch.detach();
     }
     await page.keyboard.press("f");
-    await expect(page.getByRole("button", {
-      name: "Full Control On", exact: true, includeHidden: true,
-    }).first()).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+      .toHaveAccessibleName("Priority control: Full control");
     await page.getByRole("button", { name: "Confirm", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
     await expect.poll(() => readSavedState(page)).toMatchObject({

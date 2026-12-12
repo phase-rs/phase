@@ -393,7 +393,14 @@ fn scholarship_sponsor_reads_land_difference_when_effect_applies() {
             cards: offered[..3].to_vec(),
         })
         .unwrap();
-    // P2 is now also behind the seven-land leader, but has no candidates.
+    // CR 401.2 + CR 701.23b: P2 is now also behind the seven-land leader.
+    // P2 has no candidates but still answers a private prompt, so the public
+    // prompt sequence doesn't reveal that P2's library lacks a basic land.
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::SearchChoice { player: P2, cards, .. } if cards.is_empty()));
+    runner
+        .act(GameAction::SelectCards { cards: Vec::new() })
+        .unwrap();
     for id in &offered[..3] {
         assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
         assert!(runner.state().objects[id].tapped);

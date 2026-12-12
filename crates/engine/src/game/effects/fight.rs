@@ -1,7 +1,7 @@
 use crate::game::effects::deal_damage::{run_object_damage_batch, DamageContext, DamageTail};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    DamageBatchOrigin, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
+    DamageBatchSchedule, Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -291,7 +291,7 @@ fn resolve_fight(
         state,
         ability,
         EffectKind::Fight,
-        DamageBatchOrigin::BatchInstruction,
+        DamageBatchSchedule::default(),
         portions,
         events,
     )

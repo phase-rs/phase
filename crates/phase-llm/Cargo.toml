@@ -32,6 +32,8 @@ engine = { path = "../engine", package = "phase-engine", features = ["test-suppo
 
 [features]
 default = []
-# Draft-pod prompt rendering. Gated so `engine-wasm` (a game-only consumer)
-# never pulls `draft-core` into its size-tuned wasm artifact.
+# Draft-pod prompt rendering. Off for `engine-wasm` (a game-only consumer). The
+# shared `scripts/build-wasm.sh` build unifies features and compiles it there
+# too, but nothing in `engine-wasm` calls it, so its size-tuned wasm artifact
+# carries no `draft-core` code either way.
 draft = ["dep:draft-core"]

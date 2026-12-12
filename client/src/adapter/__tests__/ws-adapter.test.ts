@@ -45,6 +45,7 @@ import {
   serverProtocolRejection,
   type ServerInfo,
 } from "../ws-adapter";
+import { disposePingingAdaptersAfterEach } from "./disposePingingAdapters";
 import { AdapterError, AdapterErrorCode, supportsMatchConcede, supportsTakeback, supportsTurnRewind } from "../types";
 import { STATE_CODEC_DECODE_TIMEOUT_MS, StateCodecRuntime, type StateCodecSession } from "../state-codec-runtime";
 import type { EngineModule } from "../engine-queries";
@@ -63,6 +64,7 @@ import type {
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
 import { decodeJsonEnvelope, encodeJsonEnvelope } from "../../network/wireEnvelope";
+import { printingsFixtureResponse } from "../../services/__tests__/printingsFixture";
 import { isTeammateSeat } from "../../viewmodel/gameStateView";
 
 // Minimal mock WebSocket. Latest-constructed instance is exposed via
@@ -319,6 +321,8 @@ vi.stubGlobal("localStorage", {
   removeItem: vi.fn(),
 });
 
+disposePingingAdaptersAfterEach();
+
 function createMockState(): GameState {
   return {
     turn_number: 1,
@@ -408,6 +412,27 @@ describe("WebSocketAdapter", () => {
       await failure;
       expect(rejected.send).not.toHaveBeenCalled();
       expect(rejected.close).toHaveBeenCalledOnce();
+    } finally {
+      joining.dispose();
+    }
+  });
+
+  it("refuses the pre-opened-printing full server before sending setup", async () => {
+    MockWebSocket.last = null;
+    const joining = new WebSocketAdapter(
+      "wss://localhost:9374/ws", "join", { main_deck: [], sideboard: [] },
+      "GAME01", undefined, undefined, undefined, { stateCodecSessionProvider: null },
+    );
+    try {
+      const failure = expect(joining.initialize()).rejects.toMatchObject({ recoverable: false });
+      await vi.waitFor(() => expect(MockWebSocket.last).not.toBeNull());
+      const socket = MockWebSocket.last!;
+      const hello = JSON.parse(SERVER_HELLO);
+      hello.data.protocol_version = PROTOCOL_VERSION - 1;
+      socket.dispatchSynthetic("message", JSON.stringify(hello));
+      await failure;
+      expect(socket.send).not.toHaveBeenCalled();
+      expect(socket.close).toHaveBeenCalledOnce();
     } finally {
       joining.dispose();
     }
@@ -560,6 +585,22 @@ describe("WebSocketAdapter", () => {
       recoverable: true,
     });
   });
+
+  it.each(["Resolved", "AllTargetsIllegal", "InterveningIfFalse", "NoLegalTarget", "Countered", undefined] as const)(
+    "forwards StackResolved outcome %s from a populated update", async (outcome) => {
+      const events = [{
+        type: "StackResolved",
+        data: { object_id: 17, ...(outcome === undefined ? {} : { outcome }) },
+      }];
+      const pending = adapter.submitAction({ type: "PassPriority" }, 0);
+      ws.dispatchSynthetic("message", JSON.stringify({
+        type: "StateUpdate",
+        data: { state: createMockState(), events, log_entries: [], legal_actions: [] },
+      }));
+      const result = await pending;
+      expect(result.events).toEqual(events);
+    },
+  );
 
   it("rejects a correlated action failure and a mana-preview failure as recoverable request failures", async () => {
     const action = adapter.submitAction({ type: "PassPriority" }, 0);
@@ -2704,6 +2745,25 @@ describe("WebSocketAdapter", () => {
       subject.dispose();
     });
 
+    it("cancels the ping interval a completed handshake scheduled when disposed", async () => {
+      vi.useFakeTimers();
+      try {
+        const { subject } = await liveReconnectFixture(SERVER_HELLO);
+        try {
+          expect((subject as unknown as { pingInterval: unknown }).pingInterval).not.toBeNull();
+          expect(vi.getTimerCount()).toBeGreaterThan(0);
+
+          subject.dispose();
+
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          subject.dispose();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not close legacy servers during sixty seconds of visible AI silence", async () => {
       vi.useFakeTimers();
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
@@ -3464,7 +3524,7 @@ describe("WebSocketAdapter", () => {
       for (const revision of [6, 7]) {
         const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
         deliverWithheld(revision, lastSubmissionCommandId(socket));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
       }
       expect(deliveries(events)).toEqual([
         { revision: 6, reason: WITHHELD_REASON },
@@ -3493,12 +3553,20 @@ describe("WebSocketAdapter", () => {
       expect(deliveries(events)).toEqual([{ revision: 6, reason: WITHHELD_REASON }]);
     });
 
+    it("answers a withheld notice at the delivered board's own revision as already shown", async () => {
+      deliverOwnershipStateUpdate(socket, "cached", 5);
+      const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
+      deliverWithheld(5, lastSubmissionCommandId(socket));
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+    });
+
     it("settles a stale withheld notice's command without reporting the newer board withheld", async () => {
       deliverOwnershipStateUpdate(socket, "cached", 5);
       const events = vi.fn();
       subject.onEvent(events);
       const outcome = trackRejection(subject.submitAction({ type: "PassPriority" }, 0));
       deliverWithheld(4, lastSubmissionCommandId(socket));
+      // The newer board it was answered under already shows the command.
       await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
       expect(subject.lastSettledRevision).toBe(4);
       expect(deliveries(events)).toEqual([]);
@@ -3534,7 +3602,7 @@ describe("WebSocketAdapter", () => {
       socket.dispatchSynthetic("message", JSON.stringify({
         type: "TakebackResolved", data: { resolution: "approved", resolved_by: 0 },
       }));
-      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "withheld" } });
       const sequence = events.mock.calls
         .map(([event]) => event as { type: string; withheld?: { revision: number } | null; serverRevision?: number })
         .filter((event) => ["stateDelivery", "takebackRequested", "stateChanged", "takebackResolved"].includes(event.type))
@@ -3669,7 +3737,7 @@ describe("WebSocketAdapter", () => {
       expect(await outcome()).toBe("never settled");
       expect(events).not.toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: commandId }));
-      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+      await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
     });
 
     it("publishes only the answering revision to native P2P, resetting it for a no-op", async () => {
@@ -3706,7 +3774,8 @@ describe("WebSocketAdapter", () => {
       events.mockClear();
       deliverOwnershipStateUpdate(socket, "own-stale-completion", 4, commandId);
       await expect(outcome()).resolves.toEqual({
-        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [] },
+        // The cached board (5) is newer than this frame's (4): not this command's own pair.
+        resolvedWith: { events: [{ marker: "own-stale-completion" }], log_entries: [], delivery: "advanced", stale: true },
       });
       expect(subject.lastSettledRevision).toBe(4);
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
@@ -3735,7 +3804,7 @@ describe("WebSocketAdapter", () => {
         expect(await next()).toBe("never settled");
         expect(nextId).not.toEqual(commandId);
         socket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: nextId }));
-        await expect(next()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(next()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
       },
     );
 
@@ -3929,7 +3998,7 @@ describe("WebSocketAdapter", () => {
         expect(lastSubmissionCommandId(legacySocket)).toBeUndefined();
         // A completion frame with an unrelated ID is still the legacy ACK.
         legacySocket.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: 99 }));
-        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [] } });
+        await expect(outcome()).resolves.toEqual({ resolvedWith: { events: [], log_entries: [], delivery: "no-op" } });
         expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
         // With nothing pending, legacy still releases the indicator.
         events.mockClear();
@@ -4037,7 +4106,7 @@ describe("WebSocketAdapter", () => {
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "error" }));
       const next = adapter.submitAction({ type: "PassPriority" }, 0);
       ws.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", data: { full_key: REPLY_OWNERSHIP_FULL_KEY } }));
-      await expect(next).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(next).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     });
 
     it("reports an AI driver fault, then a terminal error so the game cannot continue", () => {
@@ -4146,7 +4215,7 @@ describe("WebSocketAdapter", () => {
 
       ws.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp" }));
 
-      await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(pending).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
       expect(listener).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
       expect(listener).not.toHaveBeenCalledWith(
         expect.objectContaining({ type: "stateChanged" }),
@@ -4211,15 +4280,23 @@ describe("WebSocketAdapter", () => {
       );
     });
 
-    it("sends the action frame and keeps the promise pending on a healthy socket", () => {
+    it("sends the action frame and keeps the promise pending on a healthy socket", async () => {
       ws.send.mockClear();
-      void adapter.submitAction({ type: "PassPriority" }, 0);
+      const pending = trackRejection(adapter.submitAction({ type: "PassPriority" }, 0));
       expect(ws.send).toHaveBeenCalledWith(
         JSON.stringify({
           type: "Action",
           data: { action: { type: "PassPriority" } },
         }),
       );
+      expect(await pending()).toBe("never settled");
+
+      adapter.dispose();
+
+      expect(await pending()).toMatchObject({
+        code: "WS_CLOSED",
+        message: "Adapter disposed during action",
+      });
     });
 
     it("sends only the compact replacement selector and settles ActionNoOp", async () => {
@@ -4945,7 +5022,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect((await adapter.getSnapshot()).state.turn_number).toBe(1);
     expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "stateChanged" }));
     if (own) {
-      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined });
+      await expect(pending).resolves.toEqual({ events: [{ marker: "stale-completion" }], log_entries: undefined, delivery: "advanced", stale: true });
       expect(settled).toHaveBeenCalledOnce();
       expect(events).toHaveBeenCalledWith({ type: "actionPendingChanged", pending: false });
     } else {
@@ -4962,7 +5039,7 @@ describe("WebSocketAdapter — negotiated StateCodecV1", () => {
     expect(raw.send).not.toHaveBeenCalledWith('{"type":"ResyncState"}');
     if (!own) {
       raw.dispatchSynthetic("message", JSON.stringify({ type: "ActionNoOp", command_id: id }));
-      await expect(pending).resolves.toEqual({ events: [], log_entries: [] });
+      await expect(pending).resolves.toEqual({ events: [], log_entries: [], delivery: "no-op" });
     }
     adapter.dispose();
   });
@@ -11865,12 +11942,12 @@ async function assertReceivedFoilReaders(state: GameState, fixtures: ReturnType<
   usePreferencesStore.setState({ showOwnerPrintings: true, language: "en" });
   const response = (input: string) => {
     const faces = (i: number) => foilCatalog[i].names.map((_, face) => ({ normal: exactFoilUrl(i, face === 1) }));
-    if (input.includes("scryfall-printings")) {
-      return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
-        id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
-        released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
-      }]])));
-    }
+    if (input.includes("scryfall-printings-singletons")) return Response.json({});
+    const printings = printingsFixtureResponse(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, [{
+      id: row.id, set: row.set, set_name: row.set, collector_number: row.collector, faces: faces(i),
+      released_at: "2022-02-18", border_color: "black", frame_effects: [], full_art: false,
+    }]])), input);
+    if (printings) return printings;
     if (input.includes("scryfall-data")) {
       return Response.json(Object.fromEntries(foilCatalog.map((row, i) => [row.oracle, {
         oracle_id: row.oracle, name: row.names[0], face_names: row.names.map((name) => name.toLowerCase()),

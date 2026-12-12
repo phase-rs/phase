@@ -3,7 +3,7 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser,
+    apply_damage_after_replacement, combat_object_damage_result_chooser, owed_toxic_poison,
     pre_replacement_damage_gate, settle_parked_player_damage_results,
     tally_map_from_record_entries, wither_infect_post_counter_core, DamageContext,
     DamageGateOutcome, DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
@@ -18,7 +18,7 @@ use crate::game::triggers;
 use crate::game::turns;
 use crate::types::ability::{DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef};
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
     DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
@@ -506,7 +506,10 @@ pub(crate) fn take_staged_answer(
     gain: ProposedEvent,
 ) -> Option<ProposedEvent> {
     let ProposedEvent::LifeGain {
-        player_id, amount, ..
+        player_id,
+        amount,
+        damage_source,
+        ..
     } = &gain
     else {
         return Some(gain);
@@ -522,6 +525,7 @@ pub(crate) fn take_staged_answer(
     let staged = PendingLifelinkGain {
         controller: *player_id,
         amount: *amount,
+        damage_source: *damage_source,
     };
     match record.phase_c_remnant.as_mut() {
         Some(remnant) => remnant.staged_gains.push(staged),
@@ -1025,7 +1029,7 @@ fn take_pending_damage(state: &mut GameState) -> Vec<(ObjectId, DamageAssignment
 
 /// Iterate attackers (and blockers) for a sub-step, collecting auto-assigned damage
 /// into `combat.pending_damage`. Returns `Some(WaitingFor::AssignCombatDamage)` when
-/// an attacker has 2+ blockers and needs interactive assignment.
+/// `needs_interactive_assignment` says the attacker's controller must choose.
 fn collect_damage_assignments(
     state: &mut GameState,
     sub_step: CombatDamageSubStep,
@@ -1057,7 +1061,9 @@ fn collect_damage_assignments(
         let trample = combat_trample_kind(obj);
 
         // CR 510.1c + CR 702.19b: Check if interactive assignment is needed
-        // (2+ blockers, or a single-blocker trample attacker with excess damage).
+        // (2+ blockers, or a single-blocker trample attacker with excess damage, or a
+        // trample-over-planeswalkers attacker with no blockers and excess over loyalty
+        // (CR 702.19c)).
         if needs_interactive_assignment(
             state,
             obj,
@@ -1321,7 +1327,9 @@ fn distribute_blocker_damage(
 /// CR 510.1c: Check if an attacker needs interactive damage assignment.
 /// Returns true when there are 2+ blockers — the attacking player should choose
 /// how to divide damage. Single-blocker and unblocked scenarios are auto-assigned,
-/// except a single-blocker trample attacker with excess damage (see CR 702.19b below).
+/// except a single-blocker trample attacker with excess damage (see CR 702.19b below)
+/// and a trample-over-planeswalkers attacker with no blocking creature whose damage
+/// exceeds the attacked planeswalker's loyalty (CR 702.19c).
 pub(crate) fn needs_interactive_assignment(
     state: &GameState,
     obj: &GameObject,
@@ -1335,6 +1343,17 @@ pub(crate) fn needs_interactive_assignment(
         .blocker_assignments
         .get(&attacker_info.object_id)
         .map_or(0, Vec::len);
+
+    // CR 702.19c + CR 702.19d: with no creature blocking it, a trample-over-planeswalkers
+    // attacker's damage beyond the attacked planeswalker's loyalty (counting damage other
+    // creatures already assigned to it this step) may go to that planeswalker or its
+    // controller, as the attacking creature's controller chooses. With no excess, or with
+    // the planeswalker gone from combat (CR 702.19e), there is one legal assignment.
+    if blocker_count == 0 && trample == Some(TrampleKind::OverPlaneswalkers) {
+        return compute_pw_loyalty_threshold(state, attacker_info)
+            .0
+            .is_some_and(|loyalty| power > loyalty);
+    }
 
     if obj.assigns_damage_as_though_unblocked && attacker_info.blocked {
         let has_trample = obj.has_keyword(&Keyword::Trample)
@@ -1649,6 +1668,8 @@ fn assign_attacker_damage(
             }
             // CR 510.1b: Unblocked creature assigns damage to the player/planeswalker/battle it's attacking.
             // CR 506.4c / CR 702.19e: If PW left, trample-over-PW falls back to defending player.
+            // CR 702.19c: an over-planeswalkers excess above loyalty is a choice, prompted by
+            // needs_interactive_assignment, so this arm sees only single-assignment cases.
             let is_over_pw = trample == Some(TrampleKind::OverPlaneswalkers);
             match attacker_info.resolve_damage_target(state, is_over_pw) {
                 Some(target) => vec![DamageAssignment {
@@ -1750,8 +1771,54 @@ pub fn combat_damage_to_defender(
     attacker_id: ObjectId,
     blockers: &[ObjectId],
 ) -> i32 {
+    let mut total = 0;
+    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount);
+    total as i32
+}
+
+/// The immediate player results of an attacker's projected combat damage.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DefenderDamageForecast {
+    pub life_loss: u32,
+    pub poison: u32,
+    pub damage: u32,
+}
+
+/// CR 120.3a + CR 120.3b + CR 120.3g: project life loss and immediate poison per damage step. The
+/// forecast uses assigned damage before replacements. Poisonous uses a separate
+/// triggered ability (CR 702.70a).
+pub fn forecast_defender_damage(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blockers: &[ObjectId],
+) -> DefenderDamageForecast {
+    let mut result = DefenderDamageForecast::default();
+    visit_defender_damage(state, attacker_id, blockers, |step_state, amount| {
+        if amount == 0 {
+            return;
+        }
+        let Some(context) = DamageContext::from_source(step_state, attacker_id) else {
+            return;
+        };
+        result.damage += amount;
+        if context.has_infect {
+            result.poison += amount;
+        } else {
+            result.life_loss += amount;
+        }
+        result.poison += owed_toxic_poison(&context, amount, true);
+    });
+    result
+}
+
+fn visit_defender_damage(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blockers: &[ObjectId],
+    mut record_step: impl FnMut(&GameState, u32),
+) {
     let Some(attacker) = state.objects.get(&attacker_id) else {
-        return 0;
+        return;
     };
     // CR 510.1a + CR 613.11: `combat_damage_amount` is the resolver's authority for
     // how much a creature assigns — power normally, toughness under a Doran-style
@@ -1760,7 +1827,7 @@ pub fn combat_damage_to_defender(
     // CR 510.1a: a creature assigning 0 or less assigns no combat damage at all.
     let power = combat_damage_amount(attacker);
     if power == 0 {
-        return 0;
+        return;
     }
     let trample = combat_trample_kind(attacker);
     let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1772,7 +1839,11 @@ pub fn combat_damage_to_defender(
     // `resolve_combat_damage` does (`double_strike_deals_damage_twice`: an unblocked
     // 3/3 double striker deals 6). Plain first strike assigns in one step only.
     if blockers.is_empty() {
-        return if has_double_strike { power * 2 } else { power } as i32;
+        record_step(state, power);
+        if has_double_strike {
+            record_step(state, power);
+        }
+        return;
     }
 
     // CR 702.7b: which blockers assign their damage in the first-strike step.
@@ -1782,7 +1853,6 @@ pub fn combat_damage_to_defender(
         .filter(|b| b.has_keyword(&Keyword::FirstStrike) || b.has_keyword(&Keyword::DoubleStrike))
         .collect();
 
-    let mut to_player = 0;
     // CR 510.2: the damage marked during the first-strike step carries into the
     // regular step (CR 120.6), after state-based actions remove any destroyed creatures.
     let mut first_step_hits = Vec::new();
@@ -1833,10 +1903,13 @@ pub fn combat_damage_to_defender(
                         amount: step.to_player,
                     }],
                 };
-                to_player += excess_assignments
-                    .iter()
-                    .map(|assignment| assignment.amount)
-                    .sum::<u32>();
+                record_step(
+                    state,
+                    excess_assignments
+                        .iter()
+                        .map(|assignment| assignment.amount)
+                        .sum(),
+                );
                 assignments.extend(
                     excess_assignments
                         .into_iter()
@@ -1909,17 +1982,17 @@ pub fn combat_damage_to_defender(
     let regular_state = preview.as_ref().map_or(state, |(preview, _)| preview);
     if !has_departed(attacker_id) {
         let Some(attacker) = regular_state.objects.get(&attacker_id) else {
-            return to_player as i32;
+            return;
         };
         // CR 510.4: a first-step participant must still have double strike to assign again.
         if attacker_strikes_first && !attacker.has_keyword(&Keyword::DoubleStrike) {
-            return to_player as i32;
+            return;
         }
         // CR 510.1a + CR 613.11: the regular step assigns from the attacker as the first
         // step left it (an umbra armor Aura it lost no longer pumps it); 0 assigns nothing.
         let power = combat_damage_amount(attacker);
         if power == 0 {
-            return to_player as i32;
+            return;
         }
         let has_trample = combat_trample_kind(attacker).is_some();
         let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -1949,10 +2022,11 @@ pub fn combat_damage_to_defender(
                     (bid, owed)
                 }),
         );
-        to_player += assign_step_to_defender(&slots, power, has_trample).to_player;
+        record_step(
+            regular_state,
+            assign_step_to_defender(&slots, power, has_trample).to_player,
+        );
     }
-
-    to_player as i32
 }
 
 /// CR 510.2 + CR 120.3b + CR 120.3g + CR 702.70a: the board after each unblocked attacker deals one step of combat damage to its player and the selected triggers that damage fires resolve, on a copy; None when either stops for a choice.
@@ -2579,7 +2653,7 @@ pub(crate) fn lifelink_gain_rank(
 ) -> Option<usize> {
     use crate::game::effects::life;
     use crate::game::topology::apnap_team_rank;
-    let event = life::proposed_life_gain(state, controller, amount)?;
+    let event = life::proposed_life_gain(state, controller, amount, DamageResultSource::default())?;
     let mut first = None;
     replacement::visit_proposed_event_choosers(state, &event, &mut |player| {
         first = Some(apnap_team_rank(state, player));
@@ -2666,6 +2740,7 @@ pub(crate) fn stage_damage_lifelink_gain(
         state,
         gain.controller,
         gain.amount,
+        gain.damage_source,
         batch_events,
     );
     // CR 104.1: a substitute can end the game (Laboratory Maniac's win).
@@ -2674,11 +2749,17 @@ pub(crate) fn stage_damage_lifelink_gain(
         return GainStageOutcome::GameOver;
     }
     match outcome {
+        // The post-replacement event is the authority for the amount and the
+        // source: a replacement that rebuilt the gain carried its source forward.
         Ok(StagedLifeGain::Final(ProposedEvent::LifeGain {
-            player_id, amount, ..
+            player_id,
+            amount,
+            damage_source,
+            ..
         })) => GainStageOutcome::Staged(PendingLifelinkGain {
             controller: player_id,
             amount,
+            damage_source,
         }),
         Ok(StagedLifeGain::Final(other)) => {
             debug_assert!(
@@ -2780,8 +2861,12 @@ fn stage_earlier_apnap_lifelink(
                 leg.lifelink_controller = None;
             }
         }
-        match stage_damage_lifelink_gain(state, PendingLifelinkGain { controller, amount }, events)
-        {
+        let gain = PendingLifelinkGain {
+            controller,
+            amount,
+            damage_source: DamageResultSource(Some(source_id)),
+        };
+        match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(staged) => accums.staged_gains.push(staged),
             GainStageOutcome::Done => {}
             GainStageOutcome::Paused(pause) => return Some(pause),
@@ -2802,7 +2887,13 @@ fn planned_gain_queue(
 ) -> std::collections::VecDeque<PendingLifelinkGain> {
     let mut gains: Vec<PendingLifelinkGain> = lifelink_by_source
         .into_iter()
-        .map(|(_source_id, controller, amount)| PendingLifelinkGain { controller, amount })
+        .map(|(source_id, controller, amount)| PendingLifelinkGain {
+            controller,
+            amount,
+            // CR 120.3f + CR 702.15b: the gain names the source whose damage it is
+            // the result of; CR 702.15e: one gain per source.
+            damage_source: DamageResultSource(Some(source_id)),
+        })
         .collect();
     reorder_ranked_slots(&mut gains, |gain| {
         lifelink_gain_rank(state, gain.controller, gain.amount)
@@ -3206,6 +3297,7 @@ pub(crate) fn apply_combat_damage(
         batch_events: events,
         damage_to_players: Vec::new(),
         prevention_tally: Vec::new(),
+        unpreventable_counter_riders: Vec::new(),
         sub_step,
         replacement: None,
         phase_c_remnant: None,
@@ -3258,6 +3350,7 @@ fn run_combat_damage_replacements(
             // reading (CR 608.2f). The tally is sorted so a parked state
             // serializes identically however the map iterated.
             record.prevention_tally = sorted_prevention_entries(pass.tally);
+            record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
             record.replacement = Some(PendingCombatDamageReplacement {
                 entries: pass.entries,
                 resolved: pass.resolved,
@@ -3292,6 +3385,7 @@ fn resume_combat_damage_replacements(
         entries: parked.entries,
         resolved: parked.resolved,
         tally: tally_map_from_record_entries(&std::mem::take(&mut record.prevention_tally)),
+        unpreventable_counter_riders: std::mem::take(&mut record.unpreventable_counter_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
     };
@@ -3339,6 +3433,7 @@ fn apply_combat_damage_survivors(
     // here (rather than after Phase C) so a leg pause parks the same order the
     // drain would have seen; Phase C never touches the tally.
     let prevention_tally = sorted_prevention_entries(pass.tally);
+    record.unpreventable_counter_riders = pass.unpreventable_counter_riders;
 
     // --- Phase C: Apply survivors + combat bookkeeping (CR 120.3 + CR 510.2) ---
     // Owned legs so a leg pause parks the unapplied tail in the remnant and the
@@ -3499,6 +3594,7 @@ fn drain_combat_lifelink(
                 player_id: gain.controller,
                 amount: gain.amount,
                 applied: Default::default(),
+                damage_source: gain.damage_source,
             },
             &mut record.batch_events,
         );
@@ -3571,6 +3667,35 @@ fn drain_combat_lifelink(
             }
         }
     }
+    // CR 615.12: the selected actions follow the batch results. Their amount
+    // and recipient were fixed while Phase B settled each damage proposal.
+    let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
+    let rank = apnap_ranker(state);
+    riders.sort_by_key(|rider| rank(rider.authority));
+    let mut riders = riders.into_iter();
+    while state.game_end.is_none() {
+        let Some(rider) = riders.next() else {
+            break;
+        };
+        if let replacement::DamageRiderDrain::Paused { .. } =
+            replacement::drain_held_unpreventable_damage_rider(
+                state,
+                rider,
+                &mut record.batch_events,
+            )
+        {
+            if state.game_end.is_none() {
+                record.unpreventable_counter_riders = riders.collect();
+                let events = record.batch_events.clone();
+                state.pending_combat_lifelink = Some(Box::new(record));
+                return CombatDamageBatch::Paused {
+                    events,
+                    waiting_for: Box::new(state.waiting_for.clone()),
+                };
+            }
+        }
+    }
+
     CombatDamageBatch::Complete(record.batch_events)
 }
 
@@ -4058,6 +4183,7 @@ mod tests {
             player_id: P1,
             amount,
             applied: Default::default(),
+            damage_source: Default::default(),
         };
         let record = |awaiting: bool, remnant: bool| PendingCombatLifelink {
             remaining: Default::default(),
@@ -4068,6 +4194,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
+            unpreventable_counter_riders: Vec::new(),
             phase_c_remnant: remnant.then(|| PendingCombatPhaseCRemnant {
                 remaining: Vec::new(),
                 lifelink_by_source: Vec::new(),
@@ -4079,6 +4206,7 @@ mod tests {
         let staged = |amount| PendingLifelinkGain {
             controller: P1,
             amount,
+            damage_source: Default::default(),
         };
 
         // (a)
@@ -4119,6 +4247,32 @@ mod tests {
             state.pending_combat_lifelink.as_ref().unwrap().staged_gains,
             vec![staged(5)]
         );
+
+        // CR 120.3f + CR 702.15b: the answered gain's source is recorded on the
+        // claimed batch. `DamageResultSource` equality is transparent, so the
+        // source is read by field, never by comparing the whole record.
+        let named = ProposedEvent::LifeGain {
+            player_id: P1,
+            amount: 2,
+            applied: Default::default(),
+            damage_source: DamageResultSource(Some(ObjectId(77))),
+        };
+        for remnant in [true, false] {
+            let mut state = GameState::new_two_player(42);
+            state.pending_combat_lifelink = Some(Box::new(record(true, remnant)));
+            assert_eq!(take_staged_answer(&mut state, named.clone()), None);
+            let parked = state.pending_combat_lifelink.as_ref().unwrap();
+            let claimed = match parked.phase_c_remnant.as_ref() {
+                Some(remnant) => &remnant.staged_gains,
+                None => &parked.staged_gains,
+            };
+            assert_eq!(claimed.len(), 1, "remnant={remnant}: exactly one claimed");
+            assert_eq!(
+                claimed[0].damage_source.0,
+                Some(ObjectId(77)),
+                "remnant={remnant}: the claimed gain names its source"
+            );
+        }
     }
 
     fn paused_gain(state: &GameState) -> Option<(PlayerId, u32)> {
@@ -4375,9 +4529,15 @@ mod tests {
             accums.staged_gains,
             vec![PendingLifelinkGain {
                 controller: P1,
-                amount: 2
+                amount: 2,
+                damage_source: Default::default(),
             }],
             "(e) the damaged player's own gain is staged"
+        );
+        assert_eq!(
+            accums.staged_gains[0].damage_source.0,
+            Some(ObjectId(61)),
+            "(e) the staged gain names P1's lifelink blocker (source 61)"
         );
         assert_eq!(legs[1].lifelink_controller, None, "(e) marker cleared");
         assert_eq!(
@@ -4551,6 +4711,12 @@ mod tests {
         );
         let order: Vec<(PlayerId, u32)> = queue.iter().map(|g| (g.controller, g.amount)).collect();
         assert_eq!(order, vec![(P1, 2), (P0, 3), (PlayerId(2), 2)]);
+        // CR 702.15e: each gain names its own source, in the reordered slots.
+        let sources: Vec<Option<ObjectId>> = queue.iter().map(|g| g.damage_source.0).collect();
+        assert_eq!(
+            sources,
+            vec![Some(ObjectId(3)), Some(ObjectId(2)), Some(ObjectId(1))]
+        );
     }
 
     /// CR 616.1 + CR 120.3: the Vorinclex pair makes positive infect damage
@@ -5448,7 +5614,8 @@ mod tests {
                     player_id,
                     amount,
                     new_total,
-                } if *player_id == PlayerId(1) => Some((*amount, new_total.0)),
+                    ..
+                } if *player_id == PlayerId(1) => Some((*amount, new_total.total())),
                 _ => None,
             })
             .collect();
@@ -5943,6 +6110,12 @@ mod tests {
     /// trigger (e.g. Blech, Loafing Pest, issue #4366) fires once, not once per
     /// damaged target. Regression: per-assignment life gain emitted one
     /// `LifeChanged` per target, over-triggering such abilities.
+    ///
+    /// This unit test feeds `apply_combat_damage` its batch directly, so it pins the
+    /// batch contract alone (any recipients, no prompt). The production path for a
+    /// trampling lifelinker, through the real attack, block and assignment prompt,
+    /// is `a_trampling_lifelinker_names_itself_on_the_one_gain_after_both_hits` in
+    /// `tests/integration/life_loss_precedes_combat_damage_event.rs`.
     #[test]
     fn lifelink_one_source_many_targets_gains_life_once() {
         let mut state = setup();
@@ -5980,20 +6153,40 @@ mod tests {
         };
 
         // Exactly one life-gain event for the controller — the whole point.
-        let gains: Vec<i32> = events
+        let gains: Vec<(i32, Option<ObjectId>)> = events
             .iter()
             .filter_map(|e| match e {
                 GameEvent::LifeChanged {
-                    player_id, amount, ..
-                } if *player_id == PlayerId(0) && *amount > 0 => Some(*amount),
+                    player_id,
+                    amount,
+                    damage_source,
+                    ..
+                } if *player_id == PlayerId(0) && *amount > 0 => Some((*amount, damage_source.0)),
                 _ => None,
             })
             .collect();
         assert_eq!(
             gains,
-            vec![5],
+            vec![(5, Some(attacker))],
             "one lifelink source must gain life once for the batch total (2+3), \
-             not once per damaged target"
+             not once per damaged target, and the gain names that source"
+        );
+        // CR 702.15e: one source's damage to several recipients causes one gain event. The
+        // engine reports that gain after both of its source's hits on this path (observed
+        // ordering, not a rule: the rules do not order the events' reporting).
+        let gain_index = events
+            .iter()
+            .position(|e| matches!(e, GameEvent::LifeChanged { amount, .. } if *amount > 0))
+            .expect("the gain is reported");
+        let last_hit = events
+            .iter()
+            .rposition(
+                |e| matches!(e, GameEvent::DamageDealt { source_id, .. } if *source_id == attacker),
+            )
+            .expect("the attacker dealt damage");
+        assert!(
+            gain_index > last_hit,
+            "the gain follows every hit of its source"
         );
         // And the total life gained is still correct (20 + 5).
         assert_eq!(state.players[0].life, 25);
@@ -7487,7 +7680,8 @@ mod tests {
         );
     }
 
-    // CR 702.19d + 702.19c: Trample-over-PW + blocked but no blockers + attacking PW.
+    // CR 702.19d + CR 702.19c: blocked with no blockers left → the split prompt; the greedy
+    // answer puts loyalty on the PW and the rest on its controller.
     #[test]
     fn trample_over_pw_blocked_no_blockers_splits_pw_controller() {
         use crate::game::combat::AttackTarget;
@@ -7527,9 +7721,9 @@ mod tests {
         state.combat = Some(combat);
 
         let mut events = Vec::new();
-        resolve_combat_damage(&mut state, &mut events);
+        resolve_combat_with_greedy_assignment(&mut state, &mut events);
 
-        // CR 702.19d + 702.19c: 3 to PW (loyalty), 2 to controller
+        // CR 702.19d + CR 702.19c: 3 to PW (loyalty), 2 to controller
         assert_eq!(
             state.objects[&pw].loyalty,
             Some(0),

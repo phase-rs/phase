@@ -397,7 +397,7 @@ fn waltz_of_rage_plays_the_card_exiled_by_each_firing() {
         let fired = runner
             .act(GameAction::PassPriority)
             .expect("resolve watcher");
-        assert_eq!(fired.events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == firing)).count(), 1);
+        assert_eq!(fired.events.iter().filter(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == firing)).count(), 1);
         let land = if victim == first {
             first_land
         } else {
@@ -600,7 +600,7 @@ fn exercise_watchers_with_existing_payload_gaps(live_card: Option<&str>) {
                     .iter()
                     .filter(|event| {
                         matches!(
-                            event, GameEvent::StackResolved { object_id } if *object_id == firing
+                            event, GameEvent::StackResolved { object_id, .. } if *object_id == firing
                         )
                     })
                     .count();
@@ -739,7 +739,7 @@ fn resolve_single_death_watcher(runner: &mut engine::game::scenario::GameRunner,
             .events
             .iter()
             .filter(|event| matches!(
-                event, GameEvent::StackResolved { object_id } if *object_id == firing
+                event, GameEvent::StackResolved { object_id, .. } if *object_id == firing
             ))
             .count(),
         1
@@ -2349,7 +2349,7 @@ fn t_z4_lagrella_does_not_counter_opponents_returned_card() {
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     let delayed = &runner.state().delayed_triggers[0];
     assert_eq!(delayed.controller, P0);
-    let DelayedTriggerCondition::WhenEntersBattlefield { filter } = &delayed.condition else {
+    let DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } = &delayed.condition else {
         panic!(
             "reach-guard: expected a delayed entry condition, got {:?}",
             delayed.condition

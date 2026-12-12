@@ -239,6 +239,7 @@ fn dig_rest_pile_library_redirect_pauses_before_tracked_set_publish() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -396,6 +397,7 @@ fn held_decisions_whose_replacements_are_gone_are_not_asked_when_selected() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -491,6 +493,7 @@ fn dig_zero_kept_deferred_rest_pile_publishes_an_empty_tracked_set() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -617,6 +620,7 @@ fn dig_mass_put_all_nonbattlefield_redirect_publishes_only_delivered_set() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -781,6 +785,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         dig_source,
@@ -843,6 +848,7 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         mass_source,
@@ -934,6 +940,7 @@ fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -1424,7 +1431,8 @@ fn unless_bounce_cost_pauses_for_moved_redirect_before_avoiding_the_effect() {
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
 
@@ -1495,7 +1503,8 @@ fn unless_bounce_cost_remains_paid_when_the_replacement_dispatcher_prevents_its_
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
 
@@ -1582,7 +1591,8 @@ fn collect_evidence_and_unless_bounce_costs_complete_synchronously_without_repla
             vec![],
             bounced,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
     };
     let bounce_result = bounce_runner
@@ -1631,7 +1641,8 @@ fn ward_multi_sacrifice_payment_reparks_each_replacement_before_effect_resolved(
             vec![],
             source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -1741,7 +1752,8 @@ fn ward_sequential_sacrifice_payment_reprompts_only_after_replacement_resolves()
             vec![],
             source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -1853,7 +1865,8 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
             vec![],
             aggregate_source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 1,
         min_total_power: Some(2),
         trigger_event: None,
@@ -1899,7 +1912,8 @@ fn ward_sacrifice_payment_completes_synchronously_without_replacements() {
             vec![],
             sequential_source,
             P0,
-        )),
+        ))
+        .into(),
         remaining: 2,
         min_total_power: None,
         trigger_event: None,
@@ -4378,7 +4392,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
     let resume = ManaAbilityResume::UnlessPayment {
         outer_player: Some(P0),
         cost: Box::new(unless_cost.clone()),
-        pending_effect: Box::new(pending_effect.clone()),
+        pending_effect: Box::new(pending_effect.clone()).into(),
         trigger_event: None,
         effect_description: Some("unless payment witness".to_string()),
         remaining: vec![P1],
@@ -4415,7 +4429,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
                 remaining,
 
                 ..} if cost.as_ref() == &unless_cost
-                && paused_effect.as_ref() == &pending_effect
+                && paused_effect.ability == pending_effect
                 && description == "unless payment witness"
                 && remaining == &vec![P1]
         ) && cursor.remaining.is_empty()
@@ -4460,7 +4474,7 @@ fn mana_self_exile_cost_redirect_serializes_and_resumes_unless_payment_once() {
         } => {
             assert_eq!(*player, P0);
             assert_eq!(cost, &unless_cost);
-            assert_eq!(resumed_effect.as_ref(), &pending_effect);
+            assert_eq!(resumed_effect.ability, pending_effect);
             assert!(trigger_event.is_none());
             assert_eq!(
                 effect_description.as_deref(),
@@ -4594,7 +4608,7 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
     runner.state_mut().waiting_for = WaitingFor::UnlessPayment {
         player: P0,
         cost: unless_cost.clone(),
-        pending_effect: Box::new(pending_effect.clone()),
+        pending_effect: Box::new(pending_effect.clone()).into(),
         trigger_event: None,
         effect_description: Some("auto-tap unless payment witness".to_string()),
         remaining: vec![P1],
@@ -4622,7 +4636,7 @@ fn auto_tap_cost_move_redirect_preserves_outer_unless_payment() {
                 remaining,
 
                 ..} if cost.as_ref() == &unless_cost
-                && paused_effect.as_ref() == &pending_effect
+                && paused_effect.ability == pending_effect
                 && description == "auto-tap unless payment witness"
                 && remaining == &vec![P1]
         ) && cursor.remaining.is_empty()
@@ -5063,6 +5077,9 @@ fn repeated_discard_activation_witness(
         .id();
     let first = scenario.add_card_to_hand(P0, "First Repeated Discard Witness");
     let second = scenario.add_card_to_hand(P0, "Second Repeated Discard Witness");
+    // A third card keeps the second leg a real choice (CR 701.9b), so each
+    // repeated leg still surfaces its own prompt.
+    scenario.add_card_to_hand(P0, "Spare Repeated Discard Witness");
     (scenario.build(), source, [first, second])
 }
 
@@ -10117,7 +10134,7 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
         ManaAbilityResume::UnlessPayment {
             outer_player: Some(P0),
             cost: Box::new(unless_cost.clone()),
-            pending_effect: Box::new(pending_effect.clone()),
+            pending_effect: Box::new(pending_effect.clone()).into(),
             trigger_event: None,
             effect_description: Some("prevented unless payment witness".to_string()),
             remaining: vec![P1],
@@ -10150,7 +10167,7 @@ fn prevented_mana_cost_move_serializes_and_restores_unless_payment_root() {
             ref remaining,
 
             ..} if cost == &unless_cost
-            && resumed_effect.as_ref() == &pending_effect
+            && resumed_effect.ability == pending_effect
             && description == "prevented unless payment witness"
             && remaining == &vec![P1]
     ));
@@ -13674,6 +13691,7 @@ fn dig_kept_nonbattlefield_redirect_pauses_before_tail() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         source,
@@ -13828,6 +13846,7 @@ fn r2_effect_zone_moves_stay_synchronous_without_redirects() {
             source: DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         },
         vec![],
         dig_source,

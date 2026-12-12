@@ -6,7 +6,10 @@ use engine::game::effects::change_targets::legal_new_targets_for_stack_entry;
 use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::static_abilities::player_has_hexproof;
-use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
+use engine::types::ability::{
+    ControllerRef, Effect, ObjectScope, PowerTargetSlot, QuantityExpr, QuantityRef,
+    ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{ShardChoice, WaitingFor};
@@ -193,6 +196,49 @@ fn add_life_card(
             .with_mana_cost(ManaCost::zero())
             .id()
     }
+}
+
+#[test]
+fn power_binding_controls_target_announcement() {
+    let mut scenario = population_scenario();
+    let own = scenario.add_creature(P0, "Candidate", 3, 3).id();
+    let runner = scenario.build();
+    let legacy_json = serde_json::json!({"type": "Power", "scope": {"type": "Target"}});
+    let legacy: QuantityRef = serde_json::from_value(legacy_json.clone()).unwrap();
+    assert_eq!(
+        legacy,
+        QuantityRef::Power {
+            scope: ObjectScope::Target,
+            target_slot: PowerTargetSlot::Derived,
+        }
+    );
+    assert_eq!(serde_json::to_value(legacy).unwrap(), legacy_json);
+
+    let slot_count = |target_slot| {
+        let ability = ResolvedAbility::new(
+            Effect::GainLife {
+                player: TargetFilter::Controller,
+                amount: QuantityExpr::Ref {
+                    qty: QuantityRef::Power {
+                        scope: ObjectScope::Target,
+                        target_slot,
+                    },
+                },
+            },
+            vec![],
+            own,
+            P0,
+        );
+        build_target_slots(runner.state(), &ability).expect("power target slots")
+    };
+
+    assert!(slot_count(PowerTargetSlot::ReadsAnnounced).is_empty());
+    let slots = slot_count(PowerTargetSlot::Announces(Box::new(TargetFilter::Typed(
+        TypedFilter::creature().controller(ControllerRef::You),
+    ))));
+    assert_eq!(slots.len(), 1);
+    assert!(slots[0].legal_targets.contains(&TargetRef::Object(own)));
+    assert_eq!(slots[0].legal_targets.len(), 2, "only P0's two creatures");
 }
 
 #[test]
@@ -634,6 +680,7 @@ fn stale_self_definition_does_not_skip_independent_definition_or_subchain() {
                             value: QuantityExpr::Ref {
                                 qty: QuantityRef::Power {
                                     scope: ObjectScope::Target,
+                                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                                 },
                             },
                         }]),

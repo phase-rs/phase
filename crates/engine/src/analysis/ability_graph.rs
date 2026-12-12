@@ -397,6 +397,7 @@ fn scoped_players(scope: &PlayerFilter) -> Option<&'static [PlayerId]> {
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
         | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
         | PlayerFilter::OpponentOtherThanTriggering
         | PlayerFilter::OpponentOfTriggeringPlayer
         | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
@@ -621,8 +622,7 @@ fn project_mana_production(p: &ManaProduction) -> (Vec<(usize, i64)>, AxisMagnit
         }
         ManaProduction::ChosenColor { count, .. }
         | ManaProduction::NotedType { count, .. }
-        | ManaProduction::OpponentLandColors { count, .. }
-        | ManaProduction::AnyTypeProduceableBy { count, .. }
+        | ManaProduction::AnyProduceableBy { count, .. }
         | ManaProduction::AnyInCommandersColorIdentity { count, .. }
         | ManaProduction::AnyOneColorAmongPermanents { count, .. }
         | ManaProduction::AnyCombinationOfObjectColors { count, .. } => {
@@ -1766,11 +1766,12 @@ fn sink_mana_cost(acc: &mut NodeAcc, cost: &ManaCost) {
 fn fold_cost(acc: &mut NodeAcc, cost: &AbilityCost) {
     match cost {
         // CR 106.1: mana costs ⇒ requires Mana (R3-MANA-COLLAPSE).
-        AbilityCost::Mana { cost } => sink_mana_cost(acc, cost),
+        AbilityCost::Mana { cost }
+        | AbilityCost::ManaDynamic { printed: Some(cost), .. }
+        | AbilityCost::Waterbend { cost } => sink_mana_cost(acc, cost),
         // Un-card: saying a phrase consumes and produces nothing on any axis.
         AbilityCost::SayPhrase { .. } => {}
-        AbilityCost::ManaDynamic { .. } => acc.net.mana[COLORLESS_INDEX] -= 1,
-        AbilityCost::Waterbend { cost } => sink_mana_cost(acc, cost),
+        AbilityCost::ManaDynamic { printed: None, .. } => acc.net.mana[COLORLESS_INDEX] -= 1,
         AbilityCost::NinjutsuFamily { mana_cost, .. } => sink_mana_cost(acc, mana_cost),
         // CR 701.26a/b: tap costs consume / untap costs produce untapped state.
         AbilityCost::Tap | AbilityCost::TapCreatures { .. } => {
@@ -2731,6 +2732,7 @@ mod tests {
         fold_cost(
             &mut acc,
             &AbilityCost::ManaDynamic {
+                printed: None,
                 quantity: dynamic(),
             },
         );
@@ -2739,6 +2741,26 @@ mod tests {
             acc.unbounded_production.is_empty(),
             "a dynamic cost is not unbounded production"
         );
+    }
+
+    #[test]
+    fn defined_x_projects_the_same_mana_sinks_as_its_printed_cost() {
+        use crate::types::mana::ManaCostShard;
+        let cost = ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::X, ManaCostShard::X],
+            generic: 2,
+        };
+        let mut expected = NodeAcc::default();
+        fold_cost(&mut expected, &AbilityCost::Mana { cost: cost.clone() });
+        let mut actual = NodeAcc::default();
+        fold_cost(
+            &mut actual,
+            &AbilityCost::ManaDynamic {
+                printed: Some(cost),
+                quantity: dynamic(),
+            },
+        );
+        assert_eq!(actual.net.mana, expected.net.mana);
     }
 
     #[test]

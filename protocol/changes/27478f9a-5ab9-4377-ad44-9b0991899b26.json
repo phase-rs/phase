@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Game state carries printed linked-exile roles, the exact trigger occurrence on each supplied card, and the reader binding captured at activation. Older peers discard those fields and can copy cards from a different ability. Defined-X activation costs also retain their printed mana symbols and the value captured in a pending activation, so peers can resume payment and recognize printed-X triggers."
+}

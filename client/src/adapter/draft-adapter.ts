@@ -1,5 +1,5 @@
 import type * as DraftWasm from "@wasm/draft";
-import type { MatchConfig } from "./types";
+import type { CardPrinting, DeckPrinting, MatchConfig } from "./types";
 import type {
   LlmDraftOutcome,
   LlmDraftPickRequest,
@@ -19,12 +19,40 @@ export interface LlmDraftResponsePayload {
 
 // ── Types (mirror Rust serde output from draft-core) ────────────────────
 
+/** One slot per main-deck name, with null for a virtual addable copy. */
+export type DraftDeckCopySelection = ReadonlyArray<string | null>;
+
+export interface AcceptedDraftPhysicalCopy {
+  instance_id: string;
+  name: string;
+  printing?: CardPrinting;
+}
+
+export interface AcceptedDraftCopyPartition {
+  main_slots: Array<AcceptedDraftPhysicalCopy | null>;
+  sideboard: AcceptedDraftPhysicalCopy[];
+  companion_index?: number;
+}
+
+/** Private result of the P2P coordinator's seat submission. Remove before publishing the view. */
+export type DraftSeatDeckSubmission = DraftPlayerView & {
+  accepted_deck?: {
+    mainDeck: string[];
+    commanders: string[];
+    companion: string | null;
+    printings: DeckPrinting[];
+    copySelection?: DraftDeckCopySelection;
+    sideboardCopyIds?: string[];
+  } | null;
+};
+
 export interface DraftCardInstance {
   instance_id: string;
   name: string;
   set_code: string;
   collector_number: string;
   rarity: string;
+  printing?: CardPrinting;
   colors: string[];
   cmc: number;
   type_line: string;
@@ -744,7 +772,13 @@ export interface QuickDraftSession {
   botDeck(botSeat: number): SuggestedDeck;
   suggestDeck(): SuggestedDeck;
   suggestLands(spells: string[]): Record<string, number>;
-  submitDeck(mainDeck: string[], commanders: string[], nowMs: number, companion?: string | null): DraftPlayerView;
+  submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    nowMs: number,
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): DraftPlayerView;
 }
 
 export type DraftViewPodPhase =
@@ -1101,6 +1135,10 @@ export interface DraftPlayerViewFields {
    * nothing is accepted or the accepted deck designated none.
    */
   submitted_companion?: string;
+  submitted_main_deck?: string[];
+  submitted_main_printings?: DeckPrinting[];
+  /** Compatibility route for a restored Cube with unsupported exact additions. */
+  p2p_deck_submission?: "NamesOnly";
   draft_effects: DraftCardInstance[];
   /** Engine-owned grouping, ordering, and duplicate counts for the pool. */
   pool_groups: DraftPoolGroups;
@@ -1287,6 +1325,8 @@ export function setPackSequence(
 
 export interface SuggestedDeck {
   main_deck: string[];
+  main_copy_ids?: string[];
+  main_printings?: DeckPrinting[];
   lands: Record<string, number>;
   /**
    * CR 903.3 + CR 903.5a: the designated commander(s). Every name here is also
@@ -1468,7 +1508,20 @@ export class DraftEngineOperationLease {
     return this.wasm.get_view() as DraftPlayerView;
   }
 
-  submitDeck(mainDeck: string[], commanders: string[] = [], companion?: string | null): DraftPlayerView {
+  submitDeck(
+    mainDeck: string[],
+    commanders: string[] = [],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): DraftPlayerView {
+    if (copySelection !== undefined) {
+      return this.wasm.submit_deck(
+        JSON.stringify(mainDeck),
+        JSON.stringify(commanders),
+        companion,
+        JSON.stringify(copySelection),
+      ) as DraftPlayerView;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.submit_deck(
         JSON.stringify(mainDeck),
@@ -1501,8 +1554,14 @@ export class DraftEngineOperationLease {
     return this.wasm.get_bot_deck(botSeat) as SuggestedDeck;
   }
 
-  loadCardDatabase(json: string): number {
-    return this.wasm.load_card_database(json);
+  prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): AcceptedDraftCopyPartition {
+    return this.wasm.prepare_bot_deck(
+      seat, JSON.stringify(mainDeck), JSON.stringify(selection),
+    ) as AcceptedDraftCopyPartition;
+  }
+
+  loadCardDatabase(cardData: Uint8Array): number {
+    return this.wasm.load_card_database(cardData);
   }
 
   /**
@@ -1621,20 +1680,29 @@ export class DraftEngineOperationLease {
     mainDeck: string[],
     commanders: string[] = [],
     companion?: string | null,
-  ): DraftPlayerView {
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): DraftSeatDeckSubmission {
+    if (copySelection !== undefined || printings !== undefined) {
+      return this.wasm.submit_deck_for_seat(
+        seat, JSON.stringify(mainDeck), JSON.stringify(commanders), companion,
+        copySelection === undefined ? undefined : JSON.stringify(copySelection),
+        printings === undefined ? undefined : JSON.stringify(printings),
+      ) as DraftSeatDeckSubmission;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.submit_deck_for_seat(
         seat,
         JSON.stringify(mainDeck),
         JSON.stringify(commanders),
         companion,
-      ) as DraftPlayerView;
+      ) as DraftSeatDeckSubmission;
     }
     return this.wasm.submit_deck_for_seat(
       seat,
       JSON.stringify(mainDeck),
       JSON.stringify(commanders),
-    ) as DraftPlayerView;
+    ) as DraftSeatDeckSubmission;
   }
 
   getViewForSeat(seat: number): DraftPlayerView {
@@ -1726,7 +1794,18 @@ export class DraftEngineOperationLease {
     commanders: string[],
     nowMs: number,
     companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
   ): DraftPlayerView {
+    if (copySelection !== undefined) {
+      return this.wasm.local_fifo_submit_deck(
+        owner,
+        JSON.stringify(mainDeck),
+        JSON.stringify(commanders),
+        BigInt(nowMs),
+        companion,
+        JSON.stringify(copySelection),
+      ) as DraftPlayerView;
+    }
     if (companion !== undefined && companion !== null) {
       return this.wasm.local_fifo_submit_deck(
         owner,
@@ -1774,7 +1853,8 @@ export class DraftEngineOperationLease {
           botDeck: (botSeat) => this.getBotDeck(botSeat),
           suggestDeck: () => this.suggestDeck(),
           suggestLands: (spells) => this.suggestLands(spells),
-          submitDeck: (mainDeck, commanders, _nowMs, companion) => this.submitDeck(mainDeck, commanders, companion),
+          submitDeck: (mainDeck, commanders, _nowMs, companion, copySelection) =>
+            this.submitDeck(mainDeck, commanders, companion, copySelection),
         };
       case "local-fifo": {
         const owner = runtime.owner;
@@ -1784,8 +1864,8 @@ export class DraftEngineOperationLease {
           botDeck: (botSeat) => this.localFifoBotDeck(owner, botSeat),
           suggestDeck: () => this.localFifoSuggestDeck(owner),
           suggestLands: (spells) => this.localFifoSuggestLands(owner, spells),
-          submitDeck: (mainDeck, commanders, nowMs, companion) =>
-            this.localFifoSubmitDeck(owner, mainDeck, commanders, nowMs, companion),
+          submitDeck: (mainDeck, commanders, nowMs, companion, copySelection) =>
+            this.localFifoSubmitDeck(owner, mainDeck, commanders, nowMs, companion, copySelection),
         };
       }
     }
@@ -1945,8 +2025,13 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.getView());
   }
 
-  async submitDeck(mainDeck: string[], commanders: string[], companion?: string | null): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeck(mainDeck, commanders, companion));
+  async submitDeck(
+    mainDeck: string[],
+    commanders: string[],
+    companion?: string | null,
+    copySelection?: DraftDeckCopySelection,
+  ): Promise<DraftPlayerView> {
+    return withDraftEngineOperation((lease) => lease.submitDeck(mainDeck, commanders, companion, copySelection));
   }
 
   async suggestDeck(): Promise<SuggestedDeck> {
@@ -1965,12 +2050,16 @@ export class DraftAdapter {
     return withDraftEngineOperation((lease) => lease.getBotDeck(botSeat));
   }
 
+  async prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): Promise<AcceptedDraftCopyPartition> {
+    return withDraftEngineOperation((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
+  }
+
   async boosterPackPoolForGame(): Promise<string[] | null> {
     return withDraftEngineOperation((lease) => lease.boosterPackPoolForGame());
   }
 
-  async loadCardDatabase(json: string): Promise<number> {
-    return withDraftEngineOperation((lease) => lease.loadCardDatabase(json));
+  async loadCardDatabase(cardData: Uint8Array): Promise<number> {
+    return withDraftEngineOperation((lease) => lease.loadCardDatabase(cardData));
   }
 
   // ── Multi-seat API (P2P Tournament Host) ─────────────────────────────
@@ -2056,8 +2145,10 @@ export class DraftAdapter {
     mainDeck: string[],
     commanders: string[],
     companion?: string | null,
-  ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion));
+    copySelection?: DraftDeckCopySelection,
+    printings?: readonly DeckPrinting[],
+  ): Promise<DraftSeatDeckSubmission> {
+    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion, copySelection, printings));
   }
 
   async getViewForSeat(seat: number): Promise<DraftPlayerView> {

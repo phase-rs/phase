@@ -41,7 +41,9 @@ use crate::support::shared_card_db;
 use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{Effect, EffectKind, TargetFilter, TargetRef};
+use engine::types::ability::{
+    DelayedTriggerCondition, Effect, EffectKind, TargetFilter, TargetRef,
+};
 use engine::types::actions::{GameAction, ReplacementAutoChoice};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -1120,9 +1122,9 @@ fn r14_copy_target_entry_counter_prompt_keeps_the_earlier_batch() {
         .expect("REACH-GUARD: a counter ordering must follow the copy choice");
     assert_eq!(
         (owner, ledger),
-        (vec![earlier], vec![later]),
-        "REACH-GUARD: the later batch's entry commits while the owner lists only the earlier \
-         batch's copy and the batch ledger only the later one"
+        (vec![earlier], vec![earlier, later]),
+        "REACH-GUARD: the compound event's ledger includes its earlier prefix while the owner \
+         still lists only the committed earlier copy"
     );
     assert_eq!(
         driven.runner.state().last_created_token_ids,
@@ -1657,7 +1659,12 @@ fn run_kiki_jiki_with_pause_carry(
             .state()
             .delayed_triggers
             .iter()
-            .any(|trigger| matches!(trigger.ability.effect, Effect::Sacrifice { .. })),
+            .any(|trigger| trigger.source_id == kiki
+                && trigger.one_shot
+                && matches!(
+                    trigger.condition,
+                    DelayedTriggerCondition::AtNextPhase { phase: Phase::End }
+                )),
         "REACH-GUARD: \"Sacrifice it at the beginning of the next end step\" is installed"
     );
     let last_created_after_activation = runner.state().last_created_token_ids.clone();
@@ -1678,6 +1685,14 @@ fn run_kiki_jiki_with_pause_carry(
         })
         .expect("declare no attackers to cross combat");
     runner.advance_to_end_step();
+    assert!(
+        runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == kiki),
+        "Kiki-Jiki's delayed ability must trigger even when the copy batch created nothing"
+    );
     let mut end_step = Vec::new();
     for _ in 0..8 {
         if runner.state().stack.is_empty()
@@ -2525,6 +2540,83 @@ fn r28s_terminal_then_paused_gargantuan_observer_across_save_and_restore() {
         PauseCarry::SavedAndRestored,
         GargantuanBatch::ObserveTerminalThenPaused,
     );
+}
+
+/// CR 603.6a: a creature entering in the second position also observes the first.
+#[test]
+fn r29_later_gargantuan_copy_observes_its_coentrant() {
+    let mut donors = [MEMNITE, "Soul Warden"].into_iter();
+    let driven = cast_twinflame_with(
+        &[QUICKSILVER_GARGANTUAN, QUICKSILVER_GARGANTUAN],
+        &[(P0, MEMNITE), (P1, "Soul Warden")],
+        |waiting, driven| match waiting {
+            WaitingFor::ReplacementChoice { candidates, .. } => {
+                Some(GameAction::ChooseReplacement {
+                    index: candidates
+                        .iter()
+                        .position(|candidate| candidate.description != "Decline")
+                        .expect("copy choice is offered"),
+                })
+            }
+            WaitingFor::CopyTargetChoice { valid_targets, .. } => {
+                let name = donors.next().expect("two copies choose their sources");
+                let target = driven
+                    .pre
+                    .iter()
+                    .copied()
+                    .find(|id| driven.runner.state().objects[id].name == name)
+                    .expect("the original donor exists");
+                assert!(valid_targets.contains(&target));
+                Some(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+            }
+            WaitingFor::OrderTriggers {
+                player: P1,
+                triggers,
+            } => {
+                assert_eq!(triggers.len(), 2);
+                Some(GameAction::OrderTriggers { order: vec![1, 0] })
+            }
+            WaitingFor::Priority { .. } => {
+                let state = driven.runner.state();
+                let tokens = driven.created_tokens();
+                assert_eq!(tokens.len(), 2);
+                assert_eq!(state.objects[&tokens[0]].name, MEMNITE);
+                assert_eq!(state.objects[&tokens[1]].name, "Soul Warden");
+                assert_eq!(state.stack.len(), 3);
+                assert_eq!(
+                    state
+                        .stack
+                        .iter()
+                        .filter(|entry| entry.source_id == tokens[1])
+                        .count(),
+                    1,
+                    "the copied Warden sees the earlier Memnite entry once"
+                );
+                let before = (state.players[0].life, state.players[1].life);
+                for _ in 0..MAX_PROMPTS {
+                    if driven.runner.state().stack.is_empty() {
+                        break;
+                    }
+                    driven
+                        .runner
+                        .act(GameAction::PassPriority)
+                        .expect("resolve the observer triggers");
+                }
+                let state = driven.runner.state();
+                assert_eq!(
+                    (state.players[0].life, state.players[1].life),
+                    (before.0 + 1, before.1 + 2)
+                );
+                None
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        },
+    )
+    .expect("the real Twinflame fixture is required");
+    assert_eq!(donors.next(), None);
+    assert_end_step_exiles_every_token(driven);
 }
 
 /// CR 614.12a + CR 608.2c: declining the second entry copy still publishes it.

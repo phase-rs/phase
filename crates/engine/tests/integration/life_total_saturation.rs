@@ -124,7 +124,8 @@ fn life_changes(events: &[GameEvent]) -> Vec<(PlayerId, i32, Option<i32>)> {
                 player_id,
                 amount,
                 new_total,
-            } => Some((*player_id, *amount, new_total.0)),
+                ..
+            } => Some((*player_id, *amount, new_total.total())),
             _ => None,
         })
         .collect()
@@ -140,6 +141,142 @@ fn two_headed_giant() -> GameScenario {
     let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 7);
     scenario.at_phase(Phase::PreCombatMain);
     scenario
+}
+
+/// Exsanguinate: "Each opponent loses X life. You gain life equal to the life lost this way."
+/// CR 810.9 + CR 810.9a: individual losses carry intermediate pool readings.
+#[test]
+fn exsanguinate_reports_each_loss_before_the_combined_gain_and_restores_its_denominators() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let mut scenario = two_headed_giant();
+    let spell = scenario.add_real_card(P0, "Exsanguinate", Zone::Hand, db);
+    let own_secret = scenario.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let opposing_secret = scenario.add_real_card(P2, "Lightning Bolt", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana_pool(ManaType::Black, 4));
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).x(2).resolve();
+    assert_eq!(
+        life_changes(outcome.events()),
+        [
+            (P2, -2, Some(28)),
+            (PlayerId(3), -2, Some(26)),
+            (P0, 4, Some(34)),
+        ]
+    );
+    assert!(is_priority(runner.state()) && runner.state().stack.is_empty());
+    let saved = serde_json::to_vec(&engine::types::game_state::PersistedGameState::capture(
+        runner.state().clone(),
+    ))
+    .unwrap();
+    let restored = serde_json::from_slice::<engine::types::game_state::PersistedGameState>(&saved)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    for state in [runner.state(), &restored] {
+        for viewer in [Some(P0), Some(P1), Some(P2), Some(PlayerId(3)), None] {
+            let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
+                state, viewer,
+            ))
+            .unwrap();
+            assert_eq!(
+                wire["derived"]["shared_life"],
+                serde_json::json!([
+                    {"current":34,"starting":30,"members":[0,1]},
+                    {"current":26,"starting":30,"members":[2,3]},
+                ])
+            );
+            for (card, owner, name) in [
+                (own_secret, P0, "Giant Growth"),
+                (opposing_secret, P2, "Lightning Bolt"),
+            ] {
+                let shown =
+                    wire["state"]["objects"][card.0.to_string()]["name"].as_str() == Some(name);
+                if viewer == Some(owner) {
+                    assert!(shown, "the owner's private card is visible");
+                } else if viewer.is_none_or(|seat| seat.0 / 2 != owner.0 / 2) {
+                    assert!(!shown, "opponents and spectators cannot read the card");
+                }
+            }
+        }
+    }
+}
+
+/// Elenda: "As long as your life total is greater than your starting life total,
+/// Elenda gets +1/+1 and has menace. Elenda gets an additional +5/+5 as long as
+/// your life total is at least 10 greater than your starting life total."
+/// Ajani's Welcome: "Whenever a creature you control enters, you gain 1 life."
+/// CR 810.9a: the survivor compares the effective pooled baseline.
+#[test]
+fn elenda_uses_the_horde_survivors_dealt_total_for_her_first_threshold() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    let config =
+        FormatConfig::horde(engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset());
+    let mut scenario = GameScenario::new_with_format(config, 4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Swamp"; 10]);
+    let elenda = scenario.add_real_card(P1, "Elenda, Saint of Dusk", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Ajani's Welcome", Zone::Battlefield, db);
+    let elves = scenario.add_real_card(P1, "Llanowar Elves", Zone::Hand, db);
+    scenario.with_mana_pool(P1, mana_pool(ManaType::Green, 1));
+    let mut runner = scenario.build();
+    engine::game::layers::flush_layers(runner.state_mut());
+    assert_eq!(runner.state().objects[&elenda].power, Some(4));
+    assert_eq!(runner.state().starting_life_total(P1), 70);
+    let outcome = runner.cast(elves).resolve();
+    assert_eq!(life_changes(outcome.events()), [(P1, 1, Some(71))]);
+    assert_eq!(runner.state().objects[&elenda].power, Some(5));
+    assert!(runner.state().objects[&elenda]
+        .keywords
+        .contains(&Keyword::Menace));
+    let views = engine::game::derived_views::derive_views(runner.state(), None);
+    assert_eq!(
+        (views.shared_life[0].current, views.shared_life[0].starting),
+        (71, 70)
+    );
+    assert!(runner.state().stack.is_empty() && is_priority(runner.state()));
+    assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
+}
+
+/// Angel of Grace: "{4}{W}{W}, Exile this card from your graveyard: Your life total becomes 10."
+/// Rhox Faithmender: "If you would gain life, you gain twice that much life instead."
+/// CR 119.5 + CR 119.10 + CR 810.9c: publish the settled replacement result,
+/// while only the actor gains life and triggers its own Pridemate.
+#[test]
+fn angel_shared_readback_uses_the_actors_replaced_gain_not_the_nominal_target() {
+    let db = crate::support::shared_card_db().expect("required integration fixture");
+    for (faithmender_owner, gained, total) in [(P0, 14, 17), (P1, 7, 10)] {
+        let mut scenario = two_headed_giant();
+        scenario.with_life(P0, 3).with_life(P1, 0);
+        let angel = scenario.add_real_card(P0, "Angel of Grace", Zone::Graveyard, db);
+        scenario.add_real_card(faithmender_owner, "Rhox Faithmender", Zone::Battlefield, db);
+        let ours = scenario.add_real_card(P0, "Ajani's Pridemate", Zone::Battlefield, db);
+        let theirs = scenario.add_real_card(P1, "Ajani's Pridemate", Zone::Battlefield, db);
+        scenario.with_mana_pool(P0, mana_pool(ManaType::White, 6));
+        let mut runner = scenario.build();
+        let outcome = runner.activate(angel, 0).resolve();
+        assert_eq!(life_changes(outcome.events()), [(P0, gained, Some(total))]);
+        assert_eq!(team_life_total(runner.state(), P0), total);
+        assert_eq!(runner.state().starting_life_total(P0), 30);
+        assert_eq!(
+            runner.state().players[0].life_gained_this_turn,
+            gained as u32
+        );
+        assert_eq!(runner.state().players[1].life_gained_this_turn, 0);
+        assert_eq!(
+            runner.state().objects[&ours]
+                .counters
+                .get(&CounterType::Plus1Plus1),
+            Some(&1)
+        );
+        assert_eq!(
+            runner.state().objects[&theirs]
+                .counters
+                .get(&CounterType::Plus1Plus1),
+            None
+        );
+        assert_eq!(runner.state().objects[&angel].zone, Zone::Exile);
+        assert!(runner.state().stack.is_empty() && is_priority(runner.state()));
+    }
 }
 
 /// The `(P0, P1)` stored life fields.
@@ -726,7 +863,7 @@ fn exchanging_life_with_toughness_from_i32_min_lands_exactly() {
 /// amount. A team whose total reaches 0 or less loses (CR 810.8c).
 #[test]
 fn two_headed_giant_life_changes_cap_at_the_team_total() {
-    // (P0, P1, gain?, amount, fields after, event new_total, team lost?)
+    // (P0, P1, gain?, amount, fields after, shared total on the event, team lost?)
     type Row = (i32, i32, bool, u32, (i32, i32), i32, bool);
     let rows: [Row; 5] = [
         (
@@ -735,7 +872,7 @@ fn two_headed_giant_life_changes_cap_at_the_team_total() {
             true,
             100,
             (i32::MAX - 5, 5),
-            i32::MAX - 5,
+            i32::MAX,
             false,
         ),
         (
@@ -744,7 +881,7 @@ fn two_headed_giant_life_changes_cap_at_the_team_total() {
             true,
             50,
             (i32::MAX, -51),
-            i32::MAX,
+            i32::MAX - 51,
             false,
         ),
         (
@@ -753,11 +890,19 @@ fn two_headed_giant_life_changes_cap_at_the_team_total() {
             false,
             100,
             (i32::MIN + 5, -5),
-            i32::MIN + 5,
+            i32::MIN,
             true,
         ),
-        (i32::MIN + 1, 100, false, 50, (i32::MIN, 51), i32::MIN, true),
-        (15, 15, true, 5, (20, 15), 20, false),
+        (
+            i32::MIN + 1,
+            100,
+            false,
+            50,
+            (i32::MIN, 51),
+            i32::MIN + 51,
+            true,
+        ),
+        (15, 15, true, 5, (20, 15), 35, false),
     ];
     for (p0, p1, gain, amount, fields_after, new_total, team_lost) in rows {
         let label = format!("({p0}, {p1}) {} {amount}", if gain { "+" } else { "-" });
@@ -1023,7 +1168,7 @@ fn two_headed_giant_set_life_lands_the_team_on_its_target() {
             i32::MAX,
             i32::MIN + 5,
             (i32::MAX, i32::MIN + 11),
-            (P0, 6, Some(i32::MAX)),
+            (P0, 6, Some(10)),
             6,
             0,
         ),
@@ -1031,11 +1176,11 @@ fn two_headed_giant_set_life_lands_the_team_on_its_target() {
             i32::MAX,
             i32::MAX,
             (i32::MIN + 11, i32::MAX),
-            (P0, -i32::MAX, Some(i32::MIN + 11)),
+            (P0, -i32::MAX, Some(10)),
             0,
             4_294_967_284,
         ),
-        (15, 15, (-5, 15), (P0, -20, Some(-5)), 0, 20),
+        (15, 15, (-5, 15), (P0, -20, Some(10)), 0, 20),
     ];
     for (p0, p1, fields_after, change, gained, lost) in rows {
         let mut scenario = two_headed_giant();
@@ -1120,9 +1265,9 @@ fn a_two_headed_giant_team_caps_as_one_total_when_a_member_gains() {
     };
     // (team A fields before, team A fields after, P0's LifeChanged new total)
     let rows: [TeamCapRow; 3] = [
-        ((i32::MAX - 16, 15), (i32::MAX - 15, 15), i32::MAX - 15),
-        ((i32::MAX, -5), (i32::MAX, -2), i32::MAX),
-        ((15, 15), (18, 15), 18),
+        ((i32::MAX - 16, 15), (i32::MAX - 15, 15), i32::MAX),
+        ((i32::MAX, -5), (i32::MAX, -2), i32::MAX - 2),
+        ((15, 15), (18, 15), 33),
     ];
     for (before, after, new_total) in rows {
         let mut scenario = two_headed_giant();

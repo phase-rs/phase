@@ -153,6 +153,7 @@ fn parse_where_x_is_self_stat(input: &str) -> OracleResult<'_, QuantityRef> {
         value(
             QuantityRef::Power {
                 scope: ObjectScope::Source,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
             tag("'s power"),
         ),
@@ -1250,6 +1251,18 @@ pub(crate) fn parse_static_line_inner(
             if let Some(def) = try_parse_persistent_exile_play_permission(&text, &lower) {
                 return Some(def);
             }
+            // CR 508.1c + CR 611.3a: Read the combat cap and its gate separately.
+            if let Some(mode) = parse_max_combat_creatures_static(&split.effect_text.to_lowercase())
+            {
+                let condition = parse_static_condition(&split.condition_text).unwrap_or(
+                    StaticCondition::Unrecognized {
+                        text: split.condition_text,
+                    },
+                );
+                let mut def = StaticDefinition::new(mode).description(text.to_string());
+                attach_leading_condition(&mut def, condition);
+                return Some(def);
+            }
             // CR 400.2 + CR 701.20a: "As long as <condition>, all players
             // play with their hands revealed." The generic continuous fallback
             // can otherwise accept the canonical rewrite before this data-
@@ -1580,6 +1593,7 @@ pub(crate) fn parse_static_line_inner(
             StaticDefinition::new(StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             })
             .affected(TargetFilter::Player)
@@ -2098,9 +2112,18 @@ pub(crate) fn parse_static_line_inner(
     // "Creatures" from falling through to the subtype path (A1 fix: 162+ cards).
     if let Some(rest_tp) = nom_tag_tp(&tp, "creatures you control ") {
         let after_prefix = rest_tp.original;
-        let (filter, predicate_text) = if let Some((owned_prop, rest)) =
-            strip_negated_ownership_qualifier(after_prefix)
+        let (filter, predicate_text) = if let Some((properties, predicate)) =
+            parse_attachment_static_boundary(&rest_tp).ok()?
         {
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(properties),
+                ),
+                predicate,
+            )
+        } else if let Some((owned_prop, rest)) = strip_negated_ownership_qualifier(after_prefix) {
             // CR 108.3 + CR 109.4: "Creatures you control but don't own …"
             // (Laughing Jasper Flint). Preserve the negated-ownership axis the
             // controller-prefix arm would otherwise drop.
@@ -2179,12 +2202,22 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "Other creatures you control [with counter condition] get/have ..." ---
-    // CR 613.7: "Other" excludes the source permanent itself via FilterProp::Another.
+    // CR 611.3a: "Other" excludes the source permanent itself via FilterProp::Another.
     if let Some(rest_tp) = nom_tag_tp(&tp, "other creatures you control ") {
         let after_prefix = rest_tp.original;
-        let (filter, predicate_text) = if let Some((mut props, rest)) =
-            strip_with_qualifier_prefix(after_prefix)
+        let (filter, predicate_text) = if let Some((mut properties, predicate)) =
+            parse_attachment_static_boundary(&rest_tp).ok()?
         {
+            properties.push(FilterProp::Another);
+            (
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::You)
+                        .properties(properties),
+                ),
+                predicate,
+            )
+        } else if let Some((mut props, rest)) = strip_with_qualifier_prefix(after_prefix) {
             props.push(FilterProp::Another);
             (
                 TargetFilter::Typed(
@@ -3329,10 +3362,11 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- CR 101.2: Temporal-prefix casting prohibitions ---
-    // e.g., "During your turn, your opponents can't cast spells or activate abilities..."
-    // e.g., "During combat, players can't cast instant spells or activate abilities..."
-    // Handles "During [time], [subject] can't cast [type] spells" with leading temporal clause.
-    if let Some(def) = parse_temporal_prefix_cant_cast(tp.lower, &text) {
+    // Cast-only fallback ("During [time], [subject] can't cast [type] spells.").
+    // Compound cast+activate lines are handled by `parse_static_line_multi_dispatch`
+    // and declined here so single-return `parse_static_line` never drops the
+    // activation half.
+    if let Some(def) = parse_temporal_prefix_cant_cast(&tp, &text) {
         return Some(def);
     }
 

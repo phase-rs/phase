@@ -148,6 +148,8 @@
     "startGame": "Démarrer la partie",
     "startNow": "Démarrer maintenant",
     "fillWithAi": "Compléter avec des IA",
+    "hordeNeedsAiSeat": "Il ne reste aucun siège IA pour la Horde, donc Démarrer échouera. Remplacez un joueur par une IA, ou réhébergez avec un siège supplémentaire pour l'IA.",
+    "hordeSeat": "Horde",
     "joinLinkCopied": "Lien d'invitation copié",
     "copyJoinLink": "Copier le lien d'invitation : {{joinShare}}"
   },
@@ -304,6 +306,8 @@
     "versus": "VS",
     "skip": "Toucher pour passer",
     "continue": "Toucher pour continuer",
+    "skipClick": "Cliquer pour passer",
+    "continueClick": "Cliquer pour continuer",
     "you": "Vous",
     "youWonRoll": "Vous avez gagné le tirage",
     "playerWonRoll": "{{name}} a gagné le tirage",

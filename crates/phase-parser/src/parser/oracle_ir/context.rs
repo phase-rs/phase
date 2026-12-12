@@ -8,9 +8,10 @@ use crate::parser::oracle_nom::target::{ControllerPhrase, ControllerSubject, Pla
 use crate::types::ability::{
     ChosenGroupId, ControllerRef, CostCategory, Duration, MultiTargetSpec, ObjectScope,
     OpponentMayScope, PlayerFilter, PtValue, QuantityExpr, QuantityRef, TargetChoiceTiming,
-    TargetFilter, TargetSelectionMode, ZoneChoiceCandidateSource,
+    TargetFilter, TargetSelectionMode, TypeFilter, ZoneChoiceCandidateSource,
 };
 use crate::types::card_type::CoreType;
+use crate::types::identifiers::TrackedSetId;
 use crate::types::zones::Zone;
 
 /// CR 608.2d + CR 115.10a: who makes the bare choices of the clause being
@@ -92,6 +93,21 @@ impl HeadWindowProbe {
     }
 }
 
+/// Event player admitted specifically for the “that opponent” spelling.
+/// Keep this binding compact because recursive parser branches copy the context.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelativeOpponent {
+    TriggeringPlayer,
+}
+
+impl RelativeOpponent {
+    fn controller(self) -> ControllerRef {
+        match self {
+            Self::TriggeringPlayer => ControllerRef::TriggeringPlayer,
+        }
+    }
+}
+
 /// The referents an anaphor in a captured clause may bind to — the players an
 /// anaphoric controller phrase names and the object a possessive-pronoun
 /// characteristic names — read from the parse context
@@ -108,6 +124,8 @@ pub(crate) struct PlayerAntecedents {
     pub declared_they: Option<ControllerRef>,
     /// The referent of "that player" / "they" when no chain-declared rung above applies.
     pub third_person: Option<ControllerRef>,
+    /// Event referent specific to the “that opponent” spelling.
+    pub relative_opponent: Option<RelativeOpponent>,
     /// The referent of "its controller" / "their controller".
     pub object_controller: Option<ControllerRef>,
     /// CR 608.2k + CR 608.2c: the object a possessive-pronoun characteristic
@@ -174,19 +192,44 @@ pub(crate) fn bind_controller_phrase(
 ) -> Option<ControllerRef> {
     match &phrase.subject {
         ControllerSubject::Direct(controller) => Some(controller.clone()),
-        // CR 608.2c: "that player" / "they" refer to a player introduced
-        // earlier in the ability; one the chain itself declared is nearer.
-        ControllerSubject::Anaphoric(PlayerAnaphor::ThatPlayer) => antecedents
+        ControllerSubject::Anaphoric(anaphor) => bind_player_anaphor(*anaphor, antecedents),
+    }
+}
+
+pub(crate) fn bind_player_anaphor(
+    anaphor: PlayerAnaphor,
+    antecedents: &PlayerAntecedents,
+) -> Option<ControllerRef> {
+    match anaphor {
+        // CR 608.2c: a player declared by the chain is nearer than a
+        // third-person antecedent introduced elsewhere in the ability.
+        PlayerAnaphor::ThatPlayer => antecedents
             .declared_that_player
             .clone()
             .or_else(|| antecedents.third_person.clone()),
-        ControllerSubject::Anaphoric(PlayerAnaphor::They) => antecedents
+        // An undeclared TargetPlayer can be the speculative seat used by
+        // the per-player target fanout reader. "That opponent" needs an
+        // established player and cannot make that probe into a declaration.
+        PlayerAnaphor::ThatOpponent => antecedents
+            .declared_that_player
+            .clone()
+            .or_else(|| {
+                antecedents
+                    .third_person
+                    .as_ref()
+                    .filter(|scope| **scope != ControllerRef::TargetPlayer)
+                    .cloned()
+            })
+            .or_else(|| {
+                antecedents
+                    .relative_opponent
+                    .map(RelativeOpponent::controller)
+            }),
+        PlayerAnaphor::They => antecedents
             .declared_they
             .clone()
             .or_else(|| antecedents.third_person.clone()),
-        ControllerSubject::Anaphoric(PlayerAnaphor::ItsController) => {
-            antecedents.object_controller.clone()
-        }
+        PlayerAnaphor::ItsController => antecedents.object_controller.clone(),
     }
 }
 
@@ -295,6 +338,11 @@ pub struct PriorZoneChoicePartition {
     /// partitioned pile came from (`CostPaidObjects` for Coin of Fate's
     /// cost-exiled pair, `Legacy` for Wake to Slaughter's, …).
     pub candidate_source: ZoneChoiceCandidateSource,
+    /// The zone the partitioned pile sits in. A bare "the other" binds to the
+    /// unchosen half only for the (zone, source) pairs a consumer names
+    /// explicitly: exile + `CostPaidObjects` (Coin of Fate) and
+    /// battlefield + `ParentTargets` (Cannibalize).
+    pub zone: Zone,
 }
 
 /// Parser-only provenance: the enclosing trigger body is resolving a PROVEN
@@ -323,23 +371,76 @@ pub struct PriorZoneChoicePartition {
 /// (a speculative probe, a branch alternative). Both reset this field; a plain
 /// `.clone()` continues the same body.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct TriggerZoneChangeProvenance(Option<(Zone, Zone)>);
+pub struct TriggerZoneChangeProvenance {
+    head_phrase_pair: Option<(Zone, Zone)>,
+    parsed_pair: Option<(Zone, Zone)>,
+}
 
 impl TriggerZoneChangeProvenance {
     /// No enclosing zone-change authority.
     pub(crate) fn none() -> Self {
-        Self(None)
+        Self::default()
     }
 
-    /// The enclosing trigger head PROVED this origin → destination pair.
+    /// The enclosing trigger head's phrase proves this origin → destination pair.
     pub(crate) fn established(origin: Zone, destination: Zone) -> Self {
-        Self(Some((origin, destination)))
+        Self {
+            head_phrase_pair: Some((origin, destination)),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn with_parsed_pair(mut self, pair: Option<(Zone, Zone)>) -> Self {
+        self.parsed_pair = pair;
+        self
+    }
+
+    /// Pair shared by every event limb in the parsed head.
+    pub(crate) fn parsed_pair(&self) -> Option<(Zone, Zone)> {
+        self.parsed_pair
     }
 
     /// The proven `(origin, destination)` pair, or `None` when this parse has no
     /// enclosing zone-change authority.
     pub(crate) fn as_pair(&self) -> Option<(Zone, Zone)> {
-        self.0
+        self.head_phrase_pair
+    }
+}
+
+/// The demonstrative nouns supported by the departure counter-count grammar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepartureSubjectNoun {
+    Creature,
+    Permanent,
+}
+
+/// CR 115.1d + CR 608.2c: whether an earlier instruction in the current
+/// trigger body declared an object target, which competes with the departure
+/// noun as the antecedent of "that creature".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PriorTriggerBodyTargets {
+    #[default]
+    NoObjectTarget,
+    ObjectTargetDeclared,
+}
+
+/// The grammar that can consume a singular demonstrative's antecedent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DemonstrativeObjectPin {
+    Object(TargetFilter),
+    EventManaValue(Vec<TypeFilter>),
+}
+
+impl DemonstrativeObjectPin {
+    pub(crate) fn object(filter: TargetFilter) -> Box<Self> {
+        Box::new(Self::Object(filter))
+    }
+
+    pub(crate) fn object_filter(&self) -> Option<&TargetFilter> {
+        match self {
+            Self::Object(filter) => Some(filter),
+            Self::EventManaValue(_) => None,
+        }
     }
 }
 
@@ -530,6 +631,13 @@ pub enum BodyScope {
     ModalMode,
 }
 
+/// CR 608.2c + CR 608.2k: Provenance for the next chain of a printed
+/// activated ability. Its cost can introduce the source as an antecedent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PrintedActivationBody {
+    pub self_exile_origin: Option<Zone>,
+}
+
 /// CR 608.2c: whether the effect chain about to be parsed is proven to resolve
 /// as its ability's root node. The engine evaluates a root's gate on the root
 /// itself; a sub-ability's gate is evaluated first in its parent's hand-off,
@@ -581,12 +689,22 @@ pub enum ObjectPronounRole {
     ObjectOnly,
 }
 
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PopulationControllerBinding {
+    pub(crate) antecedents: PlayerAntecedents,
+    pub(crate) resolved:
+        Option<Result<(), super::super::oracle_nom::quantity::InvalidWhereXPlayerPopulation>>,
+}
+
 /// Unified parsing context — threaded through all parser branches for
 /// pronoun/reference resolution ("it", "that creature", "that many").
 ///
 /// Callers set only the fields they need; all fields are Default-able (D-02).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ParseContext {
+    #[doc(hidden)]
+    pub population_controller_binding: Option<PopulationControllerBinding>,
     /// CR 509.3b: the trigger condition binds the attacker in a block pair.
     pub blocking_rider_antecedent: Option<TargetFilter>,
     /// The current subject (resolved target — "it", "that creature").
@@ -629,6 +747,8 @@ pub struct ParseContext {
     /// dominate; only a context hand-off that also carries `in_trigger` (the
     /// effect-chain chunk context) copies the raw field.
     pub spell_anaphor_binding: SpellAnaphorBinding,
+    /// Quality of the spell face's optional choose-or-reveal cost.
+    pub printed_optional_behold_filter: Option<TargetFilter>,
     /// Contextual source for the exact bare aggregate surface "those cards".
     /// Set per effect-chain chunk from the nearest typed producer, or from a
     /// proven trigger subject batch when no compatible chain producer wins.
@@ -775,13 +895,8 @@ pub struct ParseContext {
     /// `plural_object_pronoun_ref` from it: which references may capture a given
     /// antecedent is a property of the surface grammar, not of the antecedent.
     ///
-    /// Set only for the damage-RECIPIENT provenance (a demonstrative names an
-    /// object the condition acted upon), by
-    /// `oracle_trigger::trigger_demonstrative_object_ref_for_condition`. The
-    /// spell-cast provenance is excluded: "exile THAT CARD ... instead of putting
-    /// it into your graveyard as it resolves" is a replacement clause whose
-    /// demonstrative belongs to its own grammar.
-    pub demonstrative_object_ref: Option<TargetFilter>,
+    /// A pin may name an object directly or supply its type for a mana-value comparison.
+    pub demonstrative_object_ref: Option<Box<DemonstrativeObjectPin>>,
     /// CR 608.2c + CR 601.2c: antecedent for a PLURAL demonstrative ("one of
     /// those creatures") naming the set of creature targets an earlier
     /// instruction announced. `Some(ParentTarget)` only when that set is the
@@ -798,6 +913,8 @@ pub struct ParseContext {
     /// CR 109.4 + CR 115.1: Relative-player scope for "that player controls"
     /// resolution inside trigger effects. Replaces thread-local oracle_target_scope.
     pub relative_player_scope: Option<ControllerRef>,
+    /// Trigger-established scope for “that opponent” controller phrases.
+    pub relative_opponent_scope: Option<RelativeOpponent>,
     /// CR 608.2c + CR 109.4: Transient per-chunk `player_scope` lifted from a
     /// subject the clause cannot carry. Two writers:
     /// - `lower_subject_predicate_ast`, for a subject-predicate whose EFFECT
@@ -1037,6 +1154,9 @@ pub struct ParseContext {
     /// (`TargetFilter::CostPaidObject`) when the ability has a non-self exile
     /// cost, an effect-exiled tracked-set reference (`TrackedSet`) otherwise.
     pub current_ability_exile_cost_zone: Option<Zone>,
+    /// CR 608.2c: Consumed by the next activated body chain so its nested
+    /// chains cannot inherit the printed activation's antecedent proofs.
+    pub pending_printed_activation_body: Option<PrintedActivationBody>,
     /// CR 608.2k: One entry per payment component of the enclosing activated
     /// ability's cost, each that component's categories
     /// (`AbilityCost::component_categories`). Set by
@@ -1182,6 +1302,8 @@ pub struct ParseContext {
     /// spelling "that player" takes) instead of an earlier object. Seeded per chunk
     /// from the chain; `false` on every standalone parse.
     pub prior_player_declaration: bool,
+    /// The sentence's where-X definition, when it reads an anaphoric player population.
+    pub where_x_player_population: Option<String>,
     /// CR 608.2c + CR 115.1a: the controller scope "that player controls" and "they
     /// control" take after a player the chain already declared. Seeded per chunk from
     /// the chain; `None` on every standalone parse, which keeps `relative_player_scope`
@@ -1293,6 +1415,18 @@ pub struct ParseContext {
     /// `ParentTarget` — it must inherit the population FILTER itself. `None` when
     /// no such producer exists in this chain, or during standalone clause parsing.
     pub chain_prior_mass_population: Option<TargetFilter>,
+    /// CR 608.2c: the chain's recorded set that a distributive "each of them"
+    /// names, when the NEAREST ungated earlier clause of this chain records the
+    /// set it affected (a mass effect that records its whole population, or a
+    /// continuous grant, over a broadcast population that is not already a
+    /// tracked set) — Age of Ultron III: "Artifact creatures you control gain
+    /// deathtouch until end of turn. Put a +1/+1 counter on each of them."
+    /// Unlike [`Self::chain_prior_mass_population`], which reaches back past
+    /// intervening clauses, an intervening clause (Suppression Ray's choice of
+    /// "creatures tapped this way") clears it. Only the binding is stored,
+    /// because recursive parser branches copy the context. Seeded per chunk
+    /// from the chain; `None` on every standalone parse.
+    pub chain_nearest_recorded_set: Option<TrackedSetId>,
     /// CR 608.2c: the object set the NEAREST earlier clause of this chain acts on,
     /// when that clause's direct operand is the chain's tracked set ("Untap those
     /// creatures" → `TrackedSet`). A following bare "they" that a continuous
@@ -1365,6 +1499,9 @@ pub struct ParseContext {
     /// [`Self::clone_for_independent_body`] or [`Self::clone_throwaway`]. See
     /// [`TriggerZoneChangeProvenance`].
     pub trigger_zone_change: TriggerZoneChangeProvenance,
+    /// Comparand for a bare relative mana-value suffix in the return target
+    /// currently being parsed. Only the return grammar establishes it.
+    pub return_mana_value_comparand: Option<ObjectScope>,
     /// CR 603.1 + CR 608.2k: which objects the enclosing trigger's condition
     /// names. Set once, when the trigger body's effect context is built
     /// (`parse_trigger_line_with_index_ir`); `Unestablished` via
@@ -1373,6 +1510,11 @@ pub struct ParseContext {
     /// reads "it" as the ability's own object only under `SourceOnly`. See
     /// [`TriggerConditionObjects`].
     pub trigger_condition_objects: TriggerConditionObjects,
+
+    /// The singular noun named by a proven battlefield-departure trigger.
+    pub departure_subject_noun: Option<DepartureSubjectNoun>,
+    /// Whether earlier instructions in this trigger body declared an object target.
+    pub prior_trigger_body_object_target: PriorTriggerBodyTargets,
     /// CR 608.2k: the owner a possessive PRONOUN ("its"/"his"/"her"/"their")
     /// characteristic binds to while this context is active. Set ONLY by
     /// quantity interpreters parsing a clause whose subject position is known:
@@ -1422,6 +1564,7 @@ impl ParseContext {
                 .clone()
                 .filter(|_| self.prior_player_declaration),
             third_person: self.relative_player_scope.clone(),
+            relative_opponent: self.relative_opponent_scope,
             // CR 508.1 + CR 608.2c: "its controller" is the controller of the
             // anaphoric object ("it"). In a trigger subject context the anaphor
             // is the triggering source, whose controller is the triggering
@@ -1463,17 +1606,31 @@ impl ParseContext {
         self.diagnostics.push(d);
     }
 
-    /// CR 608.2c: a context carrying only the caller's player
-    /// antecedents — the fields `player_antecedents` reads for "that player" /
-    /// "they" — for a sub-parse that must bind an anaphoric controller phrase the
-    /// way its caller would, without re-reading object anaphors (`subject`,
-    /// `object_pronoun_ref`, …) or inheriting any other caller state.
+    pub(crate) fn departure_subject_noun(&self) -> Option<DepartureSubjectNoun> {
+        self.departure_subject_noun.filter(|_| {
+            self.prior_trigger_body_object_target == PriorTriggerBodyTargets::NoObjectTarget
+        })
+    }
+
+    pub(crate) fn event_mana_value_pin(&self) -> Option<&DemonstrativeObjectPin> {
+        self.demonstrative_object_ref.as_deref().filter(|pin| {
+            matches!(pin, DemonstrativeObjectPin::EventManaValue(_))
+                && self.prior_trigger_body_object_target == PriorTriggerBodyTargets::NoObjectTarget
+        })
+    }
+
+    /// CR 608.2c: carry the caller's player antecedents and the proven singular
+    /// event subject for characteristic comparisons. Do not carry the
+    /// caller's general object anaphors or other mutable clause state.
     pub(crate) fn clone_player_antecedents(&self) -> Self {
         Self {
             relative_player_scope: self.relative_player_scope.clone(),
+            relative_opponent_scope: self.relative_opponent_scope,
             declared_player_scope: self.declared_player_scope.clone(),
             prior_player_declaration: self.prior_player_declaration,
             trigger_condition_scope: self.trigger_condition_scope,
+            departure_subject_noun: self.departure_subject_noun(),
+            demonstrative_object_ref: self.event_mana_value_pin().map(|pin| Box::new(pin.clone())),
             ..Self::default()
         }
     }
@@ -1533,6 +1690,14 @@ impl ParseContext {
             // enclosing condition, so that condition's object classification
             // does not describe it.
             trigger_condition_objects: TriggerConditionObjects::Unestablished,
+            relative_opponent_scope: None,
+            departure_subject_noun: None,
+            demonstrative_object_ref: self
+                .demonstrative_object_ref
+                .as_ref()
+                .filter(|pin| matches!(pin.as_ref(), DemonstrativeObjectPin::Object(_)))
+                .cloned(),
+            return_mana_value_comparand: None,
             ..self.clone()
         }
     }
@@ -1551,6 +1716,14 @@ impl ParseContext {
     /// the chunk's own context, whose other state that chunk keeps.
     pub fn enter_delayed_trigger_body(&mut self) {
         self.trigger_condition_objects = TriggerConditionObjects::Unestablished;
+        self.relative_opponent_scope = None;
+        self.departure_subject_noun = None;
+        if matches!(
+            self.demonstrative_object_ref.as_deref(),
+            Some(DemonstrativeObjectPin::EventManaValue(_))
+        ) {
+            self.demonstrative_object_ref = None;
+        }
     }
 
     /// CR 608.2c + CR 608.2k: the binding a bare "that spell" anaphor takes here.

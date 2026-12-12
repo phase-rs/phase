@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GameAction, GameEvent } from "../../../adapter/types";
 import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
-import { usePreferencesStore } from "../../../stores/preferencesStore";
+import { holdsFullControl, usePreferencesStore } from "../../../stores/preferencesStore";
 import { useUiStore } from "../../../stores/uiStore";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers";
@@ -44,7 +44,6 @@ function seedFirstPriority(): void {
     useMultiplayerStore.setState({ displayName: "" });
     useUiStore.getState().dismissPreview();
     useUiStore.setState({
-      fullControl: false,
       flexEditMode: false,
       helpSheetOpen: false,
       debugPanelOpen: false,
@@ -98,7 +97,6 @@ describe("PreferencesModal keyboard boundary", () => {
     usePreferencesStore.setState(savedPreferences);
     useUiStore.getState().dismissPreview();
     useUiStore.setState({
-      fullControl: false,
       flexEditMode: false,
       helpSheetOpen: false,
       debugPanelOpen: false,
@@ -121,7 +119,7 @@ describe("PreferencesModal keyboard boundary", () => {
     dispatchActionMock.mockClear();
 
     fireEvent.keyDown(launcher, { key: "f" });
-    expect(useUiStore.getState().fullControl).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
     expect(
       [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
         .map(([action]) => action),
@@ -160,7 +158,7 @@ describe("PreferencesModal keyboard boundary", () => {
     fireEvent(control, event);
 
     expect(dialog).toBeInTheDocument();
-    expect(useUiStore.getState().fullControl).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
     expect(event.defaultPrevented).toBe(false);
@@ -180,7 +178,7 @@ describe("PreferencesModal keyboard boundary", () => {
     expect(dialog).toBeInTheDocument();
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
-    expect(useUiStore.getState().fullControl).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
     expect(event.defaultPrevented).toBe(false);
   });
 
@@ -199,7 +197,7 @@ describe("PreferencesModal keyboard boundary", () => {
         .toBeInTheDocument();
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(storeDispatchMock).not.toHaveBeenCalled();
-      expect(useUiStore.getState().fullControl).toBe(false);
+      expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
     },
   );
 
@@ -219,7 +217,7 @@ describe("PreferencesModal keyboard boundary", () => {
     await user.type(nameInput, " fzt");
     expect(nameInput).toHaveValue("Pilot fzt");
     expect(useMultiplayerStore.getState().displayName).toBe("Pilot fzt");
-    expect(useUiStore.getState().fullControl).toBe(false);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
     expect(dispatchActionMock).not.toHaveBeenCalled();
     expect(storeDispatchMock).not.toHaveBeenCalled();
   });
@@ -238,7 +236,7 @@ describe("PreferencesModal keyboard boundary", () => {
     storeDispatchMock.mockClear();
     dispatchActionMock.mockClear();
     fireEvent.keyDown(launcher, { key: "f" });
-    expect(useUiStore.getState().fullControl).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
     expect(
       [...storeDispatchMock.mock.calls, ...dispatchActionMock.mock.calls]
         .map(([action]) => action),
@@ -316,7 +314,7 @@ describe("PreferencesModal keyboard boundary", () => {
       fireEvent(selected, event);
       expect(event.defaultPrevented).toBe(false);
       expect(listbox).toBeInTheDocument();
-      expect(useUiStore.getState().fullControl).toBe(false);
+      expect(holdsFullControl(usePreferencesStore.getState())).toBe(false);
       expect(dispatchActionMock).not.toHaveBeenCalled();
       expect(storeDispatchMock).not.toHaveBeenCalled();
     }

@@ -19,6 +19,7 @@ import {
 } from "../../services/aiDeckCatalog";
 import { applyPoolSelection, withCatalogSavedNames } from "../../services/randomPoolSelection";
 import { usePoolFolderIndex } from "../../hooks/usePoolFolderIndex";
+import { useHordeSeating } from "../../hooks/useHordeSeating";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { formatJoinShare } from "../../services/serverDetection";
 import { expandParsedDeck } from "../../services/deckParser";
@@ -86,6 +87,7 @@ function SeatRow({
   hideDeckPicker,
   mutate,
   assign,
+  isHordeSeat,
 }: {
   slot: PlayerSlot;
   minPlayers: number;
@@ -97,6 +99,8 @@ function SeatRow({
   hideDeckPicker: boolean;
   mutate: (mutation: SeatMutation) => void;
   assign: (assignments: AiAssignment[]) => void;
+  /** True when Start would designate this seat as the self-piloting Horde. */
+  isHordeSeat: boolean;
 }) {
   const { t } = useTranslation(["common", "menu"]);
   const isOpen = slot.kind.type === "WaitingHuman";
@@ -121,6 +125,11 @@ function SeatRow({
           {teamLabel && (
             <span className="rounded border border-white/10 px-1.5 py-0.5 text-[0.65rem] font-medium text-slate-400">
               {teamLabel}
+            </span>
+          )}
+          {isHordeSeat && (
+            <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[0.65rem] font-semibold text-amber-300">
+              {t("hostControl.hordeSeat")}
             </span>
           )}
           <span className={`text-xs font-medium ${seatColor(slot.kind)}`}>
@@ -203,19 +212,23 @@ function SeatRow({
                   </option>
                 ))}
               </SelectField>}
-              <button
-                type="button"
-                onClick={() =>
-                  mutate({
-                    type: "SetKind",
-                    data: { seatIndex: slot.playerId, kind: { type: "WaitingHuman" } },
-                  })
-                }
-                className="rounded border border-white/10 px-2 py-0.5 text-xs text-slate-300"
-              >
-                {t("hostControl.human")}
-              </button>
-              {seatCount > minPlayers && (
+              {/* Both starts refuse a Horde table with no AI run, so the seat
+                  the engine designates as the Horde stays AI and stays put. */}
+              {!isHordeSeat && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    mutate({
+                      type: "SetKind",
+                      data: { seatIndex: slot.playerId, kind: { type: "WaitingHuman" } },
+                    })
+                  }
+                  className="rounded border border-white/10 px-2 py-0.5 text-xs text-slate-300"
+                >
+                  {t("hostControl.human")}
+                </button>
+              )}
+              {!isHordeSeat && seatCount > minPlayers && (
                 <button
                   type="button"
                   onClick={() => mutate({ type: "Remove", data: { seatIndex: slot.playerId } })}
@@ -388,6 +401,27 @@ export function HostControlTile() {
   const waitingSeats = playerSlots.filter((slot) => slot.kind.type === "WaitingHuman");
   const occupiedSeats = playerSlots.length - waitingSeats.length;
   const canEditSeats = hostingStatus === "waiting";
+  // Horde Magic: the roster must sit on one contiguous run of AI seats, and
+  // both start paths refuse a table with no such run rather than reassigning
+  // a human seat. The host form reserves those seats, but a Discord-seeded
+  // room, an older client, or flipping a Horde seat back to human can still
+  // land here, so warn instead of letting Start fail unexplained. The engine
+  // resolves which seats Start would designate under the live layout
+  // (`FormatConfig::horde_seating`); `null` outside Horde or while pending.
+  const { seating: hordeSeating } = useHordeSeating(
+    hostSession?.formatConfig,
+    playerSlots.map((slot) => slot.kind.type === "Ai"),
+  );
+  // The designated seats as player ids — the per-row Horde badge, so the
+  // occupied Horde seats read as taken rather than as filler AI. The engine
+  // reports seat positions; each maps to its slot's player id.
+  const hordeSeatIds: ReadonlySet<number> = new Set(
+    (hordeSeating?.designated_seats ?? []).flatMap((seat) => {
+      const slot = playerSlots[seat];
+      return slot ? [slot.playerId] : [];
+    }),
+  );
+  const hordeNeedsAiRun = hordeSeating !== null && hordeSeating.anchor === null;
   // Live room with open seats → glow the panel to advertise it's waiting for the
   // table to fill. Drops the moment the room is full (or while still connecting).
   const awaitingPlayers = hostingStatus === "waiting" && waitingSeats.length > 0;
@@ -630,6 +664,7 @@ export function HostControlTile() {
                 hideDeckPicker={suppliedFormat}
                 mutate={mutate}
                 assign={assignAi}
+                isHordeSeat={hordeSeatIds.has(slot.playerId)}
               />
             ))}
           </div>
@@ -645,6 +680,14 @@ export function HostControlTile() {
                 className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200"
               >
                 {t("menu:randomPool.emptyWarning", { total: deckChoices.length })}
+              </div>
+            )}
+            {hordeNeedsAiRun && (
+              <div
+                role="status"
+                className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-200"
+              >
+                {t("hostControl.hordeNeedsAiSeat")}
               </div>
             )}
             <div className="flex flex-wrap gap-2">

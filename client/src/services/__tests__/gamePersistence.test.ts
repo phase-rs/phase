@@ -17,9 +17,10 @@ vi.mock("idb-keyval", () => ({
   get: vi.fn().mockResolvedValue(undefined),
   keys: vi.fn().mockResolvedValue([]),
   set: vi.fn().mockResolvedValue(undefined),
+  setMany: vi.fn().mockResolvedValue(undefined),
 }));
 
-import { del as idbDel, get as idbGet, keys as idbKeys, set as idbSet } from "idb-keyval";
+import { del as idbDel, get as idbGet, keys as idbKeys, set as idbSet, setMany as idbSetMany } from "idb-keyval";
 import {
   clearFullTerminalCleanupStrict,
   clearGame,
@@ -38,6 +39,7 @@ import {
   saveAuthoritativeGameStrict,
   saveFullTerminalCleanupStrict,
   saveGame,
+  saveOwnedLocalGame,
   saveResumableGameStrict,
   saveP2PHostSession,
   saveActiveGame,
@@ -98,6 +100,36 @@ describe("game persistence", () => {
     vi.mocked(idbKeys).mockResolvedValue([]);
     vi.mocked(idbSet).mockReset();
     vi.mocked(idbSet).mockResolvedValue(undefined);
+    vi.mocked(idbSetMany).mockReset().mockResolvedValue(undefined);
+  });
+
+  it("rechecks ownership after the tombstone lookup within the write lock", async () => {
+    let finishLookup!: () => void;
+    vi.mocked(idbGet).mockImplementationOnce(() => new Promise((resolve) => {
+      finishLookup = () => resolve(undefined);
+    }));
+    let owns = true;
+    const writing = saveOwnedLocalGame("same-game", fixtureState(), () => owns, []);
+    await vi.waitFor(() => expect(idbGet).toHaveBeenCalledOnce());
+    owns = false;
+    finishLookup();
+
+    await expect(writing).resolves.toBe(false);
+    expect(idbSet).not.toHaveBeenCalled();
+    expect(idbSetMany).not.toHaveBeenCalled();
+  });
+
+  it("reports an atomic save and ring write failure to the current caller", async () => {
+    const state = { state: fixtureState(), precast_shortcut_runtime: null };
+    const error = new Error("quota exceeded");
+    vi.mocked(idbSetMany).mockRejectedValueOnce(error);
+
+    await expect(saveOwnedLocalGame("game", state, () => true, [])).rejects.toBe(error);
+    expect(idbSetMany).toHaveBeenCalledExactlyOnceWith([
+      [GAME_KEY_PREFIX + "game", state],
+      [GAME_CHECKPOINTS_PREFIX + "game", []],
+    ], expect.anything());
+    expect(idbSet).not.toHaveBeenCalled();
   });
 
   it("deletes the three exact game records in order before clearing matching active metadata", async () => {

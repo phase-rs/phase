@@ -941,11 +941,22 @@ fn queue_begin_game_abilities(state: &mut GameState) {
 
 /// CR 103.6: Drain beginning-of-game abilities after mulligans, prompting for
 /// optional abilities before the first turn receives priority.
+/// This is the single continuation for the queue, including after choice answers.
 pub fn resume_begin_game_abilities(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
 ) -> WaitingFor {
     while let Some(pending) = state.pending_begin_game_abilities.pop() {
+        // CR 103.6a + CR 103.6b: The queued card must still be in that player's
+        // opening hand to enter the battlefield or be revealed (e.g. Devourer of
+        // Destiny may have been exiled by Gemstone Caverns' follow-up choice).
+        let source = state.objects.get(&pending.ability.source_id);
+        if !source.is_some_and(|card| {
+            state.object_in_players_zone(card, Zone::Hand, pending.ability.controller)
+        }) {
+            continue;
+        }
+
         // CR 103.6: Beginning-game abilities resolve after mulligans and
         // before the first turn receives priority. Seed a priority sentinel so
         // skipped or noninteractive abilities cannot leave the stale
@@ -973,6 +984,26 @@ pub fn resume_begin_game_abilities(
 /// TL:R 906.6a: Re-entry point after pruning an opening-hand bottom prompt.
 pub(crate) fn enter_normal_mulligan_public(state: &GameState) -> WaitingFor {
     normal_mulligan_decision(state)
+}
+
+/// CR 103.5 + CR 103.6 + CR 103.8 (+ CR 103.2b and CR 702.139a companions, CR 702.106a
+/// and CR 905.4 hidden agendas):
+/// true from the moment the starting player is determined until the pregame
+/// procedure ends and the first turn begins. The engine sets `turn_number = 1`
+/// when it assigns the starter, before any of the following prompts, so the turn
+/// counter alone cannot say whether the first turn has begun. The pregame prompts
+/// are the companion reveal, the secret agenda choice, the mulligan declarations,
+/// the opening-hand bottoming, and every beginning-of-game ability while
+/// `resolving_begin_game_abilities` is set (CR 103.6).
+pub(crate) fn pregame_in_progress(state: &GameState) -> bool {
+    state.resolving_begin_game_abilities
+        || matches!(
+            state.waiting_for,
+            WaitingFor::CompanionReveal { .. }
+                | WaitingFor::SecretAgendaChoice { .. }
+                | WaitingFor::MulliganDecision { .. }
+                | WaitingFor::OpeningHandBottomCards { .. }
+        )
 }
 
 /// All players have kept. Start the game properly.
@@ -1780,6 +1811,16 @@ mod tests {
         ));
         assert_eq!(state.objects[&leyline_id].zone, Zone::Hand);
 
+        // CR 103.6: the first turn has not begun while a beginning-of-game ability
+        // is offered, so no viewer is told whose turn it is. The viewer filter
+        // clears `resolving_begin_game_abilities`; the projection must still hold.
+        state.turn_number = 1;
+        for viewer in [Some(PlayerId(0)), Some(PlayerId(1)), None] {
+            let wire = crate::game::derived_views::ClientGameStateRef::wrap(&state, viewer);
+            let json = serde_json::to_value(&wire).unwrap();
+            assert!(json["derived"].get("turn").is_none(), "viewer {viewer:?}");
+        }
+
         let result = crate::game::engine::apply(
             &mut state,
             PlayerId(0),
@@ -1790,6 +1831,9 @@ mod tests {
         assert_eq!(state.objects[&leyline_id].zone, Zone::Battlefield);
         assert!(matches!(result.waiting_for, WaitingFor::Priority { .. }));
         assert!(!state.resolving_begin_game_abilities);
+        assert!(crate::game::derived_views::derive_views(&state, None)
+            .turn
+            .is_some());
     }
 
     /// CR 103.5c: In multiplayer, the first mulligan is free (doesn't count

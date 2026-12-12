@@ -10,6 +10,7 @@ import type {
 } from "../../../adapter/generated/interaction";
 import { dispatchAction, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -98,7 +99,12 @@ function makeObject(overrides: Partial<GameObject>): GameObject {
   });
 }
 
-function makeState(options: { attachments?: number[]; freedAbilities?: unknown[] } = {}): GameState {
+function makeState(options: {
+  attachments?: number[];
+  freedAbilities?: unknown[];
+  freedOverrides?: Partial<GameObject>;
+  players?: GameState["players"];
+} = {}): GameState {
   const attachments = options.attachments ?? [FREED_ID];
   const host = makeObject({
     id: HOST_ID,
@@ -117,6 +123,7 @@ function makeState(options: { attachments?: number[]; freedAbilities?: unknown[]
       { effect: { type: "Tap" } },
       { effect: { type: "Untap" } },
     ]) as GameObject["abilities"],
+    ...options.freedOverrides,
   });
   const boots = makeObject({
     id: BOOTS_ID,
@@ -127,7 +134,7 @@ function makeState(options: { attachments?: number[]; freedAbilities?: unknown[]
   });
 
   return buildGameState({
-    players: buildPlayers([0, 1]),
+    players: options.players ?? buildPlayers([0, 1]),
     objects: buildObjectMap(host, freed, boots),
     battlefield: [HOST_ID, FREED_ID, BOOTS_ID],
     exile: [],
@@ -141,12 +148,16 @@ function seed(options: {
   waitingFor?: WaitingFor;
   attachments?: number[];
   freedAbilities?: unknown[];
+  freedOverrides?: Partial<GameObject>;
+  players?: GameState["players"];
   viewerInteraction?: ViewerInteraction | null;
 } = {}) {
   const attachments = options.attachments ?? [FREED_ID];
   const gameState = makeState({
     attachments,
     freedAbilities: options.freedAbilities,
+    freedOverrides: options.freedOverrides,
+    players: options.players,
   });
   const waitingFor = options.waitingFor ?? gameState.waiting_for;
   gameState.waiting_for = waitingFor;
@@ -629,5 +640,76 @@ describe("AttachmentFan mode 2 — the permanent's own legal actions", () => {
     seed({ attachments: [FREED_ID, BOOTS_ID], viewerInteraction: null });
 
     expect(document.querySelector("[data-attachment-fan]")).toBeNull();
+  });
+});
+
+describe("AttachmentFan activation confirmation", () => {
+  beforeEach(() => {
+    vi.mocked(dispatchAction).mockReset();
+    vi.mocked(dispatchAction).mockResolvedValue(undefined);
+    usePreferencesStore.setState({ confirmActivations: false });
+  });
+
+  afterEach(() => {
+    cleanup();
+    usePreferencesStore.setState({ confirmActivations: false });
+    useUiStore.setState({ attachmentFanHostId: null, pendingAbilityChoice: null });
+  });
+
+  it.each([false, true])("routes Ocular Halo with confirmation %s and closes the fan", (confirmActivations) => {
+    usePreferencesStore.setState({ confirmActivations });
+    const affected = {
+      type: "Typed", type_filters: ["Creature"], controller: null,
+      properties: [{ type: "EnchantedBy" }],
+    };
+    seed({
+      players: buildPlayers([{
+        id: 0, mana_pool: { mana: [
+          { color: "White", source_id: 1, pip_id: 1, snow: false, restrictions: [] },
+        ] },
+      }, 1]),
+      freedOverrides: {
+        name: "Ocular Halo",
+        mana_cost: { type: "Cost", shards: ["Blue"], generic: 3 },
+        color: ["Blue"], base_color: ["Blue"],
+        keywords: [{ Enchant: { type: "Typed", type_filters: ["Creature"], controller: null, properties: [] } }],
+        abilities: [{
+          kind: "Activated",
+          cost: { type: "Mana", cost: { type: "Cost", shards: ["White"], generic: 0 } },
+          description: "{W}: Enchanted creature gains vigilance until end of turn.",
+          effect: {
+            type: "GenericEffect", duration: "UntilEndOfTurn", target: null,
+            static_abilities: [{
+              mode: "Continuous", affected, modifications: [{ type: "AddKeyword", keyword: "Vigilance" }],
+              description: "gain vigilance",
+            }],
+          },
+        }],
+        static_definitions: [{
+          mode: "Continuous", affected,
+          modifications: [{
+            type: "GrantAbility", definition: {
+              kind: "Activated", cost: { type: "Tap" }, description: "{T}: Draw a card.",
+              effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+            },
+          }],
+          description: 'Enchanted creature has "{T}: Draw a card."',
+        }],
+      },
+      legalActionsByObject: { [String(FREED_ID)]: [FREED_TAP] },
+    });
+
+    fireEvent.click(fanCard("Ocular Halo"));
+
+    expect(document.querySelector("[data-attachment-fan]")).toBeNull();
+    if (confirmActivations) {
+      expect(dispatchAction).not.toHaveBeenCalled();
+      expect(useUiStore.getState().pendingAbilityChoice).toEqual({
+        objectId: FREED_ID, actions: [FREED_TAP],
+      });
+    } else {
+      expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(FREED_TAP);
+      expect(useUiStore.getState().pendingAbilityChoice).toBeNull();
+    }
   });
 });

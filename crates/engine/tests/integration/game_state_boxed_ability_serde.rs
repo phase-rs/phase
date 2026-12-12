@@ -356,6 +356,7 @@ fn populated_state() -> GameState {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -517,6 +518,7 @@ fn state_with_resolving_stack_entry() -> GameState {
         player: P0,
         decision_subject_id: None,
         source_id: SOURCE,
+        source_display_name: Default::default(),
         description: None,
         may_trigger_key: None,
         same_card_may_trigger_choice_available: false,
@@ -542,6 +544,7 @@ fn optional_decision_subjects_round_trip_and_accept_legacy_payloads() {
             player: P0,
             decision_subject_id: Some(ObjectId(44)),
             source_id: SOURCE,
+            source_display_name: Default::default(),
             description: Some("cast that card".to_string()),
             may_trigger_key: None,
             same_card_may_trigger_choice_available: false,
@@ -550,6 +553,7 @@ fn optional_decision_subjects_round_trip_and_accept_legacy_payloads() {
             player: P1,
             decision_subject_id: Some(ObjectId(45)),
             source_id: SOURCE,
+            source_display_name: Default::default(),
             description: Some("put that card into a graveyard".to_string()),
             remaining: vec![P0],
         },
@@ -583,6 +587,69 @@ fn optional_decision_subjects_round_trip_and_accept_legacy_payloads() {
             other => panic!("unexpected optional sibling after legacy decode: {other:?}"),
         }
     }
+}
+
+/// The captured source name must not enter rules identity or AI cache keys, but
+/// it must still reach the wire when populated.
+#[test]
+fn optional_effect_source_name_is_display_only_and_round_trips() {
+    let with_name = WaitingFor::OptionalEffectChoice {
+        player: P0,
+        decision_subject_id: None,
+        source_id: SOURCE,
+        source_display_name: engine::types::display_only::DisplayOnly::new(Some(
+            "Solemn Simulacrum".to_string(),
+        )),
+        description: Some("When ~ dies, you may draw a card.".to_string()),
+        may_trigger_key: None,
+        same_card_may_trigger_choice_available: false,
+    };
+    let mut without_name = with_name.clone();
+    let WaitingFor::OptionalEffectChoice {
+        source_display_name,
+        ..
+    } = &mut without_name
+    else {
+        unreachable!("the fixture is an optional-effect prompt");
+    };
+    *source_display_name = Default::default();
+
+    assert_eq!(
+        with_name, without_name,
+        "display-only data must not change rules equality"
+    );
+    // The AI cache key hashes exactly this rules projection, which recognizes
+    // `DisplayOnly` and drops the captured name.
+    assert_eq!(
+        engine::types::display_only::rules_projection(&with_name).expect("prompt projects"),
+        engine::types::display_only::rules_projection(&without_name).expect("prompt projects"),
+        "display-only data must not enter a rules projection or AI cache key"
+    );
+
+    let value = serde_json::to_value(&with_name).expect("prompt serializes");
+    assert_eq!(
+        value["data"]["source_display_name"], "Solemn Simulacrum",
+        "the populated name survives serialization"
+    );
+    let restored: WaitingFor = serde_json::from_value(value).expect("prompt deserializes");
+    let WaitingFor::OptionalEffectChoice {
+        source_display_name,
+        ..
+    } = restored
+    else {
+        unreachable!("the fixture is an optional-effect prompt");
+    };
+    assert_eq!(
+        source_display_name.get().as_deref(),
+        Some("Solemn Simulacrum"),
+        "the populated name survives the wire round-trip"
+    );
+
+    let absent = serde_json::to_value(&without_name).expect("bare prompt serializes");
+    assert!(
+        absent["data"].get("source_display_name").is_none(),
+        "an empty display name is absent from the wire"
+    );
 }
 
 #[test]

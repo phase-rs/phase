@@ -3,7 +3,8 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { DraftCardInstance, DraftPoolGroup, DraftPlayerView } from "../../adapter/draft-adapter";
-import { useCardImage } from "../../hooks/useCardImage";
+import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
+import { useDraftCardFace } from "./DraftCardFace";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { POOL_GROUP_LABEL_KEYS } from "./poolGroupLabels";
@@ -14,10 +15,11 @@ interface SealedPackOpeningProps {
 }
 
 function PullCard({ card, index, delay }: { card: DraftCardInstance; index: number; delay?: number }) {
-  const { src, isLoading, rungs, advanceFailedSource } = useCardImage(card.name, {
-    size: "normal",
-    sourcePrinting: { setCode: card.set_code, collectorNumber: card.collector_number },
-  });
+  const { src, isLoading, rungs, advanceFailedSource, ownerFace } = useDraftCardFace(
+    card.name,
+    { setCode: card.set_code, collectorNumber: card.collector_number },
+    card.printing,
+  );
   const reduceMotion = useReducedMotion();
   const resolvedDelay = delay ?? index * 0.045;
 
@@ -33,7 +35,9 @@ function PullCard({ card, index, delay }: { card: DraftCardInstance; index: numb
           {card.name}
         </div>
       ) : (
-        <img
+        <CardFoilImage
+          key={src}
+          ownerFace={ownerFace}
           src={src}
           {...getCardImageSrcSetProps(src, rungs)}
           alt={card.name}

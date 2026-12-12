@@ -201,9 +201,9 @@ fn targets(runner: &GameRunner, source: ObjectId) -> (ObjectId, Vec<TargetRef>) 
 }
 
 fn resolved(events: &[GameEvent], id: ObjectId) -> bool {
-    events
-        .iter()
-        .any(|event| matches!(event, GameEvent::StackResolved { object_id } if *object_id == id))
+    events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == id),
+    )
 }
 
 fn effect_ran(events: &[GameEvent], source: ObjectId, expected: EffectKind) -> bool {

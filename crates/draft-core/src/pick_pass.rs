@@ -777,6 +777,7 @@ mod tests {
             name: "Cogwork Librarian".to_string(),
             set_code: "CNS".to_string(),
             collector_number: "58".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: Vec::new(),
             cmc: 4,

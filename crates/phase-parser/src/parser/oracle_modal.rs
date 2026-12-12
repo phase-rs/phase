@@ -4,7 +4,7 @@ use nom::bytes::complete::{tag, take_until};
 use nom::character::complete::{alpha1, multispace0, multispace1, satisfy};
 use nom::combinator::{map, map_opt, not, opt, peek, rest, success, value};
 use nom::multi::{fold_many1, many_till};
-use nom::sequence::{delimited, pair, preceded, terminated};
+use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 use std::ops::Range;
 
@@ -12,8 +12,8 @@ use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AbilityKind, AdditionalCostOrigin,
     AdditionalCostPaymentSource, ChoiceType, ControllerRef, Effect, ModalChoice,
     ModalSelectionCondition, ModalSelectionConstraint, PlayerFilter, QuantityExpr, QuantityRef,
-    ReplacementDefinition, StaticCondition, TargetFilter, TargetSelectionMode, TriggerCondition,
-    TypedFilter,
+    ReplacementDefinition, StackAbilityKind, StaticCondition, TargetFilter, TargetSelectionMode,
+    TriggerCondition, TypedFilter,
 };
 use crate::types::replacements::ReplacementEvent;
 use crate::types::triggers::TriggerMode;
@@ -84,7 +84,9 @@ pub(crate) fn parse_oracle_block(lines: &[&str], start: usize) -> Option<(Oracle
         let cost_text = line[..colon_pos].trim();
         let effect_text = line[colon_pos + 1..].trim();
         let (effect_text, constraints) = strip_activated_constraints(effect_text);
-        if let Some(header) = parse_modal_header_ast(&effect_text) {
+        if let Some(header) =
+            parse_modal_header_ast(&effect_text, Some(StackAbilityKind::Activated))
+        {
             return Some((
                 OracleBlockAst::ActivatedModal {
                     cost_text: cost_text.to_string(),
@@ -118,7 +120,7 @@ pub(crate) fn parse_oracle_block(lines: &[&str], start: usize) -> Option<(Oracle
         }
     }
 
-    if let Some(header) = parse_modal_header_ast(&candidate) {
+    if let Some(header) = parse_modal_header_ast(&candidate, None) {
         // Reject trigger prefixes — these are triggered modals, not plain modals
         if alt((
             tag::<_, _, OracleError<'_>>("when "),
@@ -148,7 +150,7 @@ pub(crate) fn parse_oracle_block(lines: &[&str], start: usize) -> Option<(Oracle
     }
 
     if let Some((trigger_line, header)) = split_triggered_modal_header(&candidate) {
-        if let Some(header) = parse_modal_header_ast(&header) {
+        if let Some(header) = parse_modal_header_ast(&header, Some(StackAbilityKind::Triggered)) {
             // CR 603.12 + CR 700.2b: A reflexive optional-cost header
             // ("Whenever you attack, you may sacrifice another creature. When
             // you do, choose ...") gates the modal behind the paid cost. Split
@@ -693,7 +695,14 @@ fn is_modal_header_text(lower: &str) -> bool {
             && scan_preceded(lower, |i| tag::<_, _, OracleError<'_>>("choose ").parse(i)).is_some())
 }
 
-pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
+/// `host` is the ability the header belongs to: `None` for a spell,
+/// `Some(Activated)` for an activated ability, `Some(Triggered)` for a triggered
+/// ability. `None` means a spell here, unlike `TargetFilter::StackAbility::kind`,
+/// where it means either ability kind.
+pub(crate) fn parse_modal_header_ast(
+    text: &str,
+    host: Option<StackAbilityKind>,
+) -> Option<ModalHeaderAst> {
     let sentences: Vec<&str> = text
         .split('.')
         .map(str::trim)
@@ -749,9 +758,10 @@ pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
         constraints.push(ModalSelectionConstraint::NoRepeatThisGame);
     }
 
-    constraints.extend(parse_conditional_modal_max_constraints(
+    constraints.extend(parse_conditional_modal_override_constraints(
         &text.to_lowercase(),
         max_choices,
+        host,
     ));
 
     for sentence in sentences.iter().skip(1) {
@@ -803,47 +813,193 @@ pub(crate) fn parse_modal_header_ast(text: &str) -> Option<ModalHeaderAst> {
     })
 }
 
-fn parse_conditional_modal_max_constraints(
+/// CR 700.2 + CR 700.2a + CR 700.2b: a conditional modal-header override
+/// ("<base sentence>. If <cond>, [you [may]] choose <N> [at random] instead")
+/// adjusts how many modes are chosen or how they are selected when the modes
+/// are chosen. Only the two printed shapes are represented: a count override on
+/// a controller-chosen base, and a random→chosen flip of a "choose one at
+/// random" base with no count change, on a triggered ability's header only
+/// (CR 700.2b).
+fn parse_conditional_modal_override_constraints(
     input: &str,
     otherwise_max_choices: usize,
+    host: Option<StackAbilityKind>,
 ) -> Vec<ModalSelectionConstraint> {
-    match parse_conditional_modal_max(input.trim()) {
-        Ok(("", (condition, max_choices))) => {
+    let Ok(("", ((base_count, base_selection), condition, override_clause))) =
+        parse_conditional_modal_override(input.trim())
+    else {
+        return Vec::new();
+    };
+    let ModalOverrideClause {
+        optionality,
+        max_choices,
+        selection,
+    } = override_clause;
+    match (
+        base_count,
+        base_selection,
+        selection,
+        max_choices,
+        optionality,
+        host,
+    ) {
+        // Count override on a controller-chosen base ("choose one. If X, [you may] choose both instead").
+        (_, TargetSelectionMode::Chosen, TargetSelectionMode::Chosen, Some(max_choices), _, _) => {
             vec![ModalSelectionConstraint::ConditionalMaxChoices {
                 condition,
                 max_choices,
                 otherwise_max_choices,
             }]
         }
-        _ => Vec::new(),
+        // Selection flip ("choose one at random. If X, you choose one instead").
+        (
+            ModalBaseCount::One,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            ModalOptionality::Mandatory,
+            Some(StackAbilityKind::Triggered),
+        ) => match condition {
+            ModalSelectionCondition::Static { condition } => {
+                vec![ModalSelectionConstraint::ConditionalSelection {
+                    condition,
+                    selection: TargetSelectionMode::Chosen,
+                }]
+            }
+            ModalSelectionCondition::AdditionalCostPaid { .. } => Vec::new(),
+        },
+        // CR 700.2a: a spell's or activated ability's modes are chosen while
+        // casting or activating; neither route has a random-mode draw, so a flip
+        // there stays unrepresented and the swallow check keeps the clause red.
+        (
+            ModalBaseCount::One,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            ModalOptionality::Mandatory,
+            None | Some(StackAbilityKind::Activated),
+        ) => Vec::new(),
+        // Unprinted shapes stay unrepresented, so the swallow check keeps the clause red.
+        (
+            ModalBaseCount::One,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            ModalOptionality::MayDecline,
+            _,
+        )
+        | (
+            ModalBaseCount::Other,
+            TargetSelectionMode::Random,
+            TargetSelectionMode::Chosen,
+            None,
+            _,
+            _,
+        )
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Random, None, _, _)
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Chosen, None, _, _)
+        | (_, TargetSelectionMode::Random, TargetSelectionMode::Random, None, _, _)
+        | (_, TargetSelectionMode::Chosen, TargetSelectionMode::Random, Some(_), _, _)
+        | (_, TargetSelectionMode::Random, _, Some(_), _, _) => Vec::new(),
     }
 }
 
-fn parse_conditional_modal_max(
-    input: &str,
-) -> nom::IResult<&str, (ModalSelectionCondition, usize), OracleError<'_>> {
-    let (rest, _) = parse_modal_base_sentence(input)?;
-    let (rest, _) = tag(" if ").parse(rest)?;
-    let (rest, condition) = parse_modal_condition(rest)?;
-    let (rest, _) = tag(",").parse(rest)?;
-    let (rest, _) = tag(" ").parse(rest)?;
-    let (rest, _) = opt(tag("you may ")).parse(rest)?;
-    let (rest, max_choices) = parse_modal_override_count(rest)?;
-    let (rest, _) = opt(alt((tag("."), tag("—")))).parse(rest)?;
-    Ok((rest, (condition, max_choices)))
+/// Whether a modal base sentence's count word is "one": the override "one"
+/// means "count unchanged" only on a "one" base.
+#[derive(Clone, Copy)]
+enum ModalBaseCount {
+    One,
+    Other,
 }
 
-fn parse_modal_base_sentence(input: &str) -> nom::IResult<&str, (), OracleError<'_>> {
-    let (rest, _) = alt((
-        tag("choose one."),
-        tag("choose two."),
-        tag("choose three."),
-        tag("choose one or both."),
-        tag("choose one or more."),
-        tag("choose any number of."),
+struct ModalOverrideClause {
+    optionality: ModalOptionality,
+    max_choices: Option<usize>,
+    selection: TargetSelectionMode,
+}
+
+fn parse_conditional_modal_override(
+    input: &str,
+) -> nom::IResult<
+    &str,
+    (
+        (ModalBaseCount, TargetSelectionMode),
+        ModalSelectionCondition,
+        ModalOverrideClause,
+    ),
+    OracleError<'_>,
+> {
+    let (rest, base) = parse_modal_base_sentence(input)?;
+    let (rest, _) = tag(" if ").parse(rest)?;
+    let (rest, condition) = parse_modal_condition(rest)?;
+    let (rest, _) = tag(", ").parse(rest)?;
+    let (rest, optionality) = alt((
+        value(ModalOptionality::MayDecline, tag("you may ")),
+        value(ModalOptionality::Mandatory, tag("you ")),
+        success(ModalOptionality::Mandatory),
     ))
-    .parse(input)?;
-    Ok((rest, ()))
+    .parse(rest)?;
+    let (rest, (max_choices, selection)) = parse_modal_override_choice(rest)?;
+    let (rest, _) = opt(alt((tag("."), tag("—")))).parse(rest)?;
+    Ok((
+        rest,
+        (
+            base,
+            condition,
+            ModalOverrideClause {
+                optionality,
+                max_choices,
+                selection,
+            },
+        ),
+    ))
+}
+
+fn parse_modal_selection_suffix(
+    input: &str,
+) -> nom::IResult<&str, TargetSelectionMode, OracleError<'_>> {
+    alt((
+        value(TargetSelectionMode::Random, tag(" at random")),
+        success(TargetSelectionMode::Chosen),
+    ))
+    .parse(input)
+}
+
+fn parse_modal_base_sentence(
+    input: &str,
+) -> nom::IResult<&str, (ModalBaseCount, TargetSelectionMode), OracleError<'_>> {
+    let (rest, _) = tag("choose ").parse(input)?;
+    let (rest, count) = alt((
+        value(
+            ModalBaseCount::Other,
+            alt((tag("one or both"), tag("one or more"), tag("any number of"))),
+        ),
+        value(ModalBaseCount::One, tag("one")),
+        value(ModalBaseCount::Other, alt((tag("two"), tag("three")))),
+    ))
+    .parse(rest)?;
+    let (rest, selection) = parse_modal_selection_suffix(rest)?;
+    let (rest, _) = tag(".").parse(rest)?;
+    Ok((rest, (count, selection)))
+}
+
+fn parse_modal_override_choice(
+    input: &str,
+) -> nom::IResult<&str, (Option<usize>, TargetSelectionMode), OracleError<'_>> {
+    let (rest, _) = tag("choose ").parse(input)?;
+    let (rest, max_choices) = alt((
+        value(Some(2), alt((tag("both"), tag("two")))),
+        value(Some(3), tag("three")),
+        value(
+            Some(usize::MAX),
+            alt((tag("any number"), tag("one or more"))),
+        ),
+        value(None, tag("one")),
+    ))
+    .parse(rest)?;
+    let (rest, selection) = parse_modal_selection_suffix(rest)?;
+    let (rest, _) = tag(" instead").parse(rest)?;
+    Ok((rest, (max_choices, selection)))
 }
 
 fn parse_modal_condition(
@@ -968,21 +1124,6 @@ fn parse_modal_specific_kicker_cost_condition(
             min_count: 1,
         },
     ))
-}
-
-fn parse_modal_override_count(input: &str) -> nom::IResult<&str, usize, OracleError<'_>> {
-    // "choose <count> instead" — factor the shared prefix/suffix; only the
-    // count word varies (PATTERNS.md §8b).
-    delimited(
-        tag("choose "),
-        alt((
-            value(2, alt((tag("both"), tag("two")))),
-            value(3, tag("three")),
-            value(usize::MAX, alt((tag("any number"), tag("one or more")))),
-        )),
-        tag(" instead"),
-    )
-    .parse(input)
 }
 
 fn split_triggered_modal_header(line: &str) -> Option<(String, String)> {
@@ -1275,12 +1416,50 @@ fn modal_relative_player_scope_for_trigger(trigger: &TriggerIr) -> Option<Contro
     }
 }
 
+const MODAL_WEIGHTED_BUDGET_EQUALS: &str = "ModalWeightedBudgetEquals";
+
+/// CR 700.2i: A pawprint modal spell chooses up to a specified total. A printed
+/// "{P} worth of modes equal to" instruction instead requires an exact total,
+/// which the fixed count fallback cannot represent.
+fn report_unsupported_pawprint_budget(header: &ModalHeaderAst, ctx: &mut ParseContext) {
+    use super::oracle_ir::diagnostic::OracleDiagnostic;
+
+    let lower = header.raw.to_lowercase();
+    let prefix = preceded(
+        opt(tag("you may ")),
+        tag::<_, _, OracleError<'_>>("choose {p} worth of modes equal to "),
+    );
+    if preceded(
+        prefix,
+        nom::combinator::verify(rest, |text: &str| !text.trim().is_empty()),
+    )
+    .parse(lower.trim())
+    .is_ok()
+    {
+        ctx.diagnostics.push(OracleDiagnostic::swallowed_clause(
+            MODAL_WEIGHTED_BUDGET_EQUALS,
+            &header.raw,
+            None,
+        ));
+    }
+}
+
 pub(crate) fn lower_oracle_block_ir(
     block: OracleBlockAst,
     card_name: &str,
     host_self_reference: Option<TargetFilter>,
     ctx: &mut ParseContext,
 ) -> OracleBlockIr {
+    match &block {
+        OracleBlockAst::ActivatedModal { header, modes, .. }
+        | OracleBlockAst::Modal { header, modes }
+        | OracleBlockAst::TriggeredModal { header, modes, .. }
+            if pawprint_block_id(modes).is_some() =>
+        {
+            report_unsupported_pawprint_budget(header, ctx);
+        }
+        _ => {}
+    }
     match block {
         OracleBlockAst::ActivatedModal {
             cost_text,
@@ -1338,7 +1517,8 @@ pub(crate) fn lower_oracle_block_ir(
                 }
                 // `body_context` is captured before normal trigger-body parsing.
                 // Clone it per sibling: each mode receives all trigger-established
-                // facts, but no mode can leak chain-local state into another.
+                // facts, including a parsed batched damage recipient, but no
+                // mode can leak chain-local state into another.
                 let mut mode_ctx = trigger.body_context.clone();
                 mode_ctx.diagnostics.clear();
                 // CR 608.2c vs CR 603.12: a NON-reflexive modal mode body is
@@ -1608,6 +1788,7 @@ fn parse_modal_mode_irs(
     kind: AbilityKind,
     base_ctx: &mut ParseContext,
 ) -> Vec<ModalModeIr> {
+    let pawprint_block = pawprint_block_id(modes);
     modes
         .iter()
         .map(|mode| {
@@ -1633,15 +1814,18 @@ fn parse_modal_mode_irs(
                     replace_characteristic_only_mode_effect(&mut ability, effect);
                 }
             }
-            guard_unsupported_mode_qualifiers_ir(&mut ability, kind, &mode_ctx);
             base_ctx.diagnostics.extend(mode_ctx.diagnostics);
             // CR 700.2: the selected modes resolve as one chain, so their declared-player groups must not repeat.
             base_ctx.next_declared_player_group = mode_ctx.next_declared_player_group;
-            ModalModeIr {
+            let mut row = ModalModeIr {
                 source_text: mode.source_text.clone(),
                 source_line: mode.source_line,
                 ability: Box::new(ability),
-            }
+            };
+            row.ability.shell.pawprint_row = pawprint_block
+                .zip(row.source_line)
+                .map(|(block, line)| crate::types::ability::PawprintRow { block, line });
+            row
         })
         .collect()
 }
@@ -1803,13 +1987,20 @@ pub(crate) fn lower_oracle_block(
             let relative_player_scope = super::oracle_trigger::relative_player_scope_for_condition(
                 &trigger_line.to_lowercase(),
             );
+            let relative_opponent_scope = triggers
+                .first()
+                .and_then(super::oracle_trigger::relative_opponent_scope_for_condition);
             let mut modal_ability = build_modal_ability_with_subject(
                 AbilityKind::Spell,
                 &header,
                 &modes,
-                modal_subject,
-                relative_player_scope,
-                host_self_reference,
+                ParseContext {
+                    subject: modal_subject,
+                    relative_player_scope,
+                    relative_opponent_scope,
+                    host_self_reference,
+                    ..Default::default()
+                },
             );
             if matches!(header.optionality, ModalOptionality::MayDecline) {
                 // CR 608.2c: Resolution-time optionality lives on the execute
@@ -2124,19 +2315,11 @@ fn build_modal_ability_with_subject(
     kind: AbilityKind,
     header: &ModalHeaderAst,
     modes: &[ModeAst],
-    subject: Option<TargetFilter>,
-    relative_player_scope: Option<crate::types::ability::ControllerRef>,
-    host_self_reference: Option<TargetFilter>,
+    ctx: ParseContext,
 ) -> AbilityDefinition {
     AbilityDefinition::new(kind, modal_marker_effect(header)).with_modal(
         build_modal_choice(header, modes),
-        lower_mode_abilities_with_scope(
-            modes,
-            kind,
-            subject,
-            relative_player_scope,
-            host_self_reference,
-        ),
+        lower_mode_abilities_with_context(modes, kind, ctx),
     )
 }
 
@@ -2208,6 +2391,15 @@ fn build_mode_costs(modes: &[ModeAst]) -> Vec<ManaCost> {
     }
 }
 
+fn pawprint_block_id(modes: &[ModeAst]) -> Option<crate::types::ability::PawprintBlockId> {
+    if !modes.iter().any(|mode| mode.mode_pawprint.is_some()) {
+        return None;
+    }
+    // The physical block collector starts immediately after the header.
+    let header_line = modes.first()?.source_line?.checked_sub(1)?;
+    Some(crate::types::ability::PawprintBlockId(header_line))
+}
+
 fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice {
     let mode_count = modes.len();
     let mode_pawprints: Vec<u8> = modes.iter().filter_map(|m| m.mode_pawprint).collect();
@@ -2231,6 +2423,18 @@ fn build_modal_choice(header: &ModalHeaderAst, modes: &[ModeAst]) -> ModalChoice
             !mode_pawprints.is_empty(),
         ),
         mode_costs: build_mode_costs(modes),
+        pawprint_block: pawprint_block_id(modes).map(|id| {
+            Box::new(crate::types::ability::PawprintBlock {
+                id,
+                rows: modes
+                    .iter()
+                    .filter_map(|mode| {
+                        mode.source_line
+                            .map(|line| crate::types::ability::PawprintRow { block: id, line })
+                    })
+                    .collect(),
+            })
+        }),
         mode_pawprints,
         entwine_cost: None,
         // CR 700.2e: the player who chooses the mode(s).
@@ -2304,31 +2508,24 @@ fn lower_mode_abilities_with_subject(
     subject: Option<TargetFilter>,
     host_self_reference: Option<TargetFilter>,
 ) -> Vec<AbilityDefinition> {
-    lower_mode_abilities_with_scope(modes, kind, subject, None, host_self_reference)
+    lower_mode_abilities_with_context(
+        modes,
+        kind,
+        ParseContext {
+            subject,
+            host_self_reference,
+            ..Default::default()
+        },
+    )
 }
 
-/// Variant of `lower_mode_abilities_with_subject` that additionally seeds
-/// `relative_player_scope` on the parse context so mode-body "that player"
-/// anaphora resolve to the correct player scope established by the trigger
-/// condition (e.g. `TriggeringPlayer` for DamageDone triggers).
-///
-/// For DamageDone triggers the damaged player is the triggering
-/// player; "that player" in each modal branch must resolve to them, not the
-/// caster or `ParentTargetController`.
+/// Lower modes with the subject and player antecedents supplied by the caller.
 #[cfg(test)]
-pub(crate) fn lower_mode_abilities_with_scope(
+fn lower_mode_abilities_with_context(
     modes: &[ModeAst],
     kind: AbilityKind,
-    subject: Option<TargetFilter>,
-    relative_player_scope: Option<crate::types::ability::ControllerRef>,
-    host_self_reference: Option<TargetFilter>,
+    mut ctx: ParseContext,
 ) -> Vec<AbilityDefinition> {
-    let mut ctx = ParseContext {
-        subject,
-        host_self_reference,
-        relative_player_scope,
-        ..Default::default()
-    };
     parse_modal_mode_irs(None, modes, kind, &mut ctx)
         .into_iter()
         .map(|mode| lower_ability_ir(&mode.ability))
@@ -2412,13 +2609,15 @@ fn split_inline_mode_asts(modes_text: &str) -> Option<Vec<ModeAst>> {
 ///
 /// Shared by the IR path (`try_parse_inline_modal_ir`, used by triggers) and the
 /// `AbilityDefinition` path (`try_parse_inline_modal_ability`, used by Saga
-/// chapters) so both agree on what counts as an inline modal.
+/// chapters) so both agree on what counts as an inline modal. Both callers parse
+/// triggered abilities (trigger bodies and Saga chapters), so the header host is
+/// `Triggered`.
 fn split_inline_modal_parts(effect_body: &str) -> Option<(ModalHeaderAst, Vec<ModeAst>)> {
     let em_dash_pos = effect_body.find('\u{2014}')?;
     let header_text = effect_body[..em_dash_pos].trim();
     let modes_text = effect_body[em_dash_pos + '\u{2014}'.len_utf8()..].trim();
 
-    let header = parse_modal_header_ast(header_text)?;
+    let header = parse_modal_header_ast(header_text, Some(StackAbilityKind::Triggered))?;
     let modes = split_inline_mode_asts(modes_text)?;
     Some((header, modes))
 }
@@ -2500,98 +2699,6 @@ pub(crate) fn try_parse_inline_modal_ir(effect_body: &str, ctx: &ParseContext) -
         modes: parse_modal_mode_irs(None, &modes, AbilityKind::Spell, &mut mode_ctx),
         optionality: header.optionality,
     })
-}
-
-/// Replace a parsed mode ability with `Effect::Unimplemented` when the mode body
-/// contains a filter qualifier that the current parser silently drops, which
-/// would otherwise produce a rules-incorrect (overly-permissive) effect at
-/// resolution time.
-///
-/// CR 700.2 (modal): A mode's effect must faithfully represent the printed
-/// text. If the parser consumes a filter core but discards a restrictive
-/// qualifier (e.g. "with total mana value 4 or less", "that's a creature or
-/// Vehicle"), the resulting effect would execute against a broader class of
-/// objects than the card allows. Marking such modes as Unimplemented is the
-/// rules-safe fallback — the trigger/modal structure is preserved for the
-/// coverage report, but the unsupported mode body does not execute.
-///
-/// The guard is intentionally conservative: it fires only on phrases that the
-/// `parse_target` / `parse_dig_from_among` pipelines do not currently lower
-/// into a typed constraint. When the relevant selection primitives
-/// (e.g. `TotalManaValueAtMost`) or filter extensions (core-type + subtype
-/// disjunction in `that's a X or Y`) are introduced, this guard will be
-/// tightened to only fire on the residual unsupported forms.
-#[cfg(test)]
-#[allow(dead_code)]
-fn guard_unsupported_mode_qualifiers(
-    body: &str,
-    parsed: AbilityDefinition,
-    kind: AbilityKind,
-) -> AbilityDefinition {
-    let lower = body.to_lowercase();
-
-    // Budgeted-selection qualifier on Dig-class modes — currently unsupported.
-    // Example (Ao, the Dawn Sky): "Put any number of nonland permanent cards
-    // with total mana value 4 or less from among them onto the battlefield."
-    // Presence check only (word-boundary scan); not a parsing-dispatch `contains`.
-    let dig_with_total_mv = matches!(&*parsed.effect, Effect::Dig { .. })
-        && nom_primitives::scan_contains(&lower, "with total mana value");
-
-    // "that's a X or Y" relative-clause narrowing on PutCounterAll/PutCounter
-    // targets — parser drops the clause, producing an overly-permissive filter.
-    // Example (Ao mode 2): "Put two +1/+1 counters on each permanent you control
-    // that's a creature or Vehicle."
-    let put_counter_with_thats_a = matches!(
-        &*parsed.effect,
-        Effect::PutCounterAll { .. } | Effect::PutCounter { .. }
-    ) && nom_primitives::scan_contains(&lower, "that's a ");
-
-    if dig_with_total_mv || put_counter_with_thats_a {
-        return AbilityDefinition::new(
-            kind,
-            Effect::unimplemented("modal_mode_unsupported_qualifier", body),
-        )
-        .description(body.to_string());
-    }
-
-    parsed
-}
-
-/// IR-native qualifier guard for the modal migration. It inspects every parsed
-/// clause against its enclosing mode source; it never lowers an `AbilityIr`
-/// merely to decide whether a restrictive qualifier was swallowed.
-fn guard_unsupported_mode_qualifiers_ir(
-    ability: &mut AbilityIr,
-    kind: AbilityKind,
-    ctx: &ParseContext,
-) {
-    let lower = ability.source_text.to_lowercase();
-    let has_unsupported_qualifier = ability.body.clauses.iter().any(|clause| {
-        let dig_with_total_mv = matches!(&clause.parsed.effect, Effect::Dig { .. })
-            && nom_primitives::scan_contains(&lower, "with total mana value");
-        let put_counter_with_thats_a = matches!(
-            &clause.parsed.effect,
-            Effect::PutCounterAll { .. } | Effect::PutCounter { .. }
-        ) && nom_primitives::scan_contains(&lower, "that's a ");
-        dig_with_total_mv || put_counter_with_thats_a
-    });
-
-    if !has_unsupported_qualifier {
-        return;
-    }
-
-    let source = ability.source_text.clone();
-    ability.body = EffectChainIr::single_clause(
-        &source,
-        kind,
-        parsed_clause(Effect::unimplemented(
-            "modal_mode_unsupported_qualifier",
-            &source,
-        )),
-        None,
-        ctx.actor.clone(),
-        ctx.in_trigger,
-    );
 }
 
 /// Parse the "choose N" count from the modal header line.
@@ -3689,9 +3796,11 @@ mod tests {
     fn parse_modal_header_you_may_choose_fixed_count_sets_optional_trigger() {
         // CR 608.2c: Shadrix Silverquill — "you may choose two" declines the
         // entire triggered ability; when accepted, exactly two modes are chosen.
-        let header =
-            parse_modal_header_ast("you may choose two. Each mode must target a different player.")
-                .expect("modal header recognized");
+        let header = parse_modal_header_ast(
+            "you may choose two. Each mode must target a different player.",
+            Some(StackAbilityKind::Triggered),
+        )
+        .expect("modal header recognized");
         assert_eq!(header.optionality, ModalOptionality::MayDecline);
         assert_eq!(header.min_choices, 2);
         assert_eq!(header.max_choices, 2);
@@ -3704,11 +3813,37 @@ mod tests {
     #[test]
     fn parse_modal_header_you_may_choose_up_to_does_not_set_optional_trigger() {
         // "you may choose up to N" lowers min_choices only; the trigger stays mandatory.
-        let header =
-            parse_modal_header_ast("you may choose up to two.").expect("modal header recognized");
+        let header = parse_modal_header_ast("you may choose up to two.", None)
+            .expect("modal header recognized");
         assert_eq!(header.optionality, ModalOptionality::Mandatory);
         assert_eq!(header.min_choices, 0);
         assert_eq!(header.max_choices, 2);
+    }
+
+    // Blustering Barnyard's printed Oracle text, as exported to
+    // `crates/engine/tests/fixtures/blustering_barnyard_pawprint.json`.
+    const BLUSTERING_BARNYARD_ORACLE: &str = "Storm (Pretend it works on a land.)\n{T}: Add one mana of any color and lose life equal to the number of barnyards you control.\nChannelstorm \u{2014} {5}, Discard this card: Choose {P} worth of modes equal to the number of spells that have been cast this turn.\n{P} \u{2014} Create a 1/1 white Bird token with flying.\n{P}{P} \u{2014} Create a 2/2 white Horse token with horsemanship.\n{P}{P}{P} \u{2014} Create a 3/3 green Ox token with trample.";
+
+    #[test]
+    fn blustering_barnyard_warns_once_on_the_channelstorm_header() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            BLUSTERING_BARNYARD_ORACLE,
+            "Blustering Barnyard",
+            &["Storm".to_owned()],
+            &["Land".to_owned()],
+            &["Barnyard".to_owned()],
+        );
+        let budget_warning_lines: Vec<_> = parsed
+            .parse_warnings
+            .iter()
+            .filter(|warning| {
+                matches!(warning, super::super::oracle_ir::diagnostic::OracleDiagnostic::SwallowedClause { detector, .. }
+                    if detector == MODAL_WEIGHTED_BUDGET_EQUALS)
+            })
+            .map(|warning| warning.line_index())
+            .collect();
+        // Line 2 (zero-based) is the printed Channelstorm header.
+        assert_eq!(budget_warning_lines, [2]);
     }
 
     #[test]
@@ -3736,8 +3871,8 @@ mod tests {
         // CR 700.2b (override): "choose one at random" (Cult of Skaro) — the
         // game selects the mode, so the header records TargetSelectionMode::Random
         // while still parsing the count as one.
-        let header =
-            parse_modal_header_ast("choose one at random —").expect("modal header recognized");
+        let header = parse_modal_header_ast("choose one at random —", None)
+            .expect("modal header recognized");
         assert_eq!(header.min_choices, 1);
         assert_eq!(header.max_choices, 1);
         assert_eq!(header.selection, TargetSelectionMode::Random);
@@ -3746,7 +3881,7 @@ mod tests {
     #[test]
     fn parse_modal_header_plain_choose_one_stays_chosen() {
         // Building-block regression: ordinary modal headers default to Chosen.
-        let header = parse_modal_header_ast("choose one —").expect("modal header recognized");
+        let header = parse_modal_header_ast("choose one —", None).expect("modal header recognized");
         assert_eq!(header.selection, TargetSelectionMode::Chosen);
     }
 
@@ -3877,6 +4012,7 @@ mod tests {
     fn parse_modal_header_ast_bumi_riku_carry_dynamic_max() {
         let bumi = parse_modal_header_ast(
             "choose up to x, where x is the number of lesson cards in your graveyard —",
+            None,
         )
         .expect("Bumi header should parse");
         assert_eq!(bumi.min_choices, 0);
@@ -3889,6 +4025,7 @@ mod tests {
 
         let riku = parse_modal_header_ast(
             "choose up to x, where x is the number of times you chose a mode for that spell —",
+            None,
         )
         .expect("Riku header should parse");
         assert_eq!(riku.min_choices, 0);
@@ -3904,6 +4041,7 @@ mod tests {
     fn modal_header_tracks_repeatable_modes() {
         let header = parse_modal_header_ast(
             "Choose up to five {P} worth of modes. You may choose the same mode more than once.",
+            None,
         )
         .expect("header should parse");
         assert!(header.allow_repeat_modes);
@@ -3911,7 +4049,7 @@ mod tests {
 
     #[test]
     fn modal_header_detects_no_repeat_this_turn_constraint() {
-        let header = parse_modal_header_ast("choose one that hasn't been chosen this turn —")
+        let header = parse_modal_header_ast("choose one that hasn't been chosen this turn —", None)
             .expect("header should parse");
         assert_eq!(
             header.constraints,
@@ -3921,7 +4059,7 @@ mod tests {
 
     #[test]
     fn modal_header_detects_no_repeat_this_game_constraint() {
-        let header = parse_modal_header_ast("choose one that hasn't been chosen —")
+        let header = parse_modal_header_ast("choose one that hasn't been chosen —", None)
             .expect("header should parse");
         assert_eq!(
             header.constraints,
@@ -4337,7 +4475,7 @@ mod tests {
     fn build_modal_choice_leaves_mode_costs_empty_when_no_mode_has_cost() {
         let lines = vec!["Choose one —", "• Draw a card.", "• Gain 3 life."];
         let modes = collect_mode_asts(&lines, 1);
-        let header = parse_modal_header_ast(lines[0]).expect("header should parse");
+        let header = parse_modal_header_ast(lines[0], None).expect("header should parse");
         let modal = build_modal_choice(&header, &modes);
         assert!(modal.mode_costs.is_empty());
     }
@@ -4354,7 +4492,7 @@ mod tests {
             "{P}{P}{P} — Deal 3 damage to any target.",
         ];
         let modes = collect_mode_asts(&lines, 1);
-        let header = parse_modal_header_ast(lines[0]).expect("header should parse");
+        let header = parse_modal_header_ast(lines[0], None).expect("header should parse");
         let modal = build_modal_choice(&header, &modes);
         assert_eq!(modal.mode_count, 3);
         assert_eq!(modal.mode_pawprints, vec![1u8, 2, 3]);
@@ -4377,7 +4515,8 @@ mod tests {
         ];
         let modes = collect_mode_asts(&lines, 1);
         assert_eq!(modes.len(), 4, "all four bulleted modes collected");
-        let header = parse_modal_header_ast(lines[0]).expect("header should parse");
+        let header = parse_modal_header_ast(lines[0], Some(StackAbilityKind::Triggered))
+            .expect("header should parse");
         let modal = build_modal_choice(&header, &modes);
 
         assert_eq!(modal.min_choices, 0, "choose up to X declines all modes");
@@ -4446,9 +4585,11 @@ mod tests {
     use crate::parser::oracle_ir::doc::OracleNodeIr;
     use crate::parser::oracle_ir::trigger::TriggerNodeIr;
     use crate::types::ability::{
-        ChoiceType, ContinuousModification, ControllerRef, Effect, PtValue, QuantityExpr,
-        QuantityRef, StaticCondition, TargetFilter, TargetSelectionMode, TriggerCondition,
+        ChoiceType, ChooseFromZoneConstraint, Comparator, ContinuousModification, ControllerRef,
+        DigRestOrder, Effect, PtValue, QuantityExpr, QuantityRef, StaticCondition, TargetFilter,
+        TargetSelectionMode, TriggerCondition, TypeFilter, TypedFilter,
     };
+    use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
     use crate::types::mana::ManaColor;
     use crate::types::replacements::ReplacementEvent;
@@ -4750,28 +4891,80 @@ mod tests {
     }
 
     #[test]
-    fn ao_mode_bodies_guarded_as_unimplemented() {
-        // Both modes carry filter qualifiers the parser silently drops:
-        //   - mode 1: "with total mana value 4 or less" (no budgeted-selection
-        //     primitive yet; Dig would otherwise admit unlimited-MV cards).
-        //   - mode 2: "that's a creature or Vehicle" (relative clause dropped;
-        //     PutCounterAll would otherwise apply to every permanent you
-        //     control, not just creatures/Vehicles).
-        // CR 700.2 requires the mode effect to faithfully match printed text;
-        // the guard replaces each mode with Effect::Unimplemented preserving
-        // the original body for coverage reporting.
+    fn ao_modes_lower_to_budgeted_dig_and_counters() {
+        // CR 700.2: Ao's dies trigger has two modes.
+        // CR 701.20e + CR 608.2d + CR 202.3: the dig mode (`mode_abilities[0]`)
+        // privately looks at seven cards and keeps any number of nonland
+        // permanent cards whose mana values total 4 or less.
+        // CR 122.1 + CR 205.3g: the counter mode (`mode_abilities[1]`) reads
+        // "each permanent you control that's a creature or Vehicle" as a
+        // permanent that is a creature or has the artifact subtype Vehicle.
         let parsed = parse_oracle_text(AO_ORACLE, "Ao, the Dawn Sky", &[], &[], &[]);
         let execute = parsed.triggers[0]
             .execute
             .as_deref()
             .expect("trigger execute");
-        for mode in &execute.mode_abilities {
-            assert!(
-                matches!(*mode.effect, Effect::Unimplemented { .. }),
-                "mode should be guarded as Unimplemented: {:?}",
-                mode.effect
-            );
-        }
+        let [dig_mode, counter_mode] = execute.mode_abilities.as_slice() else {
+            panic!("expected two modes, got {:?}", execute.mode_abilities);
+        };
+        let Effect::Dig {
+            count,
+            destination,
+            keep_count,
+            up_to,
+            filter,
+            rest_destination,
+            rest_order,
+            constraint,
+            ..
+        } = &*dig_mode.effect
+        else {
+            panic!("the dig mode lowers to a Dig: {:?}", dig_mode.effect);
+        };
+        assert_eq!(*count, QuantityExpr::Fixed { value: 7 });
+        assert_eq!(*destination, Some(Zone::Battlefield));
+        assert_eq!(*keep_count, Some(u32::MAX));
+        assert!(*up_to);
+        assert_eq!(
+            *filter,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: None,
+                properties: vec![],
+            })
+        );
+        assert_eq!(*rest_destination, Some(Zone::Library));
+        assert_eq!(*rest_order, DigRestOrder::Random);
+        assert_eq!(
+            *constraint,
+            Some(ChooseFromZoneConstraint::TotalManaValue {
+                comparator: Comparator::LE,
+                value: 4,
+            })
+        );
+        assert!(dig_mode.target_constraints.is_empty());
+        assert_eq!(
+            *counter_mode.effect,
+            Effect::PutCounterAll {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![
+                        TypeFilter::AnyOf(vec![
+                            TypeFilter::Creature,
+                            TypeFilter::Subtype("Vehicle".to_string()),
+                        ]),
+                        TypeFilter::Permanent,
+                    ],
+                    controller: Some(ControllerRef::You),
+                    properties: vec![],
+                }),
+            },
+            "the counter mode reads the mixed relative clause"
+        );
     }
 
     const RUINOUS_ORACLE: &str = "The Ruinous Wrecking Crew enters with X +1/+1 counters on it.\n\

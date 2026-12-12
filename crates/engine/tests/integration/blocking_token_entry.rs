@@ -93,7 +93,7 @@ fn brimaz_uses_each_declared_block_pair_and_preserves_vigilance() {
         let declared_pairs: Vec<_> = declarations
             .iter()
             .filter_map(|event| match event {
-                GameEvent::BlockersDeclared { assignments } => Some(assignments.as_slice()),
+                GameEvent::BlockersDeclared { assignments, .. } => Some(assignments.as_slice()),
                 _ => None,
             })
             .collect();

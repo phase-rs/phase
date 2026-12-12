@@ -234,6 +234,7 @@ describe("windowKey", () => {
     ["the step", keyOf({ phase: "PostCombatMain" })],
     ["the occurrence of the step (the second combat damage step)", keyOf({ steps_started_this_turn: { CombatDamage: 2 } })],
     ["the seat holding semantic priority", keyOf({}, 2)],
+    ["a land played on an empty stack (CR 117.3c: priority returns to the same player)", keyOf({ lands_played_this_turn: 1 })],
     ["the stack entries at the same depth", keyOf({ stack: [buildStackEntry({ id: 71 })] })],
     ["the stack depth", keyOf({ stack: [buildStackEntry({ id: 70 }), buildStackEntry({ id: 72 })] })],
   ] as const)("changes with %s", (_what, other) => {

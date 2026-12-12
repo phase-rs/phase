@@ -2910,6 +2910,7 @@ fn return_target_and_same_name_from_your_graveyard_carries_zone_and_mass_tail() 
         library_position: None,
         library_shuffle: _,
         random_order: false,
+        host_restriction: None,
     } = &*same_name.effect
     else {
         panic!("expected ChangeZoneAll tail, got {:?}", same_name.effect);

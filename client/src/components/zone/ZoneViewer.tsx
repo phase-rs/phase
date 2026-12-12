@@ -1,4 +1,5 @@
 import type { ParseKeys } from "i18next";
+import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo, useRef, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -65,7 +66,7 @@ export function ZoneViewer({
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
   const debugInteractionMode = useUiStore((s) => s.debugInteractionMode);
@@ -119,7 +120,9 @@ export function ZoneViewer({
       // immediately and the focused pile may disappear only when the engine's
       // later snapshot removes its final card.
       onPrepareActionClose?.();
-      inspectObject(null);
+      // The viewer unmounts with the cast, so no leave will follow: close at once,
+      // even while a refusal holds hover previews back.
+      dismissPreview();
       const auto = resolveSingleActionDispatch(actions, target);
       if (auto) {
         dispatch(auto);
@@ -128,7 +131,7 @@ export function ZoneViewer({
       }
       onClose();
     },
-    [dispatch, inspectObject, onClose, onPrepareActionClose, setPendingAbilityChoice],
+    [dispatch, dismissPreview, onClose, onPrepareActionClose, setPendingAbilityChoice],
   );
 
   const zoneLabel = t(ZONE_TITLE_KEYS[zone]);
@@ -316,6 +319,7 @@ function ZoneCard({
           legitimate Hideaway/Foretell controller who the engine intends to
           let see the real card. */}
       <CardImage {...objectImageProps(obj)} size="normal" sleeve={sleeve} faceDown={hiddenFromViewer} />
+      <AbilityChoiceRing objectId={hiddenFromViewer ? null : obj.id} />
       {showTimeCounter && timeCounter && (
         <CounterTooltip
           type={timeCounter.counter}

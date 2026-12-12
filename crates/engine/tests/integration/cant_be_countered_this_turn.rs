@@ -3,6 +3,7 @@
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
@@ -83,7 +84,35 @@ fn counter_creature(
         entry.ability().expect("Counterspell ability").targets,
         vec![TargetRef::Object(creature)]
     );
-    runner.resolve_top();
+    let mut events = runner.act(GameAction::PassPriority).unwrap().events;
+    events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    let cancellations: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCountered {
+                object_id,
+                countered_by,
+                ..
+            } if *object_id == creature => Some(*countered_by),
+            _ => None,
+        })
+        .collect();
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == creature => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    if expected_zone == Zone::Graveyard {
+        assert_eq!(cancellations, [counter]);
+        assert_eq!(outcomes, [StackResolutionOutcome::Countered]);
+    } else {
+        assert!(cancellations.is_empty());
+        assert!(outcomes.is_empty());
+    }
     assert_eq!(runner.state().objects[&counter].zone, Zone::Graveyard);
     // CR 101.2: a prohibition on countering takes precedence over Counterspell.
     // CR 701.6a: a successfully countered spell leaves the stack for its owner's graveyard.
@@ -397,7 +426,13 @@ fn swift_silence_counts_only_spells_actually_countered_under_veil() {
     runner.cast(own_spell).commit();
     let hand_before = runner.state().players[1].hand.len();
     runner.cast(silence).commit();
-    runner.resolve_top();
+    let mut events = Vec::new();
+    while runner.state().stack.iter().any(|entry| entry.id == silence) {
+        events.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
+    assert!(!events.iter().any(|event| matches!(event, engine::types::events::GameEvent::SpellCountered { object_id, .. } | engine::types::events::GameEvent::StackResolved {object_id, ..} if *object_id == creature)));
+    assert!(events.iter().any(|event| matches!(event, engine::types::events::GameEvent::StackResolved {object_id, outcome: engine::types::events::StackResolutionOutcome::Countered} if *object_id == own_spell)));
+
     // CR 101.2 + CR 608.2c: only successfully countered spells count for the draw.
     assert_eq!(runner.state().objects[&creature].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&own_spell].zone, Zone::Graveyard);

@@ -2520,12 +2520,11 @@ fn viper_counter_triggers_raise_no_ordering_prompt_over_the_poll() {
     }
 }
 
-/// V19. Regression: a generic unless prompt (Hag of Ceaseless Torment, not a
-/// choose-all-then-act poll) settles its trigger as before, in the action that
-/// raises the prompt.
+/// CR 118.12a: the Hag's trigger can retire its carrier at the first offer, but
+/// its instruction is complete only after the last opponent answers.
 #[test]
-fn hag_unless_prompt_settles_its_trigger_before_the_answer() {
-    let mut scenario = GameScenario::new();
+fn hag_retires_its_trigger_at_the_offer_and_reports_after_the_last_opponent_answers() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::Untap);
     let hag = scenario
         .add_creature_from_oracle(
@@ -2538,9 +2537,27 @@ fn hag_unless_prompt_settles_its_trigger_before_the_answer() {
         .id();
     scenario.add_creature(P1, "Grizzly Bears", 2, 2);
     scenario.with_cards_in_hand(P1, &["Filler Card"]);
+    scenario.add_creature(P2, "Grizzly Bears", 2, 2);
+    scenario.with_cards_in_hand(P2, &["Filler Card"]);
     let mut runner = scenario.build();
-    runner.advance_to_upkeep();
-    runner.advance_until_stack_empty();
+    let mut offer = runner.advance_to_phase_collecting_events(Phase::Upkeep);
+    let entry = runner.state().stack.back().unwrap();
+    assert_eq!(entry.source_id, hag);
+    let id = entry.id;
+    let reports = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::StackResolved { object_id, outcome } if *object_id == id => {
+                    Some(*outcome)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..3 {
+        offer.extend(runner.act(GameAction::PassPriority).unwrap().events);
+    }
 
     match &runner.state().waiting_for {
         WaitingFor::UnlessPaymentChooseCost {
@@ -2559,9 +2576,53 @@ fn hag_unless_prompt_settles_its_trigger_before_the_answer() {
         "the trigger was retired in the action that raised the prompt"
     );
 
-    decline(&mut runner);
-    assert_eq!(runner.life(P1), 17);
+    let first = runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: UnlessCostBranch::Decline,
+        })
+        .unwrap();
+    let WaitingFor::UnlessPaymentChooseCost {
+        player: P2, costs, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the Hag's next opponent to choose a cost, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let index = costs
+        .iter()
+        .position(|cost| matches!(cost, AbilityCost::Discard { .. }))
+        .unwrap();
+    let second = runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: UnlessCostBranch::Pay { index },
+        })
+        .unwrap();
+    let WaitingFor::WardDiscardChoice {
+        player: P2, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected the discard selection against P2's own hand");
+    };
+    let [card] = cards.as_slice() else {
+        panic!("P2 has exactly one card")
+    };
+    let card = *card;
+    let paid = runner
+        .act(GameAction::SelectCards { cards: vec![card] })
+        .unwrap();
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
     assert_eq!(runner.life(P0), 20);
+    assert_eq!(runner.life(P1), 17);
+    assert_eq!(runner.life(P2), 20);
+    assert!(reports(&offer).is_empty());
+    assert!(reports(&first.events).is_empty());
+    assert!(reports(&second.events).is_empty());
+    assert_eq!(
+        reports(&paid.events),
+        [engine::types::events::StackResolutionOutcome::Resolved]
+    );
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }

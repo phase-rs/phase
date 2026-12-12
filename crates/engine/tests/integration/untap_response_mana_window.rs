@@ -1169,6 +1169,7 @@ fn auto_pass_stops_for_a_costed_source() {
         .act(GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
                 until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: Default::default(),
             },
         })
         .expect("P0 sets auto-pass");

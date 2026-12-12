@@ -97,6 +97,7 @@ fn target_names_one_object(target: &TargetFilter) -> bool {
         | TargetFilter::CostPaidObject
         | TargetFilter::ExiledBySource
         | TargetFilter::TrackedSetFiltered { .. }
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ControllerAndControlledPermanents { .. } => false,
         TargetFilter::And { filters } | TargetFilter::Or { filters } => {

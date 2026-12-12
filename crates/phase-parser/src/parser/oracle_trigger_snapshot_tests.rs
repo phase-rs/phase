@@ -32,6 +32,7 @@ fn eshki_that_spell_power_gates_chained_effects() {
         lhs: QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         },
         comparator: Comparator::GE,
@@ -77,6 +78,7 @@ fn that_spell_power_toughness_quantity_refs() {
             "",
             QuantityRef::Power {
                 scope: ObjectScope::CostPaidObject,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             }
         ))
     );

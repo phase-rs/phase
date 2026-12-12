@@ -32,6 +32,7 @@ use engine::types::events::GameEvent;
 use engine::types::game_state::{GameState, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 
 const GRAPPLING_KRAKEN: &str = "Landfall — Whenever a land you control enters, tap target creature an opponent controls and put a stun counter on it. (If a permanent with a stun counter would become untapped, remove one from it instead.)";
 const FEAR_OF_SLEEP_PARALYSIS: &str = "Flying\nEerie — Whenever this creature or another enchantment you control enters and whenever you fully unlock a Room, tap up to one target creature and put a stun counter on it.\nStun counters can't be removed from permanents your opponents control. (They won't untap if they have stun counters.)";
@@ -326,10 +327,12 @@ fn fear_of_sleep_paralysis_with_no_target_places_no_stun_counter() {
 /// R-5: "Whenever equipped creature attacks" (an `AttachedTo` trigger subject).
 /// The attacking equipped creature, the Equipment (the source) and the chosen
 /// defending creature are distinct; only the chosen creature gets the counter.
-/// The trailing "Then Mjölnir deals damage …" is not asserted here.
+/// The following damage instruction counts each opponent’s tapped creatures
+/// after the tap instruction resolves.
 #[test]
-fn mjolnir_equipped_attack_stuns_the_chosen_defending_creature() {
-    let mut s = GameScenario::new();
+fn mjolnir_equipped_attack_stuns_the_target_and_counts_each_opponents_tapped_creatures() {
+    const P2: PlayerId = PlayerId(2);
+    let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
     let hammer = s
         .add_artifact_from_oracle(P0, "Mjölnir, Storm Hammer", MJOLNIR_STORM_HAMMER)
@@ -339,9 +342,14 @@ fn mjolnir_equipped_attack_stuns_the_chosen_defending_creature() {
     let host = s.add_creature(P0, "Hero", 3, 3).id();
     let a = s.add_creature(P1, "Opponent Bear", 2, 2).id();
     let b = s.add_creature(P1, "Opponent Ogre", 3, 3).id();
+    let c = s.add_creature(P2, "Other Opponent Bear", 2, 2).id();
+    let d = s.add_creature(P2, "Other Opponent Ogre", 3, 3).id();
     let mut runner = s.build();
     {
         let state = runner.state_mut();
+        for id in [c, d] {
+            state.objects.get_mut(&id).unwrap().tapped = true;
+        }
         state.objects.get_mut(&hammer).unwrap().attached_to = Some(AttachTarget::Object(host));
         state
             .objects
@@ -364,7 +372,10 @@ fn mjolnir_equipped_attack_stuns_the_chosen_defending_creature() {
         sorted(vec![a, b]),
         "only creatures the defending player controls are legal"
     );
+    let life_before = (runner.life(P1), runner.life(P2));
     choose_and_settle(&mut runner, Some(b));
+    assert_eq!(runner.life(P1), life_before.0 - 1, "newly tapped target");
+    assert_eq!(runner.life(P2), life_before.1 - 2, "two tapped creatures");
     let state = runner.state();
     assert!(
         tapped(state, b),

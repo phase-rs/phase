@@ -15,10 +15,10 @@ import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import type { GameObject, ObjectId, PlayerId } from "../../adapter/types.ts";
 import { getOpponentIds, resolveFocusedOpponent } from "../../viewmodel/gameStateView.ts";
 import {
-  OPPONENT_CARD_SCALE,
   OPPONENT_HAND_VERTICAL_SCALE,
   handFanGeometry,
   handFanVerticalMetrics,
+  opponentHandFanSizingStyle,
 } from "./handFanPresentation.ts";
 
 interface OpponentHandProps {
@@ -64,12 +64,12 @@ export function OpponentHand({ playerId, layout = "default" }: OpponentHandProps
 
   return (
     <div
+      data-opponent-hand={opponentId}
       className={`flex items-start justify-center overflow-visible ${isSplitLayout ? "px-1 pb-0" : "px-4 pb-1"} ${minHeightClass}`}
       style={
         {
           perspective: "800px",
-          "--opponent-hand-card-w": `calc(var(--card-w) * ${OPPONENT_CARD_SCALE})`,
-          "--opponent-hand-card-h": `calc(var(--card-h) * ${OPPONENT_CARD_SCALE})`,
+          ...opponentHandFanSizingStyle(),
         } as React.CSSProperties
       }
     >

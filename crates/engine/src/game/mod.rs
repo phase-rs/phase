@@ -241,7 +241,7 @@ pub(crate) mod zones;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
 
-pub use ante::face_uses_ante;
+pub use ante::{ante_policy_admits_face, face_uses_ante};
 #[cfg(any(test, feature = "bracket-corpus"))]
 pub use bracket_corpus::{
     assert_floor_matches_population, assert_ratchet_history, expectation_row_from_reading,
@@ -275,7 +275,8 @@ pub use bracket_explanation::{
 #[cfg(feature = "test-support")]
 pub use casting_costs::{
     alternative_mana_payable_with_nothing_held, oracle_alternative_reservation_verdict,
-    ReservationVerdict, RESERVATION_PROBE_BUDGET,
+    oracle_alternative_reservation_verdict_with_budget, ReservationVerdict,
+    RESERVATION_PROBE_BUDGET,
 };
 pub use casting_costs::{extract_mana_leg, extract_x_mana_cost, max_x_value};
 pub use deck_loading::{

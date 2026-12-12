@@ -257,7 +257,9 @@ fn rewrite_resolved_ability(
         targets: _,
         declares_chosen_group: _,
         reads_chosen_group: _,
+        linked_exile_role: _, // printed identity is fixed across text changes
         declares_return_result: _,
+        instruction_card_type: _, // card types are outside the text-change axes
         reads_return_result: _,
         source_id: _,
         cast_occurrence: _,

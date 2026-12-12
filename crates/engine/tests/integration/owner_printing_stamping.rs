@@ -888,6 +888,7 @@ fn engine_replay_preserves_per_id_choices_including_submitted_dandan() {
         list.opponent.printings = vec![choice(DeckSection::MainDeck, "Forest", 2, "opponent")];
         let count = 2 + list.ai_decks.len() as u8;
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: format.clone(),
             match_config: Default::default(),
             player_count: count,
@@ -4092,6 +4093,7 @@ fn basic_art_replay_preserves_literal_copy_mapping_and_land_action() {
     let mut live = load_art_reference(&db, &list);
     assert_art_reference(&live, &expected);
     let mut log = ReplayLog::new(ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::freeform(),
         match_config: Default::default(),
         player_count: 2,

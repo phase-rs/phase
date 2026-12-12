@@ -211,7 +211,8 @@ fn quantity_ref_targets(qty: &QuantityRef) -> bool {
         QuantityRef::ObjectManaValue {
             scope: ObjectScope::Target
         } | QuantityRef::Power {
-            scope: ObjectScope::Target
+            scope: ObjectScope::Target,
+            ..
         } | QuantityRef::Toughness {
             scope: ObjectScope::Target
         }

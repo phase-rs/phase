@@ -20,14 +20,17 @@
 //!    produce ZERO Food tokens, silently breaking all 61 self-referential
 //!    `WasCast` cards at the CR 603.4 resolution re-check.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::effects::attach::attach_to;
+use engine::game::game_object::AttachTarget;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
-    AbilityDefinition, Effect, TargetFilter, TriggerCondition, TypedFilter,
+    AbilityDefinition, Effect, TargetFilter, TargetRef, TriggerCondition, TypedFilter,
 };
 use engine::types::actions::GameAction;
-use engine::types::game_state::{GameState, StackEntryKind, WaitingFor};
+use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::game_state::{CastPaymentMode, GameState, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -738,4 +741,438 @@ fn feasting_troll_king_reanimated_makes_no_food() {
         food_tokens(runner.state()).is_empty(),
         "put-into-play (not cast) must not create Food tokens"
     );
+}
+
+const PACIFISM: &str = "Enchant creature\nEnchanted creature can't attack or block.";
+const DEFANG: &str =
+    "Enchant creature\nPrevent all damage that would be dealt by enchanted creature.";
+const ARREST: &str = "Enchant creature\nEnchanted creature can't attack or block, and its activated abilities can't be activated.";
+const WILD_GROWTH: &str =
+    "Enchant land\nWhenever enchanted land is tapped for mana, its controller adds an additional {G}.";
+
+fn white_cost(generic: u32) -> ManaCost {
+    ManaCost::Cost {
+        generic,
+        shards: vec![ManaCostShard::White],
+    }
+}
+
+fn library_aura(
+    scenario: &mut GameScenario,
+    name: &str,
+    oracle: &str,
+    enchant_keyword: &str,
+    cost: ManaCost,
+) -> ObjectId {
+    scenario
+        .add_spell_to_library_top(P0, name, false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&[enchant_keyword], oracle)
+        .with_mana_cost(cost)
+        .id()
+}
+
+fn light_paws_search_options(runner: &GameRunner) -> &[ObjectId] {
+    let WaitingFor::SearchChoice {
+        player,
+        cards,
+        count: 1,
+        allows_partial_find: true,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected a stated-quality Aura search, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    cards
+}
+
+fn assert_light_paws_search_finished(runner: &GameRunner, events: &[GameEvent], shuffles: usize) {
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(
+                event,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            ))
+            .count(),
+        shuffles,
+    );
+}
+
+#[test]
+fn light_paws_search_completion_and_bound_host_matrix() {
+    enum Decision {
+        Decline,
+        FindNothing,
+        FindDefang,
+        FindWildGrowth,
+    }
+
+    for decision in [
+        Decision::Decline,
+        Decision::FindNothing,
+        Decision::FindDefang,
+        Decision::FindWildGrowth,
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let light_paws = scenario
+            .add_creature_from_oracle(P0, "Light-Paws, Emperor's Voice", 2, 2, LIGHT_PAWS)
+            .with_mana_cost(white_cost(1))
+            .id();
+        let cast = scenario
+            .add_spell_to_hand(P0, "Pacifism", false)
+            .as_enchantment()
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant:creature"], PACIFISM)
+            .with_mana_cost(white_cost(1))
+            .id();
+
+        let duplicate = library_aura(
+            &mut scenario,
+            "Pacifism",
+            PACIFISM,
+            "Enchant:creature",
+            white_cost(1),
+        );
+        let defang = library_aura(
+            &mut scenario,
+            "Defang",
+            DEFANG,
+            "Enchant:creature",
+            white_cost(1),
+        );
+        let arrest = library_aura(
+            &mut scenario,
+            "Arrest",
+            ARREST,
+            "Enchant:creature",
+            white_cost(2),
+        );
+        let wild_growth = library_aura(
+            &mut scenario,
+            "Wild Growth",
+            WILD_GROWTH,
+            "Enchant:land",
+            ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Green],
+            },
+        );
+        let opponent_defang = scenario
+            .add_enchantment_from_oracle(P1, "Defang", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant:creature"], DEFANG)
+            .with_mana_cost(white_cost(1))
+            .id();
+        let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        scenario.with_mana_pool(P0, white_mana(2, 9_800));
+        let mut runner = scenario.build();
+        let _ = attach_to(runner.state_mut(), opponent_defang, bear);
+        assert_eq!(
+            runner.state().objects[&opponent_defang].attached_to,
+            Some(AttachTarget::Object(bear)),
+        );
+
+        let cast_outcome = runner
+            .cast(cast)
+            .target_object(light_paws)
+            .commit()
+            .stop_at_optional()
+            .resolve();
+        assert!(matches!(
+            cast_outcome.final_waiting_for(),
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ));
+        assert_eq!(runner.state().objects[&cast].zone, Zone::Battlefield);
+        assert_eq!(
+            runner.state().objects[&cast].attached_to,
+            Some(AttachTarget::Object(light_paws))
+        );
+        let accept = !matches!(decision, Decision::Decline);
+        let mut events = cast_outcome.events().to_vec();
+        events.extend(
+            runner
+                .act(GameAction::DecideOptionalEffect { accept })
+                .unwrap()
+                .events,
+        );
+
+        if accept {
+            let offered = light_paws_search_options(&runner);
+            assert!(
+                offered.contains(&defang),
+                "opponent's Defang is irrelevant and MV 2 is eligible"
+            );
+            assert!(offered.contains(&wild_growth));
+            assert!(
+                !offered.contains(&duplicate),
+                "the cast Pacifism excludes another Pacifism"
+            );
+            assert!(
+                !offered.contains(&arrest),
+                "MV 3 exceeds the entrant's MV 2"
+            );
+            assert_eq!(offered.len(), 2, "unexpected Aura choices: {offered:?}");
+            let cards = match decision {
+                Decision::FindNothing => vec![],
+                Decision::FindDefang => vec![defang],
+                Decision::FindWildGrowth => vec![wild_growth],
+                Decision::Decline => unreachable!(),
+            };
+            events.extend(
+                runner
+                    .act(GameAction::SelectCards { cards })
+                    .unwrap()
+                    .events,
+            );
+        }
+
+        assert_light_paws_search_finished(&runner, &events, usize::from(accept));
+        if matches!(decision, Decision::FindDefang) {
+            assert_eq!(runner.state().objects[&defang].zone, Zone::Battlefield);
+            assert_eq!(
+                runner.state().objects[&defang].attached_to,
+                Some(AttachTarget::Object(light_paws))
+            );
+        } else {
+            assert_eq!(runner.state().objects[&defang].zone, Zone::Library);
+        }
+        // CR 303.4i: the named host exists but Wild Growth cannot enchant it.
+        assert_eq!(runner.state().objects[&wild_growth].zone, Zone::Library);
+    }
+}
+
+#[test]
+fn light_paws_reads_entrant_mana_value_after_the_card_returns_face_down() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let light_paws = scenario
+        .add_creature_from_oracle(P0, "Light-Paws, Emperor's Voice", 2, 2, LIGHT_PAWS)
+        .with_mana_cost(white_cost(1))
+        .id();
+    let pacifism = scenario
+        .add_spell_to_hand(P0, "Pacifism", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant:creature"], PACIFISM)
+        .with_mana_cost(white_cost(1))
+        .id();
+    let defang = library_aura(
+        &mut scenario,
+        "Defang",
+        DEFANG,
+        "Enchant:creature",
+        white_cost(1),
+    );
+    let disperse = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Disperse",
+            true,
+            "Return target nonland permanent to its owner's hand.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Blue],
+        })
+        .id();
+    let scroll = scenario
+        .add_artifact_from_oracle(P0, "Scroll of Fate", "{T}: Manifest a card from your hand.")
+        .with_mana_cost(ManaCost::generic(3))
+        .id();
+    let mut mana = white_mana(3, 9_810);
+    mana.extend(
+        [9_813, 9_814].map(|id| ManaUnit::new(ManaType::Blue, ObjectId(id), false, vec![])),
+    );
+    scenario.with_mana_pool(P0, mana);
+    let mut runner = scenario.build();
+
+    runner.cast(pacifism).target_object(light_paws).commit();
+    pass_until_spell_resolves(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1);
+    let entrant = &runner.state().objects[&pacifism];
+    assert_eq!(entrant.zone, Zone::Battlefield);
+    assert_eq!(entrant.attached_to, Some(AttachTarget::Object(light_paws)));
+    assert_eq!(entrant.effective_mana_value(), 2);
+    let original_incarnation = entrant.incarnation;
+
+    runner.cast(disperse).target_object(pacifism).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&pacifism].zone, Zone::Hand);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: scroll,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    runner.resolve_top();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if cards.contains(&pacifism)
+    ));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![pacifism],
+        })
+        .unwrap();
+    let manifested = &runner.state().objects[&pacifism];
+    assert_eq!(manifested.zone, Zone::Battlefield);
+    assert!(manifested.face_down);
+    assert_ne!(manifested.incarnation, original_incarnation);
+    assert_eq!(manifested.effective_mana_value(), 0);
+
+    runner.resolve_top();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert_eq!(light_paws_search_options(&runner), &[defang]);
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![defang],
+        })
+        .unwrap();
+    assert_eq!(runner.state().objects[&defang].zone, Zone::Battlefield);
+    assert_light_paws_search_finished(&runner, &result.events, 1);
+}
+
+#[test]
+fn hammerhead_tyrant_uses_the_countered_spells_last_known_mana_value() {
+    // Parse this printed card directly so the test exercises the parser change.
+    const TYRANT_NAME: &str = concat!("Hammerhead ", "Tyrant");
+    const TYRANT: &str = "Flying\nWhenever you cast a spell, return up to one target nonland permanent an opponent controls with mana value less than or equal to that spell's mana value to its owner's hand.";
+    const BALLISTA: &str = "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.";
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let tyrant = scenario
+        .add_creature_from_oracle(P0, TYRANT_NAME, 6, 6, TYRANT)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::Blue; 2],
+        })
+        .id();
+    let ballista = scenario
+        .add_creature_to_hand_from_oracle(P0, "Walking Ballista", 0, 0, BALLISTA)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::X; 2],
+        })
+        .id();
+    let bears = scenario
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 1,
+            shards: vec![ManaCostShard::Green],
+        })
+        .id();
+    let counterspell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Counterspell", true, "Counter target spell.")
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Blue; 2],
+        })
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        [9_820, 9_821]
+            .map(|id| ManaUnit::new(ManaType::Colorless, ObjectId(id), false, vec![]))
+            .to_vec(),
+    );
+    scenario.with_mana_pool(
+        P1,
+        [9_822, 9_823]
+            .map(|id| ManaUnit::new(ManaType::Blue, ObjectId(id), false, vec![]))
+            .to_vec(),
+    );
+    let mut runner = scenario.build();
+
+    let card_id = runner.state().objects[&ballista].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: ballista,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseXValue { player: P0, .. }
+    ));
+    runner.act(GameAction::ChooseX { value: 1 }).unwrap();
+
+    // CR 202.3e: each X contributes 1 on the stack, so Bears is eligible.
+    assert_eq!(runner.state().objects[&ballista].effective_mana_value(), 2);
+    let WaitingFor::TriggerTargetSelection {
+        player: P0,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Tyrant's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let target = TargetRef::Object(bears);
+    assert!(target_slots[selection.current_slot]
+        .legal_targets
+        .contains(&target));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .unwrap();
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, tyrant);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0, .. }
+    ) {
+        runner.act(GameAction::PassPriority).unwrap();
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1, .. }
+    ));
+    runner.cast(counterspell).target_object(ballista).commit();
+    runner.resolve_top();
+
+    let ballista = &runner.state().objects[&ballista];
+    assert_eq!(ballista.zone, Zone::Graveyard);
+    assert_eq!(ballista.effective_mana_value(), 0);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().stack.back().unwrap().source_id, tyrant);
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Battlefield);
+
+    // CR 608.2b + CR 608.2h: the target recheck uses the spell's last known mana value.
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
 }

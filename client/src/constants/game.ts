@@ -47,3 +47,10 @@ export const AI_BASE_DELAY_MS = 500;
 
 /** Random variance added to AI delay in ms. */
 export const AI_DELAY_VARIANCE_MS = 400;
+
+/**
+ * Window after an ability chooser opens during which a pointer click or tap on
+ * a row is ignored, so the click that opened the chooser cannot also accept
+ * it. Keyboard activation and dismissal stay immediate.
+ */
+export const CONFIRM_ACTIVATION_GUARD_MS = 500;

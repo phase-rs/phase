@@ -7,7 +7,7 @@ use engine::types::ability::{
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{PersistedGameState, WaitingFor};
+use engine::types::game_state::{PersistedGameState, ReplacementBoundary, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
@@ -320,7 +320,7 @@ fn member_owned_raw_armor_pause_restores_both_delivery_boundaries() {
                 .pending_replacement
                 .as_mut()
                 .unwrap()
-                .delivery_boundary = Some(Box::new(outer.clone()));
+                .delivery_boundary = Some(Box::new(ReplacementBoundary::Event(outer.clone())));
             candidate
                 .active_batch_delivery_mut()
                 .unwrap()
@@ -330,7 +330,7 @@ fn member_owned_raw_armor_pause_restores_both_delivery_boundaries() {
                 .expected_event = outer.clone();
             let mut wrong_subject = candidate.clone();
             let pending = wrong_subject.pending_replacement.as_mut().unwrap();
-            let Some(ProposedEvent::Destroy { object_id, .. }) =
+            let Some(ReplacementBoundary::Event(ProposedEvent::Destroy { object_id, .. })) =
                 pending.delivery_boundary.as_deref_mut()
             else {
                 unreachable!()

@@ -44,10 +44,20 @@ export function clearPromptOverlayState(options: { keepPresentation?: boolean } 
   useUiStore.getState().setEnchantmentsDialogPlayer(null);
   useUiStore.getState().setAttachmentFanHost(null);
   useUiStore.getState().setMobileHandGesture(null);
+  useUiStore.getState().resetTurnBanner();
   useUiStore.getState().resetDiceRoll();
   useUiStore.getState().resetScryOutcome();
   // The per-game "Manual mana" toggle must never leak into the next game.
   useUiStore.getState().setManualManaOverride(false);
   // The ephemeral hand hide-filter is a per-game focus aid — reset it too.
   useUiStore.getState().setHandFilter("none");
+  // Dismiss rather than write the hand zoom's source id: while a zoom is mounted
+  // it owns that id and releases it when its exit ends, even if the board stays
+  // mounted. Safety net: with no zoom mounted at all (an exit that never
+  // completed, a torn-down tree) nothing is left to release it, so a leftover id
+  // would hide a same-numbered card in the next game; release it here.
+  useUiStore.getState().dismissPreview();
+  if (typeof document !== "undefined" && document.querySelector("[data-card-preview]") == null) {
+    useUiStore.getState().setHandZoomSourceId(null);
+  }
 }

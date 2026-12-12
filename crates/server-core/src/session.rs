@@ -512,7 +512,10 @@ impl From<CedhBracketError> for StartGameError {
 impl std::fmt::Display for StartGameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            StartGameError::InvalidSupplementaryDeck { seat_index, reasons } => write!(f, "Seat {seat_index} deck: {}", reasons.join("; ")),
+            StartGameError::InvalidSupplementaryDeck {
+                seat_index,
+                reasons,
+            } => write!(f, "Seat {seat_index} deck: {}", reasons.join("; ")),
             StartGameError::Bracket(inner) => write!(f, "Cannot start cEDH game: {inner}"),
             StartGameError::SeatDeckMissing { seat_index } => write!(
                 f,
@@ -521,10 +524,22 @@ impl std::fmt::Display for StartGameError {
             StartGameError::HordeSeatsNotAi {
                 horde_seat_count,
                 player_count,
-            } => write!(
-                f,
-                "Horde needs {horde_seat_count} contiguous AI seats and this {player_count}-player table has no such run; the Horde roster cannot take a human seat"
-            ),
+            } => {
+                // Actionable: a full-human room cannot be repaired in place
+                // (seats can only be removed, never added), so the message
+                // names both outs — convert seats or re-host.
+                let seats = if *horde_seat_count == 1 {
+                    "seat"
+                } else {
+                    "seats"
+                };
+                write!(
+                    f,
+                    "Horde needs {horde_seat_count} contiguous AI {seats} and this {player_count}-player table has no such run; \
+                     the Horde roster cannot take a human seat. Switch {horde_seat_count} {seats} to AI, \
+                     or re-host with an extra seat kept as AI",
+                )
+            }
         }
     }
 }
@@ -1000,21 +1015,22 @@ impl GameSession {
     /// pairing), and those seats must ALL be AI: the survivors are the
     /// humans. There is deliberately no lowest-AI-seat fallback — anchoring
     /// a partial run would load the challenge library onto a human seat.
-    /// The same rule runs on the P2P path (client-side start); both reject
-    /// the layout instead of reassigning a human seat.
+    /// Delegates to the engine (`FormatConfig::horde_anchor`), the single
+    /// authority the P2P host and the lobby display also resolve through;
+    /// every path rejects the layout instead of reassigning a human seat.
     fn horde_anchor(&self, player_count: u8) -> Option<PlayerId> {
-        let horde_seat_count = self
-            .state
+        self.state
             .format_config
-            .horde_ruleset
-            .as_ref()
-            .map_or(1, |r| r.horde_decks().len()) as u8;
+            .horde_anchor(&self.ai_seat_layout(player_count))
+    }
+
+    /// Seat `i` is AI-piloted iff entry `i` is true — the layout shape the
+    /// engine's Horde seating rule (`FormatConfig::horde_anchor` /
+    /// `horde_seating`) consumes.
+    fn ai_seat_layout(&self, player_count: u8) -> Vec<bool> {
         (0..player_count)
-            .find(|&s| {
-                (0..horde_seat_count)
-                    .all(|offset| self.ai_seats.contains(&PlayerId(s.saturating_add(offset))))
-            })
-            .map(PlayerId)
+            .map(|s| self.ai_seats.contains(&PlayerId(s)))
+            .collect()
     }
 
     fn seated_format_config(&self, player_count: u8) -> FormatConfig {
@@ -1381,17 +1397,14 @@ impl GameSession {
         // Towers at [human, AI, human]) is rejected here, before the rebuild
         // — designating it would load the challenge library onto a human
         // seat. Same rule as the P2P path's client-side start.
-        if self.state.format_config.format == GameFormat::Horde
-            && self.horde_anchor(self.player_count).is_none()
+        if let Some(seating) = self
+            .state
+            .format_config
+            .horde_seating(&self.ai_seat_layout(self.player_count))
+            .filter(|seating| seating.anchor.is_none())
         {
-            let horde_seat_count = self
-                .state
-                .format_config
-                .horde_ruleset
-                .as_ref()
-                .map_or(1, |r| r.horde_decks().len()) as u8;
             return Err(StartGameError::HordeSeatsNotAi {
-                horde_seat_count,
+                horde_seat_count: seating.roster_size,
                 player_count: self.player_count,
             });
         }
@@ -1641,7 +1654,7 @@ impl GameSession {
 
                 // Restore #[serde(skip)] fields before the engine computes the
                 // first externally visible state from this snapshot.
-                state.all_card_names = db.card_names().into();
+                state.all_card_names = db.card_names();
                 state.log_player_names = ps.display_names.clone();
                 rehydrate_game_from_card_db_with_finalization(
                     state,
@@ -2441,8 +2454,9 @@ impl GameSession {
     }
 
     /// Set the full list of card names on this session for "name a card" validation.
-    pub fn set_card_names(&mut self, names: Vec<String>) {
-        self.state.all_card_names = names.into();
+    /// Pass `CardDatabase::card_names()`, which every session shares.
+    pub fn set_card_names(&mut self, names: Arc<[String]>) {
+        self.state.all_card_names = names;
     }
 }
 
@@ -2842,7 +2856,7 @@ impl SessionManager {
         timer_seconds: Option<u32>,
         match_config: MatchConfig,
         ai_requests: Vec<AiSeatSetup>,
-        card_names: Vec<String>,
+        card_names: Arc<[String]>,
         format_config: Option<FormatConfig>,
         db: &Arc<CardDatabase>,
     ) -> Result<(String, String), String> {
@@ -2873,7 +2887,7 @@ impl SessionManager {
         timer_seconds: Option<u32>,
         match_config: MatchConfig,
         ai_requests: Vec<AiSeatSetup>,
-        card_names: Vec<String>,
+        card_names: Arc<[String]>,
         format_config: Option<FormatConfig>,
         booster_pack_pool: Option<Vec<String>>,
         requested_code: Option<String>,
@@ -2899,7 +2913,7 @@ impl SessionManager {
             session.seat_ai(setup);
         }
 
-        session.state.all_card_names = card_names.into();
+        session.state.all_card_names = card_names;
         // Both arms are reachable from `CreateGameWithSettings`: a cEDH AI seat
         // with a non-cEDH deck, and a seat left deckless. Refuse the create
         // rather than panicking the connection task.
@@ -4405,7 +4419,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -4447,7 +4461,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -4711,6 +4725,153 @@ mod tests {
             session.takeback.history().len(),
             history_before,
             "a rejected engine action must not create a takeback checkpoint"
+        );
+    }
+
+    #[test]
+    fn hosted_guest_cannot_spend_a_superseded_pass_and_keeps_only_the_mode_in_game_two() {
+        use engine::types::game_state::PriorityPassingMode;
+        use engine::types::interaction::{
+            InteractionActionCode, InteractionOpportunityResponse, InteractionPresentationSurface,
+        };
+        use engine::types::match_config::{DeckCardCount, MatchType};
+
+        let (mgr, code, host, guest) = setup_two_player_game();
+        let mut session = mgr.try_session(&code).unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let island = scenario.add_land_to_hand(P1, "Island").id();
+        let ankh = scenario
+            .add_artifact_from_oracle(
+                P0,
+                "Ankh of Mishra",
+                "Whenever a land enters, this artifact deals 2 damage to that land's controller.",
+            )
+            .id();
+        session.state = scenario.build().state().clone();
+        seed_deck_pools(&mut session);
+        session.state.match_config.match_type = MatchType::Bo3;
+        session.state.active_player = P1;
+        session.state.priority_player = P1;
+        session.state.waiting_for = WaitingFor::Priority { player: P1 };
+        bind_fresh_interaction_session(&mut session.state, &code);
+        for (token, mode) in [
+            (&host, PriorityPassingMode::FullControl),
+            (&guest, PriorityPassingMode::AutoPass),
+        ] {
+            session
+                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
+                .unwrap();
+        }
+        let view = |state: &GameState, seat| {
+            derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
+        };
+        let before = view(&session.state, P1);
+        assert!(before.auto_pass_recommended);
+        let opportunity = &before.opportunities[0];
+        let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+            panic!("priority has exact choices");
+        };
+        let pass = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|s| {
+                    matches!(
+                        s,
+                        InteractionPresentationSurface::Action {
+                            code: InteractionActionCode::PassPriority,
+                            ..
+                        }
+                    )
+                })
+            })
+            .expect("the guest can pass");
+        let queued = InteractionSubmission {
+            interaction_id: opportunity.interaction_id.clone(),
+            response: InteractionResponse::Choose {
+                choice_id: pass.id.clone(),
+            },
+        };
+        let card_id = session.state.objects[&island].card_id;
+        session
+            .handle_action(
+                &guest,
+                GameAction::PlayLand {
+                    object_id: island,
+                    card_id,
+                },
+            )
+            .unwrap();
+        assert_eq!(session.state.stack.back().unwrap().source_id, ankh);
+        assert!(!view(&session.state, P1).auto_pass_recommended);
+        assert!(session.handle_interaction(&guest, queued).is_err());
+        // The guest's standing Auto-pass answers the host's Ankh trigger itself, so
+        // the window is the host's (Full control), never the guest's.
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert!(session.state.priority_passes.contains(&P1));
+        assert!(session.state.priority_passing_interrupted.is_empty());
+
+        session
+            .handle_action(&host, GameAction::Concede { player_id: P0 })
+            .unwrap();
+        for token in [&host, &guest] {
+            session
+                .handle_action(
+                    token,
+                    GameAction::SubmitSideboard {
+                        main: vec![DeckCardCount {
+                            name: "Forest".into(),
+                            count: 10,
+                        }],
+                        sideboard: vec![],
+                    },
+                )
+                .unwrap();
+        }
+        session
+            .handle_action(&host, GameAction::ChoosePlayDraw { play_first: true })
+            .unwrap();
+        assert_eq!(session.state.game_number, 2);
+        assert_eq!(
+            session.state.priority_passing_mode(P0),
+            PriorityPassingMode::FullControl
+        );
+        assert_eq!(
+            session.state.priority_passing_mode(P1),
+            PriorityPassingMode::AutoPass
+        );
+        assert!(session.state.priority_passing_interrupted.is_empty());
+        assert!(
+            session.state.auto_pass.is_empty() && session.state.stack_resolution_session.is_none()
+        );
+        for token in [&host, &guest] {
+            session
+                .handle_action(
+                    token,
+                    GameAction::MulliganDecision {
+                        choice: MulliganChoice::Keep,
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        let before_phase = session.state.phase;
+        session
+            .handle_action(&host, GameAction::PassPriority)
+            .unwrap();
+        assert_ne!(
+            session.state.phase, before_phase,
+            "the guest's standing pass closed the window"
+        );
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
         );
     }
 
@@ -5555,7 +5716,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -7406,7 +7567,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -7469,7 +7630,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -8420,6 +8581,179 @@ mod tests {
         assert!(!session.game_started);
     }
 
+    /// The reported 2-human Horde co-op failure: a single-Horde table whose
+    /// seats are ALL human has no AI run for the 1-seat roster, so
+    /// `start_game` rejects it instead of loading the challenge library
+    /// onto a human seat. The multiplayer host flow must therefore reserve
+    /// an AI seat for the Horde — the server never reassigns one.
+    #[test]
+    fn horde_all_human_table_is_rejected_at_start() {
+        let db = Arc::new(CardDatabase::default());
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("2-player Horde room creates");
+        let (_token1, _) = join_game(&mut mgr, &code, make_deck(), None).unwrap();
+
+        let mut session = mgr.try_session(&code).unwrap();
+        assert!(session.ai_seats.is_empty());
+        let result = session.start_game(&db);
+        assert!(
+            matches!(
+                result,
+                Err(StartGameError::HordeSeatsNotAi {
+                    horde_seat_count: 1,
+                    player_count: 2,
+                })
+            ),
+            "all-human layout must be rejected, got: {result:?}",
+        );
+        assert!(!session.game_started);
+    }
+
+    /// The repaired layout for the report above: two human survivors plus
+    /// one AI seat starts, anchors the Horde on the AI seat, and loads the
+    /// challenge library there (replacing the placeholder the AI seat
+    /// submitted) while the humans stay the survivor team.
+    #[test]
+    fn horde_two_humans_plus_ai_horde_starts() {
+        use engine::game::decks::cyberman_horde::{
+            CYBERMAN_HORDE_NONTOKEN_CARDS, CYBERMAN_HORDE_TOKENS,
+        };
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("3-player Horde room creates");
+        join_game_with_name(
+            &mut mgr,
+            &code,
+            crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+            Some(DeckChoice::DeckList(Box::new(data.clone()))),
+            "Guest".to_string(),
+        )
+        .unwrap();
+        // Seat 2 becomes the AI Horde through the seat reducer, the way the
+        // pregame lobby assigns it.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("two survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(2))
+        );
+        let expected_library: usize = CYBERMAN_HORDE_NONTOKEN_CARDS
+            .iter()
+            .map(|(count, _)| *count as usize)
+            .sum::<usize>()
+            + CYBERMAN_HORDE_TOKENS
+                .iter()
+                .map(|(count, _)| *count as usize)
+                .sum::<usize>();
+        let horde_library = session
+            .state
+            .players
+            .iter()
+            .find(|p| p.id == PlayerId(2))
+            .expect("Horde seat exists")
+            .library
+            .len();
+        assert_eq!(
+            horde_library, expected_library,
+            "the Horde seat plays the injected challenge library, not the submitted placeholder"
+        );
+    }
+
+    /// The Horde ceiling is 6 seats: five survivors plus the Horde starts,
+    /// anchoring the roster on the lone AI seat.
+    #[test]
+    fn horde_six_seat_table_starts() {
+        use engine::game::decks::cyberman_horde::CYBERMAN_HORDE_NONTOKEN_CARDS;
+
+        let mut names = vec!["Forest".to_string(), "Mountain".to_string()];
+        names.extend(
+            CYBERMAN_HORDE_NONTOKEN_CARDS
+                .iter()
+                .map(|(_, name)| name.to_string()),
+        );
+        let db = db_with_names(&names);
+        let data = name_deck("Forest", 40);
+        let mut mgr = SessionManager::new();
+        let horde = FormatConfig::horde(ChallengeDeck::CybermanHorde.default_ruleset());
+        let (code, _token0) = mgr
+            .create_game_n_players(
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                None,
+                "Host".to_string(),
+                None,
+                6,
+                MatchConfig::default(),
+                Some(horde),
+            )
+            .expect("6-player Horde room creates");
+        for guest in 1..5 {
+            join_game_with_name(
+                &mut mgr,
+                &code,
+                crate::resolve_deck(&db, &ComboTable::default(), &data).unwrap(),
+                Some(DeckChoice::DeckList(Box::new(data.clone()))),
+                format!("Guest{guest}"),
+            )
+            .unwrap();
+        }
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(5, list_choice("Forest", 40)),
+        );
+
+        let mut session = mgr.try_session(&code).unwrap();
+        session
+            .start_game(&db)
+            .expect("five survivors plus an AI Horde starts");
+        assert!(session.game_started);
+        assert_eq!(
+            session.state.format_config.archenemy_player,
+            Some(PlayerId(5))
+        );
+    }
+
     /// R2-#4: the Horde anchor is the lowest seat starting a full-AI run
     /// covering the roster; without one the rebuild clears the default
     /// anchor so the pregame state designates nothing (and `start_game`
@@ -8595,6 +8929,7 @@ mod tests {
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         };
 
         // Non-canonical permutation [c, a, b] — not an enumerated candidate.
@@ -9265,6 +9600,192 @@ mod tests {
         let (code, token0) = mgr.create_game(make_deck(), None);
         let (token1, _) = join_game(&mut mgr, &code, make_deck(), None).expect("second seat joins");
         (mgr, code, token0, token1)
+    }
+
+    /// Four authenticated seats in Two-Headed Giant (teams {0, 1} and {2, 3}),
+    /// opening hands kept, at the first priority window. Returns the tokens by
+    /// seat, the seat holding the window and its teammate.
+    fn started_two_headed_giant_game() -> (SessionManager, String, Vec<String>, PlayerId, PlayerId)
+    {
+        let mut mgr = SessionManager::new();
+        let (code, token0) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                4,
+                MatchConfig::default(),
+                Some(FormatConfig::two_headed_giant()),
+            )
+            .expect("supported format config");
+        let mut tokens = vec![token0];
+        for _ in 0..3 {
+            let (token, _) =
+                join_game(&mut mgr, &code, make_deck(), None).expect("a teammate seat joins");
+            tokens.push(token);
+        }
+        keep_opening_hands(&mgr, &code, &tokens);
+        let WaitingFor::Priority { player: holder } =
+            mgr.try_session(&code).unwrap().state.waiting_for.clone()
+        else {
+            panic!("reach guard: the kept game opens a priority window");
+        };
+        let teammate = PlayerId(holder.0 ^ 1);
+        (mgr, code, tokens, holder, teammate)
+    }
+
+    /// The engine-issued Pass turn submission `viewer` may send right now.
+    fn pass_turn_offer(state: &GameState, viewer: PlayerId) -> Option<InteractionSubmission> {
+        let filtered = filter_state_for_player(state, viewer);
+        engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
+            .pass_turn_submission
+    }
+
+    fn end_of_turn() -> AutoPassMode {
+        AutoPassMode::UntilTurnBoundary {
+            until: engine::types::game_state::TurnBoundary::EndOfCurrentTurn,
+        }
+    }
+
+    /// CR 805.5b + CR 117.3d: a Pass turn captured on one decision is never spent
+    /// on a newer one. In Two-Headed Giant the holder's teammate passes for
+    /// itself through the authenticated session, leaving the same holder, phase
+    /// and stack; the holder's captured submission is then refused and changes
+    /// nothing, while the offer published for the new decision installs.
+    #[test]
+    fn a_stale_pass_turn_capture_is_refused_after_a_teammates_public_pass() {
+        use engine::types::game_state::{AutoPassRequest, FirstPass, TurnBoundary};
+
+        let (mgr, code, tokens, holder, teammate) = started_two_headed_giant_game();
+        let holder_token = tokens[usize::from(holder.0)].clone();
+        let teammate_token = tokens[usize::from(teammate.0)].clone();
+        let (captured, phase, stack) = {
+            let session = mgr.try_session(&code).unwrap();
+            (
+                pass_turn_offer(&session.state, holder).expect("the holder is offered Pass turn"),
+                session.state.phase,
+                session.state.stack.clone(),
+            )
+        };
+
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_action(
+                &teammate_token,
+                GameAction::SetAutoPass {
+                    mode: AutoPassRequest::UntilTurnBoundary {
+                        until: TurnBoundary::EndOfCurrentTurn,
+                        first_pass: FirstPass::Unconditional,
+                    },
+                },
+            )
+            .expect("the teammate passes for itself");
+        let before = mgr.try_session(&code).unwrap().state.clone();
+        assert_eq!(
+            before.waiting_for,
+            WaitingFor::Priority { player: holder },
+            "reach guard: the same holder"
+        );
+        assert_eq!(
+            (before.phase, &before.stack),
+            (phase, &stack),
+            "reach guard: same phase and stack"
+        );
+        assert!(
+            before.priority_passes.contains(&teammate) && !before.priority_passes.contains(&holder),
+            "reach guard: only the teammate has passed"
+        );
+
+        let stale = mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_interaction_with_rejection(&holder_token, captured.clone());
+        match stale {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the capture answered an older decision"
+            ),
+            Err(error) => panic!("the capture must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the capture answered an older decision and must be refused"),
+        }
+        {
+            let session = mgr.try_session(&code).unwrap();
+            let after = &session.state;
+            assert_eq!(after.waiting_for, before.waiting_for);
+            assert_eq!(after.priority_passes, before.priority_passes);
+            assert_eq!(after.stack, before.stack);
+            assert_eq!(after.auto_pass.get(&holder), None, "no request installed");
+            assert!(!after.pass_turn_shortcuts.contains_key(&holder));
+        }
+
+        let fresh = pass_turn_offer(&mgr.try_session(&code).unwrap().state, holder)
+            .expect("the new decision is offered Pass turn");
+        assert_ne!(fresh, captured, "the new decision has its own submission");
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_interaction(&holder_token, fresh)
+            .expect("the current submission is admitted");
+        let session = mgr.try_session(&code).unwrap();
+        let after = &session.state;
+        assert_eq!(after.auto_pass.get(&holder), Some(&end_of_turn()));
+        assert_eq!(
+            after
+                .pass_turn_shortcuts
+                .get(&holder)
+                .map(|record| record.installer),
+            Some(holder)
+        );
+    }
+
+    /// The control: with no intervening action the captured Pass turn is
+    /// admitted once and installs the holder's reaction-aware request.
+    #[test]
+    fn an_unchanged_pass_turn_capture_installs_the_request() {
+        let (mgr, code, tokens, holder, teammate) = started_two_headed_giant_game();
+        let holder_token = tokens[usize::from(holder.0)].clone();
+        let captured = pass_turn_offer(&mgr.try_session(&code).unwrap().state, holder)
+            .expect("the holder is offered Pass turn");
+
+        mgr.try_session(&code)
+            .unwrap()
+            .handle_interaction(&holder_token, captured.clone())
+            .expect("the unchanged decision admits its Pass turn");
+
+        {
+            let session = mgr.try_session(&code).unwrap();
+            let after = &session.state;
+            assert_eq!(after.auto_pass.get(&holder), Some(&end_of_turn()));
+            assert_eq!(
+                after
+                    .pass_turn_shortcuts
+                    .get(&holder)
+                    .map(|record| record.installer),
+                Some(holder)
+            );
+            assert_eq!(
+                after.auto_pass.get(&teammate),
+                None,
+                "the holder's press installs nothing for the teammate"
+            );
+        }
+        // The install is a fresh decision boundary, so the spent submission's
+        // interaction no longer exists: it is refused as stale, not for any
+        // unrelated reason.
+        match mgr
+            .try_session(&code)
+            .unwrap()
+            .handle_interaction_with_rejection(&holder_token, captured)
+        {
+            Err(SessionActionError::Rejected(rejection)) => assert_eq!(
+                rejection.code,
+                engine::types::action_rejection::ActionRejectionCode::StaleInteraction,
+                "the same submission is spent once"
+            ),
+            Err(error) => panic!("the spent submission must be refused as stale, got: {error:?}"),
+            Ok(_) => panic!("the same submission is spent once"),
+        };
     }
 
     #[test]
@@ -10738,6 +11259,69 @@ mod tests {
         );
     }
 
+    /// A Horde ruleset admitted at three seats, where two survivors share a pool
+    /// of one and a single survivor would be dealt zero. Dropping the waiting seat
+    /// must be refused up front: the rebuild deals for one survivor and
+    /// `starting_life_seeds` panics on an invalid pool. The room must stay usable
+    /// after the refusal.
+    #[test]
+    fn horde_room_refuses_a_seat_removal_its_ruleset_cannot_deal() {
+        let mut ruleset = engine::types::format::ChallengeDeck::CybermanHorde.default_ruleset();
+        ruleset.combined_base_life = 0;
+        ruleset.per_extra_survivor_life_delta = 1;
+        let format = FormatConfig::horde(ruleset);
+        let mut mgr = SessionManager::new();
+        let (code, _token) = mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                3,
+                MatchConfig::default(),
+                Some(format),
+            )
+            .expect("two survivors have a pool of 1, so three seats are admitted");
+        let db = lands_db();
+        let resolver = NameListResolver;
+        let ctx = seat_reducer::types::ReducerCtx {
+            platform: Platform::Native,
+            deck_resolver: &resolver,
+        };
+
+        // The Horde is the AI seat; the other two seats are survivors.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Forest", 1)),
+        );
+        let mut seat_state = mgr.try_session(&code).unwrap().seat_state();
+        let seats_before = seat_state.seats.clone();
+        let err = seat_reducer::apply(
+            &mut seat_state,
+            SeatMutation::Remove { seat_index: 1 },
+            &ctx,
+        )
+        .expect_err("a one-survivor pool of 0 is not a dealable roster");
+        assert!(
+            matches!(&err, seat_reducer::types::SeatError::InvalidRoster(reason)
+                if reason.contains("Horde starting totals")),
+            "{err:?}"
+        );
+        assert_eq!(seat_state.seats, seats_before, "no seat was dropped");
+
+        // The refused change never reached the session; the room still takes
+        // a legal change and keeps its three seats.
+        run_seat_mutation(
+            &mut mgr,
+            &code,
+            &db,
+            seat_ai_at(2, list_choice("Mountain", 1)),
+        );
+        assert_eq!(mgr.try_session(&code).unwrap().seat_state().seats.len(), 3);
+    }
+
     #[test]
     fn removing_a_seat_renumbers_deck_and_choice_together() {
         let mut mgr = SessionManager::new();
@@ -11013,7 +11597,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -11092,7 +11676,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 None,
                 Some("BOTAI1".to_string()),
@@ -11531,7 +12115,7 @@ mod tests {
                 None,
                 MatchConfig::default(),
                 vec![ai_setup(1, AiDifficulty::Easy, make_deck())],
-                Vec::new(),
+                Vec::new().into(),
                 None,
                 &db,
             )
@@ -12409,7 +12993,7 @@ mod tests {
                         AiDifficulty::Easy,
                         PlayerDeckPayload::default(),
                     )],
-                    Vec::new(),
+                    Vec::new().into(),
                     Some(engine::types::format::FormatConfig::dandan()),
                     &db,
                 )

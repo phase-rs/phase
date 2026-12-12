@@ -9,7 +9,7 @@ export function FlowHelpNudge() {
   const setDismissed = usePreferencesStore((s) => s.setDismissedFlowHelpNudge);
 
   return (
-    <div className="max-w-[min(24rem,calc(100vw-1.25rem))] rounded-[18px] border border-cyan-300/25 bg-slate-950/86 p-3 text-sm text-slate-100 shadow-[0_24px_64px_rgba(15,23,42,0.55)] backdrop-blur-xl">
+    <div data-rail-nudge="flow" className="max-w-[min(24rem,calc(100vw-1.25rem))] rounded-[18px] border border-cyan-300/25 bg-slate-950/86 p-3 text-sm text-slate-100 shadow-[0_24px_64px_rgba(15,23,42,0.55)] backdrop-blur-xl">
       <p className="leading-5">
         {t("help.flowNudge.message")}
       </p>

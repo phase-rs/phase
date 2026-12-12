@@ -415,6 +415,7 @@ pub(super) fn collect_object_targets(
                         | TargetFilter::AmassedArmy
                         | TargetFilter::ChosenCard
                         | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::ChoiceResult
                         | TargetFilter::ChoiceAssignment { .. }
                         | TargetFilter::TrackedSetFiltered { .. }
                         | TargetFilter::ExiledBySource
@@ -1366,13 +1367,16 @@ mod tests {
                 trigger_event: event.clone(),
                 trigger_events: Vec::new(),
                 trigger_match_count: None,
+                damage_total: None,
                 return_result_occurrence: None,
                 replacement_action: None,
+                prompt_owner: crate::types::OptionalEffectPromptOwner::Frame,
             });
             parked.waiting_for = WaitingFor::OptionalEffectChoice {
                 player: P1,
                 decision_subject_id: None,
                 source_id: fighter,
+                source_display_name: Default::default(),
                 description: None,
                 may_trigger_key: None,
                 same_card_may_trigger_choice_available: false,

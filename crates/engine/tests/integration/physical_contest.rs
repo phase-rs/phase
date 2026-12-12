@@ -148,6 +148,75 @@ impl Table {
 }
 
 #[test]
+fn terminal_contest_publishes_only_the_survivors_settled_change() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    // Eye to Eye: "You and target creature's controller have a staring contest. If you win, destroy that creature."
+    // Garruk's Packleader: "Whenever another creature you control with power 3 or greater enters, you may draw a card."
+    // Elesh Norn, Grand Cenobite: "Vigilance\nOther creatures you control get +2/+2.\nCreatures your opponents control get -2/-2."
+    for outcome in 0..3 {
+        let db = crate::support::shared_card_db().expect("required contest fixtures");
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let survivor = s.add_real_card(P0, "Garruk's Packleader", Zone::Battlefield, db);
+        let victim = s.add_real_card(P1, "Elesh Norn, Grand Cenobite", Zone::Battlefield, db);
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Eye to Eye", true, EYE_TO_EYE)
+            .id();
+        let mut runner = s.build();
+        runner.cast(spell).target_object(victim).resolve();
+        assert_eq!(runner.state().objects[&survivor].power, Some(2));
+        let mut table = Table {
+            runner,
+            victim,
+            events: Vec::new(),
+        };
+        assert_eq!(table.start(), ContestStep::Updated);
+        table.tick(500);
+        assert!(table
+            .events
+            .iter()
+            .all(|e| serde_json::to_value(e).unwrap()["data"]["kind"] != "BoundaryPresentation"));
+        if outcome == 2 {
+            cancel_contest(
+                table.runner.state_mut(),
+                ContestCancelReason::HostAborted,
+                500,
+                &mut table.events,
+            );
+        } else {
+            table.rally(10_000, Some((if outcome == 0 { P1 } else { P0 }, 1_500)));
+        }
+        let glows = |events: &[GameEvent]| {
+            events
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect::<Vec<_>>()
+        };
+        if outcome == 0 {
+            assert_eq!(
+                glows(&table.events),
+                vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+                    "object_id":survivor,"incarnation":table.state().objects[&survivor].incarnation,
+                    "kind":"BoundaryPresentation","power":4,"toughness":4,"power_delta":2,"toughness_delta":2
+                }})]
+            );
+            assert_eq!(table.state().objects[&victim].zone, Zone::Graveyard);
+        } else {
+            assert!(glows(&table.events).is_empty());
+            assert_eq!(table.state().objects[&survivor].power, Some(2));
+        }
+        let count = table.events.len();
+        table.tick(20_000);
+        assert_eq!(
+            table.events.len(),
+            count,
+            "terminal input cannot publish twice"
+        );
+    }
+}
+
+#[test]
 fn eye_to_eye_parses_to_a_contest_not_unimplemented() {
     let table = eye_to_eye_table();
     let contest = table.contest();

@@ -14,13 +14,13 @@ use crate::types::ability::{
     paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
-    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, ControllerRef,
-    DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
-    ModalSelectionConstraint, MultiTargetSpec, ObjectScope, ParentTargetMissingReason,
-    PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef, ResolvedAbility,
-    SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming,
-    TargetFilter, TargetReadOrigin, TargetRef, TypeFilter, TypedFilter,
+    AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
+    ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
+    Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
+    ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
+    ParentTargetMissingReason, PlayerFilter, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
+    ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext, SubAbilityLink,
+    TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -44,10 +44,13 @@ use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 use rand::seq::IndexedRandom;
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashSet};
 
 use super::engine::EngineError;
 use super::players;
-use super::quantity::resolve_quantity_with_targets;
+use super::quantity::{resolve_quantity_with_targets, CharacteristicView};
 use super::stack::stack_object_controller;
 use super::targeting;
 
@@ -240,8 +243,10 @@ pub fn build_resolved_from_def_with_targets(
     resolved.declares_chosen_group = def.declares_chosen_group;
     resolved.reads_chosen_group = def.reads_chosen_group;
     resolved.target_reads = def.target_reads;
+    resolved.linked_exile_role = def.linked_exile_role.clone();
     resolved.declares_return_result = def.declares_return_result;
     resolved.reads_return_result = def.reads_return_result.clone();
+    resolved.instruction_card_type = def.reads_instruction_card_type.map(|_| Default::default());
     resolved.context.face_down_in_exile = def.face_down_in_exile;
     resolved.context.ability_tag = def.ability_tag;
     resolved.context.granting_object = def.granting_object;
@@ -846,6 +851,13 @@ enum TargetSlotBuildError {
     Engine(EngineError),
     RequiresChosenX,
     UnresolvedTargetCount,
+    NoLegalTargets { message: &'static str },
+}
+
+impl From<EngineError> for TargetSlotBuildError {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(error)
+    }
 }
 
 pub(crate) fn unresolved_x_target_construction_error() -> EngineError {
@@ -860,6 +872,9 @@ impl From<TargetSlotBuildError> for EngineError {
             TargetSlotBuildError::Engine(error) => error,
             TargetSlotBuildError::RequiresChosenX | TargetSlotBuildError::UnresolvedTargetCount => {
                 unresolved_x_target_construction_error()
+            }
+            TargetSlotBuildError::NoLegalTargets { message } => {
+                EngineError::ActionNotAllowed(message.to_string())
             }
         }
     }
@@ -883,6 +898,19 @@ pub(crate) fn build_target_slots_for_announcement(
     match collect_announcement_target_slots(state, ability) {
         Ok(slots) => Ok(TargetSlotBuildOutcome::Slots(slots)),
         Err(TargetSlotBuildError::RequiresChosenX) => Ok(TargetSlotBuildOutcome::RequiresChosenX),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// CR 603.3d: distinguish proven required-target absence from other placement failures for the NoLegalTarget report.
+pub(crate) fn build_trigger_target_slots(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<Vec<TargetSelectionSlot>>, EngineError> {
+    let mut acc = SlotAccumulator::for_ability(ability);
+    match collect_target_slots(state, ability, &mut acc) {
+        Ok(()) => Ok(Some(acc.slots)),
+        Err(TargetSlotBuildError::NoLegalTargets { .. }) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
@@ -1280,8 +1308,8 @@ pub fn target_constraints_from_modal(modal: &ModalChoice) -> Vec<TargetSelection
             ModalSelectionConstraint::DifferentTargetPlayers => {
                 Some(TargetSelectionConstraint::DifferentTargetPlayers)
             }
-            // ConditionalMaxChoices/NoRepeatThisTurn/NoRepeatThisGame are mode-selection
-            // constraints, not target constraints.
+            // ConditionalMaxChoices/ConditionalSelection/NoRepeatThisTurn/NoRepeatThisGame
+            // are mode-selection constraints, not target constraints.
             _ => None,
         })
         .collect()
@@ -1296,20 +1324,33 @@ pub fn modal_choice_for_player(
 ) -> ModalChoice {
     let mut effective = modal.clone();
     for constraint in &modal.constraints {
-        if let ModalSelectionConstraint::ConditionalMaxChoices {
-            condition,
-            max_choices,
-            otherwise_max_choices,
-        } = constraint
-        {
-            let cap = if modal_selection_condition_matches(
-                state, player, source_id, condition, context,
-            ) {
-                *max_choices
-            } else {
-                *otherwise_max_choices
-            };
-            effective.max_choices = cap;
+        match constraint {
+            ModalSelectionConstraint::ConditionalMaxChoices {
+                condition,
+                max_choices,
+                otherwise_max_choices,
+            } => {
+                let cap = if modal_selection_condition_matches(
+                    state, player, source_id, condition, context,
+                ) {
+                    *max_choices
+                } else {
+                    *otherwise_max_choices
+                };
+                effective.max_choices = cap;
+            }
+            // CR 700.2b + CR 603.3c: the selection override is read when the modes are chosen (as a modal trigger is put on the stack); the outcome is latched in the chosen mode.
+            ModalSelectionConstraint::ConditionalSelection {
+                condition,
+                selection,
+            } => {
+                if super::layers::evaluate_condition(state, condition, player, source_id) {
+                    effective.selection = *selection;
+                }
+            }
+            ModalSelectionConstraint::DifferentTargetPlayers
+            | ModalSelectionConstraint::NoRepeatThisTurn
+            | ModalSelectionConstraint::NoRepeatThisGame => {}
         }
     }
     // CR 107.3m + CR 700.2d: dynamic modal max ("choose up to X") resolves the
@@ -1413,7 +1454,8 @@ pub fn compute_unavailable_modes(
                     }
                 }
             }
-            ModalSelectionConstraint::ConditionalMaxChoices { .. } => {}
+            ModalSelectionConstraint::ConditionalMaxChoices { .. }
+            | ModalSelectionConstraint::ConditionalSelection { .. } => {}
             _ => {} // Other constraints (e.g. DifferentTargetPlayers) are handled elsewhere
         }
     }
@@ -1525,7 +1567,24 @@ pub fn modal_has_legal_mode_selection(
     let available: Vec<usize> = (0..modal.mode_count)
         .filter(|idx| !unavailable_modes.contains(idx))
         .collect();
-    let enough_modes = if modal.mode_pawprints.is_empty() {
+    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
+    // weighs only the selections the modal allows (`min_choices` or more modes
+    // within the count cap or the pawprint budget), so `Some` means such a
+    // selection has a legal combined target assignment, and `None` that none does.
+    modal_allows_minimum_from(modal, &available)
+        && modal_choice_with_target_assignment_limit(
+            state,
+            source_id,
+            controller,
+            modal,
+            mode_abilities,
+            unavailable_modes,
+        )
+        .is_some()
+}
+
+fn modal_allows_minimum_from(modal: &ModalChoice, available: &[usize]) -> bool {
+    if modal.mode_pawprints.is_empty() {
         // CR 700.2 + CR 601.2b: the instruction fixes how many modes are
         // announced, and `max_choices` is that count here; a maximum below the
         // minimum admits no selection (`validate_modal_indices` rejects every
@@ -1552,21 +1611,7 @@ pub fn modal_has_legal_mode_selection(
                 .map(|cheapest| cheapest.iter().sum::<u32>())
         };
         cheapest.is_some_and(|spent| spent <= modal.max_choices as u32)
-    };
-    // CR 700.2a + CR 700.2d + CR 700.2i: `modal_choice_with_target_assignment_limit`
-    // weighs only the selections the modal allows (`min_choices` or more modes
-    // within the count cap or the pawprint budget), so `Some` means such a
-    // selection has a legal combined target assignment, and `None` that none does.
-    enough_modes
-        && modal_choice_with_target_assignment_limit(
-            state,
-            source_id,
-            controller,
-            modal,
-            mode_abilities,
-            unavailable_modes,
-        )
-        .is_some()
+    }
 }
 
 /// Spell-kind abilities on a modal spell object — one entry per printed mode.
@@ -1607,39 +1652,197 @@ pub fn filter_modes_by_target_legality(
     modal: &ModalChoice,
     unavailable_modes: &mut Vec<usize>,
 ) {
-    let target_constraints = target_constraints_from_modal(modal);
-    for mode_idx in 0..modal.mode_count {
-        if unavailable_modes.contains(&mode_idx) {
+    filter_modal_targets(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        modal,
+        unavailable_modes,
+        |_, _| {},
+    );
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModalTargetAssignment {
+    Available,
+    MissingRequiredTarget,
+    Indeterminate,
+}
+
+fn modal_target_assignment(
+    state: &GameState,
+    resolved: &ResolvedAbility,
+    constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    let slots = match build_trigger_target_slots(state, resolved) {
+        Ok(Some(slots)) if slots.is_empty() => return ModalTargetAssignment::Available,
+        Ok(Some(slots)) => slots,
+        Ok(None) => return ModalTargetAssignment::MissingRequiredTarget,
+        Err(_) => return ModalTargetAssignment::Indeterminate,
+    };
+    let specs = target_slot_specs(state, resolved);
+    match target_completion_outcome_with_specs(state, resolved, &specs, &slots, constraints, 0, &[])
+    {
+        WalkOutcome::Accepted => ModalTargetAssignment::Available,
+        WalkOutcome::Rejected if specs.len() == slots.len() => {
+            ModalTargetAssignment::MissingRequiredTarget
+        }
+        WalkOutcome::Rejected | WalkOutcome::BudgetExhausted => {
+            ModalTargetAssignment::Indeterminate
+        }
+    }
+}
+
+fn filter_modal_targets(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    modal: &ModalChoice,
+    unavailable: &mut Vec<usize>,
+    mut classify: impl FnMut(usize, ModalTargetAssignment),
+) {
+    let constraints = target_constraints_from_modal(modal);
+    for index in 0..modal.mode_count {
+        if unavailable.contains(&index) {
             continue;
         }
-        let Some(def) = mode_abilities.get(mode_idx) else {
+        let Some(def) = mode_abilities.get(index) else {
+            // Preserve the offer's unavailable-index projection for missing definitions.
+            classify(index, ModalTargetAssignment::Indeterminate);
             continue;
         };
         let resolved = build_resolved_from_def(def, source_id, controller);
-        let target_slots = match build_target_slots(state, &resolved) {
-            Ok(slots) => slots,
-            Err(_) => {
-                // build_target_slots returns Err when no legal targets exist
-                // for a required targeting slot — mark mode unavailable.
-                unavailable_modes.push(mode_idx);
-                continue;
-            }
-        };
-        // A mode with no target slots does not require targeting — always legal.
-        if target_slots.is_empty() {
-            continue;
-        }
-        if !has_legal_target_assignment_for_ability(
-            state,
-            &resolved,
-            &target_slots,
-            &target_constraints,
-        ) {
-            unavailable_modes.push(mode_idx);
+        let assignment = modal_target_assignment(state, &resolved, &constraints);
+        classify(index, assignment);
+        if assignment != ModalTargetAssignment::Available {
+            unavailable.push(index);
         }
     }
-    unavailable_modes.sort_unstable();
-    unavailable_modes.dedup();
+    unavailable.sort_unstable();
+    unavailable.dedup();
+}
+
+#[derive(PartialEq, Eq)]
+pub(super) enum ModalPlacementFailure {
+    NoLegalMode,
+    NoLegalTarget,
+}
+
+/// Why `prepare_trigger_modal` placed no offer, with the effective selection it
+/// computed, so the caller never evaluates it again.
+pub(super) struct ModalPlacementRefusal {
+    pub(super) reason: ModalPlacementFailure,
+    pub(super) selection: crate::types::ability::TargetSelectionMode,
+}
+
+/// CR 603.3c-d: a trigger with no choosable mode is removed. Report target absence
+/// only when every otherwise valid selection is impossible for that reason.
+///
+/// CR 700.2b: the effective modal is read in the trigger's own occurrence
+/// context. This is the single authority for whether a modal trigger's modes
+/// are chosen or drawn at random.
+pub(super) fn prepare_trigger_modal(
+    state: &mut GameState,
+    trigger: &super::triggers::PendingTrigger,
+    trigger_events: &[crate::types::events::GameEvent],
+    modal: &ModalChoice,
+) -> Result<(ModalChoice, Vec<usize>), ModalPlacementRefusal> {
+    let install_context = |state: &mut GameState| {
+        super::triggers::push_trigger_event_context(
+            state,
+            trigger.trigger_event.as_ref(),
+            trigger_events,
+            trigger.subject_match_count,
+            trigger.damage_total,
+        )
+    };
+    let snapshot = install_context(state);
+    let source = trigger.source_id;
+    let controller = trigger.controller;
+    let modal = modal_choice_for_player(
+        state,
+        controller,
+        source,
+        modal,
+        &crate::types::ability::SpellContext::default(),
+    );
+    let mut unavailable =
+        compute_unavailable_modes(state, trigger.modal_history_source(state), &modal);
+    // None means the mode was already excluded by choice history before target checks.
+    let mut assignments = vec![None; modal.mode_count];
+    filter_modal_targets(
+        state,
+        source,
+        controller,
+        &trigger.mode_abilities,
+        &modal,
+        &mut unavailable,
+        |index, result| assignments[index] = Some(result),
+    );
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    let selection = modal.selection;
+    let refuse = |reason| ModalPlacementRefusal { reason, selection };
+    if let Some(offer) = modal_choice_with_target_assignment_limit(
+        state,
+        source,
+        controller,
+        &modal,
+        &trigger.mode_abilities,
+        &unavailable,
+    ) {
+        if unavailable.len() < offer.mode_count {
+            return Ok((offer, unavailable));
+        }
+    }
+    if modal.min_choices == 0 {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    let eligible: Vec<_> = (0..modal.mode_count)
+        .filter(|&i| assignments[i].is_some())
+        .collect();
+    if !modal_allows_minimum_from(&modal, &eligible) {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    let viable: Vec<_> = eligible
+        .into_iter()
+        .filter(|&i| assignments[i] != Some(ModalTargetAssignment::MissingRequiredTarget))
+        .collect();
+    if !modal_allows_minimum_from(&modal, &viable) {
+        return Err(refuse(ModalPlacementFailure::NoLegalTarget));
+    }
+    let constraints = target_constraints_from_modal(&modal);
+    if constraints.is_empty() {
+        return Err(refuse(ModalPlacementFailure::NoLegalMode));
+    }
+    // CR 700.2c: with a cross-mode target constraint even individually available
+    // modes can lack a combined assignment. Evaluate only on the drop path in
+    // the trigger's own occurrence context, without changing an offered cap.
+    let snapshot = install_context(state);
+    let mut reason = ModalPlacementFailure::NoLegalTarget;
+    for indices in generate_modal_index_sequences(&modal) {
+        if indices.iter().any(|i| !viable.contains(i)) {
+            continue;
+        }
+        if indices
+            .iter()
+            .any(|&i| assignments[i] == Some(ModalTargetAssignment::Indeterminate))
+            || modal_assignment_for_indices(
+                state,
+                source,
+                controller,
+                &trigger.mode_abilities,
+                &indices,
+                &constraints,
+            ) != ModalTargetAssignment::MissingRequiredTarget
+        {
+            reason = ModalPlacementFailure::NoLegalMode;
+            break;
+        }
+    }
+    super::triggers::restore_trigger_event_context(state, snapshot);
+    Err(refuse(reason))
 }
 
 /// CR 700.2a-b + CR 115.1: Cap a modal choice by the largest mode set whose
@@ -1721,16 +1924,27 @@ fn modal_indices_have_legal_target_assignment(
     indices: &[usize],
     target_constraints: &[TargetSelectionConstraint],
 ) -> bool {
-    let Ok(resolved) = build_chained_resolved(mode_abilities, indices, source_id, controller)
-    else {
-        return false;
-    };
-    match build_target_slots(state, &resolved) {
-        Ok(slots) if slots.is_empty() => true,
-        Ok(slots) => {
-            has_legal_target_assignment_for_ability(state, &resolved, &slots, target_constraints)
-        }
-        Err(_) => false,
+    modal_assignment_for_indices(
+        state,
+        source_id,
+        controller,
+        mode_abilities,
+        indices,
+        target_constraints,
+    ) == ModalTargetAssignment::Available
+}
+
+fn modal_assignment_for_indices(
+    state: &GameState,
+    source_id: ObjectId,
+    controller: PlayerId,
+    mode_abilities: &[AbilityDefinition],
+    indices: &[usize],
+    target_constraints: &[TargetSelectionConstraint],
+) -> ModalTargetAssignment {
+    match build_chained_resolved(mode_abilities, indices, source_id, controller) {
+        Ok(resolved) => modal_target_assignment(state, &resolved, target_constraints),
+        Err(_) => ModalTargetAssignment::Indeterminate,
     }
 }
 
@@ -2031,6 +2245,18 @@ impl TargetSlotSpec {
     }
 }
 
+#[derive(Default)]
+struct SignedPoolCache {
+    power: OnceCell<Vec<SignedPoolRun>>,
+    toughness: OnceCell<Vec<SignedPoolRun>>,
+}
+
+struct SignedPoolRun {
+    end: usize,
+    instance: TargetInstanceId,
+    entries: Vec<(i32, ObjectId)>,
+}
+
 #[derive(Clone, Copy)]
 struct AbilityTargetingView<'a> {
     state: &'a GameState,
@@ -2038,9 +2264,10 @@ struct AbilityTargetingView<'a> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
 }
 
-impl AbilityTargetingView<'_> {
+impl<'a> AbilityTargetingView<'a> {
     fn validate(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
         validate_selected_slots_with_specs(
             self.state,
@@ -2052,17 +2279,180 @@ impl AbilityTargetingView<'_> {
         )
     }
 
+    fn validate_prefix(self, selected: &[Option<TargetRef>]) -> Result<(), EngineError> {
+        let validation = self.validate(selected);
+        if validation.is_ok()
+            || selected.len() == self.target_slots.len()
+            || self.constraints.iter().all(constraint_can_prune_prefix)
+        {
+            return validation;
+        }
+        self.validate_non_monotone_prefix(selected)
+    }
+
+    #[cold]
+    fn validate_non_monotone_prefix(
+        self,
+        selected: &[Option<TargetRef>],
+    ) -> Result<(), EngineError> {
+        let monotone_constraints = self
+            .constraints
+            .iter()
+            .filter(|constraint| constraint_can_prune_prefix(constraint))
+            .cloned()
+            .collect::<Vec<_>>();
+        validate_selected_slots_with_specs(
+            self.state,
+            self.ability,
+            self.specs,
+            self.target_slots,
+            selected,
+            &monotone_constraints,
+        )?;
+        for constraint in self.constraints {
+            if let TargetSelectionConstraint::Total {
+                property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+                comparator: Comparator::LE | Comparator::LT,
+                ..
+            } = constraint
+            {
+                self.validate_signed_upper_bound(selected, constraint, *property)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// CR 107.1b + CR 601.2c: even the most negative distinct addends
+    /// that could fit in the remaining slots must bring the total under the cap.
+    fn validate_signed_upper_bound(
+        self,
+        selected: &[Option<TargetRef>],
+        constraint: &TargetSelectionConstraint,
+        property: ObjectProperty,
+    ) -> Result<(), EngineError> {
+        if self
+            .specs
+            .get(selected.len()..self.target_slots.len())
+            .is_none()
+        {
+            return Ok(());
+        }
+        let mut optimistic = selected.iter().flatten().cloned().collect::<Vec<_>>();
+        optimistic.extend(self.optimistic_negative_targets(selected, property));
+        validate_target_constraints(
+            Some(self.state),
+            &optimistic,
+            std::slice::from_ref(constraint),
+            Some(self.ability),
+        )
+    }
+
+    fn optimistic_negative_targets(
+        self,
+        selected: &[Option<TargetRef>],
+        property: ObjectProperty,
+    ) -> impl Iterator<Item = TargetRef> + 'a {
+        let counted: HashSet<_> = self
+            .specs
+            .iter()
+            .zip(selected)
+            .filter_map(|(spec, target)| match target {
+                Some(TargetRef::Object(id)) => Some((spec.instance, *id)),
+                Some(TargetRef::Player(_)) | None => None,
+            })
+            .collect();
+        let runs = self.signed_pool_runs(property);
+        let runs = &runs[runs.partition_point(|run| run.end <= selected.len())..];
+        let capacity = self.target_slots.len() - selected.len();
+        // Merge the disjoint, sorted run pools lazily up to the original
+        // capacity across all remaining slots.
+        let mut next = BinaryHeap::from(
+            runs.iter()
+                .enumerate()
+                .filter_map(|(run, pool)| {
+                    let &(value, id) = pool.entries.first()?;
+                    record_signed_pool_visits(0, 1);
+                    Some(Reverse((value, run, 0, id)))
+                })
+                .collect::<Vec<_>>(),
+        );
+        std::iter::from_fn(move || {
+            while let Some(Reverse((_, run, entry, id))) = next.pop() {
+                let pool = &runs[run];
+                if let Some(&(value, next_id)) = pool.entries.get(entry + 1) {
+                    record_signed_pool_visits(0, 1);
+                    next.push(Reverse((value, run, entry + 1, next_id)));
+                }
+                if !counted.contains(&(pool.instance, id)) {
+                    return Some(TargetRef::Object(id));
+                }
+            }
+            None
+        })
+        .take(capacity)
+    }
+
+    fn signed_pool_runs(self, property: ObjectProperty) -> &'a [SignedPoolRun] {
+        let cache = match property {
+            ObjectProperty::Power => &self.signed_pools.power,
+            ObjectProperty::Toughness => &self.signed_pools.toughness,
+            ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_) => {
+                unreachable!("only signed properties have an optimistic negative pool")
+            }
+        };
+        cache.get_or_init(|| self.build_signed_pool_runs(property))
+    }
+
+    fn build_signed_pool_runs(self, property: ObjectProperty) -> Vec<SignedPoolRun> {
+        let mut runs: Vec<SignedPoolRun> = Vec::new();
+        for (index, (spec, slot)) in self.specs.iter().zip(self.target_slots).enumerate() {
+            if index > 0
+                && spec == &self.specs[index - 1]
+                && signed_pools_match(
+                    &slot.legal_targets,
+                    &self.target_slots[index - 1].legal_targets,
+                )
+            {
+                runs.last_mut().expect("previous slot belongs to a run").end = index + 1;
+                continue;
+            }
+            // These pools cover every prior binding. Their union may still
+            // overestimate which targets can be chosen together.
+            record_signed_pool_visits(slot.legal_targets.len(), 0);
+            let entries = slot
+                .legal_targets
+                .iter()
+                .filter_map(|target| {
+                    let TargetRef::Object(id) = target else {
+                        return None;
+                    };
+                    let object = self.state.objects.get(id)?;
+                    let value = CharacteristicView::Object(object).property_value(property)?;
+                    (value < 0).then_some((value, *id))
+                })
+                .collect();
+            runs.push(SignedPoolRun {
+                end: index + 1,
+                instance: spec.instance,
+                entries,
+            });
+        }
+        // A credit belongs to the last run in which it appears. Every suffix
+        // that contains an earlier copy also contains that last copy.
+        let mut seen = HashSet::new();
+        for run in runs.iter_mut().rev() {
+            record_signed_pool_visits(run.entries.len(), 0);
+            run.entries
+                .retain(|&(_, id)| seen.insert((run.instance, id)));
+            run.entries.sort_unstable_by_key(|&(value, _)| value);
+        }
+        runs
+    }
+
     fn completes(self, selected: &[Option<TargetRef>], held: &[HeldTargetAnswer]) -> bool {
         if held.is_empty() {
-            return has_legal_completion_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                self.target_slots,
-                self.constraints,
-                selected.len(),
-                selected,
-            );
+            return target_completion_outcome(self, selected.len(), selected)
+                == WalkOutcome::Accepted;
         }
         TargetCompletionWalk {
             state: self.state,
@@ -2070,12 +2460,32 @@ impl AbilityTargetingView<'_> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
             visitor: &mut ExistenceVisitor,
             budget: &mut WorkBudget::unlimited(),
             held,
         }
         .frame(selected.len(), selected, false)
             == WalkOutcome::Accepted
+    }
+}
+
+// CR 107.1b: signed additions can repair an otherwise illegal subtotal.
+fn constraint_can_prune_prefix(constraint: &TargetSelectionConstraint) -> bool {
+    match constraint {
+        TargetSelectionConstraint::Total {
+            property,
+            comparator,
+            ..
+        } => {
+            matches!(
+                property,
+                ObjectProperty::ManaValue | ObjectProperty::ManaSymbolCount(_)
+            ) && matches!(comparator, Comparator::LE | Comparator::LT)
+        }
+        TargetSelectionConstraint::DifferentTargetPlayers
+        | TargetSelectionConstraint::ObjectControllers { .. }
+        | TargetSelectionConstraint::SameZoneOwner { .. } => true,
     }
 }
 
@@ -2250,6 +2660,7 @@ pub fn choose_target_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         next_slot,
         selected_slots,
@@ -2802,6 +3213,7 @@ pub(super) fn rebuild_target_selection_progress(
             specs: walk_specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         answers.map(|capture| capture.receipt.as_ref()),
     )
@@ -2841,6 +3253,7 @@ pub(super) fn replay_announcing_receipt(
             specs: &specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         (!receipt.answers.is_empty()).then_some(receipt),
     )
@@ -3079,6 +3492,7 @@ pub(super) fn restore_active_target_repair(
             specs: &receipt.specs,
             target_slots: &slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         Some(&receipt),
     )
@@ -3216,7 +3630,7 @@ pub fn execute_targets_satisfiable(
     // `mode_abilities` (which the root slot walk does not descend). Mirror the
     // live trigger dispatch: filter each mode by its own target legality, then
     // require a legal modal choice — a required "choose one/two …" whose modes
-    // are all target-unavailable is dropped (`DroppedNoLegalMode`), so it is not
+    // are all target-unavailable is dropped during placement, so it is not
     // a live payoff.
     if let Some(modal) = &execute.modal {
         let mut unavailable_modes = Vec::new();
@@ -3685,7 +4099,7 @@ fn chain_needs_announced_group_ends(ability: &ResolvedAbility) -> bool {
     chain_has_coin_branches(ability) && chain_has_multi_target_node(ability)
 }
 
-fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_multi_target_node(ability: &ResolvedAbility) -> bool {
     ability.multi_target.is_some()
         || ability
             .child_links()
@@ -4567,6 +4981,15 @@ impl DistributionCoverage {
     }
 }
 
+/// The total of a submitted division's portions, or `None` if it exceeds
+/// `u32::MAX`. The combat-damage (CR 510.1e) and distribution (CR 601.2d /
+/// CR 608.2d) validators of client-submitted divisions sum through this, so
+/// a crafted portion cannot wrap the total onto the required amount in a
+/// build without overflow checks.
+pub(crate) fn checked_division_total(amounts: impl IntoIterator<Item = u32>) -> Option<u32> {
+    amounts.into_iter().try_fold(0u32, u32::checked_add)
+}
+
 /// CR 601.2d + CR 608.2d + CR 115.7f: the single validator for a submitted
 /// division, shared by both `DistributionScope`s. Each entry names a distinct
 /// legal recipient and receives at least one, the portions sum to the whole
@@ -4579,9 +5002,7 @@ pub(crate) fn validate_distribution(
     legal: &[TargetRef],
     coverage: DistributionCoverage,
 ) -> Result<(), crate::types::ability::EffectError> {
-    let actual_total = distribution
-        .iter()
-        .try_fold(0u32, |sum, (_, amount)| sum.checked_add(*amount))
+    let actual_total = checked_division_total(distribution.iter().map(|(_, amount)| *amount))
         .ok_or_else(|| EffectError::InvalidParam("Distribution total overflows".to_string()))?;
     if actual_total != total {
         return Err(EffectError::InvalidParam(format!(
@@ -5768,6 +6189,7 @@ fn validate_targets_in_chain_inner(
     let verdicts = match node_validation {
         NodeValidation::Verdicts(mut verdicts) => {
             drop_targets_of_unsatisfied_shared_quality(state, &validated, &mut verdicts);
+            drop_targets_of_unsatisfied_target_constraints(state, &validated, &mut verdicts);
             let stored_by_declared = validated.retain_target_occurrences(&verdicts);
             // The storage projection crosses domains only through the mapping
             // `retain_target_occurrences` returns: each stored occurrence is its
@@ -6304,8 +6726,9 @@ fn target_effect_detail(effect: &Effect) -> TargetEffectDetail {
         }
         | Effect::PumpAll {
             power, toughness, ..
-        } => pt_direction(power, toughness)
-            .map_or(TargetEffectDetail::None, TargetEffectDetail::Modification),
+        } => pt_direction(power, toughness).map_or(TargetEffectDetail::None, |direction| {
+            TargetEffectDetail::Modification { direction }
+        }),
         _ => TargetEffectDetail::None,
     }
 }
@@ -6652,7 +7075,8 @@ fn collect_target_slots_inner(
                 source_legal.len(),
             );
             if let Some(spec) = ability.multi_target.as_ref() {
-                let bounds = multi_target_bounds(state, ability, spec, source_legal.len())?;
+                let bounds =
+                    resolve_multi_target_bounds_typed(state, ability, spec, source_legal.len())?;
                 for slot_index in 0..bounds.max {
                     acc.push(
                         sources,
@@ -6861,7 +7285,12 @@ fn collect_target_slots_inner(
                 // choose zero targets, so an empty legal-target set is acceptable.
                 // Only abilities that require at least one target error out here.
                 if let Some(spec) = ability.multi_target.as_ref() {
-                    let bounds = multi_target_bounds(state, ability, spec, legal_targets.len())?;
+                    let bounds = resolve_multi_target_bounds_typed(
+                        state,
+                        ability,
+                        spec,
+                        legal_targets.len(),
+                    )?;
                     for slot_index in 0..bounds.max {
                         acc.push(
                             filter,
@@ -6951,9 +7380,9 @@ fn collect_sub_chain_slots(
 }
 
 fn no_legal_target_slots() -> TargetSlotBuildError {
-    TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
-        "No legal targets available".to_string(),
-    ))
+    TargetSlotBuildError::NoLegalTargets {
+        message: "No legal targets available",
+    }
 }
 
 fn legal_choices_for_ability_filter(
@@ -7088,7 +7517,9 @@ pub(super) fn announcing_target_assignment_exists(
 ) -> Result<bool, EngineError> {
     let mut slots = match collect_announcement_target_slots(state, ability) {
         Ok(slots) => slots,
-        Err(TargetSlotBuildError::Engine(_)) => return Ok(false),
+        Err(TargetSlotBuildError::Engine(_) | TargetSlotBuildError::NoLegalTargets { .. }) => {
+            return Ok(false)
+        }
         Err(
             error @ (TargetSlotBuildError::RequiresChosenX
             | TargetSlotBuildError::UnresolvedTargetCount),
@@ -7109,10 +7540,13 @@ pub(crate) fn resolve_multi_target_bounds(
     spec: &MultiTargetSpec,
     legal_target_count: usize,
 ) -> Result<MultiTargetBounds, EngineError> {
-    multi_target_bounds(state, ability, spec, legal_target_count).map_err(EngineError::from)
+    resolve_multi_target_bounds_typed(state, ability, spec, legal_target_count)
+        .map_err(EngineError::from)
 }
 
-fn multi_target_bounds(
+/// CR 601.2c + CR 603.3d: preserve required-target absence separately from
+/// unresolved quantities so trigger construction can remove only proven absences.
+fn resolve_multi_target_bounds_typed(
     state: &GameState,
     ability: &ResolvedAbility,
     spec: &MultiTargetSpec,
@@ -7134,9 +7568,9 @@ fn multi_target_bounds(
     // static spec never reaches here (constructors keep min <= max).
     let min = raw_min.min(raw_max);
     if legal_target_count < min {
-        return Err(TargetSlotBuildError::Engine(EngineError::ActionNotAllowed(
-            "Not enough legal targets available".to_string(),
-        )));
+        return Err(TargetSlotBuildError::NoLegalTargets {
+            message: "Not enough legal targets available",
+        });
     }
 
     Ok(MultiTargetBounds {
@@ -7326,6 +7760,7 @@ fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) ->
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -8032,10 +8467,11 @@ fn collect_attach_attachment_target_slots(
         legal_targets.len(),
     );
     if legal_targets.is_empty() && !attachment_optional {
+        // CR 603.3d: a required attachment with no legal target prevents placement.
         return Err(no_legal_target_slots());
     }
     if let Some(spec) = ability.multi_target.as_ref() {
-        let bounds = multi_target_bounds(state, ability, spec, legal_targets.len())?;
+        let bounds = resolve_multi_target_bounds_typed(state, ability, spec, legal_targets.len())?;
         for slot_index in 0..bounds.max {
             acc.push(
                 attachment,
@@ -8353,6 +8789,7 @@ pub(crate) fn filter_selects_players(filter: &TargetFilter) -> bool {
         // objects a choice was recorded for (or, per object, the player it was
         // recorded with); the handler that acts on those objects reads it. It
         // is a context reference, not a declared player role.
+        | TargetFilter::ChoiceResult
         | TargetFilter::ChoiceAssignment { .. }
         | TargetFilter::ExiledBySource
         | TargetFilter::ExiledCardByIndex { .. }
@@ -9767,7 +10204,8 @@ fn collect_per_player_target_fanout_slots(
     acc: &mut SlotAccumulator,
 ) -> Result<(), TargetSlotBuildError> {
     let Some(object_filter) = per_player_fanout_object_filter(ability) else {
-        return Err(no_legal_target_slots());
+        // Failure to construct or bind the filter is not proof of target absence.
+        return Err(EngineError::ActionNotAllowed("No legal targets available".to_string()).into());
     };
 
     for player in per_player_fanout_players(state, ability) {
@@ -9781,6 +10219,7 @@ fn collect_per_player_target_fanout_slots(
                 // the player with an empty selection step they cannot act on.
                 continue;
             }
+            // CR 603.3d: this player's required slot has no legal target.
             return Err(no_legal_target_slots());
         }
         acc.push_fanout_header(player);
@@ -10016,6 +10455,16 @@ fn target_slot_specs(state: &GameState, ability: &ResolvedAbility) -> Vec<Target
     };
     collect_target_slot_specs(state, ability, &mut specs, &mut next_instance, pools);
     specs
+}
+
+pub(super) fn target_slots_read_zone_transition(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    origin: Zone,
+) -> bool {
+    target_slot_specs(state, ability)
+        .iter()
+        .any(|spec| targeting::target_filter_reads_cast_transition(&spec.filter, origin))
 }
 
 /// CR 608.2c + CR 115.1a: the first player announced for each declared group in the
@@ -10426,11 +10875,7 @@ fn damage_any_target_legal_targets(
     // CR 115.4: "any target" is a creature, player, planeswalker or battle
     let player_targets =
         targeting::find_legal_targets_for_ability(state, &TargetFilter::Player, ability);
-    let mut permanent_filter = TypedFilter::default().with_type(TypeFilter::AnyOf(vec![
-        TypeFilter::Creature,
-        TypeFilter::Planeswalker,
-        TypeFilter::Battle,
-    ]));
+    let mut permanent_filter = TypedFilter::any_target_permanent();
     if let TargetFilter::Typed(tf) = slot.filter() {
         permanent_filter.properties = tf.properties.clone();
     }
@@ -10752,6 +11197,187 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
     constraints: &[TargetSelectionConstraint],
     limit: Option<usize>,
 ) -> Vec<Vec<Option<TargetRef>>> {
+    let mut out = Vec::new();
+    if limit != Some(0) {
+        any_legal_target_assignment(state, ability, target_slots, constraints, |assignment| {
+            out.push(assignment.to_vec());
+            limit == Some(out.len())
+        });
+    }
+    out
+}
+
+/// CR 601.2c: visit legal announcements until one satisfies the caller's predicate.
+pub(super) fn any_legal_target_assignment(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| visit_target_assignments(view, current, None, None, &mut accepts),
+    )
+}
+
+pub(super) type TargetCostSignature<'a> = &'a dyn Fn(&TargetRef) -> Vec<bool>;
+
+#[derive(Clone, Copy)]
+pub(super) enum TargetAssignmentPolicy<'a> {
+    Ordered,
+    Subsets,
+    Grouped(TargetCostSignature<'a>),
+}
+
+/// CR 601.2c: visit legal announcements in ascending target count. If the
+/// caller supplies a payment signature, exchange targets only when they have
+/// the same signature and the same membership in every slot's legal set.
+/// Independent slots can then use any available member of the class. With
+/// interchangeable slots and no signature, visit one assignment per subset:
+/// a run with N candidates and k selected targets has at most binomial(N, k)
+/// complete assignments, or 2^N across all cardinalities. With C classes, a
+/// run of length k has at most binomial(C + k - 1, k) class multisets before
+/// enforcing class capacity. Position-dependent assignments retain the
+/// ordinary ordered walk.
+pub(super) fn any_legal_target_assignment_by_cardinality(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    policy: TargetAssignmentPolicy<'_>,
+    mut accepts: impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let optional = target_slots.iter().filter(|slot| slot.optional).count();
+    walk_target_assignments(
+        state,
+        ability,
+        target_slots,
+        constraints,
+        |view, current| {
+            let minimum = if optional == target_slots.len() {
+                current.resize(optional, None);
+                let accepted = view.validate(current).is_ok() && accepts(current);
+                current.clear();
+                if accepted {
+                    return true;
+                }
+                if optional == 0 {
+                    return false;
+                }
+                1
+            } else {
+                0
+            };
+
+            let classes = match policy {
+                TargetAssignmentPolicy::Ordered => None,
+                TargetAssignmentPolicy::Subsets => independent_target_classes(view, None),
+                TargetAssignmentPolicy::Grouped(signature) => {
+                    independent_target_classes(view, Some(signature))
+                }
+            };
+            (minimum..=optional).any(|count| {
+                visit_target_assignments(view, current, Some(count), classes.as_ref(), &mut accepts)
+            })
+        },
+    )
+}
+
+struct IndependentTargetClasses {
+    by_target: std::collections::HashMap<TargetRef, usize>,
+    run_starts: Vec<usize>,
+}
+
+fn independent_target_classes(
+    view: &AbilityTargetingView<'_>,
+    signature: Option<TargetCostSignature<'_>>,
+) -> Option<IndependentTargetClasses> {
+    if !view.constraints.is_empty()
+        || view.specs.len() != view.target_slots.len()
+        || view.target_slots.iter().any(|slot| slot.chooser.is_some())
+        || ability_needs_companion_target_player_slot(view.ability)
+        || per_player_target_fanout_population(view.ability).is_some()
+        || matches!(
+            view.ability.effect,
+            Effect::Attach { .. } | Effect::PairWith { .. }
+        )
+        || view.specs.iter().any(|spec| {
+            spec.is_in_coin_branch()
+                || node_at(view.ability, &spec.path)
+                    .is_some_and(|node| matches!(node.effect, Effect::Attach { .. }))
+                || !spec.shared_qualities.is_empty()
+                || target_filter_has_another_target_marker(&spec.filter)
+                || relative_controller_kind(&spec.filter).is_some()
+                || target_filter_needs_ability_context(&spec.filter)
+                || target_filter_binds_prior_target(&spec.filter)
+                || crate::types::ability::filter_reads_declared_slot(&spec.filter)
+                || !super::filter::declared_groups(&spec.filter).is_empty()
+        })
+    {
+        return None;
+    }
+
+    let unselected = vec![None; view.specs.len()];
+    let candidates: Vec<_> = view
+        .specs
+        .iter()
+        .enumerate()
+        .map(|(index, spec)| {
+            legal_targets_for_selected_slot(
+                view.state,
+                view.ability,
+                spec,
+                &view.specs[..index],
+                &unselected[..index],
+            )
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect();
+    let targets: std::collections::BTreeSet<_> = candidates.iter().flatten().collect();
+    let mut signatures = std::collections::HashMap::new();
+    let by_target = targets
+        .into_iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let class = signature.map_or(index, |signature| {
+                let mut key = signature(target);
+                key.extend(candidates.iter().map(|slot| slot.contains(target)));
+                let next = signatures.len();
+                *signatures.entry(key).or_insert(next)
+            });
+            (target.clone(), class)
+        })
+        .collect();
+    let mut run_starts = Vec::with_capacity(candidates.len());
+    for (index, legal) in candidates.iter().enumerate() {
+        let start = index
+            .checked_sub(1)
+            .filter(|&prior| {
+                view.specs[prior] == view.specs[index]
+                    && view.target_slots[prior].optional == view.target_slots[index].optional
+                    && candidates[prior] == *legal
+            })
+            .map_or(index, |prior| run_starts[prior]);
+        run_starts.push(start);
+    }
+    Some(IndependentTargetClasses {
+        by_target,
+        run_starts,
+    })
+}
+
+fn walk_target_assignments(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    visit: impl FnOnce(&AbilityTargetingView<'_>, &mut Vec<Option<TargetRef>>) -> bool,
+) -> bool {
     let specs = target_slot_specs(state, ability);
     let view = AbilityTargetingView {
         state,
@@ -10759,85 +11385,83 @@ pub(super) fn build_target_assignments_for_ability_with_limit(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
     };
     let mut current = Vec::with_capacity(target_slots.len());
-    let mut out = Vec::new();
-    build_target_assignments_with_specs(&view, 0, &mut current, &mut out, limit);
-    out
+    visit(&view, &mut current)
 }
 
-fn build_target_assignments_with_specs(
+fn visit_target_assignments(
     view: &AbilityTargetingView<'_>,
-    index: usize,
     current: &mut Vec<Option<TargetRef>>,
-    out: &mut Vec<Vec<Option<TargetRef>>>,
-    limit: Option<usize>,
-) {
-    if limit.is_some_and(|limit| out.len() >= limit) {
-        return;
+    optional_left: Option<usize>,
+    classes: Option<&IndependentTargetClasses>,
+    accepts: &mut impl FnMut(&[Option<TargetRef>]) -> bool,
+) -> bool {
+    let index = current.len();
+    if optional_left.is_some_and(|left| left > view.target_slots.len() - index) {
+        return false;
     }
-
     if index == view.target_slots.len() {
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            out.push(current.clone());
-        }
-        return;
+        return view.validate(current).is_ok() && accepts(current);
     }
 
-    let slot = &view.target_slots[index];
-    if slot.optional {
-        current.push(None);
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
+    let optional = view.target_slots[index].optional;
+    // For an independent run, permutations declare the same targets. Visit
+    // classes in ascending order and put skipped slots at the end of the run.
+    let same_run = |other: usize| {
+        classes.is_some_and(|classes| classes.run_starts[other] == classes.run_starts[index])
+    };
+    let try_skip = |current: &mut Vec<_>, accepts: &mut _| {
+        let end = (index + 1..view.target_slots.len())
+            .find(|&other| !same_run(other))
+            .unwrap_or(view.target_slots.len());
+        current.resize(end, None);
+        let accepted = view.validate_prefix(current).is_ok()
+            && visit_target_assignments(view, current, optional_left, classes, accepts);
+        current.truncate(index);
+        accepted
+    };
+    if optional {
+        match optional_left {
+            Some(0) => return try_skip(current, accepts),
+            None if try_skip(current, accepts) => return true,
+            _ => {}
         }
-        current.pop();
     }
-
-    let legal_targets = legal_targets_for_spec_slot(
+    let next_optional = optional_left.map(|left| left - usize::from(optional));
+    let minimum_class = index
+        .checked_sub(1)
+        .filter(|&prior| same_run(prior))
+        .and_then(|prior| {
+            current[prior]
+                .as_ref()
+                .and_then(|target| classes?.by_target.get(target).copied())
+        });
+    let mut visited_classes = std::collections::HashSet::new();
+    legal_targets_for_spec_slot(
         view.state,
         view.ability,
         view.specs,
         view.target_slots,
         index,
         current,
-    );
-    for target in legal_targets {
-        if limit.is_some_and(|limit| out.len() >= limit) {
-            return;
+    )
+    .into_iter()
+    .any(|target| {
+        if let Some(class) = classes.and_then(|classes| classes.by_target.get(&target)) {
+            if minimum_class.is_some_and(|minimum| *class < minimum)
+                || !visited_classes.insert(*class)
+            {
+                return false;
+            }
         }
         current.push(Some(target));
-        if validate_selected_slots_with_specs(
-            view.state,
-            view.ability,
-            view.specs,
-            view.target_slots,
-            current,
-            view.constraints,
-        )
-        .is_ok()
-        {
-            build_target_assignments_with_specs(view, index + 1, current, out, limit);
-        }
+        let accepted = view.validate_prefix(current).is_ok()
+            && visit_target_assignments(view, current, next_optional, classes, accepts);
         current.pop();
-    }
+        accepted
+    }) || (optional && optional_left.is_some() && try_skip(current, accepts))
 }
 
 fn build_target_selection_progress(
@@ -10912,6 +11536,7 @@ pub(crate) fn build_target_selection_progress_for_ability(
             specs: &specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
         },
         current_slot,
         selected_slots,
@@ -10931,6 +11556,7 @@ fn build_target_selection_progress_with_specs(
         specs,
         target_slots,
         constraints,
+        ..
     } = view;
     if current_slot > target_slots.len() || selected_slots.len() != current_slot {
         return Err(EngineError::InvalidAction(
@@ -10954,7 +11580,7 @@ fn build_target_selection_progress_with_specs(
         current_slot += 1;
         held = rest;
     }
-    view.validate(&selected_slots)?;
+    view.validate_prefix(&selected_slots)?;
 
     if current_slot == target_slots.len() {
         return Ok(TargetSelectionProgress {
@@ -10993,7 +11619,11 @@ fn build_target_selection_progress_with_specs(
     if slot.optional && (!held.is_empty() || current_legal_targets.is_empty()) {
         let mut skipped_slots = selected_slots.clone();
         let end = if held.is_empty() {
-            current_slot + 1
+            if can_skip_empty_signed_target_suffix(view, current_slot) {
+                target_slots.len()
+            } else {
+                current_slot + 1
+            }
         } else {
             target_decline_end(specs, target_slots, current_slot)
         };
@@ -11218,6 +11848,43 @@ fn legal_targets_for_spec_slot(
     legal_targets_for_selected_slot(state, ability, spec, &specs[..current_slot], selected_slots)
 }
 
+/// CR 115.6 + CR 601.2c: With no held answers, a single optional run for
+/// one chooser can be declined together once its first slot offers no target.
+/// The uniform declaration, independent filter, and equal pools make the slots
+/// interchangeable. Moving the first choice of any later completion into the
+/// first slot preserves the ordered targets, same-instance distinctness, and
+/// fixed signed total. Such a choice would already have been offered there.
+fn can_skip_empty_signed_target_suffix(view: AbilityTargetingView<'_>, index: usize) -> bool {
+    let [TargetSelectionConstraint::Total {
+        property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+        comparator: Comparator::LE | Comparator::LT,
+        value: QuantityExpr::Fixed { .. },
+    }] = view.constraints
+    else {
+        return false;
+    };
+    let Some(first) = view.specs.get(index) else {
+        return false;
+    };
+    matches!(first.instance, TargetInstanceId::Ordinary(_))
+        && first.path.is_empty()
+        && first.shared_qualities.is_empty()
+        && relative_controller_kind(&first.filter).is_none()
+        && !target_filter_needs_ability_context(&first.filter)
+        && !target_filter_binds_prior_target(&first.filter)
+        && !crate::types::ability::filter_reads_declared_slot(&first.filter)
+        && super::filter::declared_groups(&first.filter).is_empty()
+        && view.specs.len() == view.target_slots.len()
+        && matches!(node_slot_filters(view.ability), NodeSlotFilters::UniformRun(filter) if filter == first.filter)
+        && view.target_slots[index..]
+            .iter()
+            .all(|slot| slot.optional && slot.chooser.is_none())
+        && {
+            let runs = view.signed_pool_runs(*property);
+            runs.len() - runs.partition_point(|run| run.end <= index) == 1
+        }
+}
+
 fn target_decline_end(
     specs: &[TargetSlotSpec],
     slots: &[TargetSelectionSlot],
@@ -11253,7 +11920,7 @@ fn legal_targets_for_slot_with_specs(
     .filter(|target| {
         let mut next_slots = selected_slots.to_vec();
         next_slots.push(Some(target.clone()));
-        view.validate(&next_slots).is_ok() && view.completes(&next_slots, held)
+        view.validate_prefix(&next_slots).is_ok() && view.completes(&next_slots, held)
     })
     .collect()
 }
@@ -11433,6 +12100,7 @@ pub fn walk_target_completions<V: CompletionVisitor>(
         specs: &specs,
         target_slots,
         constraints,
+        signed_pools: &SignedPoolCache::default(),
         visitor,
         budget,
         held: &[],
@@ -11446,6 +12114,7 @@ struct TargetCompletionWalk<'a, V> {
     specs: &'a [TargetSlotSpec],
     target_slots: &'a [TargetSelectionSlot],
     constraints: &'a [TargetSelectionConstraint],
+    signed_pools: &'a SignedPoolCache,
     visitor: &'a mut V,
     budget: &'a mut WorkBudget,
     held: &'a [HeldTargetAnswer],
@@ -11480,7 +12149,13 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             let mut completed_slots = selected_slots.to_vec();
             completed_slots.resize(target_slots.len(), None);
             match self.leaf(&completed_slots) {
-                WalkOutcome::Rejected if self.visitor.explores_past_refused_empty_completion() => {
+                WalkOutcome::Rejected
+                    if self.visitor.explores_past_refused_empty_completion()
+                        || self
+                            .constraints
+                            .iter()
+                            .any(|c| !constraint_can_prune_prefix(c)) =>
+                {
                     empty_remainder_refused = true;
                 }
                 outcome => return outcome,
@@ -11495,7 +12170,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             let mut next = selected_slots.to_vec();
             next.push(answer.target.clone());
             return if answer_player_is_live(self.state, answer.target.as_ref())
-                && self.view().validate(&next).is_ok()
+                && self.view().validate_prefix(&next).is_ok()
             {
                 self.frame(index + 1, &next, false)
             } else {
@@ -11546,16 +12221,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             record_walk_work(WalkOp::PrefixValidation);
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            if validate_selected_slots_with_specs(
-                self.state,
-                self.ability,
-                self.specs,
-                target_slots,
-                &next_slots,
-                self.constraints,
-            )
-            .is_err()
-            {
+            if self.view().validate_prefix(&next_slots).is_err() {
                 continue;
             }
             let outcome = self.frame(index + 1, &next_slots, false);
@@ -11569,6 +12235,49 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
         WalkOutcome::Rejected
     }
 
+    /// Try a single lowest-total suffix for interchangeable optional slots.
+    /// The pools are optimistic, so a failed witness leaves the full search
+    /// available for any eligibility restrictions that depend on the prefix.
+    fn signed_completion_witness(&mut self, selected: &[Option<TargetRef>]) -> WalkOutcome {
+        let [TargetSelectionConstraint::Total {
+            property: property @ (ObjectProperty::Power | ObjectProperty::Toughness),
+            comparator: Comparator::LE | Comparator::LT,
+            ..
+        }] = self.constraints
+        else {
+            return WalkOutcome::Rejected;
+        };
+        let Some(remaining) = self.specs.get(selected.len()..self.target_slots.len()) else {
+            return WalkOutcome::Rejected;
+        };
+        let Some((first, rest)) = remaining.split_first() else {
+            return WalkOutcome::Rejected;
+        };
+        if !self.target_slots[selected.len()..]
+            .iter()
+            .all(|slot| slot.optional)
+            || rest.iter().any(|spec| spec != first)
+            || validate_target_constraints(
+                Some(self.state),
+                &selected.iter().flatten().cloned().collect::<Vec<_>>(),
+                self.constraints,
+                Some(self.ability),
+            )
+            .is_ok()
+        {
+            return WalkOutcome::Rejected;
+        }
+
+        let mut completed = selected.to_vec();
+        completed.extend(
+            self.view()
+                .optimistic_negative_targets(selected, *property)
+                .map(Some),
+        );
+        completed.resize(self.target_slots.len(), None);
+        self.leaf(&completed)
+    }
+
     fn view(&self) -> AbilityTargetingView<'a> {
         AbilityTargetingView {
             state: self.state,
@@ -11576,6 +12285,7 @@ impl<'a, V: CompletionVisitor> TargetCompletionWalk<'a, V> {
             specs: self.specs,
             target_slots: self.target_slots,
             constraints: self.constraints,
+            signed_pools: self.signed_pools,
         }
     }
 
@@ -11610,6 +12320,20 @@ fn record_walk_work(_op: WalkOp) {
     crate::game::perf_counters::record_completion_walk_work(_op);
 }
 
+fn signed_pools_match(left: &[TargetRef], right: &[TargetRef]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            record_signed_pool_visits(2, 0);
+            left == right
+        })
+}
+
+#[inline]
+fn record_signed_pool_visits(_build: usize, _merge: usize) {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_signed_pool_visits(_build, _merge);
+}
+
 fn has_legal_completion_with_specs(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -11619,43 +12343,85 @@ fn has_legal_completion_with_specs(
     index: usize,
     selected_slots: &[Option<TargetRef>],
 ) -> bool {
-    let mut budget = WorkBudget::unlimited();
-    let found = TargetCompletionWalk {
+    target_completion_outcome_with_specs(
         state,
         ability,
         specs,
         target_slots,
         constraints,
-        visitor: &mut ExistenceVisitor,
-        budget: &mut budget,
-        held: &[],
-    }
-    .frame(index, selected_slots, false)
-        == WalkOutcome::Accepted;
-    // X3: every unit-test walk is checked against the pre-visitor body, so the
-    // existence visitor provably keeps upstream's exact answers.
-    #[cfg(test)]
-    {
-        let reference = has_legal_completion_with_specs_reference(
+        index,
+        selected_slots,
+    ) == WalkOutcome::Accepted
+}
+
+fn target_completion_outcome_with_specs(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    specs: &[TargetSlotSpec],
+    target_slots: &[TargetSelectionSlot],
+    constraints: &[TargetSelectionConstraint],
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
+    target_completion_outcome(
+        AbilityTargetingView {
             state,
             ability,
             specs,
             target_slots,
             constraints,
+            signed_pools: &SignedPoolCache::default(),
+        },
+        index,
+        selected_slots,
+    )
+}
+
+fn target_completion_outcome(
+    view: AbilityTargetingView<'_>,
+    index: usize,
+    selected_slots: &[Option<TargetRef>],
+) -> WalkOutcome {
+    let mut budget = WorkBudget::unlimited();
+    let mut walk = TargetCompletionWalk {
+        state: view.state,
+        ability: view.ability,
+        specs: view.specs,
+        target_slots: view.target_slots,
+        constraints: view.constraints,
+        signed_pools: view.signed_pools,
+        visitor: &mut ExistenceVisitor,
+        budget: &mut budget,
+        held: &[],
+    };
+    let outcome = match walk.signed_completion_witness(selected_slots) {
+        WalkOutcome::Rejected => walk.frame(index, selected_slots, false),
+        outcome => outcome,
+    };
+    // Check the existence walk against complete assignments in unit tests.
+    #[cfg(test)]
+    {
+        let reference = has_legal_completion_with_specs_reference(
+            view.state,
+            view.ability,
+            view.specs,
+            view.target_slots,
+            view.constraints,
             index,
             selected_slots,
         );
         tests::record_existence_walk_differential();
         assert_eq!(
-            found, reference,
-            "the existence visitor diverged from the pre-visitor completion walk"
+            outcome == WalkOutcome::Accepted,
+            reference,
+            "the existence visitor diverged from the exhaustive completion reference"
         );
     }
-    found
+    outcome
 }
 
-/// The completion walk as it stood before the visitor refactor, kept only as
-/// the differential oracle for [`has_legal_completion_with_specs`].
+/// Enumerate assignments without pruning on partial constraint totals.
+/// A later signed value can make an over-cap prefix legal.
 #[cfg(test)]
 fn has_legal_completion_with_specs_reference(
     state: &GameState,
@@ -11677,20 +12443,6 @@ fn has_legal_completion_with_specs_reference(
         )
         .is_ok();
     }
-    if target_slots[index..].iter().all(|slot| slot.optional) {
-        let mut completed_slots = selected_slots.to_vec();
-        completed_slots.resize(target_slots.len(), None);
-        return validate_selected_slots_with_specs(
-            state,
-            ability,
-            specs,
-            target_slots,
-            &completed_slots,
-            constraints,
-        )
-        .is_ok();
-    }
-
     let slot = &target_slots[index];
     if slot.optional {
         let mut skipped_slots = selected_slots.to_vec();
@@ -11713,24 +12465,15 @@ fn has_legal_completion_with_specs_reference(
         .any(|target| {
             let mut next_slots = selected_slots.to_vec();
             next_slots.push(Some(target));
-            validate_selected_slots_with_specs(
+            has_legal_completion_with_specs_reference(
                 state,
                 ability,
                 specs,
                 target_slots,
-                &next_slots,
                 constraints,
+                index + 1,
+                &next_slots,
             )
-            .is_ok()
-                && has_legal_completion_with_specs_reference(
-                    state,
-                    ability,
-                    specs,
-                    target_slots,
-                    constraints,
-                    index + 1,
-                    &next_slots,
-                )
         })
 }
 
@@ -11843,14 +12586,7 @@ fn validate_selected_slots_with_specs(
         ));
     }
 
-    let mut compact_targets = Vec::new();
-    for (index, selected_slot) in selected_slots.iter().enumerate() {
-        let Some(slot) = target_slots.get(index) else {
-            return Err(EngineError::InvalidAction(
-                "Too many targets selected".to_string(),
-            ));
-        };
-
+    for (index, (selected_slot, slot)) in selected_slots.iter().zip(target_slots).enumerate() {
         match selected_slot {
             Some(target) => {
                 let legal_targets = specs
@@ -11893,7 +12629,6 @@ fn validate_selected_slots_with_specs(
                         "Targets do not satisfy the declaration's shared quality".to_string(),
                     ));
                 }
-                compact_targets.push(target.clone());
             }
             None if slot.optional => {}
             None => {
@@ -11904,7 +12639,15 @@ fn validate_selected_slots_with_specs(
         }
     }
 
-    validate_target_constraints(Some(state), &compact_targets, constraints, Some(ability))
+    if constraints.is_empty() {
+        return Ok(());
+    }
+    let occurrences: Vec<_> = selected_slots
+        .iter()
+        .flatten()
+        .map(|target| (target, None))
+        .collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability))
 }
 
 /// CR 601.2c + CR 115.3: this is the generic multi-target declaration whose
@@ -11937,6 +12680,35 @@ fn drop_targets_of_unsatisfied_shared_quality(
         super::effects::extract_shares_quality_props(&filter),
         pins,
     ) {
+        return;
+    }
+    for verdict in verdicts.iter_mut() {
+        if *verdict == OccurrenceVerdict::Legal {
+            *verdict = OccurrenceVerdict::Dropped;
+        }
+    }
+}
+
+/// CR 608.2b + CR 601.2c: the declaration's announced group restrictions
+/// (`target_constraints`, e.g. "controlled by the same player") are part of its
+/// targets' legality on resolution, just like the per-slot filter. They are
+/// re-checked over EVERY announced occurrence, each read as the incarnation it
+/// names: a target that has left is compared as it last existed (CR 608.2h), so
+/// a pair split by a control change stays split after one of them leaves. If
+/// the group no longer satisfies them, none of the declaration's targets is
+/// legal — the same rule [`drop_targets_of_unsatisfied_shared_quality`] applies
+/// to a shared quality.
+fn drop_targets_of_unsatisfied_target_constraints(
+    state: &GameState,
+    node: &ResolvedAbility,
+    verdicts: &mut [OccurrenceVerdict],
+) {
+    let occurrences = node
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(position, target)| (target, node.target_pin_at(position)));
+    if pinned_occurrences_satisfy_constraints(state, occurrences, &node.target_constraints, node) {
         return;
     }
     for verdict in verdicts.iter_mut() {
@@ -11980,14 +12752,7 @@ fn matches_declared_shared_qualities<'a>(
         else {
             return false;
         };
-        match relation {
-            SharedQualityRelation::Shares => super::filter::quality_sets_have_common_value(&sets),
-            SharedQualityRelation::DoesNotShare => sets.iter().enumerate().all(|(index, set)| {
-                sets[..index]
-                    .iter()
-                    .all(|other| !super::filter::quality_sets_overlap(other, set))
-            }),
-        }
+        super::filter::chosen_quality_sets_satisfy_relation(&sets, quality, relation)
     })
 }
 
@@ -12983,6 +13748,134 @@ fn assign_selected_slots_after_deferred_effect(
     assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
+/// CR 115.7a + CR 115.7d + CR 115.7e + CR 601.2c: re-validate the
+/// declaration's group restrictions (`target_constraints`, e.g. "controlled by
+/// the same player") over the FINAL target set of a retarget. The per-slot
+/// pools only know each slot's own filter, so a change that is legal
+/// slot-by-slot can still break the group restriction announced with the
+/// spell.
+///
+/// Each position is read as the incarnation it names after the write: a changed
+/// position as the live object just chosen, a kept one as its announced
+/// occurrence. CR 115.7d lets a player keep a target "even if those targets
+/// would be illegal", so a kept occurrence that has left is not required to be
+/// where it was announced, but it still takes part in the group as it last
+/// existed (CR 608.2h) — the same reading resolution uses — so a new target
+/// must be legal alongside it (CR 115.7e).
+pub(crate) fn retarget_final_targets_satisfy_constraints(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    written: &[RetargetSlotAddress],
+) -> bool {
+    let occurrences = written.iter().filter_map(|address| {
+        let node = node_at(ability, &address.path)?;
+        let target = node.targets.get(address.slot)?;
+        Some((target, node.target_pin_at(address.slot)))
+    });
+    pinned_occurrences_satisfy_constraints(state, occurrences, &ability.target_constraints, ability)
+}
+
+/// One target occurrence as a group restriction reads it: the target and, once
+/// the targets are announced, the incarnation announced for it (CR 400.7).
+/// `None` reads the live object — the announcement itself, where every
+/// candidate is the object the player is choosing now.
+type ConstraintOccurrence<'a> = (&'a TargetRef, Option<ObjectIncarnationRef>);
+
+/// The characteristics of one object target occurrence that the announced
+/// group restrictions (`TargetSelectionConstraint`) compare.
+struct ConstraintMember<'a> {
+    controller: PlayerId,
+    owner: PlayerId,
+    /// The zone the occurrence is in now; `None` once it has left. A departed
+    /// occurrence satisfied the zone requirement when it was announced
+    /// (CR 601.2c) and is already illegal on its own (CR 608.2b), so only its
+    /// last known characteristics take part in the group comparison.
+    zone: Option<Zone>,
+    characteristics: Option<CharacteristicView<'a>>,
+    // Legacy mana-value comparisons have a successor fallback when no exit
+    // record exists. Other properties read only the announced incarnation.
+    legacy_mana_value: Option<i32>,
+}
+
+/// CR 400.7 + CR 608.2h: the single reader for an object target occurrence's
+/// group-restriction characteristics. The live object answers only while it is
+/// the announced incarnation; a departed occurrence answers with that exact
+/// incarnation's exit last known information, never with a later object that
+/// reuses its id (a blinked creature returned under another controller). An
+/// occurrence that left a zone which keeps no exit record (a graveyard, a
+/// library, a hand) was neither a permanent nor a spell there, so its
+/// controller is its owner (CR 108.4a), and its owner is a property of the card
+/// that the move does not change (CR 108.3).
+fn constraint_member(
+    state: &GameState,
+    id: ObjectId,
+    pin: Option<ObjectIncarnationRef>,
+) -> Option<ConstraintMember<'_>> {
+    let live = state.objects.get(&id);
+    if let Some(object) =
+        live.filter(|object| pin.is_none_or(|pin| pin.incarnation == object.incarnation))
+    {
+        return Some(ConstraintMember {
+            controller: object.controller,
+            owner: object.owner,
+            zone: Some(object.zone),
+            characteristics: Some(CharacteristicView::Object(object)),
+            legacy_mana_value: None,
+        });
+    }
+    let pin = pin?;
+    if let Some(lki) = super::filter::exit_lki_for_incarnation(state, id, pin.incarnation) {
+        return Some(ConstraintMember {
+            controller: lki.controller,
+            owner: lki.owner,
+            zone: None,
+            characteristics: Some(CharacteristicView::Lki(lki)),
+            legacy_mana_value: None,
+        });
+    }
+    live.map(|card| ConstraintMember {
+        controller: card.owner,
+        owner: card.owner,
+        zone: None,
+        characteristics: None,
+        legacy_mana_value: Some(card.effective_mana_value() as i32),
+    })
+}
+
+/// The group-restriction reads of every object occurrence, in order.
+fn constraint_members<'a>(
+    state: &'a GameState,
+    occurrences: &[ConstraintOccurrence<'_>],
+) -> Result<Vec<ConstraintMember<'a>>, EngineError> {
+    occurrences
+        .iter()
+        .filter_map(|(target, pin)| match target {
+            TargetRef::Object(id) => Some(constraint_member(state, *id, *pin).ok_or_else(|| {
+                EngineError::InvalidAction("Selected object target is missing".into())
+            })),
+            TargetRef::Player(_) => None,
+        })
+        .collect()
+}
+
+/// CR 608.2b + CR 115.7e: the announced group restrictions hold over every
+/// announced occurrence of a declaration, each read as the incarnation it
+/// names (`target_pin_at`). Shared by resolution and by a retarget's final
+/// target set, so both compare a departed occurrence by its last known
+/// information.
+fn pinned_occurrences_satisfy_constraints<'a>(
+    state: &GameState,
+    occurrences: impl IntoIterator<Item = ConstraintOccurrence<'a>>,
+    constraints: &[TargetSelectionConstraint],
+    ability: &ResolvedAbility,
+) -> bool {
+    if constraints.is_empty() {
+        return true;
+    }
+    let occurrences: Vec<_> = occurrences.into_iter().collect();
+    validate_occurrence_constraints(Some(state), &occurrences, constraints, Some(ability)).is_ok()
+}
+
 /// CR 115.3: Validate targeting constraints — e.g., different target players must be distinct.
 ///
 /// `ability` is `Some` only on the `_for_ability` validation family (resolution-time
@@ -12996,18 +13889,30 @@ fn validate_target_constraints(
     constraints: &[TargetSelectionConstraint],
     ability: Option<&ResolvedAbility>,
 ) -> Result<(), EngineError> {
+    let occurrences: Vec<ConstraintOccurrence<'_>> =
+        targets.iter().map(|target| (target, None)).collect();
+    validate_occurrence_constraints(state, &occurrences, constraints, ability)
+}
+
+/// CR 115.3 + CR 601.2c: the group restrictions over a list of target
+/// occurrences. Every object read goes through [`constraint_member`].
+fn validate_occurrence_constraints(
+    state: Option<&GameState>,
+    occurrences: &[ConstraintOccurrence<'_>],
+    constraints: &[TargetSelectionConstraint],
+    ability: Option<&ResolvedAbility>,
+) -> Result<(), EngineError> {
+    let targets = || occurrences.iter().map(|(target, _)| *target);
     for constraint in constraints {
         match constraint {
             TargetSelectionConstraint::DifferentTargetPlayers => {
-                let players = targets
-                    .iter()
+                let players = targets()
                     .filter_map(|target| match target {
                         TargetRef::Player(player) => Some(*player),
                         TargetRef::Object(_) => None,
                     })
                     .collect::<std::collections::HashSet<_>>();
-                let player_target_count = targets
-                    .iter()
+                let player_target_count = targets()
                     .filter(|target| matches!(target, TargetRef::Player(_)))
                     .count();
                 if players.len() != player_target_count {
@@ -13016,60 +13921,55 @@ fn validate_target_constraints(
                     ));
                 }
             }
-            TargetSelectionConstraint::DifferentObjectControllers => {
+            TargetSelectionConstraint::ObjectControllers { relation } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut controllers = std::collections::HashSet::new();
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let controller = state
-                        .objects
-                        .get(object_id)
-                        .ok_or_else(|| {
-                            EngineError::InvalidAction("Selected object target is missing".into())
-                        })?
-                        .controller;
-                    if !controllers.insert(controller) {
+                let members = constraint_members(state, occurrences)?;
+                let controllers: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.controller).collect();
+                match relation {
+                    SharedQualityRelation::DoesNotShare if controllers.len() != members.len() => {
                         return Err(EngineError::InvalidAction(
                             "Selected object targets must be controlled by different players"
                                 .to_string(),
                         ));
                     }
+                    SharedQualityRelation::Shares if controllers.len() > 1 => {
+                        return Err(EngineError::InvalidAction(
+                            "Selected object targets must be controlled by the same player"
+                                .to_string(),
+                        ));
+                    }
+                    SharedQualityRelation::DoesNotShare | SharedQualityRelation::Shares => {}
                 }
             }
             TargetSelectionConstraint::SameZoneOwner { zone } => {
                 let Some(state) = state else {
                     continue;
                 };
-                let mut zone_owner = None;
-                for target in targets {
-                    let TargetRef::Object(object_id) = target else {
-                        continue;
-                    };
-                    let object = state.objects.get(object_id).ok_or_else(|| {
-                        EngineError::InvalidAction("Selected object target is missing".into())
-                    })?;
-                    if object.zone != *zone {
-                        return Err(EngineError::InvalidAction(format!(
-                            "Selected object targets must be in {zone:?}"
-                        )));
-                    }
-                    match zone_owner {
-                        Some(owner) if owner != object.owner => {
-                            return Err(EngineError::InvalidAction(
-                                "Selected object targets must come from the same zone owner"
-                                    .to_string(),
-                            ));
-                        }
-                        Some(_) => {}
-                        None => zone_owner = Some(object.owner),
-                    }
+                let members = constraint_members(state, occurrences)?;
+                if members
+                    .iter()
+                    .any(|member| member.zone.is_some_and(|current| current != *zone))
+                {
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected object targets must be in {zone:?}"
+                    )));
+                }
+                let owners: std::collections::HashSet<PlayerId> =
+                    members.iter().map(|member| member.owner).collect();
+                if owners.len() > 1 {
+                    return Err(EngineError::InvalidAction(
+                        "Selected object targets must come from the same zone owner".to_string(),
+                    ));
                 }
             }
-            TargetSelectionConstraint::TotalManaValue { comparator, value } => {
+            TargetSelectionConstraint::Total {
+                property,
+                comparator,
+                value,
+            } => {
                 let Some(state) = state else {
                     continue;
                 };
@@ -13085,27 +13985,26 @@ fn validate_target_constraints(
                         crate::game::quantity::resolve_quantity_with_targets(state, value, ability)
                     }
                 };
-                // CR 202.3 + CR 202.3e: combined mana value of the chosen object
-                // targets; on-stack spells include the announced X value.
-                let sum: i32 = targets
+                // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
+                // characteristics or the departing incarnation's own snapshot.
+                let sum = constraint_members(state, occurrences)?
                     .iter()
-                    .filter_map(|t| match t {
-                        // CR 202.3d + CR 709.4b: object targets may be off the
-                        // stack (cards in a graveyard), where a split card's mana
-                        // value is its combined halves; chosen X on the stack.
-                        TargetRef::Object(id) => state
-                            .objects
-                            .get(id)
-                            .map(|o| o.effective_mana_value() as i32),
-                        TargetRef::Player(_) => None,
+                    .filter_map(|member| {
+                        match &member.characteristics {
+                            Some(view) => view.property_value(*property),
+                            None if *property == ObjectProperty::ManaValue => {
+                                member.legacy_mana_value
+                            }
+                            // CR 107.2: a characteristic without a surviving
+                            // incarnation or exit record contributes zero.
+                            None => None,
+                        }
                     })
                     .sum();
-                // CR 601.2c + CR 608.2c + CR 109.5: enforce the cap against the
-                // chosen set.
                 if !comparator.evaluate(sum, cap) {
-                    return Err(EngineError::InvalidAction(
-                        "Selected targets exceed the allowed total mana value".to_string(),
-                    ));
+                    return Err(EngineError::InvalidAction(format!(
+                        "Selected targets do not satisfy the allowed total {property:?}"
+                    )));
                 }
             }
         }
@@ -13281,7 +14180,7 @@ fn chain_has_target_sink(ability: &ResolvedAbility) -> bool {
 /// The inheritance prerequisite must not invoke its own routing classifier.
 /// Preserve the pre-inheritance sink query: a rider's magnitude slot is a
 /// potential sink even when declaration routing will inherit it.
-fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
+pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool {
     if node_has_target_sink(ability) {
         return true;
     }
@@ -15472,6 +16371,7 @@ mod tests {
             description: None,
             source_name: String::new(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         };
@@ -16022,6 +16922,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         assert_declaration_witnesses(
@@ -16358,6 +17259,7 @@ mod tests {
         let power = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let mut cases = Vec::new();
@@ -17833,6 +18735,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Controller,
@@ -18115,7 +19018,9 @@ mod tests {
         assert_eq!(slots.len(), 2, "root and child each declare a slot");
         assert!(slots[0].optional);
         assert!(!slots[1].optional);
-        let constraints = [TargetSelectionConstraint::DifferentObjectControllers];
+        let constraints = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let child_only = vec![None, Some(TargetRef::Object(opponent_creature))];
         validate_selected_slots_with_specs(
             &state,
@@ -18296,6 +19201,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         }
     }
@@ -18428,6 +19334,83 @@ mod tests {
             effective.max_choices, 2,
             "fixed cap is unaffected by source cost X"
         );
+    }
+
+    /// CR 700.2b + CR 603.3c: a `ConditionalSelection` override flips the
+    /// effective selection only while its condition holds for the choosing
+    /// player, and never changes the mode count ("choose one at random. If you
+    /// discarded a card this turn, you choose one instead").
+    #[test]
+    fn modal_choice_for_player_applies_conditional_selection() {
+        use crate::types::ability::{PlayerScope, StaticCondition, TargetSelectionMode};
+
+        let modal = ModalChoice {
+            min_choices: 1,
+            max_choices: 1,
+            mode_count: 3,
+            selection: TargetSelectionMode::Random,
+            constraints: vec![ModalSelectionConstraint::ConditionalSelection {
+                condition: StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref {
+                        qty: QuantityRef::CardsDiscardedThisTurn {
+                            player: PlayerScope::Controller,
+                        },
+                    },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                },
+                selection: TargetSelectionMode::Chosen,
+            }],
+            ..Default::default()
+        };
+
+        // The choosing player discarded a card this turn → controller chooses.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(0), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Chosen);
+        assert_eq!(
+            effective.max_choices, 1,
+            "the selection flip keeps the count"
+        );
+
+        // Only the opponent discarded → the printed random selection stands.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        state
+            .cards_discarded_this_turn_by_player
+            .insert(PlayerId(1), 1);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
+
+        // Nobody discarded → random.
+        let mut state = GameState::new_two_player(42);
+        let source = spawn_source_with_cost_x(&mut state, 0);
+        let effective = modal_choice_for_player(
+            &state,
+            PlayerId(0),
+            source,
+            &modal,
+            &SpellContext::default(),
+        );
+        assert_eq!(effective.selection, TargetSelectionMode::Random);
+        assert_eq!(effective.max_choices, 1);
     }
 
     #[test]
@@ -19251,6 +20234,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 player: TargetFilter::ParentTargetController,
@@ -19387,7 +20371,10 @@ mod tests {
             )
         };
         let power = |scope| QuantityExpr::Ref {
-            qty: QuantityRef::Power { scope },
+            qty: QuantityRef::Power {
+                scope,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
+            },
         };
         let rider = |origin: TargetReadOrigin| {
             let mut rider = ResolvedAbility::new(
@@ -19724,6 +20711,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::ParentTargetController,
@@ -19802,6 +20790,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Object(victim)],
             ObjectId(99),
@@ -21217,20 +22206,26 @@ mod tests {
         assert_eq!(buff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             buff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Increase)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Increase
+            }
         );
         let debuff = build_target_slots(&state, &pump(-3, -3)).expect("slots");
         assert_eq!(debuff[0].effect_kind, EffectKind::Pump);
         assert_eq!(
             debuff[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease)
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            }
         );
 
         // A one-sided reduction ("-4/-0") IS directional and must resolve.
         let one_sided = build_target_slots(&state, &pump(-4, 0)).expect("slots");
         assert_eq!(
             one_sided[0].effect_detail,
-            TargetEffectDetail::Modification(PtDirection::Decrease),
+            TargetEffectDetail::Modification {
+                direction: PtDirection::Decrease
+            },
             "-4/-0 is a debuff, not an undirected modification"
         );
 
@@ -22131,6 +23126,7 @@ mod tests {
             max_choices: 1,
             mode_count: 3,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(!verdict(&one_point_budget, &[0]));
@@ -22147,6 +23143,7 @@ mod tests {
             mode_count: 3,
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2, 3],
+            pawprint_block: None,
             ..Default::default()
         };
         assert!(verdict(&two_point_budget_repeatable, &[1, 2]));
@@ -22257,6 +23254,7 @@ mod tests {
                 max_choices: budget,
                 mode_count: 2,
                 mode_pawprints: vec![1, 1],
+                pawprint_block: None,
                 constraints: vec![ModalSelectionConstraint::DifferentTargetPlayers],
                 ..Default::default()
             },
@@ -22360,6 +23358,7 @@ mod tests {
         // spends the whole budget.
         let weighted = ModalChoice {
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..one_required.clone()
         };
         assert!(predicate(&two_player, source_two, &weighted, &modes, &[]));
@@ -22403,6 +23402,7 @@ mod tests {
         let repeatable = ModalChoice {
             allow_repeat_modes: true,
             mode_pawprints: vec![1, 2],
+            pawprint_block: None,
             ..choose_two.clone()
         };
         assert!(!predicate(
@@ -22682,7 +23682,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
         )
         .expect("selection starts");
 
@@ -22690,7 +23692,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &progress,
             Some(TargetRef::Object(p0_a)),
         )
@@ -22863,7 +23867,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_rejects_over_cap_and_accepts_at_cap() {
         let (state, ability, ids) = total_mv_fixture(&[2, 3, 4]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -22890,7 +23895,8 @@ mod tests {
     #[test]
     fn total_mana_value_constraint_enforces_fixed_cap_without_ability() {
         let (state, _ability, ids) = total_mv_fixture(&[2]);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 1 },
         };
@@ -22911,7 +23917,8 @@ mod tests {
         let (mut state, ability, ids) = total_mv_fixture(&[3, 4]);
         // CR 706.2: the cap is the rolled die result.
         state.die_result_this_resolution = Some(7);
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -22946,7 +23953,8 @@ mod tests {
         // a legal completion.
         let (state, mut ability, ids) = total_mv_fixture(&[3, 3, 3]);
         ability.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 3 }));
-        let constraint = TargetSelectionConstraint::TotalManaValue {
+        let constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Fixed { value: 5 },
         };
@@ -23672,7 +24680,9 @@ mod tests {
         let p1_creature = create_creature(&mut state, PlayerId(1), CardId(3), "Opp");
 
         let mut ability = up_to_n_target_creatures(source, PlayerId(0), 3);
-        ability.target_constraints = vec![TargetSelectionConstraint::DifferentObjectControllers];
+        ability.target_constraints = vec![TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
         let target_slots = build_target_slots(&state, &ability).expect("target slots");
         let constraints = ability.target_constraints.clone();
 
@@ -26975,6 +27985,7 @@ mod tests {
                     inner: Box::new(QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     }),
                     offset: 1,
@@ -27026,6 +28037,7 @@ mod tests {
                     value: QuantityExpr::Ref {
                         qty: QuantityRef::Power {
                             scope: ObjectScope::Target,
+                            target_slot: crate::types::ability::PowerTargetSlot::Derived,
                         },
                     },
                 },
@@ -27140,6 +28152,7 @@ mod tests {
             count: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::Target,
+                    target_slot: crate::types::ability::PowerTargetSlot::Derived,
                 },
             },
         }];
@@ -27177,6 +28190,7 @@ mod tests {
         assert_eq!(
             quantity_ref_target_slot_spec(&QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             })
             .map(|d| d.filter),
             Some(TargetFilter::Typed(TypedFilter::creature())),
@@ -27455,6 +28469,7 @@ mod tests {
                 count: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Player,
@@ -27706,6 +28721,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(900),
@@ -27748,6 +28764,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![TargetRef::Player(PlayerId(1))],
             ObjectId(900),
@@ -28255,40 +29272,126 @@ mod tests {
 
     #[test]
     fn build_target_slots_for_unlimited_multi_target_caps_at_legal_targets() {
-        let mut state = crate::types::game_state::GameState::new_two_player(42);
-        for index in 0..3 {
-            let creature = crate::game::zones::create_object(
-                &mut state,
-                crate::types::identifiers::CardId(index + 1),
-                PlayerId(0),
-                format!("Creature {index}"),
-                Zone::Battlefield,
-            );
-            state
-                .objects
-                .get_mut(&creature)
-                .unwrap()
-                .card_types
-                .core_types
-                .push(crate::types::card_type::CoreType::Creature);
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::ManaCostShard;
+
+        let mut scenario = GameScenario::new();
+        for name in ["Grizzly Bears", "Runeclaw Bear", "Bear Cub"] {
+            scenario.add_creature(P0, name, 2, 2);
         }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Scapegoat",
+                true,
+                "As an additional cost to cast this spell, sacrifice a creature.\nReturn any number of target creatures you control to their owner's hand.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::White],
+                generic: 0,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
 
-        let mut ability = ResolvedAbility::new(
-            Effect::SetTapState {
-                target: TargetFilter::Typed(TypedFilter::creature()),
-                scope: EffectScope::Single,
-                state: TapStateChange::Tap,
-            },
-            vec![],
-            ObjectId(10),
-            PlayerId(0),
-        );
-        ability.multi_target = Some(crate::types::ability::MultiTargetSpec::unlimited(0));
-
-        let slots = build_target_slots(&state, &ability).expect("multi-target slots should build");
+        let slots = build_target_slots(state, &ability).expect("multi-target slots should build");
 
         assert_eq!(slots.len(), 3);
         assert!(slots.iter().all(|slot| slot.optional));
+
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| {
+                panic!("a payable zero-target announcement must skip class construction")
+            }),
+            |targets| targets.iter().all(Option::is_none),
+        ));
+
+        let mut sizes = Vec::new();
+        let offer = any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| {
+                sizes.push(targets.iter().flatten().count());
+                false
+            },
+        );
+        assert!(!offer);
+        assert_eq!(sizes, [0, 1, 2, 3]);
+
+        let mut subset_sizes = Vec::new();
+        assert!(!any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Subsets,
+            |targets| {
+                let chosen: Vec<_> = targets.iter().flatten().collect();
+                assert!(chosen.windows(2).all(|pair| pair[0] < pair[1]));
+                subset_sizes.push(chosen.len());
+                false
+            },
+        ));
+        assert_eq!(subset_sizes, [0, 1, 1, 1, 2, 2, 2, 3]);
+    }
+
+    #[test]
+    fn grouped_fumarole_announcements_keep_dryad_arbor_for_both_slots() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::mana::{ManaColor, ManaCostShard};
+
+        let mut scenario = GameScenario::new();
+        let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let arbor = scenario
+            .add_creature(P0, "Dryad Arbor", 1, 1)
+            .as_land()
+            .as_creature()
+            .with_subtypes(vec!["Forest", "Dryad"])
+            .with_color(vec![ManaColor::Green])
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(
+                P0,
+                "Fumarole",
+                false,
+                "As an additional cost to cast this spell, pay 3 life.\nDestroy target creature and target land.",
+            )
+            .with_mana_cost(ManaCost::Cost {
+                shards: vec![ManaCostShard::Black, ManaCostShard::Red],
+                generic: 3,
+            })
+            .id();
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&spell].abilities[0], spell, P0);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(
+            slots[0].legal_targets,
+            [TargetRef::Object(bear), TargetRef::Object(arbor)],
+        );
+        assert_eq!(slots[1].legal_targets, [TargetRef::Object(arbor)]);
+
+        // CR 115.3: Dryad Arbor qualifies for each separate instance of “target”.
+        assert!(any_legal_target_assignment_by_cardinality(
+            state,
+            &ability,
+            &slots,
+            &[],
+            TargetAssignmentPolicy::Grouped(&|_| Vec::new()),
+            |targets| targets
+                == [
+                    Some(TargetRef::Object(arbor)),
+                    Some(TargetRef::Object(arbor))
+                ],
+        ));
     }
 
     #[test]
@@ -28799,6 +29902,7 @@ mod tests {
                 description: None,
                 source_name: "Stack Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -28852,6 +29956,7 @@ mod tests {
                 description: None,
                 source_name: "Departed Source".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -28889,6 +29994,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -28956,6 +30062,7 @@ mod tests {
                 description: None,
                 source_name: "Stacked Spell".to_string(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -29031,6 +30138,8 @@ mod tests {
         let gone_id = ObjectId(77);
         let mut ability = make_simple_ability(vec![], ObjectId(0));
         ability.effect_context_object = Some(CostPaidObjectSnapshot {
+            resolution_read_zone: None,
+            cost_origin: Default::default(),
             object_id: gone_id,
             lki: LKISnapshot {
                 name: "Exiled Creature".to_string(),
@@ -30144,7 +31253,9 @@ mod tests {
                 &specs,
                 &target_slots,
                 &same_controller,
-                &[TargetSelectionConstraint::DifferentObjectControllers],
+                &[TargetSelectionConstraint::ObjectControllers {
+                    relation: SharedQualityRelation::DoesNotShare
+                }],
             )
             .is_err(),
             "DifferentObjectControllers must still reject two P0-controlled objects"
@@ -30761,6 +31872,7 @@ mod tests {
                 specs: &specs,
                 target_slots: &target_slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             0,
             &[],
@@ -30837,6 +31949,7 @@ mod tests {
                         value: QuantityExpr::Ref {
                             qty: QuantityRef::Power {
                                 scope: ObjectScope::Target,
+                                target_slot: crate::types::ability::PowerTargetSlot::Derived,
                             },
                         },
                     }],
@@ -31014,6 +32127,7 @@ mod tests {
                 amount: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
                 target: TargetFilter::Typed(TypedFilter {
@@ -31672,6 +32786,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -31942,6 +33057,7 @@ mod tests {
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::Power {
                         scope: ObjectScope::Target,
+                        target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             }],
@@ -32968,7 +34084,7 @@ mod tests {
 
     /// X3 reach guard: target legality really runs through the differential.
     #[test]
-    fn existence_walk_is_checked_against_the_pre_visitor_walk() {
+    fn existence_walk_is_checked_against_the_exhaustive_reference() {
         let (state, _) = completion_walk_board(2, 1);
         let ability = completion_walk_ability(2, 2);
         let slots = build_target_slots(&state, &ability).unwrap();
@@ -32977,12 +34093,111 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare
+            }],
         ));
         assert!(
             EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before,
             "the existence walk must be compared with its reference"
         );
+    }
+
+    #[test]
+    fn existence_walk_checks_signed_power_completions_against_the_reference() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+
+        let db = crate::test_support::load_fixture();
+        let mut scenario = GameScenario::new();
+        let reunion = scenario.add_real_card(P0, "Reunion of the House", Zone::Hand, &db);
+        let ghalta = scenario.add_real_card(P0, "Ghalta, Primal Hunger", Zone::Graveyard, &db);
+        let first = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let second = scenario.add_real_card(P0, "Char-Rumbler", Zone::Graveyard, &db);
+        let runner = scenario.build();
+        let state = runner.state();
+        let ability = build_resolved_from_def(&state.objects[&reunion].abilities[0], reunion, P0);
+        let specs = target_slot_specs(state, &ability);
+        let slots = build_target_slots(state, &ability).unwrap();
+        assert_eq!(slots.len(), 3);
+        let constraints = &ability.target_constraints;
+        let [TargetSelectionConstraint::Total {
+            property: ObjectProperty::Power,
+            comparator: Comparator::LE,
+            value: QuantityExpr::Fixed { value: 10 },
+        }] = constraints.as_slice()
+        else {
+            panic!("expected Reunion's signed power cap, got {constraints:?}");
+        };
+        let ghalta = Some(TargetRef::Object(ghalta));
+        let first = Some(TargetRef::Object(first));
+        let second = Some(TargetRef::Object(second));
+
+        // One remaining slot can contribute only one of the two eligible -1s.
+        let one_slot_left = AbilityTargetingView {
+            state,
+            ability: &ability,
+            specs: &specs[..2],
+            target_slots: &slots[..2],
+            constraints,
+            signed_pools: &SignedPoolCache::default(),
+        };
+        assert!(one_slot_left
+            .validate_prefix(std::slice::from_ref(&ghalta))
+            .is_err());
+
+        for (selected, expected) in [
+            (vec![ghalta.clone()], WalkOutcome::Accepted),
+            (
+                vec![ghalta.clone(), first.clone(), second],
+                WalkOutcome::Accepted,
+            ),
+            (vec![ghalta, first, None], WalkOutcome::Rejected),
+        ] {
+            let before = EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get);
+            assert_eq!(
+                target_completion_outcome_with_specs(
+                    state,
+                    &ability,
+                    &specs,
+                    &slots,
+                    constraints,
+                    selected.len(),
+                    &selected,
+                ),
+                expected
+            );
+            assert!(EXISTENCE_WALK_DIFFERENTIALS.with(std::cell::Cell::get) > before);
+        }
+    }
+
+    /// CR 115.7a + CR 601.2c: a retarget's final target set is re-checked
+    /// against the announced group restriction, for both relations.
+    #[test]
+    fn retarget_final_targets_honor_object_controller_constraints() {
+        let (state, creatures) = completion_walk_board(3, 2);
+        let (p0_a, p0_b, p1_a) = (creatures[0], creatures[1], creatures[3]);
+        let written = [
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 0,
+            },
+            RetargetSlotAddress {
+                path: Vec::new(),
+                slot: 1,
+            },
+        ];
+        let check = |relation, first, second| {
+            let mut ability = completion_walk_ability(2, 2);
+            ability.targets = vec![TargetRef::Object(first), TargetRef::Object(second)];
+            ability.target_constraints =
+                vec![TargetSelectionConstraint::ObjectControllers { relation }];
+            retarget_final_targets_satisfy_constraints(&state, &ability, &written)
+        };
+        assert!(check(SharedQualityRelation::Shares, p0_a, p0_b));
+        assert!(!check(SharedQualityRelation::Shares, p0_a, p1_a));
+        assert!(check(SharedQualityRelation::DoesNotShare, p0_a, p1_a));
+        assert!(!check(SharedQualityRelation::DoesNotShare, p0_a, p0_b));
     }
 
     /// Known answers on small boards, then every visitor against the
@@ -32991,7 +34206,9 @@ mod tests {
     fn completion_walk_agrees_with_brute_force_on_small_boards() {
         let (state, creatures) = completion_walk_board(3, 2);
         let (p0_a, p1_a) = (creatures[0], creatures[3]);
-        let differ = [TargetSelectionConstraint::DifferentObjectControllers];
+        let differ = [TargetSelectionConstraint::ObjectControllers {
+            relation: SharedQualityRelation::DoesNotShare,
+        }];
 
         // Known Accepted: two targets with different controllers, one of them
         // player 0's first creature.
@@ -33110,7 +34327,9 @@ mod tests {
             &state,
             &ability,
             &slots,
-            &[TargetSelectionConstraint::DifferentObjectControllers],
+            &[TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }],
             &mut visitor,
             u32::MAX,
         );
@@ -33306,6 +34525,7 @@ mod tests {
         let value = QuantityExpr::Ref {
             qty: QuantityRef::Power {
                 scope: ObjectScope::Target,
+                target_slot: crate::types::ability::PowerTargetSlot::Derived,
             },
         };
         let effect = |mods| Effect::GenericEffect {
@@ -33757,6 +34977,7 @@ mod tests {
                 specs: &live.specs,
                 target_slots: &live.slots,
                 constraints: &[],
+                signed_pools: &SignedPoolCache::default(),
             },
             Some(receipt),
         )
@@ -33916,6 +35137,7 @@ mod tests {
             specs: &specs,
             target_slots: &slots,
             constraints: &[],
+            signed_pools: &SignedPoolCache::default(),
         };
 
         let matching = rebuild_checked_progress(view, Some(&receipt))

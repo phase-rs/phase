@@ -24,11 +24,20 @@ use crate::types::mana::ManaCost;
 use crate::types::player::PlayerCounterKind;
 use crate::types::zones::Zone;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) enum DamageSourceSubject {
+    DeclaredTarget,
+    ObjectAnaphor,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ParsedEffectClause {
     /// Lowering-only clause ownership; never part of the AST trace or gameplay data.
     #[serde(skip)]
     pub(crate) history: Vec<super::history_provenance::PendingHistory>,
+    /// How the prevention instruction names its damage source.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) damage_source_subject: Option<DamageSourceSubject>,
     pub(crate) effect: Effect,
     pub(crate) duration: Option<Duration>,
     /// Compound "and" remainder parsed into a sub_ability chain.
@@ -607,6 +616,18 @@ pub(crate) enum ContinuationAst {
         /// randomizes the unchosen library remainder.
         #[serde(default, skip_serializing_if = "DigRestOrder::is_preserve")]
         rest_order: DigRestOrder,
+        /// CR 608.2c + CR 701.20a: `Some(zone)` when the clause names this pile as
+        /// "all cards revealed this way that weren't put <zone>" (Genesis Wave,
+        /// Genesis Storm) instead of "the rest". The clause that puts cards into
+        /// `zone` is absorbed into the antecedent and patches it only at lowering,
+        /// so detection cannot compare zones; lowering binds the antecedent and
+        /// fails closed unless its put partition went to `zone`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        complement_of_put: Option<Zone>,
+        /// CR 401.4: the library position the rest clause names; Top lowers to
+        /// the Dig's all-top remainder split.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rest_library_position: Option<Box<LibraryPosition>>,
     },
     /// CR 701.20e + CR 608.2c: "Put up to N [filter] from among them onto the battlefield/into
     /// your hand" after Dig — patches the Dig's keep_count, filter, destination, and rest_destination.
@@ -698,10 +719,21 @@ pub(crate) enum ContinuationAst {
         /// keep) or the second keep's, matching the clause that carried it.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         enter_with_counters: Vec<(CounterType, QuantityExpr)>,
+        /// CR 608.2d + CR 202.3: a whole-set budget on the kept cards ("with total
+        /// mana value 4 or less"), bound to the first-keep Dig by the patch arm.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        constraint: Option<crate::types::ability::ChooseFromZoneConstraint>,
     },
+    /// A bounded selection filter could not be read completely.
+    DigFromAmongFilterUnreadable { fragment: String },
     /// CR 708.2a + CR 205.1a: "They're N/M [types] [subtypes] creatures." after a
     /// put-face-down clause — refines the preceding face-down move's profile.
     FaceDownProfileSpec { profile: FaceDownProfile },
+    /// CR 303.4f + CR 109.2: "Only <permanents> can be enchanted this way." after a
+    /// put-onto-the-battlefield `ChangeZoneAll` (Retether) — narrows the hosts an Aura
+    /// that move puts onto the battlefield may be attached to. Patched onto the
+    /// preceding `ChangeZoneAll.host_restriction`.
+    ChangeZoneHostRestriction { filter: TargetFilter },
     /// CR 508.4 / CR 614.1: "It/The token enters tapped and attacking [that player]"
     /// Absorbs into preceding CopyTokenOf, Token, or ChangeZone by setting
     /// enters_attacking and tapped/enter_tapped flags.
@@ -1164,6 +1196,10 @@ pub(crate) enum ImperativeFamilyAst {
     /// CR 701.56a: Time travel — add or remove time counters.
     TimeTravel,
     GainKeyword(Effect),
+    SourcePrevention {
+        effect: Effect,
+        subject: DamageSourceSubject,
+    },
     LoseKeyword(Effect),
     /// CR 104.3a: "[target player] lose(s) the game"
     LoseTheGame,
@@ -1283,6 +1319,7 @@ impl ImperativeFamilyAst {
             | Self::Proliferate
             | Self::TimeTravel
             | Self::GainKeyword(..)
+            | Self::SourcePrevention { .. }
             | Self::LoseKeyword(..)
             | Self::LoseTheGame
             | Self::WinTheGame
@@ -2636,6 +2673,7 @@ pub(crate) fn assert_no_compound_remainder(rem: &str, context: &str) {
 pub(crate) fn parsed_clause(effect: Effect) -> ParsedEffectClause {
     ParsedEffectClause {
         history: Vec::new(),
+        damage_source_subject: None,
         head_text: None,
         optional_targeting: false,
         effect,
@@ -4067,11 +4105,13 @@ mod duration_distribution_tests_7923 {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: None,
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
             single_use_group: None,
             single_use: false,
+            graveyard_replacement: None,
             cast_cost_modifier: None,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             // #7948: a self-standing play permission with full cast authority,
@@ -4164,6 +4204,7 @@ mod duration_distribution_tests_7923 {
             target: TargetFilter::Any,
             recipient: TargetFilter::SelfRef,
             scope: GrantedAbilityScope::ActivatedOnly,
+            mana_spend_concession: None,
             duration,
         }
     }

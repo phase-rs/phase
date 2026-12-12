@@ -14,21 +14,26 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::database::{CardDatabase, ComboTable};
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::actions::GameAction;
+use crate::types::game_state::{GameState, PriorityPassingMode, WaitingFor};
 use crate::types::player::PlayerId;
 use crate::types::replay::{
     RecordedAction, RecordedActionKind, ReplayHeader, ReplayLog,
-    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, FULL_AUTO_PASS_FORMAT_VERSION,
+    OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
-use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
+use super::deck_loading::{
+    load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
+};
 use super::engine::{
-    apply, apply_verified_ai_priority_pass, resolve_all_ready_access, resolve_all_ready_prefix,
-    start_game, start_game_winner_plays_first, start_game_with_starting_player,
-    ResolveAllReadyAccess,
+    apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
+    priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
+    start_game_winner_plays_first, start_game_with_starting_player, ResolveAllReadyAccess,
 };
 use super::match_flow::game_on_board;
+use super::{priority, turn_control};
 
 /// Checkpoints are cached every `CHECKPOINT_INTERVAL` actions, bounding cache
 /// size to roughly `len / CHECKPOINT_INTERVAL` snapshots while keeping any
@@ -63,6 +68,10 @@ pub enum ReplayError {
         "replay requires a card database to resolve its recorded deck data, but none was loaded"
     )]
     MissingCardDatabase,
+    #[error("invalid replay format configuration: {0}")]
+    InvalidFormat(String),
+    #[error("invalid replay deck registration: {0}")]
+    InvalidRegistration(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -95,11 +104,49 @@ fn reconstruct_initial_state_for_version(
     combos: &ComboTable,
     format_version: u32,
 ) -> Result<GameState, ReplayError> {
+    if header.format_config.format == crate::types::format::GameFormat::Horde {
+        header
+            .format_config
+            .validate_restored_for_player_count(header.player_count)
+            .map_err(ReplayError::InvalidFormat)?;
+    }
     let mut state = GameState::new(
         header.format_config.clone(),
         header.player_count,
         header.seed,
     );
+    if format_version < EXACT_TEAM_DEAL_VERSION {
+        if let crate::types::format::FormatTopology::FixedTeams { .. } =
+            state.format_config.topology()
+        {
+            state.fixed_team_seed_remainder = None;
+            let floor = state.format_config.starting_life_for_seat();
+            for player in &mut state.players {
+                player.life = floor;
+            }
+        }
+        // Replay compatibility: the older engine read a different baseline for
+        // Horde survivor pools, Boss stages and nonpooling team shares, so a
+        // card asking "your starting life total" could read a different number
+        // than it did when this game was recorded. Nothing would report the
+        // difference, so refuse the recording when the two readings differ.
+        let seats = state.players.len();
+        for player in &state.players {
+            let legacy = state
+                .format_config
+                .legacy_starting_life_total_for_player(player.id, seats);
+            let current = state.starting_life_total(player.id);
+            if current != legacy {
+                return Err(ReplayError::Desync {
+                    index: 0,
+                    message: format!(
+                        "recording predates replay format version {EXACT_TEAM_DEAL_VERSION}: seat {} read {legacy} as its starting life total, now {current}",
+                        player.id.0
+                    ),
+                });
+            }
+        }
+    }
     // CR 732.2a: project the combo-detector opt-in onto `loop_detection` via the
     // single authority shared by every transport, so a replay of a detector-on
     // game reconstructs with the same runtime gate the original game had.
@@ -121,13 +168,36 @@ fn reconstruct_initial_state_for_version(
         }
     }
 
+    if header.accepted_registrations.is_some()
+        && (header.deck_data.is_none()
+            || header.format_config.format != crate::types::format::GameFormat::Limited
+            || header
+                .accepted_registrations
+                .as_ref()
+                .is_some_and(|rows| rows.len() != usize::from(header.player_count)))
+    {
+        return Err(ReplayError::InvalidRegistration(
+            "expected one registration slot per Limited seat".into(),
+        ));
+    }
     match (&header.deck_data, db) {
         (Some(deck_data), Some(db)) => {
-            let payload = resolve_deck_list(db, combos, deck_data);
+            let payload = if let Some(registrations) = &header.accepted_registrations {
+                resolve_deck_list_with_accepted_registrations(
+                    db,
+                    combos,
+                    &mut deck_data.clone(),
+                    &header.format_config,
+                    registrations,
+                )
+                .map_err(ReplayError::InvalidRegistration)?
+            } else {
+                resolve_deck_list(db, combos, deck_data)
+            };
             // Compatible action logs reconstruct basic-land art using the current
             // catalog. Trusted full-state restore keeps the saved appearance.
             load_and_hydrate_decks(&mut state, &payload, Some(&**db));
-            state.all_card_names = db.card_names().into();
+            state.all_card_names = db.card_names();
             // CR 707.2 + CR 202.3: a replayed Momir game draws its random
             // creatures from the whole corpus at resolution time, so the
             // reconstructed state needs the same draw source a live game gets.
@@ -238,6 +308,7 @@ impl ReplayPlayer {
             None => return Err(ReplayError::MissingFormatVersion),
         };
         validate_resolve_all_boundaries(&log)?;
+        reject_pre_full_auto_pass_recording(&log, version)?;
         let initial = reconstruct_initial_state_for_version(&log.header, db, combos, version)?;
         let mut checkpoints = BTreeMap::new();
         checkpoints.insert(0, initial);
@@ -300,6 +371,7 @@ impl ReplayPlayer {
             .iter()
             .enumerate()
         {
+            admit_recorded_pass(self.log.format_version, &state, recorded)?;
             let game_before = game_on_board(&state);
             let first_strike_done_before = state
                 .combat
@@ -309,6 +381,12 @@ impl ReplayPlayer {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
                 }
+                RecordedActionKind::OwnedPriorityPass { semantic_owner } => apply_interaction(
+                    &mut state,
+                    recorded.actor,
+                    semantic_owner,
+                    recorded.action.clone(),
+                ),
                 RecordedActionKind::VerifiedAiPriorityPass { semantic_owner } => {
                     let contract =
                         crate::ai_support::AiDecisionContract::issue(&state, semantic_owner);
@@ -419,6 +497,90 @@ fn reject_pre_window_combat_recording(
     Ok(())
 }
 
+/// Verify owned passes against the pre-action window. Only untyped passes
+/// need the legacy attribution guard; verified AI passes already name a seat.
+fn admit_recorded_pass(
+    format_version: Option<u32>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let desync = |message: String| ReplayError::Desync {
+        index: recorded.seq,
+        message,
+    };
+    match recorded.kind {
+        RecordedActionKind::Submitted => {}
+        RecordedActionKind::VerifiedAiPriorityPass { .. } => return Ok(()),
+        RecordedActionKind::OwnedPriorityPass { semantic_owner } => {
+            if format_version.is_none_or(|version| version < OWNED_PRIORITY_PASS_FORMAT_VERSION) {
+                return Err(desync(format!(
+                    "OwnedPriorityPass requires replay format version {OWNED_PRIORITY_PASS_FORMAT_VERSION}"
+                )));
+            }
+            if recorded.action != GameAction::PassPriority {
+                return Err(desync(
+                    "OwnedPriorityPass carries only PassPriority".to_string(),
+                ));
+            }
+            if priority_window_holder(state).is_none() {
+                return Err(desync(
+                    "OwnedPriorityPass requires a priority window".into(),
+                ));
+            }
+            let binding = turn_control::DecisionBinding {
+                semantic_owner,
+                authorized_actor: recorded.actor,
+            };
+            if !turn_control::pending_decision_bindings(state).contains(&binding) {
+                return Err(desync(format!(
+                    "actor {:?} is not authorized to answer for seat {:?} at this priority window",
+                    recorded.actor, semantic_owner
+                )));
+            }
+            return priority::pass_priority_legality(state, semantic_owner)
+                .map_err(|error| desync(error.to_string()));
+        }
+    }
+
+    if recorded.action == GameAction::PassPriority
+        && format_version.is_some_and(|version| version < OWNED_PRIORITY_PASS_FORMAT_VERSION)
+        && pre_owned_pass_reads_differently(state, recorded.actor)
+    {
+        return Err(desync(format!(
+            "recording predates replay format version {OWNED_PRIORITY_PASS_FORMAT_VERSION}: \
+             this pass would be attributed differently under team control (CR 805.8 + CR 723.5)"
+        )));
+    }
+    Ok(())
+}
+
+/// CR 117.3d: before `FULL_AUTO_PASS_FORMAT_VERSION` an Auto-pass player kept the
+/// window over a new opposing stack object and recorded its own answer there. The
+/// current engine passes that window itself, so such a recording is rejected.
+fn reject_pre_full_auto_pass_recording(log: &ReplayLog, version: u32) -> Result<(), ReplayError> {
+    if version >= FULL_AUTO_PASS_FORMAT_VERSION {
+        return Ok(());
+    }
+    let selects_auto_pass = log.actions.iter().find(|recorded| {
+        matches!(
+            recorded.action,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass
+            }
+        )
+    });
+    match selects_auto_pass {
+        Some(recorded) => Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {FULL_AUTO_PASS_FORMAT_VERSION}: \
+                 Auto-pass stopped for new opposing stack objects when it was recorded"
+            ),
+        }),
+        None => Ok(()),
+    }
+}
+
 fn validate_resolve_all_boundaries(log: &ReplayLog) -> Result<(), ReplayError> {
     let boundary_error = |after_action_count: u32, message: &str| ReplayError::Desync {
         index: after_action_count.saturating_sub(1),
@@ -454,26 +616,28 @@ fn validate_resolve_all_boundaries(log: &ReplayLog) -> Result<(), ReplayError> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    use super::*;
+
     use crate::game::deck_loading::{DeckList, PlayerDeckList};
+    use crate::game::scenario::GameScenario;
+    use crate::game::scenario_db::GameScenarioDbExt;
     use crate::game::stickers::sticker_registration;
-    use crate::game::zones::create_object;
     use crate::test_support::shared_card_db;
     use crate::types::ability::{
-        AbilityDefinition, AbilityKind, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
-        TriggerBaseSetInstanceRef, TriggerDefinitionOccurrenceRef,
+        Effect, ResolvedAbility, TargetRef, TriggerBaseSetInstanceRef,
+        TriggerDefinitionOccurrenceRef,
     };
     use crate::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
-    use crate::types::card_type::CoreType;
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        AutoPassMode, CompanionDeclaration, ProductionOverride, StackEntry, StackEntryKind,
-        StackResolutionPolicy, TurnBoundary, WaitingFor,
+        AutoPassMode, CastPaymentMode, CompanionDeclaration, ProductionOverride, StackEntry,
+        StackEntryKind, StackResolutionPolicy, TurnBoundary, WaitingFor,
     };
-    use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
+    use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
     use crate::types::mana::{
         ManaSourceOutput, ManaSourcePenalty, ManaSourceSelection, ManaType, TapsForManaSelection,
     };
@@ -484,6 +648,7 @@ mod tests {
 
     fn two_player_header(seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,
@@ -522,55 +687,121 @@ mod tests {
         }
     }
 
-    fn recheck_fixture_state() -> GameState {
-        let mut state = GameState::new_two_player(42);
-        state.phase = Phase::PreCombatMain;
-        state.active_player = PlayerId(0);
-        state.priority_player = PlayerId(0);
-        state.waiting_for = WaitingFor::Priority {
-            player: PlayerId(0),
-        };
-        // P0's own entry: P1 has no standing pass over it
-        // (`priority::standing_priority_pass`), so the session is retained.
-        state.stack.push_back(StackEntry {
-            id: ObjectId(70_200),
-            source_id: ObjectId(70_200),
-            controller: PlayerId(0),
-            kind: StackEntryKind::ActivatedAbility {
-                source_id: ObjectId(70_200),
-                ability: Box::new(crate::types::ability::ResolvedAbility::new(
-                    Effect::NoOp,
-                    Vec::new(),
-                    ObjectId(70_200),
-                    PlayerId(0),
-                )),
-            },
-        });
-        let object_id = create_object(
-            &mut state,
-            CardId(70_201),
-            PlayerId(1),
-            "Replay Recheck Action".to_string(),
-            Zone::Battlefield,
+    fn pass_fixture(
+        header: &ReplayHeader,
+        controller: Option<PlayerId>,
+        holder: PlayerId,
+    ) -> GameState {
+        let mut state = GameState::new(
+            header.format_config.clone(),
+            header.player_count,
+            header.seed,
         );
-        let object = state
-            .objects
-            .get_mut(&object_id)
-            .expect("created battlefield object");
-        object.card_types.core_types.push(CoreType::Artifact);
-        Arc::make_mut(&mut object.abilities).push(AbilityDefinition::new(
-            AbilityKind::Activated,
-            Effect::Draw {
-                count: QuantityExpr::Fixed { value: 1 },
-                target: TargetFilter::Controller,
-            },
-        ));
+        state.active_player = PlayerId(0);
+        state.phase = Phase::PreCombatMain;
+        state.turn_decision_controller = controller;
+        crate::game::public_state::sync_waiting_for(
+            &mut state,
+            &WaitingFor::Priority { player: holder },
+        );
         state
+    }
+
+    /// P0's printed Lightning Bolt ("Lightning Bolt deals 3 damage to any
+    /// target.") on the stack, cast through the production pipeline from a
+    /// printed Mountain, with P0 holding priority. The responder holds a printed
+    /// Lightning Bolt and an untapped printed Mountain: the response its window
+    /// offers after P0 passes.
+    struct RecheckFixture {
+        state: GameState,
+        response: ObjectId,
+    }
+
+    /// CR 601.2a + CR 601.2i + CR 117.3c: a spell being cast moves to the stack,
+    /// becomes cast, and its caster receives priority. The `passed` seats and turn
+    /// `controller` are installed after the cast.
+    fn recheck_fixture(
+        header: &ReplayHeader,
+        controller: Option<PlayerId>,
+        passed: &[PlayerId],
+        bolt_target: PlayerId,
+        responder: PlayerId,
+    ) -> RecheckFixture {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new_with_format(
+            header.format_config.clone(),
+            header.player_count,
+            header.seed,
+        );
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(PlayerId(0), "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(PlayerId(0), "Mountain", Zone::Battlefield, db);
+        let response = scenario.add_real_card(responder, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(responder, "Mountain", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        let _ = runner.cast(bolt).target_player(bolt_target).commit();
+        let mut state = runner.state().clone();
+        assert_eq!(state.stack.len(), 1, "P0's Bolt is the only stack object");
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        );
+        state.priority_passes.extend(passed.iter().copied());
+        state.turn_decision_controller = controller;
+        crate::game::public_state::sync_waiting_for(
+            &mut state,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+        );
+        RecheckFixture { state, response }
+    }
+
+    /// The window `seat` holds offers the responder's printed Bolt, to whoever
+    /// submits for `seat` (CR 723.5: a controller answers for the controlled
+    /// seat).
+    fn assert_bolt_answers_window(state: &GameState, seat: PlayerId, response: ObjectId) {
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: seat });
+        let submitter = turn_control::authorized_submitter_for_player(state, seat);
+        let (actions, _, _) = crate::ai_support::legal_actions_for_viewer(state, submitter);
+        assert!(
+            actions.iter().any(|action| matches!(
+                action,
+                GameAction::CastSpell { object_id, .. } if *object_id == response
+            )),
+            "the responder's Lightning Bolt must be a legal response at {seat:?}'s window"
+        );
+    }
+
+    /// The verified pass left its private Recheck session behind, naming
+    /// `owners` as the seats that passed.
+    fn assert_recheck_session_names<const N: usize>(state: &GameState, owners: [PlayerId; N]) {
+        let session = state
+            .stack_resolution_session
+            .as_ref()
+            .expect("the verified pass retains its session");
+        assert_eq!(
+            (session.cursor, session.policy),
+            (0, StackResolutionPolicy::RecheckNoMeaningfulPriorityAction)
+        );
+        assert_eq!(session.verified_pass_owners, BTreeSet::from(owners));
+    }
+
+    fn team_header() -> ReplayHeader {
+        ReplayHeader {
+            format_config: FormatConfig::two_headed_giant(),
+            player_count: 4,
+            ..two_player_header(42)
+        }
     }
 
     #[test]
     fn verified_ai_stack_pass_replays_with_live_private_session_state() {
-        let initial = recheck_fixture_state();
+        let header = two_player_header(42);
+        let fixture = recheck_fixture(&header, None, &[], PlayerId(1), PlayerId(1));
+        let initial = fixture.state;
         let contract = crate::ai_support::AiDecisionContract::issue(&initial, PlayerId(0));
         let mut live = initial.clone();
         apply_verified_ai_priority_pass(
@@ -581,28 +812,528 @@ mod tests {
         )
         .expect("the live verified pass applies");
 
-        let header = two_player_header(42);
         let mut log = ReplayLog::new(header);
         log.push_verified_ai_priority_pass(PlayerId(0), PlayerId(0));
-        let mut checkpoints = BTreeMap::new();
-        checkpoints.insert(0, initial);
-        let mut player = ReplayPlayer {
-            log,
-            checkpoints,
-            scratch: None,
-        };
+        let mut player = player_from(&initial, log);
         let replayed = player.seek(1).expect("the marker must replay");
 
         assert_eq!(replayed, &live, "replay must use the same engine seam");
         assert_eq!(replayed.state_revision, live.state_revision);
+        assert_recheck_session_names(replayed, [PlayerId(0)]);
+        assert_bolt_answers_window(replayed, PlayerId(1), fixture.response);
+    }
+
+    fn controlled_team_pass_fixture(
+        controller: Option<PlayerId>,
+        holder: PlayerId,
+    ) -> (GameState, ReplayHeader) {
+        let header = team_header();
+        (pass_fixture(&header, controller, holder), header)
+    }
+
+    fn assert_owned_pass_replays_for_named_seat(actor: PlayerId) {
+        let holder = PlayerId(0);
+        let (initial, header) = controlled_team_pass_fixture(Some(actor), holder);
+        let owner = PlayerId(1);
+
+        let mut owned = ReplayLog::new(header.clone());
+        owned.push_owned_priority_pass(actor, owner);
+        let mut player = player_from(&initial, owned);
+        let replayed = player.seek(1).expect("the named pass replays");
+        assert_eq!(replayed.priority_passes, BTreeSet::from([owner]));
         assert_eq!(
-            replayed
-                .stack_resolution_session
-                .as_ref()
-                .map(|session| (session.cursor, session.policy)),
-            Some((0, StackResolutionPolicy::RecheckNoMeaningfulPriorityAction)),
-            "the retained private cursor and policy must match live application"
+            replayed.waiting_for,
+            WaitingFor::Priority { player: holder }
         );
+
+        let mut bare = ReplayLog::new(header);
+        bare.push_action(actor, GameAction::PassPriority);
+        let mut player = player_from(&initial, bare);
+        let replayed = player.seek(1).expect("the bare pass replays");
+        assert_eq!(replayed.priority_passes, BTreeSet::from([holder]));
+    }
+
+    #[test]
+    fn owned_pass_replays_the_named_seat() {
+        assert_owned_pass_replays_for_named_seat(PlayerId(1));
+    }
+
+    #[test]
+    fn owned_pass_replays_a_controllers_explicit_other_seat() {
+        assert_owned_pass_replays_for_named_seat(PlayerId(0));
+    }
+
+    #[test]
+    fn a_pre_owned_pass_recording_under_team_control_is_rejected() {
+        let (initial, header) = controlled_team_pass_fixture(Some(PlayerId(1)), PlayerId(0));
+        let mut log = ReplayLog::new(header);
+        log.push_action(PlayerId(1), GameAction::PassPriority);
+        log.format_version = Some(8);
+        let error = player_from(&initial, log.clone())
+            .seek(1)
+            .expect_err("a v8 pass at a controlled team window has no recorded owner");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+        ));
+
+        let mut uncontrolled = initial.clone();
+        uncontrolled.turn_decision_controller = None;
+        crate::game::public_state::sync_waiting_for(&mut uncontrolled, &initial.waiting_for);
+        let mut player = player_from(&uncontrolled, log.clone());
+        let replayed = player
+            .seek(1)
+            .expect("an uncontrolled v8 pass still replays");
+        assert_eq!(replayed.priority_passes, BTreeSet::from([PlayerId(1)]));
+
+        log.format_version = Some(9);
+        let mut player = player_from(&initial, log);
+        let replayed = player
+            .seek(1)
+            .expect("a v9 bare pass still replays under control");
+        assert_eq!(replayed.priority_passes, BTreeSet::from([PlayerId(0)]));
+    }
+
+    #[test]
+    fn a_pre_owned_verified_pass_under_team_control_replays_the_named_seat() {
+        let owner = PlayerId(0);
+        let remaining = PlayerId(1);
+        for controller in [PlayerId(2), remaining] {
+            let header = team_header();
+            let fixture = recheck_fixture(&header, Some(controller), &[], PlayerId(2), remaining);
+            let mut log = ReplayLog::new(header);
+            log.push_verified_ai_priority_pass(controller, owner);
+
+            for format_version in [log.format_version, Some(8)] {
+                log.format_version = format_version;
+                let mut player = player_from(&fixture.state, log.clone());
+                let replayed = player.seek(1).expect("the verified pass still replays");
+                assert_eq!(replayed.priority_passes, BTreeSet::from([owner]));
+                assert_bolt_answers_window(replayed, remaining, fixture.response);
+                assert_recheck_session_names(replayed, [owner]);
+            }
+        }
+    }
+
+    #[test]
+    fn pre_owned_verified_passes_in_one_session_replay_each_named_seat() {
+        let first = PlayerId(0);
+        let second = PlayerId(1);
+        let opponent = PlayerId(2);
+        let header = team_header();
+        let fixture = recheck_fixture(&header, Some(opponent), &[], opponent, second);
+        let mut log = ReplayLog::new(header);
+        log.push_verified_ai_priority_pass(opponent, first);
+        log.push_verified_ai_priority_pass(opponent, second);
+
+        for format_version in [log.format_version, Some(8)] {
+            log.format_version = format_version;
+            let mut player = player_from(&fixture.state, log.clone());
+            let replayed = player.seek(1).expect("the first verified pass replays");
+            assert_bolt_answers_window(replayed, second, fixture.response);
+            assert_recheck_session_names(replayed, [first]);
+
+            let replayed = player
+                .seek(2)
+                .expect("the second verified pass continues the session");
+            assert_eq!(replayed.priority_passes, BTreeSet::from([first, second]));
+            assert_eq!(
+                replayed.waiting_for,
+                WaitingFor::Priority { player: opponent }
+            );
+            assert_recheck_session_names(replayed, [first, second]);
+        }
+    }
+
+    #[test]
+    fn a_pre_owned_verified_pass_replays_after_the_other_head_has_passed() {
+        let owner = PlayerId(0);
+        let teammate = PlayerId(1);
+        let opponent = PlayerId(2);
+        let header = team_header();
+        let fixture = recheck_fixture(&header, Some(opponent), &[teammate], opponent, opponent);
+        let mut log = ReplayLog::new(header);
+        log.push_verified_ai_priority_pass(opponent, owner);
+
+        for format_version in [log.format_version, Some(8)] {
+            log.format_version = format_version;
+            let mut player = player_from(&fixture.state, log.clone());
+            let replayed = player
+                .seek(1)
+                .expect("the verified pass still replays after the teammate has passed");
+            assert_eq!(replayed.priority_passes, BTreeSet::from([owner, teammate]));
+            assert_bolt_answers_window(replayed, opponent, fixture.response);
+            assert_recheck_session_names(replayed, [owner]);
+        }
+    }
+
+    #[test]
+    fn a_pre_owned_verified_pass_for_a_singleton_archenemy_replays() {
+        let owner = PlayerId(0);
+        let opponent = PlayerId(1);
+        let header = ReplayHeader {
+            format_config: FormatConfig::archenemy(),
+            player_count: 4,
+            ..two_player_header(42)
+        };
+        let fixture = recheck_fixture(&header, Some(opponent), &[], opponent, opponent);
+
+        let mut log = ReplayLog::new(header);
+        log.push_verified_ai_priority_pass(opponent, owner);
+
+        for format_version in [log.format_version, Some(8)] {
+            log.format_version = format_version;
+            let mut player = player_from(&fixture.state, log.clone());
+            let replayed = player
+                .seek(1)
+                .expect("the pass still names the same single seat");
+            assert_eq!(replayed.priority_passes, BTreeSet::from([owner]));
+            assert_bolt_answers_window(replayed, opponent, fixture.response);
+            assert_recheck_session_names(replayed, [owner]);
+        }
+    }
+
+    /// CR 601.2h: confirming payment pays the cast's total cost; it does not
+    /// pass priority. A printed Lightning Bolt ("Lightning Bolt deals 3 damage
+    /// to any target.") paid manually from a printed Mountain.
+    fn manual_bolt_payment() -> (GameState, ObjectId) {
+        let db = shared_card_db();
+        let mut scenario = GameScenario::new_with_format(FormatConfig::standard(), 2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bolt = scenario.add_real_card(PlayerId(0), "Lightning Bolt", Zone::Hand, db);
+        let mountain = scenario.add_real_card(PlayerId(0), "Mountain", Zone::Battlefield, db);
+        let mut state = scenario.build().state().clone();
+        let card_id = state.objects[&bolt].card_id;
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::CastSpell {
+                object_id: bolt,
+                card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Manual,
+            },
+        )
+        .expect("a manual cast is accepted");
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { player, .. } if player == PlayerId(0)
+        ));
+        apply(
+            &mut state,
+            PlayerId(0),
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(PlayerId(1))),
+            },
+        )
+        .expect("the target is legal");
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ManaPayment { player, .. } if player == PlayerId(0)
+        ));
+        // Land taps are offered per object; the flat list leaves them out.
+        let (_, _, grouped) = crate::ai_support::legal_actions_for_viewer(&state, PlayerId(0));
+        let tap = grouped[&mountain]
+            .iter()
+            .find(|action| matches!(action, GameAction::TapLandForMana { .. }))
+            .expect("the Mountain offers its mana")
+            .clone();
+        apply(&mut state, PlayerId(0), tap).expect("the Mountain pays");
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::ManaPayment { player, .. } if player == PlayerId(0)
+        ));
+        (state, bolt)
+    }
+
+    #[test]
+    fn an_owned_pass_marker_on_a_payment_confirmation_is_a_desync_but_submitted_replays() {
+        let payer = PlayerId(0);
+        let (initial, bolt) = manual_bolt_payment();
+        // Reach guard: the binding and the legality check both admit the payer,
+        // so only the priority-window check can refuse the marker here.
+        let binding = turn_control::DecisionBinding {
+            semantic_owner: payer,
+            authorized_actor: payer,
+        };
+        assert!(turn_control::pending_decision_bindings(&initial).contains(&binding));
+        assert!(priority::pass_priority_legality(&initial, payer).is_ok());
+        assert!(priority_window_holder(&initial).is_none());
+
+        let header = two_player_header(42);
+        let mut owned = ReplayLog::new(header.clone());
+        owned.push_owned_priority_pass(payer, payer);
+        let error = player_from(&initial, owned)
+            .seek(1)
+            .expect_err("an owned pass marker is not a payment confirmation");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message }
+                if message.contains("requires a priority window")
+        ));
+
+        let mut submitted = ReplayLog::new(header);
+        submitted.push_action(payer, GameAction::PassPriority);
+        for format_version in [submitted.format_version, Some(8)] {
+            submitted.format_version = format_version;
+            let mut player = player_from(&initial, submitted.clone());
+            let replayed = player
+                .seek(1)
+                .expect("the same row recorded as Submitted replays");
+            assert!(replayed.pending_cast.is_none());
+            let on_stack = replayed
+                .stack
+                .back()
+                .expect("the confirmation finished casting Bolt");
+            assert_eq!(on_stack.source_id, bolt);
+            // The announced entry carries no payment; only a finished cast does.
+            assert!(matches!(
+                on_stack.kind,
+                StackEntryKind::Spell {
+                    ability: Some(_),
+                    actual_mana_spent: 1,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn a_pre_owned_pass_by_an_opposing_controller_with_an_unpassed_teammate_is_rejected() {
+        let holder = PlayerId(0);
+        let teammate = PlayerId(1);
+        let opponent = PlayerId(2);
+        // First both heads are pending, then only the non-holder is pending.
+        for passed in [None, Some(holder)] {
+            let (mut initial, header) = controlled_team_pass_fixture(Some(opponent), holder);
+            initial.priority_passes.extend(passed);
+            let mut log = ReplayLog::new(header);
+            log.push_action(opponent, GameAction::PassPriority);
+
+            let mut player = player_from(&initial, log.clone());
+            let replayed = player
+                .seek(1)
+                .expect("a current-format bare pass still replays");
+            assert_eq!(replayed.priority_passes, BTreeSet::from([holder, teammate]));
+
+            log.format_version = Some(8);
+            let error = player_from(&initial, log)
+                .seek(1)
+                .expect_err("a v8 pass may have named a single head");
+            assert!(matches!(
+                error,
+                ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+            ));
+        }
+    }
+
+    #[test]
+    fn a_pre_owned_pass_by_the_uncontrolled_side_replays() {
+        let opponent = PlayerId(2);
+        let (mut initial, header) = controlled_team_pass_fixture(Some(opponent), PlayerId(0));
+        // A legacy opaque pass for the last unpassed holder and a bare team
+        // pass record the same seats and run the pipeline for the holder.
+        initial.priority_passes.insert(PlayerId(1));
+        let mut log = ReplayLog::new(header);
+        log.format_version = Some(8);
+        log.push_action(opponent, GameAction::PassPriority);
+        log.push_action(opponent, GameAction::PassPriority);
+        let mut player = player_from(&initial, log);
+        let replayed = player
+            .seek(1)
+            .expect("the opposing controller can pass for the last unpassed holder");
+        assert_eq!(
+            replayed.priority_passes,
+            BTreeSet::from([PlayerId(0), PlayerId(1)])
+        );
+        assert_eq!(
+            replayed.waiting_for,
+            WaitingFor::Priority { player: opponent }
+        );
+        assert_eq!(replayed.turn_decision_controller, Some(opponent));
+
+        let replayed = player
+            .seek(2)
+            .expect("the same player can pass for its own seat");
+        assert_eq!(
+            replayed.priority_passes,
+            BTreeSet::from([PlayerId(0), PlayerId(1), opponent])
+        );
+        assert_eq!(
+            replayed.waiting_for,
+            WaitingFor::Priority {
+                player: PlayerId(3)
+            }
+        );
+    }
+
+    #[test]
+    fn a_pre_owned_pass_by_a_representative_controller_replays_only_for_the_last_unpassed_seat() {
+        let representative = PlayerId(0);
+        let teammate = PlayerId(1);
+        let (mut initial, header) =
+            controlled_team_pass_fixture(Some(representative), representative);
+        let mut log = ReplayLog::new(header);
+        log.push_action(representative, GameAction::PassPriority);
+        let mut current = player_from(&initial, log.clone());
+        assert_eq!(
+            current
+                .seek(1)
+                .expect("a current-format bare pass still replays")
+                .priority_passes,
+            BTreeSet::from([representative])
+        );
+
+        // The v8 recorder wrote a pass naming the teammate the same way.
+        log.format_version = Some(8);
+        let error = player_from(&initial, log.clone())
+            .seek(1)
+            .expect_err("a v8 pass may have named the teammate's seat");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+        ));
+
+        initial.priority_passes.insert(teammate);
+        let mut older = player_from(&initial, log);
+        assert_eq!(
+            older
+                .seek(1)
+                .expect("only the representative's own seat is left to pass")
+                .priority_passes,
+            BTreeSet::from([representative, teammate])
+        );
+    }
+
+    #[test]
+    fn a_pre_owned_pass_under_individual_turn_control_replays() {
+        let holder = PlayerId(0);
+        let controller = PlayerId(1);
+        let header = two_player_header(42);
+        let initial = pass_fixture(&header, Some(controller), holder);
+        let mut log = ReplayLog::new(header);
+        log.format_version = Some(8);
+        log.push_action(controller, GameAction::PassPriority);
+        let mut player = player_from(&initial, log);
+        let replayed = player
+            .seek(1)
+            .expect("the controller still passes for the holder");
+        assert_eq!(replayed.priority_passes, BTreeSet::from([holder]));
+        assert_eq!(
+            replayed.waiting_for,
+            WaitingFor::Priority { player: controller }
+        );
+    }
+
+    #[test]
+    fn a_pre_owned_representative_repeat_pass_is_rejected() {
+        let representative = PlayerId(0);
+        let teammate = PlayerId(1);
+        let (mut initial, header) = controlled_team_pass_fixture(Some(representative), teammate);
+        initial.priority_passes.insert(representative);
+        let mut log = ReplayLog::new(header);
+        log.push_action(representative, GameAction::PassPriority);
+        let mut current = player_from(&initial, log.clone());
+        assert_eq!(
+            current.seek(1).unwrap().priority_passes,
+            BTreeSet::from([representative, teammate])
+        );
+
+        log.format_version = Some(8);
+        let error = player_from(&initial, log)
+            .seek(1)
+            .expect_err("the repeat would now answer for the teammate");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+        ));
+    }
+
+    #[test]
+    fn an_owned_pass_marker_for_an_unrelated_owner_is_a_desync() {
+        let holder = PlayerId(0);
+        for (controller, unrelated_owner) in [(None, PlayerId(2)), (Some(PlayerId(1)), PlayerId(3))]
+        {
+            let actor = controller.unwrap_or(holder);
+            let (initial, header) = controlled_team_pass_fixture(controller, holder);
+            let mut unvalidated = initial.clone();
+            apply_interaction(
+                &mut unvalidated,
+                actor,
+                unrelated_owner,
+                GameAction::PassPriority,
+            )
+            .expect("the action boundary alone does not validate the owner");
+            assert_eq!(
+                unvalidated.priority_passes,
+                BTreeSet::from([holder, PlayerId(1)])
+            );
+
+            let mut log = ReplayLog::new(header);
+            log.push_owned_priority_pass(actor, unrelated_owner);
+            let error = player_from(&initial, log)
+                .seek(1)
+                .expect_err("an unrelated seat has no pending binding to this actor");
+            assert!(matches!(
+                error,
+                ReplayError::Desync { index: 0, ref message }
+                    if message.contains("not authorized to answer for seat")
+            ));
+        }
+    }
+
+    #[test]
+    fn an_owned_pass_marker_with_another_payload_is_a_desync() {
+        let actor = PlayerId(1);
+        let (initial, header) = controlled_team_pass_fixture(Some(actor), PlayerId(0));
+        let mut log = ReplayLog::new(header);
+        log.push_owned_priority_pass(actor, actor);
+        log.actions[0].action = GameAction::CancelAutoPass;
+        let error = player_from(&initial, log)
+            .seek(1)
+            .expect_err("an owned pass marker cannot carry another action");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("PassPriority")
+        ));
+    }
+
+    #[test]
+    fn an_owned_pass_marker_in_a_version_8_recording_is_a_desync() {
+        let actor = PlayerId(1);
+        let (initial, header) = controlled_team_pass_fixture(Some(actor), PlayerId(0));
+        let mut log = ReplayLog::new(header);
+        log.format_version = Some(8);
+        log.push_owned_priority_pass(actor, actor);
+        let error = player_from(&initial, log)
+            .seek(1)
+            .expect_err("a v8 log could not record an owned pass");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("version 9")
+        ));
+    }
+
+    #[test]
+    fn an_owned_pass_marker_for_a_seat_that_must_diverge_is_a_desync() {
+        let owner = PlayerId(1);
+        let (mut initial, header) = controlled_team_pass_fixture(None, PlayerId(0));
+        let mut log = ReplayLog::new(header);
+        log.push_owned_priority_pass(owner, owner);
+        let mut player = player_from(&initial, log.clone());
+        assert_eq!(
+            player.seek(1).unwrap().priority_passes,
+            BTreeSet::from([owner])
+        );
+
+        initial.precast_shortcut_runtime.must_diverge = Some(owner);
+        let error = player_from(&initial, log)
+            .seek(1)
+            .expect_err("the named seat must make a different choice before passing");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, ref message } if message.contains("shortened shortcut")
+        ));
     }
 
     #[test]
@@ -628,6 +1359,29 @@ mod tests {
     }
 
     #[test]
+    fn a_pre_full_auto_pass_recording_that_selects_auto_pass_is_rejected() {
+        let log = |version: u32, mode: crate::types::game_state::PriorityPassingMode| {
+            let mut log = ReplayLog::new(two_player_header(1));
+            log.format_version = Some(version);
+            log.actions.push(crate::types::replay::RecordedAction {
+                seq: 0,
+                actor: PlayerId(0),
+                action: crate::types::actions::GameAction::SetPriorityPassingMode { mode },
+                kind: Default::default(),
+            });
+            ReplayPlayer::load(log, None, &ComboTable::default())
+        };
+        use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+        let error = log(7, AutoPass).expect_err("the old Auto-pass rule cannot be replayed");
+        assert!(matches!(
+            error,
+            ReplayError::Desync { index: 0, message } if message.contains("Auto-pass")
+        ));
+        log(7, FullControl).expect("other modes keep replaying");
+        log(REPLAY_FORMAT_VERSION, AutoPass).expect("a current recording loads");
+    }
+
+    #[test]
     fn version_two_rejects_resolve_all_boundaries() {
         let mut legacy = ReplayLog::new(two_player_header(2));
         legacy.format_version = Some(2);
@@ -650,6 +1404,7 @@ mod tests {
     /// A header for a game started by the engine's own d20 contest.
     fn contest_header(format_config: FormatConfig, player_count: u8, seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count,
@@ -717,6 +1472,7 @@ mod tests {
             ..Default::default()
         };
         ReplayHeader {
+            accepted_registrations: None,
             deck_data: Some(DeckList {
                 player: deck("Plains"),
                 opponent: deck("Island"),
@@ -1116,6 +1872,9 @@ mod tests {
         let WaitingFor::ChooseStartingPlayer { player: winner, .. } = live.waiting_for else {
             panic!("a current-format contest header reconstructs to the CR 103.1 choice");
         };
+        assert!(crate::game::derived_views::derive_views(&live, None)
+            .turn
+            .is_none());
         let starter = PlayerId(1 - winner.0);
         let answer = GameAction::ChooseStartingPlayer { player: starter };
         apply(&mut live, winner, answer.clone()).expect("the chooser names the other seat");
@@ -1135,6 +1894,13 @@ mod tests {
             live.current_starting_player
         );
         assert_eq!(replayed.turn_number, live.turn_number);
+        assert_eq!(
+            crate::game::derived_views::derive_views(replayed, None)
+                .turn
+                .unwrap()
+                .owner,
+            Some(crate::game::derived_views::TurnOwner::Individual(starter)),
+        );
         Ok(())
     }
 
@@ -1530,6 +2296,7 @@ mod tests {
         // the reconstruction from the original game.
         let sandbox_config = FormatConfig::standard().with_sandbox();
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: sandbox_config,
             match_config: MatchConfig::default(),
             player_count: 2,
@@ -1824,5 +2591,71 @@ mod tests {
             .seek(last)
             .expect("resuming from the window checkpoint replays");
         assert_eq!(replayed, &live);
+    }
+    #[test]
+    fn saved_pump_checkpoint_replays_recorded_passes_for_the_same_bear_occurrence() {
+        use crate::game::{
+            scenario::{GameScenario, P0, P1},
+            scenario_db::GameScenarioDbExt,
+        };
+        use crate::types::{game_state::PersistedGameState, mana::ManaColor};
+        // Giant Growth: "Target creature gets +3/+3 until end of turn."
+        let db = CardDatabase::from_integration_fixture().unwrap();
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let bear = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db);
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, &db);
+        s.add_basic_land(P0, ManaColor::Green);
+        let mut runner = s.build();
+        runner.cast(growth).target_object(bear).commit();
+        let bytes =
+            serde_json::to_vec(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let checkpoint = serde_json::from_slice::<PersistedGameState>(&bytes)
+            .unwrap()
+            .into_game_state()
+            .unwrap();
+        let epoch = checkpoint.objects[&bear].incarnation;
+        let mut log = ReplayLog::new(two_player_header(42));
+        let mut live = checkpoint.clone();
+        let mut events = Vec::new();
+        for actor in [P0, P1] {
+            log.push_action(actor, GameAction::PassPriority);
+            events.extend(
+                apply(&mut live, actor, GameAction::PassPriority)
+                    .unwrap()
+                    .events,
+            );
+        }
+        let glows = |events: &[GameEvent]| {
+            events
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap())
+                .filter(|e| e["data"]["kind"] == "BoundaryPresentation")
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            glows(&events),
+            vec![serde_json::json!({"type":"PowerToughnessChanged","data":{
+                "object_id":bear,"incarnation":epoch,"kind":"BoundaryPresentation",
+                "power":5,"toughness":5,"power_delta":3,"toughness_delta":3
+            }})]
+        );
+        let mut replay = ReplayPlayer::load(log, None, &ComboTable::default()).unwrap();
+        replay.checkpoints.insert(0, checkpoint);
+        let action = replay.action_at(1).unwrap().clone();
+        let mut before = replay.seek(1).unwrap().clone();
+        let batch = apply(&mut before, action.actor, action.action).unwrap();
+        assert_eq!(glows(&batch.events), glows(&events));
+        let after = replay.seek(2).unwrap();
+        assert_eq!(
+            (
+                after.objects[&bear].incarnation,
+                after.objects[&bear].power,
+                after.objects[&bear].toughness
+            ),
+            (epoch, Some(5), Some(5))
+        );
+        assert!(after.stack.is_empty());
+        assert!(matches!(after.waiting_for, WaitingFor::Priority { .. }));
     }
 }

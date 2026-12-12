@@ -939,3 +939,95 @@ fn rishadan_cutpurse_decliners_each_complete_sacrifice_choice() {
     assert_eq!(zone(&runner, p2_a), Zone::Graveyard);
     assert_settled(&runner);
 }
+
+/// A scoped discard settlement predates terminal reports. Even without its
+/// optional punishment, an old save can finish the move but cannot owe a new report.
+#[test]
+fn legacy_scoped_discard_settlement_cannot_owe_a_terminal_report() {
+    use engine::types::events::GameEvent;
+    use engine::types::resolution::ResolutionStateWire;
+    use serde_json::Value;
+
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::Untap);
+    let hag = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Hag of Ceaseless Torment",
+            3,
+            3,
+            HAG_OF_CEASELESS_TORMENT,
+        )
+        .id();
+    for _ in 0..2 {
+        scenario.add_enchantment_from_oracle(P0, "Rest in Peace", REST_IN_PEACE);
+    }
+    let discard = scenario.add_card_to_hand(P1, "Forest");
+    scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+    scenario.add_card_to_hand(P2, "Island");
+    scenario.add_creature(P2, "Grizzly Bears", 2, 2);
+    let mut runner = scenario.build();
+    runner.advance_to_upkeep();
+    let trigger = runner.state().stack.back().expect("Hag triggered");
+    assert_eq!(trigger.source_id, hag);
+    let trigger_id = trigger.id;
+    runner.advance_until_stack_empty();
+    let index = branch_index(&runner, P1, |cost| {
+        matches!(cost, AbilityCost::Discard { .. })
+    });
+    runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: UnlessCostBranch::Pay { index },
+        })
+        .unwrap();
+    select(&mut runner, discard);
+    runner
+        .act(GameAction::ChooseUnlessCostBranch {
+            choice: UnlessCostBranch::Decline,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice {
+            player: P1,
+            candidate_count: 2,
+            ..
+        }
+    ));
+    assert_eq!(zone(&runner, discard), Zone::Hand);
+
+    let mut wire =
+        serde_json::to_value(ResolutionStateWire::from_game_state(runner.state().clone())).unwrap();
+    let settlement_path = "/pending_cost_move_resume/PlayerScopeUnlessSettlement";
+    let settlement = wire
+        .pointer_mut(settlement_path)
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    let owed = settlement
+        .remove("terminal_report")
+        .expect("the current writer deferred Hag's report");
+    assert_eq!(owed["object_id"], serde_json::json!(trigger_id));
+    assert!(
+        settlement.remove("punishment").is_some(),
+        "a declined payment carries Hag's punishment"
+    );
+    wire["resolution_state_version"] = Value::from(19);
+    let payable = serde_json::from_value::<ResolutionStateWire>(wire.clone())
+        .expect("v19 admits a settlement without its optional punishment");
+    *runner.state_mut() = payable.into_game_state();
+    let answer = runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_eq!(zone(&runner, discard), Zone::Exile);
+    assert!(!answer.events.iter().any(|event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == trigger_id)));
+
+    wire.pointer_mut(settlement_path).unwrap()["terminal_report"] = owed;
+    let Err(error) = serde_json::from_value::<ResolutionStateWire>(wire) else {
+        panic!("v19 admitted an invented scoped payment report");
+    };
+    assert!(
+        error.to_string().contains("pre-v20 unless instruction"),
+        "{error}"
+    );
+}

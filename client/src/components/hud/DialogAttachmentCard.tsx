@@ -1,11 +1,12 @@
 import { type CSSProperties, useMemo } from "react";
+import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { dispatchAction } from "../../game/dispatch.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
-import { useCanActForWaitingState, usePlayerId, waitingPlayer } from "../../hooks/usePlayerId.ts";
+import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { cardImageLookup } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -25,6 +26,8 @@ interface Props {
    *  ratio. Caller controls so the dialog can pick a size that suits its
    *  available width budget without DialogAttachmentCard guessing. */
   widthPx: number;
+  /** Display-only cards keep their cues but omit click, focus and key handlers. */
+  readOnly?: boolean;
   /** Close the enclosing AttachmentsDialog. Called after any interaction that
    *  advances engine state to a prompt the player resolves on the BOARD rather
    *  than in this dialog — target-select (the enchant/equip target is a
@@ -33,8 +36,8 @@ interface Props {
    *  multi-ability picker is the one exception: it floats above independently,
    *  so the dialog closes only after the picker itself dispatches.
    *
-   *  Optional: the non-interactive `AurasHoverPreview` (a `pointer-events-none`
-   *  glance panel) renders these cards purely for display, so no interaction —
+   *  Optional: the inert, read-only `AurasHoverPreview` renders these cards
+   *  purely for display, so no interaction —
    *  hence no dismiss — is ever possible there and it omits the callback. */
   onDismiss?: () => void;
 }
@@ -60,9 +63,9 @@ interface Props {
  *     would be blank anyway. Reading directly from gameStore.waitingFor /
  *     legalActionsByObject is the right source here.
  */
-export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
+export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDismiss }: Props) {
   const { t } = useTranslation("game");
-  const playerId = usePlayerId();
+  const canActForWaitingState = useCanActForWaitingState();
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
 
   // Target eligibility: pulled directly from the engine's WaitingFor state via
@@ -76,7 +79,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // Curse is an enchantment permanent (CR 303.4a), so it must be clickable.
   const isValidTarget = useGameStore((s) => {
     const wf = s.waitingFor;
-    if (waitingPlayer(wf) !== playerId) return false;
+    if (!canActForWaitingState) return false;
     return getWaitingForObjectChoiceIds(wf).includes(objectId);
   });
 
@@ -87,7 +90,6 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const objects = useGameStore((s) => s.gameState?.objects);
-  const canActForWaitingState = useCanActForWaitingState();
   const objectActions = useMemo(
     () => (legalActionsByObject ? collectObjectActions(legalActionsByObject, objectId) : []),
     [legalActionsByObject, objectId],
@@ -114,6 +116,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // ordered the pills, so nothing is filtered or sorted here. Called ABOVE the `!obj` early
   // return: a hook below it would be conditional and break render order (`tsc` cannot see it).
   const counters = pillsOf(useCounterDisplay(objectId));
+  const choosing = useAbilityChoiceRing(objectId);
 
   if (!obj) return null;
 
@@ -172,13 +175,17 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
   // Glow ring conveys actionability — same color vocabulary PermanentCard
   // uses (lime for valid target, cyan for activatable) so the dialog reads
   // visually consistent with the battlefield.
-  const glowClass = isValidTarget
-    ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
-    : isActivatable
-      ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
-      : "";
+  // The open chooser's ring (drawn below) replaces this glow: it is the same cyan.
+  const glowClass = choosing
+    ? ""
+    : isValidTarget
+      ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+      : isActivatable
+        ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
+        : "";
 
-  const interactive = isValidTarget || isActivatable;
+  // A read-only card keeps its cue but takes no click, focus or key.
+  const interactive = !readOnly && (isValidTarget || isActivatable);
 
   return (
     <div
@@ -215,6 +222,7 @@ export function DialogAttachmentCard({ objectId, widthPx, onDismiss }: Props) {
         ownerPrinting={lookup.ownerPrinting}
         size="normal"
       />
+      <AbilityChoiceRing objectId={objectId} />
       {isValidTarget && (
         <div className="pointer-events-none absolute left-1 top-1 z-30 rounded bg-lime-300 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal text-black ring-1 ring-black/70 shadow-[0_1px_4px_rgba(0,0,0,0.75)]">
           {t("attachments.target")}

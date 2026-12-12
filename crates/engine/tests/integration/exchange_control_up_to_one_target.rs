@@ -39,13 +39,25 @@ use engine::game::scenario::{CastCommit, CastOutcome, GameRunner, GameScenario, 
 use engine::game::triggers::hypothetical_trigger_fireable;
 use engine::types::ability::{EffectKind, IllegalTargetsDisposition, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{StackEntryKind, TargetSelectionSlot, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+
+fn stack_outcomes(events: &[GameEvent], entry: ObjectId) -> Vec<StackResolutionOutcome> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::StackResolved { object_id, outcome } if *object_id == entry => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 /// Verbatim from Scryfall (`cards/named?exact=Gilded%20Drake`).
 const GILDED_DRAKE_TEXT: &str = "Flying\nWhen this creature enters, exchange control of this \
@@ -492,7 +504,17 @@ fn gilded_drake_still_resolves_when_its_target_is_bounced_and_is_sacrificed() {
         "REACH GUARD: the parsed override reached the stack entry"
     );
 
+    let trigger_entry = state
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == drake)
+        .unwrap()
+        .id;
     let outcome = settled.resolve();
+    assert_eq!(
+        stack_outcomes(outcome.events(), trigger_entry),
+        [StackResolutionOutcome::Resolved]
+    );
 
     assert_eq!(
         sacrificed_permanents(&outcome),
@@ -617,8 +639,18 @@ fn volatile_stormdrake_without_the_override_does_not_resolve_when_its_target_is_
         "REACH GUARD: the Stormdrake carries the CR 608.2b default"
     );
     let energy_before = state.players[0].energy;
+    let trigger_entry = state
+        .stack
+        .iter()
+        .find(|entry| entry.source_id == stormdrake)
+        .unwrap()
+        .id;
 
     let outcome = settled.resolve();
+    assert_eq!(
+        stack_outcomes(outcome.events(), trigger_entry),
+        [StackResolutionOutcome::AllTargetsIllegal]
+    );
 
     assert_eq!(
         exchange_resolutions(&outcome, stormdrake),

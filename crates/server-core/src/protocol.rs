@@ -764,6 +764,19 @@ pub enum ClientMessage {
     GetTournament {
         code: String,
     },
+    /// Ask for the presenting entrant's seat in their live server-hosted
+    /// tournament game. Mirrors [`lobby_broker::LobbyClientMessage::ClaimHostedSeat`].
+    /// Answered only to the requester, with [`ServerMessage::HostedSeatGranted`]
+    /// or [`ServerMessage::HostedSeatRefused`], or with
+    /// [`ServerMessage::TournamentActionRejected`] when its fields fail their
+    /// bounds.
+    ClaimHostedSeat {
+        code: String,
+        player_token: String,
+        /// Echoed on the grant and on every refusal. Same position as the
+        /// lobby mirror's field, for the canonical round trip.
+        request_id: TournamentRequestId,
+    },
     // The four GATED actions each mirror `lobby_broker`'s optional
     // `request_id`, in the same position with the same serde attributes. The
     // position is load-bearing, not cosmetic: serde emits struct-variant fields
@@ -1340,6 +1353,31 @@ pub enum ServerMessage {
         role: TournamentRole,
         token: String,
         expires_at_ms: u64,
+    },
+    /// Point reply to an authenticated `ClaimHostedSeat`: the seat credential
+    /// of the entrant's live hosted game. It is sent only to the claimant,
+    /// never broadcast, because `player_token` is the game seat's secret. The
+    /// client attaches with the ordinary `Reconnect { game_code, player_token,
+    /// full_key }`. The seat was started by the server with the entrant's
+    /// submitted deck, so there is nothing to join and no deck to send.
+    HostedSeatGranted {
+        /// The claim's own correlator.
+        request_id: TournamentRequestId,
+        code: String,
+        pairing_id: lobby_broker::tournament::PairingId,
+        game_code: String,
+        /// Exact identity of the hosted Full session, echoed back in
+        /// `Reconnect`. Clients never derive it from the game code.
+        full_key: FullSessionKey,
+        player_token: String,
+        your_player: PlayerId,
+    },
+    /// Point reply refusing a `ClaimHostedSeat`. Mirrors
+    /// [`lobby_broker::LobbyServerMessage::HostedSeatRefused`].
+    HostedSeatRefused {
+        request_id: TournamentRequestId,
+        code: String,
+        reason: String,
     },
 }
 
@@ -3665,6 +3703,7 @@ mod tests {
             name: "First Pull".to_string(),
             set_code: "TST".to_string(),
             collector_number: "1".to_string(),
+            printing: None,
             rarity: "common".to_string(),
             colors: vec!["W".to_string()],
             cmc: 1,
@@ -3673,13 +3712,17 @@ mod tests {
         };
         let second_pull = DraftCardInstance {
             instance_id: "pack-2-card-1".to_string(),
-            name: "Second Pull".to_string(),
-            set_code: "TST".to_string(),
-            collector_number: "2".to_string(),
+            name: "Tormod's Crypt".to_string(),
+            set_code: "DMR".to_string(),
+            collector_number: "388".to_string(),
+            printing: Some(engine::types::card_printing::CardPrinting {
+                finish: Some(serde_json::json!({"foil":"retro"})),
+                ..engine::types::card_printing::CardPrinting::owner("DMR", "388")
+            }),
             rarity: "uncommon".to_string(),
-            colors: vec!["U".to_string()],
-            cmc: 2,
-            type_line: "Instant".to_string(),
+            colors: Vec::new(),
+            cmc: 0,
+            type_line: "Artifact".to_string(),
             draft_effect: None,
         };
         let pool = vec![first_pull.clone(), second_pull.clone()];
@@ -3707,6 +3750,8 @@ mod tests {
             pick_selection_mode: PickSelectionMode::Direct,
             pool,
             submitted_companion: None,
+            submitted_main_deck: None,
+            submitted_main_printings: None,
             draft_effects: vec![first_pull.clone()],
             pool_groups,
             sealed_packs: Some(vec![vec![first_pull], vec![second_pull]]),
@@ -3755,6 +3800,11 @@ mod tests {
         let shape: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert!(shape["data"]["view"].get("flow").is_none());
         assert!(shape["data"]["view"].get("fifo").is_none());
+        assert!(shape["data"]["view"]["pool"][0].get("printing").is_none());
+        assert_eq!(
+            shape["data"]["view"]["pool"][1]["printing"]["resolved_finish"],
+            serde_json::json!({"foil":"retro"})
+        );
         let parsed: ServerMessage = serde_json::from_str(&json).unwrap();
         match parsed {
             ServerMessage::DraftStateUpdate { view: v } => {
@@ -3788,6 +3838,7 @@ mod tests {
                         .noncreature_instance_ids,
                     vec!["pack-2-card-1"]
                 );
+                assert_eq!(v.pool, view.pool);
                 assert_eq!(v.draft_effects, view.draft_effects);
                 assert_eq!(
                     v.sealed_packs

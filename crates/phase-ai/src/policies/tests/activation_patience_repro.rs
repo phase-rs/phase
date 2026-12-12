@@ -1644,17 +1644,16 @@ fn an_upkeep_own_library_change_is_not_held_while_the_draw_is_ahead() {
             "{1}, Sacrifice a creature: Look at the top two cards of target opponent's library, then exile one of them.",
             0,
             |ability| {
-                look_player(&ability.effect).is_some_and(names_an_opponent)
-                    && ability.sub_ability.as_ref().is_some_and(|sub| {
-                        matches!(
-                            *sub.effect,
-                            Effect::ChangeZone {
-                                origin: None,
-                                target: TargetFilter::ParentTarget,
-                                ..
-                            }
-                        )
-                    })
+                matches!(
+                    &*ability.effect,
+                    Effect::Dig {
+                        player,
+                        destination: Some(Zone::Exile),
+                        keep_count: Some(1),
+                        up_to: false,
+                        ..
+                    } if names_an_opponent(player)
+                ) && ability.sub_ability.is_none()
             },
             HOLD,
         ),

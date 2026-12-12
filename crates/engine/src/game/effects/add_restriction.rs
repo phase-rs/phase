@@ -1,6 +1,7 @@
 use crate::types::ability::{
     Effect, EffectError, EffectKind, FilterProp, GameRestriction, PossessionAxis,
-    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, RestrictionScope, TargetFilter,
+    ProhibitedActivity, ResolvedAbility, RestrictionExpiry, RestrictionPlayerScope,
+    RestrictionScope, TargetFilter,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -13,7 +14,7 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     if let Effect::AddRestriction { restriction } = &ability.effect {
-        for mut restriction in expand_per_opponent_next_turn(state, restriction.clone(), ability) {
+        for mut restriction in expand_per_opponent(state, restriction, ability) {
             // A granted-turn anaphor with no singular grant installs nothing
             // (CR 608.2c): skip the push rather than install a placeholder.
             if !fill_runtime_fields(state, &mut restriction, ability) {
@@ -48,14 +49,14 @@ pub fn resolve(
 /// never takes force. Splitting per opponent lets each marker arm at the start
 /// of its own player's turn (`turns.rs::begin_next_turn`).
 ///
-/// Only the `OpponentsOfSourceController` + next-turn combination is fanned out;
-/// every other shape passes through as a single-element vec.
-fn expand_per_opponent_next_turn(
+/// CR 109.5 + CR 611.2a: A blocker cap likewise binds each opponent at
+/// resolution and remains in force for its stated duration.
+fn expand_per_opponent(
     state: &GameState,
-    restriction: GameRestriction,
+    restriction: &GameRestriction,
     ability: &ResolvedAbility,
 ) -> Vec<GameRestriction> {
-    use crate::types::ability::{Duration, PlayerScope, RestrictionPlayerScope};
+    use crate::types::ability::{Duration, PlayerScope};
 
     let is_next_turn = matches!(
         ability.duration,
@@ -63,31 +64,30 @@ fn expand_per_opponent_next_turn(
             player: PlayerScope::Controller,
         })
     );
-    if is_next_turn {
-        if let GameRestriction::ProhibitActivity {
-            affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
-            ..
-        } = &restriction
-        {
+    if let GameRestriction::ProhibitActivity {
+        source,
+        affected_players: RestrictionPlayerScope::OpponentsOfSourceController,
+        expiry,
+        activity,
+    } = restriction
+    {
+        let is_blocker_cap = matches!(activity, ProhibitedActivity::BlockWithMoreThan { .. });
+        if is_next_turn || is_blocker_cap {
             let opponents = crate::game::players::opponents(state, ability.controller);
-            if !opponents.is_empty() {
+            if is_blocker_cap || !opponents.is_empty() {
                 return opponents
                     .into_iter()
-                    .map(|opponent| {
-                        let mut per_opponent = restriction.clone();
-                        if let GameRestriction::ProhibitActivity {
-                            affected_players, ..
-                        } = &mut per_opponent
-                        {
-                            *affected_players = RestrictionPlayerScope::SpecificPlayer(opponent);
-                        }
-                        per_opponent
+                    .map(|opponent| GameRestriction::ProhibitActivity {
+                        source: *source,
+                        affected_players: RestrictionPlayerScope::SpecificPlayer(opponent),
+                        expiry: expiry.clone(),
+                        activity: activity.clone(),
                     })
                     .collect();
             }
         }
     }
-    vec![restriction]
+    vec![restriction.clone()]
 }
 
 /// Fill runtime-bound fields of a restriction using the resolving ability context.

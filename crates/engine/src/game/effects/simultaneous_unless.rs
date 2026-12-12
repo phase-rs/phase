@@ -229,7 +229,7 @@ pub(crate) fn answer_branch(
     if pool.is_empty() {
         return Ok(record_and_walk(state, SimultaneousUnlessAnswer::Declined));
     }
-    let pending_effect = Box::new(seat_instruction(carrier, seat));
+    let pending_effect = Box::new(seat_instruction(carrier, seat).into());
     state.waiting_for = match branch {
         SingleChoicePayment::SacrificeOne { .. } => WaitingFor::WardSacrificeChoice {
             player: seat,
@@ -246,6 +246,7 @@ pub(crate) fn answer_branch(
             player: seat,
             cards: pool,
             pending_effect,
+            trigger_event: None,
             remaining: 1,
             filter: None,
         },

@@ -2494,6 +2494,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2530,6 +2531,7 @@ fn typed_nested_batch_publishes_child_before_outer_tail() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2828,6 +2830,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -2862,6 +2865,7 @@ fn typed_nested_batch_inside_a_resumed_batch_keeps_its_own_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3038,6 +3042,7 @@ fn typed_batch_downstream_instruction_publishes_separate_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3309,6 +3314,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3341,6 +3347,7 @@ fn typed_nested_batch_second_ordering_keeps_the_child_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -3565,6 +3572,7 @@ fn typed_single_batch_downstream_instruction_publishes_separate_application() {
             amount: QuantityExpr::Ref {
                 qty: QuantityRef::Power {
                     scope: ObjectScope::BatchSource,
+                    target_slot: engine::types::ability::PowerTargetSlot::Derived,
                 },
             },
             recipient: EachDamageRecipient::EachController,
@@ -5031,7 +5039,7 @@ fn damage_all_fully_prevented_final_member_resumes_draw_and_spell_completion() {
     assert_eq!(
         log.iter()
             .filter(|event| matches!(event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         1

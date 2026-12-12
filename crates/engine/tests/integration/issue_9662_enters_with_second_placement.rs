@@ -319,37 +319,36 @@ fn untyped_distributive_choice_is_an_explicit_gap() {
 const COUNTER_DOUBLER: &str = "If one or more counters would be put on this creature, twice that \
                                many of those counters are put on it instead.";
 
+/// A quoted token-creation rider: it reads in a fully read enters-with clause
+/// (reach guard below), so a line carrying it declines only on its placement.
+/// A quoted counter-doubling rider names no token-creation event, is
+/// unreadable, and would fail the clause closed on its own.
+const QUOTED_TOKENS: &str = "\"If one or more tokens would be created under your control, \
+                             twice that many of those tokens are created instead.\"";
+
 /// SHAPE: For the general-route witnesses below, the quoted-rider and
 /// sibling-sentence declines retain one explicit gap (CR 614.1c + CR 122.6 +
 /// CR 608.2c). BASE published a fragment of these lines instead.
 #[test]
 fn unread_placement_lines_are_one_gap_through_the_whole_parse() {
-    const QUOTED_COUNTERS: &str = "\"If one or more counters would be put on this creature, \
-                                   twice that many of those counters are put on it instead.\"";
-    const QUOTED_TOKENS: &str = "\"If one or more tokens would be created under your control, \
-                                 twice that many of those tokens are created instead.\"";
     let witnesses = [
         // A distributive choice must not hand its quoted rider to a later parser.
         format!(
             "Each other commander you control enters with your choice of X +1/+1 counters or \
-             X charge counters on it and with {QUOTED_COUNTERS}"
+             X charge counters on it and with {QUOTED_TOKENS}"
         ),
         format!(
             "Each other creature you control enters with your choice of X +1/+1 counters or \
-             X charge counters on it and with {QUOTED_COUNTERS}"
+             X charge counters on it and with {QUOTED_TOKENS}"
         ),
         // #9662: a placement after the first placement's recipient.
         format!(
             "This creature enters with a +1/+1 counter on it and a lifelink counter on target \
-             creature and with {QUOTED_COUNTERS}"
+             creature and with {QUOTED_TOKENS}"
         ),
         format!(
             "This creature enters with a +1/+1 counter on it and a number of charge counters on \
-             it equal to the number of creatures you control and with {QUOTED_COUNTERS}"
-        ),
-        format!(
-            "This creature enters with a +1/+1 counter on it and a lifelink counter on it and \
-             with {QUOTED_COUNTERS}"
+             it equal to the number of creatures you control and with {QUOTED_TOKENS}"
         ),
         format!(
             "This creature enters with a +1/+1 counter on it and a lifelink counter on it and \
@@ -366,7 +365,7 @@ fn unread_placement_lines_are_one_gap_through_the_whole_parse() {
         // #9880's placement directly after the counter noun, same exposure.
         format!(
             "This creature enters with a +1/+1 counter and a lifelink counter on him and with \
-             {QUOTED_COUNTERS}"
+             {QUOTED_TOKENS}"
         ),
         format!(
             "{COUNTER_DOUBLER} This creature enters with a +1/+1 counter and a lifelink counter \
@@ -375,7 +374,7 @@ fn unread_placement_lines_are_one_gap_through_the_whole_parse() {
         // A counter list followed by a further placement.
         format!(
             "This creature enters with two +1/+1 counters and a lifelink counter on it and a \
-             trample counter on it and with {QUOTED_COUNTERS}"
+             trample counter on it and with {QUOTED_TOKENS}"
         ),
     ];
     let mut unexpected = Vec::new();
@@ -401,14 +400,25 @@ fn unread_placement_lines_are_one_gap_through_the_whole_parse() {
         "expected one enters_with_clause gap, got fragments: {unexpected:#?}"
     );
 
-    // Reach guards: the same lines' readable parts still parse where nothing
-    // is unread, so the gap above is the unread placement's, not a route the
-    // fixtures never reach.
+    // Reach guards: the same lines' readable parts, quoted token rider
+    // included, still parse where nothing is unread, so the gap above is the
+    // unread placement's, not a route the fixtures never reach.
     let readable =
         parsed_face("This creature enters with two +1/+1 counters and a lifelink counter on it.");
     assert!(readable.abilities.is_empty(), "{:?}", readable.abilities);
     assert_eq!(readable.replacements.len(), 1);
     assert!(card_face_gaps(&readable).is_empty());
+    let with_rider = parsed_face(&format!(
+        "This creature enters with a +1/+1 counter on it and with {QUOTED_TOKENS}"
+    ));
+    assert!(
+        with_rider.abilities.is_empty(),
+        "{:?}",
+        with_rider.abilities
+    );
+    assert_eq!(with_rider.replacements.len(), 1);
+    assert_eq!(with_rider.replacements[0].event, ReplacementEvent::Moved);
+    assert!(card_face_gaps(&with_rider).is_empty());
     let self_choice = parsed_face(
         "This creature enters with your choice of X +1/+1 counters or X charge counters on it.",
     );
@@ -608,7 +618,7 @@ fn unread_placement_in_a_class_section_is_one_gap() {
                           target creature you control.";
     let witness = format!(
         "This creature enters with a +1/+1 counter on it and a lifelink counter on target \
-         creature and with \"{COUNTER_DOUBLER}\""
+         creature and with {QUOTED_TOKENS}"
     );
     for face in [
         class_face(&witness, "", ""),

@@ -1,8 +1,24 @@
 import { vi } from "vitest";
 
-import type { EngineAdapter, EngineSnapshot } from "../../adapter/types.ts";
-import { nextSnapshotSeq } from "../../adapter/types.ts";
+import type { EngineAdapter, EngineSnapshot, GameState, LocalCheckpoint, LocalGamePosition, PersistedGameState, UndoOutcome } from "../../adapter/types.ts";
+import { nextSnapshotSeq, persistedGameStateView } from "../../adapter/types.ts";
 import { buildGameState, buildLegalActionsResult } from "./gameStateFactory.ts";
+
+/** Test double for metadata supplied by the local WASM authority. */
+export function mockLocalPosition(state: GameState, installation = "test-engine"): LocalGamePosition {
+  const gameNumber = state.game_number ?? 1;
+  const turnNumber = state.turn_number;
+  const playable = (state.match_phase ?? "InGame") === "InGame"
+    && !["GameOver", "BetweenGamesSideboard", "BetweenGamesChoosePlayDraw"].includes(state.waiting_for.type);
+  return {
+    installation,
+    gameNumber,
+    turnNumber,
+    position: [installation, gameNumber, turnNumber, state.derived?.state_revision ?? 0].join(":"),
+    scope: playable ? installation + ":" + gameNumber : null,
+    resumable: state.match_phase !== "Completed" && state.waiting_for.type !== "GameOver",
+  };
+}
 
 export const buildEngineAdapterMock = (
   state = buildGameState(),
@@ -31,12 +47,34 @@ export const buildEngineAdapterMock = (
      * behaves exactly as it does in production. A test that needs a *stale*
      * snapshot overrides `getSnapshot` and supplies its own lower seq.
      */
-    getSnapshot: vi.fn(async (): Promise<EngineSnapshot> => ({
-      state: await ref.current!.getState(),
-      legalResult: await ref.current!.getLegalActions(),
-      seq: nextSnapshotSeq(),
-    })),
+    getSnapshot: vi.fn(async (): Promise<EngineSnapshot> => {
+      const live = await ref.current!.getState();
+      return {
+        state: live,
+        localPosition: mockLocalPosition(live),
+        legalResult: await ref.current!.getLegalActions(),
+        seq: nextSnapshotSeq(),
+      };
+    }),
+    captureLocalCheckpoint: vi.fn<NonNullable<EngineAdapter["captureLocalCheckpoint"]>>(async (expected) => {
+      const exported = await ref.current!.exportPersistenceState?.();
+      if (!exported) return { kind: "stale" };
+      const state = JSON.parse(exported) as PersistedGameState;
+      const context = mockLocalPosition(persistedGameStateView(state));
+      return expected !== undefined && context.position !== expected
+        ? { kind: "stale" }
+        : { kind: "captured", context, state };
+    }),
     restoreState: vi.fn(),
+    /**
+     * Restores through `restoreState`, so a test that scripts the restore
+     * scripts the undo too. A test about the engine refusing an ended game
+     * scripts this itself.
+     */
+    undoToCheckpoint: vi.fn(async ({ state }: LocalCheckpoint): Promise<UndoOutcome> => {
+      await ref.current!.restoreState(state);
+      return { status: "restored" };
+    }),
     getAiActionProposal: vi.fn().mockReturnValue(null),
     submitAiActionProposal: vi.fn().mockResolvedValue({ status: "stale", reason: "test" }),
     dispose: vi.fn(),

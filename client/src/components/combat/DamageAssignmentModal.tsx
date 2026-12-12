@@ -3,8 +3,9 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 
 import type { CombatDamageAssignmentMode, GameAction, WaitingFor } from "../../adapter/types.ts";
-import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
+import { dispatchActionWithOutcome, reportActionError } from "../../game/dispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
+import { assertNever } from "../../utils/assertNever.ts";
 import { ChoiceOverlay, ConfirmButton } from "../modal/ChoiceOverlay.tsx";
 import { StepperRow, type StepperShortcut } from "../modal/StepperRow.tsx";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
@@ -28,6 +29,38 @@ function useObjectNamer() {
     return `${obj.power}/${obj.toughness}`;
   };
   return { getName, getStats };
+}
+
+/**
+ * Submits a damage division once and hides the modal while it is in flight.
+ * The engine validator is authoritative and may refuse a draft the modal's
+ * advisory gate allowed; a refusal reports the engine's error and shows the
+ * modal again with the draft intact. An `applied` or `superseded` outcome
+ * keeps it hidden.
+ */
+function useDivisionSubmit() {
+  const [submitted, setSubmitted] = useState(false);
+  const submittedRef = useRef(false);
+  const submit = useCallback((action: GameAction) => {
+    if (submittedRef.current) return;
+    submittedRef.current = true;
+    setSubmitted(true);
+    void dispatchActionWithOutcome(action).then((outcome) => {
+      switch (outcome.status) {
+        case "refused":
+          reportActionError(outcome.error, action);
+          submittedRef.current = false;
+          setSubmitted(false);
+          return;
+        case "applied":
+        case "superseded":
+          return;
+        default:
+          return assertNever(outcome);
+      }
+    });
+  }, []);
+  return { submitted, submit };
 }
 
 /**
@@ -61,7 +94,10 @@ function damageShortcuts(
   ];
 }
 
-/** The modal's Confirm gate: mirrors the validator's checks, which stay authoritative. */
+/**
+ * The modal's advisory Confirm gate. The engine validator is authoritative and
+ * may refuse a draft this gate allows; `useDivisionSubmit` recovers from that.
+ */
 function draftIsConfirmable(
   data: AssignCombatDamage["data"],
   normalTotal: number,
@@ -87,7 +123,7 @@ function draftIsConfirmable(
 
 export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data"] }) {
   const { t } = useTranslation("game");
-  const dispatch = useGameDispatch();
+  const { submitted, submit } = useDivisionSubmit();
   const { getName, getStats } = useObjectNamer();
 
   // CR 506.4c: the engine publishes each attacker's live attack target; an
@@ -123,8 +159,6 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   );
   const [trampleDamage, setTrampleDamage] = useState(0);
   const [controllerDamage, setControllerDamage] = useState(0);
-  const [submitted, setSubmitted] = useState(false);
-  const submittedRef = useRef(false);
 
   const isOverPw = data.trample === "OverPlaneswalkers" && data.pw_controller != null;
   const blockerTotal = amounts.reduce((acc, n) => acc + n, 0);
@@ -160,9 +194,7 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
   }, []);
 
   const handleConfirm = useCallback(() => {
-    if (!isValid || submittedRef.current) return;
-    submittedRef.current = true;
-    setSubmitted(true);
+    if (!isValid) return;
     const action: Extract<GameAction, { type: "AssignCombatDamage" }> = {
       type: "AssignCombatDamage",
       data: {
@@ -172,8 +204,8 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
         controller_damage: showSplit ? controllerDamage : 0,
       },
     };
-    dispatch(action);
-  }, [dispatch, data.blockers, amounts, trampleDamage, controllerDamage, isValid, mode, showSplit]);
+    submit(action);
+  }, [submit, data.blockers, amounts, trampleDamage, controllerDamage, isValid, mode, showSplit]);
 
   if (submitted) return null;
 
@@ -321,12 +353,10 @@ export function DamageAssignmentModal({ data }: { data: AssignCombatDamage["data
  */
 export function BlockerDamageAssignmentModal({ data }: { data: AssignBlockerDamage["data"] }) {
   const { t } = useTranslation("game");
-  const dispatch = useGameDispatch();
+  const { submitted, submit } = useDivisionSubmit();
   const { getName, getStats } = useObjectNamer();
 
   const [amounts, setAmounts] = useState<number[]>(() => data.attackers.map(() => 0));
-  const [submitted, setSubmitted] = useState(false);
-  const submittedRef = useRef(false);
 
   const total = amounts.reduce((acc, n) => acc + n, 0);
   const remaining = data.total_damage - total;
@@ -343,12 +373,10 @@ export function BlockerDamageAssignmentModal({ data }: { data: AssignBlockerDama
   }, []);
 
   const handleConfirm = useCallback(() => {
-    if (!isValid || submittedRef.current) return;
-    submittedRef.current = true;
-    setSubmitted(true);
+    if (!isValid) return;
     const assignments: [number, number][] = data.attackers.map((id, i) => [id, amounts[i]]);
-    dispatch({ type: "AssignBlockerDamage", data: { assignments } });
-  }, [dispatch, data.attackers, amounts, isValid]);
+    submit({ type: "AssignBlockerDamage", data: { assignments } });
+  }, [submit, data.attackers, amounts, isValid]);
 
   if (submitted) return null;
 

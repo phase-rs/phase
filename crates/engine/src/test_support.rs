@@ -59,6 +59,7 @@ pub(crate) fn assert_same_database(expected: &CardDatabase, actual: &CardDatabas
         bracket_signals_by_name,
         creature_type_vocabulary,
         valid_subtypes: _,
+        card_names: _,
     } = expected;
     assert!(!face_index.is_empty(), "face_index is empty");
     assert!(!name_alias_index.is_empty(), "name_alias_index is empty");
@@ -158,8 +159,11 @@ fn overlay_parser_backed_fixture_card(
         .push(PARSER_BACKED_CARD.to_string());
 
     db.name_alias_index = crate::database::card_db::build_name_alias_index(db.face_index.keys());
-    db.creature_type_vocabulary =
-        crate::database::card_db::collect_creature_type_vocabulary(db.face_index.card_types());
+    db.creature_type_vocabulary = crate::database::card_db::collect_creature_type_vocabulary(
+        db.face_index.headers().map(|(_, header)| header.card_type),
+    );
+    // The face set changed, so drop any cached name list with the other derived indexes.
+    db.card_names = OnceLock::new();
     db
 }
 

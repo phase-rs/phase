@@ -9,14 +9,20 @@ import type {
   EngineSnapshot,
   GameEvent,
   GameState,
+  LocalMutationResult,
 } from "../../../adapter/types.ts";
 import { isWaitingForHandled } from "../../../game/waitingForRegistry.ts";
 import { useContestStore } from "../../../stores/contestStore.ts";
-import { useGameStore } from "../../../stores/gameStore.ts";
+import { nextSnapshotSeq } from "../../../adapter/types";
+import { buildEngineAdapterMock, mockLocalPosition } from "../../../test/factories/engineAdapterFactory";
+import { buildGameState, buildLegalActionsResult } from "../../../test/factories/gameStateFactory";
+import { bindLocalGame, claimLocalInstallation, useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { ContestOverlay } from "../ContestOverlay.tsx";
 import { STARE_FINALE_MS } from "../staring.ts";
+
+const commitEngineSnapshot = useGameStore.getState().commitEngineSnapshot;
 
 const dispatchActionMock = vi.hoisted(() => vi.fn());
 vi.mock("../../../game/dispatch", () => ({ dispatchAction: dispatchActionMock }));
@@ -65,7 +71,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  useGameStore.setState({ waitingFor: null, adapter: null, events: [] });
+  useGameStore.setState({ waitingFor: null, adapter: null, events: [], commitEngineSnapshot });
 });
 
 describe("ContestOverlay keyboard focus", () => {
@@ -762,6 +768,56 @@ describe("ContestOverlay local host tick", () => {
       driveContest.mock.invocationCallOrder[1],
     );
     consoleError.mockRestore();
+  });
+
+  it.each(["current", "retired"] as const)("keeps a %s scoped result across an accepted tick with unreadable presentation", async (ownership) => {
+    const waitingFor = { type: "PhysicalContest", data: { contest: contestState("Active"), source_id: 7 } } as const;
+    const state = buildGameState({ waiting_for: waitingFor });
+    const next = buildGameState();
+    const before = mockLocalPosition(state);
+    const after = { ...mockLocalPosition(next), position: "settled" };
+    const resolved: GameEvent = {
+      type: "PhysicalContestResolved",
+      data: { kind: "Staring", participants: [0, 1], result: { Outcome: "Tie" } },
+    };
+    const receipt: LocalMutationResult = {
+      kind: "completed", before, after,
+      outcome: { status: "contest", result: { step: "Settled", events: [resolved], log_entries: [], contest: null } },
+      pair: { kind: "failed", message: "Injected pair read failure" },
+    };
+    let finishRead!: (snapshot: EngineSnapshot) => void;
+    const getSnapshot = vi.fn(() => new Promise<EngineSnapshot>((resolve) => { finishRead = resolve; }));
+    const mutateLocal = vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>(async (_, admission) => {
+      admission.posted();
+      admission.settled(receipt);
+      return receipt;
+    });
+    const adapter = buildEngineAdapterMock(state, { driveContest: vi.fn(), getSnapshot, mutateLocal });
+    useGameStore.getState().reset();
+    claimLocalInstallation(adapter);
+    useGameStore.setState({ adapter, gameMode: "local", gameState: state, waitingFor, localPosition: before });
+    expect(bindLocalGame(adapter, before)).toBeDefined();
+    const click = { contest: 1, player: 0, seq: 1, at_ms: 1_020 };
+    useContestStore.getState().bufferClick(click);
+    render(<ContestOverlay />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(60); });
+    expect(getSnapshot).toHaveBeenCalledOnce();
+    expect(mutateLocal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      command: expect.objectContaining({ kind: "contest", clicks: [click] }),
+    }), expect.anything());
+    expect(useContestStore.getState().pendingClicks).toEqual([]);
+
+    await act(async () => {
+      if (ownership === "retired") claimLocalInstallation(adapter);
+      // A later coherent board can arrive as the contest prompt disappears.
+      const pair = { state: next, localPosition: after, legalResult: buildLegalActionsResult(), seq: nextSnapshotSeq() };
+      useGameStore.getState().commitEngineSnapshot(pair);
+      finishRead(pair);
+    });
+    expect(useGameStore.getState().eventHistory.filter((event) => event.type === "PhysicalContestResolved"))
+      .toHaveLength(ownership === "current" ? 1 : 0);
+    expect(mutateLocal).toHaveBeenCalledOnce();
+    expect(useContestStore.getState().pendingClicks).toEqual([]);
   });
 
   it("does not commit a transition its adapter already published", async () => {

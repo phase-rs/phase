@@ -789,7 +789,7 @@ export const FORMAT_REGISTRY: readonly FormatMetadata[] = [
       format: "Horde",
       starting_life: 100,
       min_players: 2,
-      max_players: 5,
+      max_players: 6,
       deck_size: { type: "Minimum", data: 60 },
       singleton: false,
       command_zone: true,

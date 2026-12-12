@@ -126,6 +126,7 @@
     "playerSeats": "牌手座位",
     "archenemySeat": "Archenemy",
     "players": "牌手",
+    "hordePlayers": "牌手（包括部落）",
     "ranked": "排名",
     "roomName": "房间名称",
     "roomNameDefaultPlaceholder": "{{name}} 的牌桌",
@@ -142,6 +143,10 @@
     "startingLife": "起始生命",
     "useCustomFormat": "使用",
     "waitingForPlayer": "等待牌手",
+    "hordePlayersHint": "座位数量包括自动运行的部落套牌（AI）。",
+    "hordeSeat": "部落",
+    "hordeSeatHint": "预留座位使用部落套牌（AI），不能更改为人类。",
+    "hordeSeatingRejected": "引擎拒绝了此部落设置，因此无法创建房间。请修正其指出的设置：{{reason}}",
     "youHost": "你（房主）",
     "poolBracketConflict": "所选 {{selected}} 套牌在当前过滤器下均不可用，因此随机对手将从全部 {{total}} 套牌中选择。"
   },
@@ -359,6 +364,10 @@
     "requestedTitle": "{{name}} 请求悔棋"
   },
   "p2pStateWithheld": "此操作后的游戏状态过大，无法发送，因此当前棋盘已过时。要继续游戏，牌手可以从游戏菜单请求悔棋，撤回上一步操作（如为循环，请用更少的次数执行）。",
+  "p2pHordeNoAiRun_one": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留一个AI座位。",
+  "p2pHordeNoAiRun_few": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
+  "p2pHordeNoAiRun_many": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
+  "p2pHordeNoAiRun_other": "无法开始部落游戏：没有{{count}}个连续的AI座位可供部落使用——部落不能占用人类座位。请将{{count}}个座位切换为AI，或重新建房并保留AI座位。",
   "terminalRecovery": {
     "finalViewsUnpublished": "认输已进入 Full 终局状态，但无法发布原生最终视图。",
     "concedeUnreconciled": "无法核对认输结果；该席位仍处于锁定状态。",

@@ -80,18 +80,34 @@ export function projectWorkspacePartition(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
 ): DraftWorkspacePartition {
-  const partition: DraftWorkspacePartition = { mainDeck: [], sideboard: [] };
+  const { mainDeck, sideboard } = projectWorkspaceSubmission(state, pool);
+  return { mainDeck, sideboard };
+}
+
+export function projectWorkspaceSubmission(
+  state: DraftWorkspaceState,
+  pool: readonly DraftCardInstance[],
+): DraftWorkspacePartition & { mainCopySelection: (string | null)[] } {
+  const mainDeck: string[] = [];
+  const mainCopySelection: (string | null)[] = [];
+  const sideboard: string[] = [];
   for (const card of pool) {
     const zone = state.placements[card.instance_id]?.zone;
-    if (zone === "deck") partition.mainDeck.push(card.name);
-    if (zone === "sideboard") partition.sideboard.push(card.name);
+    if (zone === "deck") {
+      mainDeck.push(card.name);
+      mainCopySelection.push(card.instance_id);
+    }
+    if (zone === "sideboard") sideboard.push(card.name);
   }
   for (const basic of state.virtualBasics) {
     const zone = state.placements[basic.instanceId]?.zone;
-    if (zone === "deck") partition.mainDeck.push(basic.name);
-    if (zone === "sideboard") partition.sideboard.push(basic.name);
+    if (zone === "deck") {
+      mainDeck.push(basic.name);
+      mainCopySelection.push(null);
+    }
+    if (zone === "sideboard") sideboard.push(basic.name);
   }
-  return partition;
+  return { mainDeck, mainCopySelection, sideboard };
 }
 
 export function countProjectedNames(names: readonly string[]): DeckCardCount[] {

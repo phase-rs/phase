@@ -3433,6 +3433,7 @@ fn order_triggers_distinct_event_context_still_prompt() {
             description: Some("Twin: draw a card.".to_string()),
             may_trigger_origin: None,
             subject_match_count: Some(count),
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3494,6 +3495,7 @@ fn order_triggers_event_context_ability_still_prompts_on_distinct_events() {
             description: Some("Twin: tap the triggering source.".to_string()),
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3546,6 +3548,7 @@ fn archenemy_hero_team_orders_triggers_from_multiple_heroes_together() {
             description: Some(description.to_string()),
             may_trigger_origin: None,
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         })
@@ -3810,6 +3813,7 @@ fn queued_context_for(event: GameEvent) -> PendingTriggerContext {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -4005,6 +4009,7 @@ fn owner_collected_filter_never_drops_non_zone_change_events() {
         player_id: PlayerId(0),
         amount: -1,
         new_total: crate::types::events::LifeTotalReading::default(),
+        damage_source: Default::default(),
     };
     let events = vec![zone_change.clone(), life.clone()];
     state
@@ -4222,6 +4227,7 @@ fn continuation_pending(
         description: Some(description.to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     }
@@ -4497,7 +4503,7 @@ fn begin_empty_continuation_batch(state: &mut GameState, ordinary: PendingTrigge
         "the ordinary trigger fixture must reach trigger construction"
     );
     state.waiting_for =
-        crate::game::engine::begin_pending_trigger_target_selection(state, &mut Vec::new())
+        crate::game::engine::begin_pending_trigger_target_selection(state, &mut events)
             .expect("a real pending trigger must begin construction")
             .expect("the interactive trigger fixture must surface its public prompt");
     assert!(

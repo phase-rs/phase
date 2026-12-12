@@ -62,24 +62,22 @@ runs:
       #
       #   1. the MTGJSON per-set files      → MTGJSON_SUFFIX (above)
       #   2. the draft-core crate           → src_hash
-      #   3. engine's set catalog + gating  → src_hash
+      #   3. engine's catalog, gating, finish resolver and removed-card list  → src_hash
       #   4. GATED_SETS (+ its as-of date)  → gate
       #
-      # Deliberately narrow on the engine side: `extraction.rs` deserializes
-      # MTGJSON directly and never calls into engine, so the only engine code
-      # that can move the output is the set catalog / release gate the bin
-      # reads. Routine parser churn under crates/engine therefore does NOT
-      # roll this key. Widen it here if draft-pool-gen ever reads more.
+      # Include engine inputs used for set admission, foil resolution and card exclusion.
       run: |
         set -euo pipefail
         paths=(
           crates/draft-core
           crates/engine/src/database/set_catalog.rs
           crates/engine/src/database/set_gating.rs
+          crates/engine/src/types/card_printing.rs
+          crates/engine/src/database/removed_cards.rs
         )
         # Validate each path INDEPENDENTLY. A combined emptiness check only
-        # catches total loss: `crates/draft-core` alone matches 13 tracked
-        # files, so renaming either single-file engine path would leave the
+        # catches total loss: `crates/draft-core` alone matches 16 tracked
+        # files, so renaming any single-file engine path would leave the
         # combined output non-empty, pass the guard, and silently drop that
         # file from the hash — the key would then stop rolling on its content
         # for good, which is the exact staleness this guard exists to prevent.

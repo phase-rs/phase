@@ -2840,3 +2840,155 @@ fn partial_redirect_rampage_resumes_after_dralnu_sacrifice_choice() {
     )).expect("Dralnu was sacrificed instead of taking the redirected damage");
     assert!(sacrifice < later_hit);
 }
+
+/// CR 608.2c + CR 615.12: the actual Rampage instruction deals both
+/// unpreventable hits before either of the heroes' permanents removes counters.
+#[test]
+fn unpreventable_rampage_removes_each_heros_counters_after_both_hits() {
+    use engine::game::deck_loading::{create_object_from_card_face, load_horde_library};
+    use engine::game::printed_cards::populate_back_face_if_dfc;
+    use engine::game::zones::move_to_zone;
+
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut state = hero_event_game();
+    load_horde_library(&mut state, db, HORDE, ChallengeDeck::TurtleTeamUpHorde);
+    let rampage_index = state.players[0]
+        .library
+        .iter()
+        .position(|id| state.objects[id].name == "Event: Bebop's Rampage")
+        .expect("the real Turtle Team-Up deck contains Rampage");
+    let rampage = state.players[0].library.remove(rampage_index);
+    // Any further automatic reveals in this wave use actual creature cards,
+    // so a second Event cannot change either hero permanent after Rampage.
+    let followers: Vec<_> = state.players[0]
+        .library
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects[id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Creature)
+        })
+        .take(3)
+        .collect();
+    assert_eq!(followers.len(), 3);
+    for follower in followers.into_iter().rev() {
+        state.players[0].library.retain(|id| *id != follower);
+        state.players[0].library.push_front(follower);
+    }
+    state.players[0].library.push_front(rampage);
+    let create_card = |state: &mut GameState, name, owner, zone| {
+        let face = db.get_face_by_name(name).expect("real fixture card face");
+        let card = create_object_from_card_face(state, face, owner);
+        populate_back_face_if_dfc(state.objects.get_mut(&card).unwrap(), db, face);
+        move_to_zone(state, card, zone, &mut Vec::new());
+        card
+    };
+    let host = create_card(
+        &mut state,
+        "Polukranos, Unchained",
+        HERO1,
+        Zone::Battlefield,
+    );
+    let ugin = create_card(&mut state, "Ugin's Conjurant", HERO2, Zone::Battlefield);
+    for id in [host, ugin] {
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .counters
+            .insert(CounterType::Plus1Plus1, 6);
+    }
+    let giant = create_card(&mut state, "Bonecrusher Giant", HERO1, Zone::Hand);
+    for _ in 0..2 {
+        create_card(&mut state, "Mountain", HERO1, Zone::Battlefield);
+    }
+    let mut runner = GameRunner::from_state(state);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == HORDE)
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("Horde passes upkeep priority");
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player } if player == HERO1)
+    );
+    let stomp = runner
+        .cast(giant)
+        .adventure_face(false)
+        .target_player(HERO2)
+        .resolve();
+    let stomp_hits = stomp.events().iter().filter(|event| matches!(
+        event,
+        GameEvent::DamageDealt { source_id, target: TargetRef::Player(player), amount: 2, .. }
+            if *source_id == giant && *player == HERO2
+    )).count();
+    assert_eq!(
+        stomp_hits, 1,
+        "Stomp resolved during the real upkeep window"
+    );
+    assert_eq!(runner.state().objects[&giant].zone, Zone::Exile);
+    assert_eq!(runner.state().phase, Phase::Upkeep);
+    assert_eq!(runner.state().players[0].library.front(), Some(&rampage));
+
+    let mut events = begin_wave_with_budget(&mut runner, 1);
+    events.extend(drive_wave_with_answers_collecting(
+        &mut runner,
+        &mut Vec::new(),
+        |runner| {
+            panic!("the wave must not prompt: {:?}", runner.state().waiting_for);
+        },
+    ));
+    assert_wave_settled(&runner);
+    let hits: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(object),
+                amount,
+                is_combat: false,
+                ..
+            } if *source_id == rampage => Some((index, *object, *amount)),
+            _ => None,
+        })
+        .collect();
+    let [(first_hit, first_host, 2), (last_hit, last_host, 2)] = hits.as_slice() else {
+        panic!("exactly two real Rampage hits: {hits:?}")
+    };
+    assert!([*first_host, *last_host].contains(&host));
+    assert!([*first_host, *last_host].contains(&ugin));
+    for target in [host, ugin] {
+        let removals: Vec<_> = events
+            .iter()
+            .enumerate()
+            .filter_map(|(index, event)| match event {
+                GameEvent::CounterRemoved {
+                    object_id,
+                    counter_type: CounterType::Plus1Plus1,
+                    count,
+                    ..
+                } if *object_id == target => Some((index, *count)),
+                _ => None,
+            })
+            .collect();
+        let [(removal, 2)] = removals.as_slice() else {
+            panic!("{removals:?}")
+        };
+        assert!(first_hit < removal && last_hit < removal);
+        let object = &runner.state().objects[&target];
+        assert_eq!(
+            object.zone,
+            Zone::Battlefield,
+            "Rampage target {target:?}: {events:?}"
+        );
+        assert_eq!(object.damage_marked, 2);
+        assert_eq!(object.counters.get(&CounterType::Plus1Plus1), Some(&4));
+    }
+    assert!(events
+        .iter()
+        .all(|event| !matches!(event, GameEvent::DamagePrevented { .. })));
+}

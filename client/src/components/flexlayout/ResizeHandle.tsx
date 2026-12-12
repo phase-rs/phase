@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { usePreferencesStore, type FlexScaleKey } from "../../stores/preferencesStore.ts";
 
@@ -22,18 +22,29 @@ export function ResizeHandle({
   corner?: "br" | "bl";
 }) {
   const setFlexScale = usePreferencesStore((s) => s.setFlexScale);
-  const start = useRef<{ x: number; y: number; scale: number } | null>(null);
+  const start = useRef<{ x: number; y: number; scale: number; pointerId: number } | null>(null);
   // Live scale shown in a readout badge while dragging (null = not dragging).
   const [liveScale, setLiveScale] = useState<number | null>(null);
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Don't let the press also start the widget's drag.
-    e.stopPropagation();
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
-    start.current = { x: e.clientX, y: e.clientY, scale };
-    setLiveScale(scale);
-  };
+  const gripRef = useRef<HTMLDivElement>(null);
+
+  // The press is handled by a native listener on the grip, not by `onPointerDown`.
+  // The widget around it is draggable, and Framer starts that drag from a native
+  // listener of its own, which has already run by the time React dispatches a
+  // synthetic event. Only stopping the native event keeps the widget still.
+  useEffect(() => {
+    const grip = gripRef.current;
+    if (!grip) return;
+    const press = (e: PointerEvent) => {
+      e.stopPropagation();
+      (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
+      const scale = usePreferencesStore.getState().flexLayout.scales?.[scaleKey] ?? 1;
+      start.current = { x: e.clientX, y: e.clientY, scale, pointerId: e.pointerId };
+      setLiveScale(scale);
+    };
+    grip.addEventListener("pointerdown", press);
+    return () => grip.removeEventListener("pointerdown", press);
+  }, [scaleKey]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const s = start.current;
@@ -55,6 +66,13 @@ export function ResizeHandle({
     (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
   };
 
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    // Only the pointer that owns the drag can cancel it. Another pointer's cancel
+    // (a second pen or finger that pressed the same grip) leaves the drag running.
+    if (start.current?.pointerId !== e.pointerId) return;
+    handlePointerUp(e);
+  };
+
   // Overhang the corner so the (oversized, finger-friendly) hit area clears the
   // tile body. z-50 keeps it above sibling tile content so it's always grabbable.
   const placement =
@@ -67,11 +85,15 @@ export function ResizeHandle({
     // smaller inner span. Decoupling the two keeps the grip compact while the
     // finger target stays comfortable on mobile.
     <div
+      ref={gripRef}
       role="slider"
       aria-label="Resize"
-      onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
+      // A cancelled pointer (touch taken over by a scroll or system gesture)
+      // ends the drag exactly as a release does; otherwise the next move over
+      // the grip would keep resizing from the stale start.
+      onPointerCancel={handlePointerCancel}
       className={`pointer-events-auto absolute z-50 flex h-9 w-9 touch-none items-center justify-center ${placement}`}
     >
       {liveScale != null && (

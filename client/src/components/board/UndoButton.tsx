@@ -1,22 +1,22 @@
 import { useTranslation } from "react-i18next";
 
 import { undoLastAction } from "../../game/dispatch.ts";
-import { isAuthorityRemote, useGameStore } from "../../stores/gameStore.ts";
+import { hasUndoableHistory, useGameStore } from "../../stores/gameStore.ts";
 
 /**
- * Undo button for the local player, rendered attached to the player HUD beside
- * the Manual mana toggle. Undo is a single-player affordance only — multiplayer
- * games have authoritative shared state and can't safely rewind one client.
+ * Undo button for the local player, rendered attached to the player HUD.
+ * Undo is a single-player affordance only — multiplayer
+ * games have authoritative shared state and can't safely rewind one client —
+ * and is not offered once the game has ended (see `hasUndoableHistory`).
  */
 export function UndoButton() {
   const { t } = useTranslation("game");
-  const showUndo = useGameStore(
-    (s) => s.stateHistory.length > 0 && !isAuthorityRemote(s.gameMode),
-  );
+  const showUndo = useGameStore(hasUndoableHistory);
 
   if (!showUndo) return null;
   return (
     <button
+      data-undo-button=""
       onClick={() => void undoLastAction()}
       className="flex items-center gap-1 rounded-md bg-gray-800/80 px-2.5 py-1 text-[11px] font-medium text-gray-400 transition-colors hover:bg-gray-700/80 hover:text-gray-200"
     >

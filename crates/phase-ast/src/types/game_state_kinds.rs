@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::ability::{Comparator, QuantityExpr, TargetRef};
+use super::ability::{Comparator, ObjectProperty, QuantityExpr, SharedQualityRelation, TargetRef};
 use super::identifiers::ObjectId;
 use super::keywords::{Keyword, KeywordKind};
 use super::player::PlayerId;
@@ -30,29 +30,84 @@ pub enum NextSpellModifier {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type")]
+#[serde(tag = "type", from = "TargetSelectionConstraintWire")]
 pub enum TargetSelectionConstraint {
     /// CR 601.2c + CR 115.3: every chosen player target must be a different
     /// player. Attached by the modal path ("each mode must target a different
     /// player"), where distinctness spans the ability's modes rather than one
     /// instance of the word "target".
     DifferentTargetPlayers,
-    /// CR 115.1 + CR 601.2c: Object targets must be controlled by different players.
-    DifferentObjectControllers,
+    /// CR 115.1 + CR 601.2c: how the controllers of the chosen object targets
+    /// relate. `DoesNotShare`: each is controlled by a different player
+    /// ("controlled by different players"). `Shares`: one player controls them
+    /// all ("controlled by the same player").
+    ///
+    /// Backward compat: deserializes the legacy `DifferentObjectControllers`
+    /// tag, whose missing `relation` means `DoesNotShare`.
+    ObjectControllers { relation: SharedQualityRelation },
     /// CR 115.1 + CR 601.2c + CR 400.1: Object targets must come from the same
     /// player-owned zone of the given kind, e.g. "from a single graveyard".
     SameZoneOwner { zone: Zone },
-    /// CR 202.3 + CR 601.2c: the chosen target set's combined mana value must
-    /// satisfy `comparator` against `value`. `value` is a `QuantityExpr` (not
-    /// `i32` like `SearchSelectionConstraint::TotalManaValue`) because the bound
-    /// is the dynamic where-X die result (`EventContextAmount`). NOT unified with
-    /// `SearchSelectionConstraint::TotalManaValue` — different CR section
-    /// (CR 115.1 / CR 601.2c target declaration vs CR 701.23 search-set) and a
-    /// different value type.
+    /// CR 601.2c + CR 608.2b: compare the sum of a characteristic across the
+    /// announced targets against a fixed or dynamically bound threshold.
+    Total {
+        property: ObjectProperty,
+        comparator: Comparator,
+        value: QuantityExpr,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type")]
+enum TargetSelectionConstraintWire {
+    DifferentTargetPlayers,
+    #[serde(alias = "DifferentObjectControllers")]
+    ObjectControllers {
+        #[serde(default = "default_legacy_object_controllers_relation")]
+        relation: SharedQualityRelation,
+    },
+    SameZoneOwner {
+        zone: Zone,
+    },
+    Total {
+        property: ObjectProperty,
+        comparator: Comparator,
+        value: QuantityExpr,
+    },
     TotalManaValue {
         comparator: Comparator,
         value: QuantityExpr,
     },
+}
+
+impl From<TargetSelectionConstraintWire> for TargetSelectionConstraint {
+    fn from(wire: TargetSelectionConstraintWire) -> Self {
+        match wire {
+            TargetSelectionConstraintWire::DifferentTargetPlayers => Self::DifferentTargetPlayers,
+            TargetSelectionConstraintWire::ObjectControllers { relation } => {
+                Self::ObjectControllers { relation }
+            }
+            TargetSelectionConstraintWire::SameZoneOwner { zone } => Self::SameZoneOwner { zone },
+            TargetSelectionConstraintWire::Total {
+                property,
+                comparator,
+                value,
+            } => Self::Total {
+                property,
+                comparator,
+                value,
+            },
+            TargetSelectionConstraintWire::TotalManaValue { comparator, value } => Self::Total {
+                property: ObjectProperty::ManaValue,
+                comparator,
+                value,
+            },
+        }
+    }
+}
+
+fn default_legacy_object_controllers_relation() -> SharedQualityRelation {
+    SharedQualityRelation::DoesNotShare
 }
 
 /// CR 601.2d: What is being distributed (damage, counters, life).
@@ -107,8 +162,8 @@ pub enum CastingVariant {
     /// Normal spell cast — no special resolution behavior.
     #[default]
     Normal,
-    /// CR 715.4: Cast as the Adventure half. On resolution, exiled with
-    /// AdventureCreature permission and creature face restored.
+    /// CR 715.3d + CR 715.4: Cast as the Adventure half. On resolution, exiled
+    /// with AdventureCreature permission and its normal face restored.
     Adventure,
     /// CR 720.3d / CR 720.4: Cast as the Omen half. On resolution, shuffled
     /// into its owner's library with normal characteristics restored.
@@ -644,5 +699,59 @@ impl CastingVariant {
                 | CastingVariant::MoreThanMeetsTheEye
                 | CastingVariant::Disturb
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chosen_set_revision_target_total_wire_compatibility() {
+        let legacy = serde_json::json!({
+            "type": "TotalManaValue", "comparator": "LE",
+            "value": {"type": "Fixed", "value": 6}
+        });
+        let decoded: TargetSelectionConstraint = serde_json::from_value(legacy.clone()).unwrap();
+        let mut canonical = legacy;
+        canonical["type"] = "Total".into();
+        canonical["property"] = "ManaValue".into();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), canonical);
+        canonical.as_object_mut().unwrap().remove("property");
+        assert!(serde_json::from_value::<TargetSelectionConstraint>(canonical).is_err());
+
+        let numeric = serde_json::json!({"type": "TotalManaValue", "comparator": "LE", "value": 6});
+        let zone: super::super::ability::ChooseFromZoneConstraint =
+            serde_json::from_value(numeric.clone()).unwrap();
+        let search: super::super::ability::SearchSelectionConstraint =
+            serde_json::from_value(numeric.clone()).unwrap();
+        assert_eq!(serde_json::to_value(zone).unwrap(), numeric);
+        assert_eq!(serde_json::to_value(search).unwrap(), numeric);
+    }
+
+    /// A state written before `ObjectControllers` existed carries the unit tag
+    /// `DifferentObjectControllers`; it decodes as the `DoesNotShare` relation,
+    /// and both relations round-trip under the new tag.
+    #[test]
+    fn object_controllers_decodes_legacy_tag_and_round_trips() {
+        let legacy: TargetSelectionConstraint =
+            serde_json::from_str(r#"{"type":"DifferentObjectControllers"}"#)
+                .expect("legacy tag decodes");
+        assert_eq!(
+            legacy,
+            TargetSelectionConstraint::ObjectControllers {
+                relation: SharedQualityRelation::DoesNotShare,
+            }
+        );
+        for relation in [
+            SharedQualityRelation::Shares,
+            SharedQualityRelation::DoesNotShare,
+        ] {
+            let constraint = TargetSelectionConstraint::ObjectControllers { relation };
+            let json = serde_json::to_value(&constraint).expect("encodes");
+            assert_eq!(json["type"], "ObjectControllers");
+            let decoded: TargetSelectionConstraint = serde_json::from_value(json).expect("decodes");
+            assert_eq!(decoded, constraint);
+        }
     }
 }

@@ -11428,6 +11428,143 @@
                 ]
             }
         ],
+        "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle": [
+            {
+                "colorIdentity": [
+                    "W"
+                ],
+                "colors": [
+                    "W"
+                ],
+                "faceName": "Prowl, Stoic Strategist",
+                "identifiers": {
+                    "scryfallOracleId": "8dfd9baf-c3cc-4d2f-a0b0-b323b6480562"
+                },
+                "keywords": [
+                    "Convert",
+                    "Living metal",
+                    "More Than Meets the Eye"
+                ],
+                "layout": "transform",
+                "manaCost": "{3}{W}",
+                "manaValue": 4.0,
+                "name": "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle",
+                "power": "3",
+                "side": "a",
+                "subtypes": [
+                    "Robot"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "text": "More Than Meets the Eye {2}{W} (You may cast this card converted for {2}{W}.)\nWhenever Prowl attacks, exile up to one other target tapped creature or Vehicle. For as long as that card remains exiled, its owner may play it.\nWhenever a player plays a card exiled with Prowl, you draw a card and convert Prowl.",
+                "toughness": "3",
+                "type": "Legendary Artifact Creature — Robot",
+                "types": [
+                    "Artifact",
+                    "Creature"
+                ]
+            },
+            {
+                "colorIdentity": [
+                    "W"
+                ],
+                "colors": [
+                    "W"
+                ],
+                "faceName": "Prowl, Pursuit Vehicle",
+                "identifiers": {
+                    "scryfallOracleId": "8dfd9baf-c3cc-4d2f-a0b0-b323b6480562"
+                },
+                "keywords": [
+                    "Convert",
+                    "Living metal",
+                    "More Than Meets the Eye"
+                ],
+                "layout": "transform",
+                "manaValue": 4.0,
+                "name": "Prowl, Stoic Strategist // Prowl, Pursuit Vehicle",
+                "power": "2",
+                "side": "b",
+                "subtypes": [
+                    "Vehicle"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "text": "Living metal (During your turn, this Vehicle is also a creature.)\nWhenever another creature or Vehicle you control enters, put a +1/+1 counter on Prowl. If this is the second time this ability has resolved this turn, convert Prowl.",
+                "toughness": "3",
+                "type": "Legendary Artifact — Vehicle",
+                "types": [
+                    "Artifact"
+                ]
+            }
+        ],
+        "Voltaic Visionary // Volt-Charged Berserker": [
+            {
+                "colorIdentity": [
+                    "R"
+                ],
+                "colors": [
+                    "R"
+                ],
+                "faceName": "Voltaic Visionary",
+                "identifiers": {
+                    "scryfallOracleId": "8ffe9e3f-fd9f-4d8b-9467-4cd301e3c8b4"
+                },
+                "keywords": [
+                    "Transform"
+                ],
+                "layout": "transform",
+                "manaCost": "{1}{R}",
+                "manaValue": 2.0,
+                "name": "Voltaic Visionary // Volt-Charged Berserker",
+                "power": "3",
+                "side": "a",
+                "subtypes": [
+                    "Human",
+                    "Wizard"
+                ],
+                "supertypes": [],
+                "text": "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.",
+                "toughness": "1",
+                "type": "Creature — Human Wizard",
+                "types": [
+                    "Creature"
+                ]
+            },
+            {
+                "colorIdentity": [
+                    "R"
+                ],
+                "colors": [
+                    "R"
+                ],
+                "faceName": "Volt-Charged Berserker",
+                "identifiers": {
+                    "scryfallOracleId": "8ffe9e3f-fd9f-4d8b-9467-4cd301e3c8b4"
+                },
+                "keywords": [
+                    "Transform"
+                ],
+                "layout": "transform",
+                "manaValue": 2.0,
+                "name": "Voltaic Visionary // Volt-Charged Berserker",
+                "power": "4",
+                "side": "b",
+                "subtypes": [
+                    "Human",
+                    "Berserker"
+                ],
+                "supertypes": [],
+                "text": "This creature can't block.",
+                "toughness": "3",
+                "type": "Creature — Human Berserker",
+                "types": [
+                    "Creature"
+                ]
+            }
+        ],
         "Dawnhand Dissident": [
             {
                 "colorIdentity": [

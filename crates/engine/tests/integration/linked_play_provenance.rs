@@ -84,9 +84,12 @@ fn paired_link(state: &GameState, source: ObjectId, card: ObjectId) -> LinkedAbi
     let Some(ExileSupplier::Paired(pair)) = link.supplier else {
         panic!("expected a characteristic supplier, got {link:?}");
     };
-    assert_eq!(pair.creator.object_id, source);
-    assert_eq!(pair.creator.incarnation, state.objects[&source].incarnation);
-    pair
+    assert_eq!(pair.pair.creator.object_id, source);
+    assert_eq!(
+        pair.pair.creator.incarnation,
+        state.objects[&source].incarnation
+    );
+    pair.pair
 }
 
 fn cast_event(events: &[GameEvent], object: ObjectId) -> &GameEvent {

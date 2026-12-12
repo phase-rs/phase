@@ -562,6 +562,91 @@ pub fn parse_type_filter_word(input: &str) -> OracleResult<'_, TypeFilter> {
     )))
 }
 
+/// CR 702.41a: Parse the lowercase quality counted by an Affinity cost
+/// reduction, leaving any unmodeled qualifier for the caller to reject.
+pub fn parse_affinity_payload(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        // CR 111.1: Tokens may represent any permanent type.
+        value(
+            TypedFilter::permanent().properties(vec![FilterProp::Token]),
+            token_noun,
+        ),
+        // CR 700.6: Historic is a property, not a subtype.
+        map(
+            preceded(tag("historic "), parse_affinity_type_phrase),
+            |filter| filter.properties(vec![FilterProp::Historic]),
+        ),
+        // CR 205.4a: Supertypes qualify the type phrase.
+        map(
+            (parse_supertype_prefix, parse_affinity_type_phrase),
+            |(value, filter)| filter.properties(vec![FilterProp::HasSupertype { value }]),
+        ),
+        parse_affinity_type_phrase,
+    ))
+    .parse(input)
+}
+
+/// The "token"/"tokens" noun, recognized by the shared `parse_token_suffix`.
+fn token_noun(input: &str) -> OracleResult<'_, ()> {
+    match parse_token_suffix(input) {
+        Some(consumed) => Ok((&input[consumed..], ())),
+        None => Err(nom::Err::Error(nom::error::Error::new(
+            input,
+            nom::error::ErrorKind::Tag,
+        ))),
+    }
+}
+
+fn parse_affinity_type_phrase(input: &str) -> OracleResult<'_, TypedFilter> {
+    alt((
+        map(
+            (
+                parse_affinity_card_type,
+                many0(preceded(space1, parse_affinity_card_type)),
+            ),
+            |(head, tail)| {
+                tail.into_iter()
+                    .fold(TypedFilter::new(head), TypedFilter::with_type)
+            },
+        ),
+        // Keep the established Artifact + Equipment encoding for this subtype.
+        value(
+            TypedFilter::new(TypeFilter::Artifact).subtype("Equipment".to_string()),
+            terminated(
+                tag("equipment"),
+                not(nom::character::complete::alphanumeric1),
+            ),
+        ),
+        map(parse_type_filter_word, TypedFilter::new),
+    ))
+    .parse(input)
+}
+
+// CR 205.2: Only card types form a run such as "artifact creatures".
+fn parse_affinity_card_type(input: &str) -> OracleResult<'_, TypeFilter> {
+    map_opt(parse_type_filter_word, |ty| match ty {
+        TypeFilter::Artifact
+        | TypeFilter::Battle
+        | TypeFilter::Creature
+        | TypeFilter::Enchantment
+        | TypeFilter::Instant
+        | TypeFilter::Land
+        | TypeFilter::Planeswalker
+        | TypeFilter::Sorcery => Some(ty),
+        // Kindred and Scheme don't appear in Affinity type runs; the rest are
+        // not card types (CR 205.2a).
+        TypeFilter::Kindred
+        | TypeFilter::Scheme
+        | TypeFilter::Permanent
+        | TypeFilter::Card
+        | TypeFilter::Any
+        | TypeFilter::Non(_)
+        | TypeFilter::Subtype(_)
+        | TypeFilter::AnyOf(_) => None,
+    })
+    .parse(input)
+}
+
 /// CR 700.12: Parse the "outlaw"/"outlaws" head noun into a disjunction of the
 /// Assassin, Mercenary, Pirate, Rogue, and Warlock creature types. Matches the
 /// plural form first (longest-match), then requires a non-alphanumeric word
@@ -1160,6 +1245,24 @@ fn parse_keyword_match(text: &str) -> Option<KeywordMatch> {
         }
     }
 
+    // CR 702.11d + CR 702.11e: a "hexproof from [quality]" ability is a
+    // hexproof ability, so effects looking for a card with hexproof (Mwonvuli
+    // Beast Tracker) or allowing a creature with hexproof to be targeted as
+    // though it didn't have hexproof (Glaring Spotlight) must match both bare
+    // `Hexproof` and `HexproofFrom(_)`. Route unqualified `"hexproof"` to
+    // `KeywordKind::Hexproof`, leaving concrete `WithKeyword` branches (such as
+    // Kathril's bare hexproof counter) concrete.
+    if let Ok((rest, kind)) = value(
+        KeywordKind::Hexproof,
+        tag::<_, _, OracleError<'_>>("hexproof"),
+    )
+    .parse(text)
+    {
+        if rest.is_empty() {
+            return Some(KeywordMatch::Kind(kind));
+        }
+    }
+
     // CR 702.113: "card with awaken" (and the other parameterized graveyard/cast
     // keywords) is a keyword-presence meta-reference that must match by
     // discriminant, not exact payload — a `WithKeyword(Awaken { count, cost })`
@@ -1275,12 +1378,17 @@ fn parse_artifact_subtype_enchant_leg(input: &str) -> OracleResult<'_, TypeFilte
 /// shared property and supertype recognizers so Aura legality gets the same
 /// properties as ordinary target phrases.
 pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFilter> {
-    let (input, status) = opt(map_opt(
-        terminated(parse_property_filter, space1),
-        |prop| match prop {
-            FilterProp::Tapped | FilterProp::Untapped => Some(prop),
-            _ => None,
-        },
+    // CR 700.9 + CR 702.5a: "modified" restricts both the Aura spell's
+    // target and the permanent the Aura can remain attached to.
+    let (input, adjective) = opt(terminated(
+        alt((
+            value(FilterProp::Modified, tag("modified")),
+            map_opt(parse_property_filter, |prop| match prop {
+                FilterProp::Tapped | FilterProp::Untapped => Some(prop),
+                _ => None,
+            }),
+        )),
+        space1,
     ))
     .parse(input)?;
     let (input, supertype) = opt(parse_supertype_prefix).parse(input)?;
@@ -1290,7 +1398,7 @@ pub fn parse_enchant_qualified_type_leg(input: &str) -> OracleResult<'_, TypedFi
     if let Some(excluded) = excluded_subtype {
         typed = typed.with_type(excluded);
     }
-    let properties = status
+    let properties = adjective
         .into_iter()
         .chain(supertype.map(|value| FilterProp::HasSupertype { value }))
         .collect();
@@ -1436,6 +1544,16 @@ pub fn craft_materials_default() -> TargetFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enchant_modified_creature_type_leg() {
+        let (rest, filter) = parse_enchant_qualified_type_leg("modified creature").unwrap();
+        assert!(rest.is_empty());
+        assert_eq!(
+            filter,
+            TypedFilter::creature().properties(vec![FilterProp::Modified])
+        );
+    }
 
     /// CR 702.113: "card with awaken" is a parameterized-keyword presence
     /// meta-reference and must map to `KeywordMatch::Kind(Awaken)` (matched by

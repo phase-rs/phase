@@ -1,4 +1,9 @@
 {
+  "priorZoneChoices": {
+    "heading": "Scelte precedenti",
+    "declined": "Ha rinunciato",
+    "object": "Oggetto n. {{id}}"
+  },
   "playerLatency": {
     "host": "Host",
     "waiting": "In attesa",
@@ -232,7 +237,8 @@
     "resolveAll": "Risolvi tutto",
     "resolveAllTooltip": "Continua a passare la priorità mentre la pila si risolve. Una scelta richiesta o uno stop possono interromperla.",
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
-    "pass": "Passa",
+    "pass": "Passa turno",
+    "stopPassing": "Interrompi passaggio",
     "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
     "autoPassing": "Passaggio automatico fino al passo finale...",
     "resolvingStack": "Risoluzione della pila..."
@@ -392,6 +398,7 @@
   },
   "player": {
     "opponent": "Avv {{seat}}",
+    "seat": "Posto {{seat}}",
     "cardsInHand": "Carte in mano",
     "hand": "Mano",
     "creaturesAbbr": "Crt",
@@ -451,24 +458,16 @@
     "targetTotal_one": "{{count}} attaccante · {{damage}} danni",
     "targetTotal_other": "{{count}} attaccanti · {{damage}} danni"
   },
-  "fullControl": {
-    "label": "Controllo",
-    "on": "Controllo totale attivo",
-    "off": "Controllo totale disattivato",
-    "tooltip": "Mantieni le finestre di priorità invece di lasciare che i punti tranquilli passino automaticamente. Scorciatoia: F."
-  },
-  "passButton": {
-    "resolve": "Risolvi",
-    "done": "Fatto"
-  },
   "lifeTotal": {
     "playerLabel": "G{{seat}}",
+    "sharedTeam": "Vita condivisa della squadra",
     "libraryLabel": "CARTE",
     "libraryTooltip": "L'Orda non ha punti vita — il danno le fa invece macinare il grimorio. L'Orda perde quando i suoi grimori sono vuoti e non controlla creature (questo mazzo: {{library}} carte, {{creatures}} creature).",
     "creaturesLeft_one": "{{count}} creatura rimasta",
     "creaturesLeft_few": "{{count}} creature rimaste",
     "creaturesLeft_many": "{{count}} creature rimaste",
-    "creaturesLeft_other": "{{count}} creature rimaste"
+    "creaturesLeft_other": "{{count}} creature rimaste",
+    "surplus": "{{life}} punti vita, {{surplus}} sopra il totale iniziale"
   },
   "phaseStop": {
     "untapLabel": "Passo di STAP",
@@ -771,6 +770,7 @@
     "fillHint": "(maiusc+clic per aggiungere tutti di una fonte)"
   },
   "hand": {
+    "reorderCard": "Trascina {{card}} per cambiare l’ordine",
     "viewFullHand_one": "Vedi la mano completa ({{count}} carta)",
     "viewFullHand_other": "Vedi la mano completa ({{count}} carte)",
     "handLabel": "Mano {{count}}",
@@ -883,6 +883,8 @@
     "dockLeft": "Ancora la pila a sinistra",
     "dockRight": "Ancora la pila a destra",
     "casting": "Lancio…",
+    "hideAbilityText": "Nascondi il testo dell'abilità",
+    "showAbilityText": "Mostra il testo dell'abilità",
     "selectedModes": "Modalità selezionate",
     "next": "Successivo",
     "activated": "Attivata",
@@ -895,6 +897,7 @@
     "revealedCards": "Rivelata: {{cards}}",
     "paidXValue": "X={{value}}",
     "paidManaSpent": "{{amount}} mana",
+    "paidXValueWithMana": "{{x}} · {{mana}}",
     "paidColorsSpent": "{{count}} colori",
     "paidKicked": "potenziata",
     "paidKickedTimes": "potenziata ×{{count}}",
@@ -962,8 +965,9 @@
       "orPlayer": "{{noun}} o un giocatore"
     },
     "confirmTap": "Conferma TAP ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Mantieni i bersagli attuali",
+    "keepRemainingCopyTargets": "Mantieni tutti i bersagli rimanenti",
     "keepCurrentTarget": "Mantieni questo bersaglio",
+    "keepCurrentTargetAndContinue": "Mantieni questo bersaglio e continua",
     "skip": "Salta",
     "opponentChoice": "(a scelta dell'avversario)",
     "chooseNewTarget": "Scegli il nuovo bersaglio della magia",
@@ -1268,7 +1272,11 @@
       "backToDraft": "Torna al Draft",
       "continueRun": "Continua la run",
       "backToLobby": "Torna alla lobby",
-      "rematch": "Rivincita"
+      "rematch": "Rivincita",
+      "viewBoard": "Vedi il campo",
+      "showResults": "Mostra i risultati",
+      "reviewBanner": "Partita finita: revisione del campo",
+      "finalBoardUnavailable": "Campo finale non disponibile"
     },
     "abilityChoice": {
       "subtitleSneak": "Scegli quale attaccante restituire (costo di Sneak)",
@@ -1410,7 +1418,8 @@
     "toasts": {
       "connectionFailed": "Connessione fallita. Riprova o cambia server nelle Impostazioni.",
       "eliminatedSpectating": "Sei stato eliminato. Ora sei in modalità spettatore.",
-      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale"
+      "retainedTerminalUnreadable": "Impossibile leggere la consegna conservata del risultato finale",
+      "localSaveFailed": "Impossibile salvare la partita in corso."
     },
     "resumeReset": {
       "appUpdated": "L'app è stata aggiornata e la tua partita salvata è incompatibile con la nuova versione.",
@@ -1548,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Trascina per riordinare · la prima carta è pescata per prima",
+    "moveCardEarlier": "Sposta {{card}} prima",
+    "moveCardLater": "Sposta {{card}} dopo",
     "scry": {
       "title": "Profetizzare",
       "subtitle_one": "Guarda la prima {{count}} carta del tuo grimorio",
@@ -1561,6 +1572,8 @@
       "subtitleExact_other": "Seleziona {{count}} carte da mettere {{destination}}",
       "subtitleUpTo_one": "Seleziona fino a {{count}} carta da mettere {{destination}}",
       "subtitleUpTo_other": "Seleziona fino a {{count}} carte da mettere {{destination}}",
+      "subtitleManaValueUpTo_one": "Seleziona fino a {{count}} carta con valore di mana totale di {{value}} o meno da mettere {{destination}}",
+      "subtitleManaValueUpTo_other": "Seleziona fino a {{count}} carte con valore di mana totale di {{value}} o meno da mettere {{destination}}",
       "destinationTop": "in cima al tuo grimorio",
       "destinationBattlefield": "sul campo di battaglia",
       "destinationHand": "nella tua mano",
@@ -2243,7 +2256,7 @@
     "title": "Scegli avversario",
     "subtitle": "Scegli quale avversario effettua la scelta.",
     "orderTitle": "Scegli il giocatore successivo",
-    "orderSubtitle": "Scegli per chi effettuare la prossima selezione.",
+    "orderSubtitle": "Scegli a chi spetta la prossima selezione.",
     "substituteTitle": "Scegli giocatore",
     "substituteSubtitle": "Scegli chi effettua questa scelta."
   },
@@ -2584,6 +2597,7 @@
     "cost": {
       "card": "carta",
       "cards": "carte",
+      "countAnyNumber": "un numero qualsiasi di",
       "filteredCard": "carta {{types}}",
       "filteredCards": "carte {{types}}",
       "nonType": "non {{type}}",
@@ -2762,7 +2776,7 @@
   "advance": {
     "resolve": "Risolvi",
     "passPriority": "Passa priorità",
-    "toPhase": "A {{phase}}"
+    "toNextTurn": "Turno successivo"
   },
   "outsideGame": {
     "fromExile": "Dall'esilio",
@@ -2896,6 +2910,7 @@
     "heroCount": "{{count}} heroes"
   },
   "debugPanel": {
+    "checkpointOutsideActiveGame": "Questo punto di ripristino non appartiene alla partita in corso.",
     "aiDecisionVisibility": "Mostra decisioni IA",
     "aiDecisionUnavailable": "La diagnostica delle decisioni IA non è disponibile per questa partita."
   },
@@ -3174,5 +3189,36 @@
   },
   "triggerTag": {
     "more": "+{{n}} altri"
+  },
+  "priorityControl": {
+    "label": "Controllo della priorità",
+    "FullControl": "Controllo totale",
+    "Standard": "Normale",
+    "SkipLowUseWindows": "Meno soste",
+    "AutoPass": "Passa in auto",
+    "description": {
+      "FullControl": "Si ferma ogni volta che ricevi la priorità.",
+      "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
+      "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
+      "AutoPass": "Passa in ogni finestra di priorità, comprese le risposte a magie e abilità degli avversari. Si ferma solo per le decisioni che il gioco richiede a te, o finché non lo disattivi."
+    }
+  },
+  "playerBar": {
+    "detailsTitle": "Dettagli della barra",
+    "moreAria": "Mostra altri dettagli della barra"
+  },
+  "stateDisplay": {
+    "turn": {
+      "beforeGame": "Prima del turno 1",
+      "named": "Turno di {{player}}",
+      "noOwner": "Il turno continua (nessun giocatore attivo)",
+      "teamNamed": "Turno di {{team}}",
+      "theirs": "Turno dell'avversario",
+      "yourTeam": "Turno della tua squadra",
+      "yours": "Il tuo turno"
+    },
+    "status": {
+      "openingHands": "Mani iniziali"
+    }
   }
 }

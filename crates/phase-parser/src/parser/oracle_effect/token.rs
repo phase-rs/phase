@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::str::FromStr;
 
 use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::OracleError;
@@ -36,8 +35,8 @@ use super::super::oracle_static::{
 use super::super::oracle_target::{parse_direct_attacker_target, parse_target_with_ctx};
 use super::super::oracle_util::{
     comma_short_self_name, granting_self_reference_count, normalize_card_name_refs_reporting,
-    parse_count_expr, parse_count_head, parse_count_slot, parse_rounding_suffix_only,
-    rewrite_quantity_expr_rounding, strip_reminder_text, CountHead, TextPair,
+    parse_count_head, parse_count_slot, parse_rounding_suffix_only, rewrite_quantity_expr_rounding,
+    strip_reminder_text, CountHead, TextPair,
 };
 use crate::parser::oracle_ir::ast::*;
 
@@ -234,10 +233,10 @@ pub(super) fn parse_copy_token_entry_modifiers(input: &str) -> OracleResult<'_, 
     let (rest, has_count) =
         if let Ok((rest, _)) = alt((tag::<_, _, OracleError<'_>>("a "), tag("one "))).parse(rest) {
             (rest, true)
-        } else if let Some((_, rest_after)) = parse_count_expr(rest) {
-            (rest_after, true)
         } else {
-            (rest, false)
+            let (rest, count) =
+                opt(super::super::oracle_util::parse_count_expr_combinator).parse(rest)?;
+            (rest, count.is_some())
         };
     let (rest, _) = if has_count {
         opt(tag(" ")).parse(rest)?
@@ -306,8 +305,49 @@ fn parse_copy_token_trailing_entry_modifiers(
         .map(|(_, flags)| flags)
 }
 
+/// CR 607.3: "a card exiled with" selects one member of the linked pile.
+/// The ordinary target parser supplies the filter, including the card type.
+pub(super) fn chooses_linked_copy_source(input: &str) -> bool {
+    let Ok((donor, _)) = parse_copy_token_entry_modifiers(input) else {
+        return false;
+    };
+    let donor = parse_token_except_boundary(donor).map_or(donor, |(_, head)| head);
+    let Ok((tail, _)) = (
+        alt((tag("a "), tag("an "))),
+        opt(terminated(nom_primitives::parse_core_type, tag(" "))),
+        tag("card exiled with "),
+        verify(
+            crate::parser::oracle_nom::target::parse_self_reference,
+            |f| *f == TargetFilter::SelfRef,
+        ),
+    )
+        .parse(donor.trim())
+    else {
+        return false;
+    };
+    all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+        .parse(tail)
+        .is_ok()
+        || parse_copy_token_trailing_entry_modifiers(tail, false).is_some()
+}
+
 fn parse_exiled_copy_source(input: &str) -> OracleResult<'_, ()> {
     value((), tag("the exiled card")).parse(input)
+}
+
+fn complete_exiled_copy_source(input: &str) -> OracleResult<'_, ()> {
+    all_consuming(terminated(parse_exiled_copy_source, opt(tag(".")))).parse(input)
+}
+
+/// CR 607.3: only the naked singular definite operand requests a printed
+/// supplier. Entry modifiers, exceptions and indefinite operands bind separately.
+pub(crate) fn parse_direct_exiled_card_copy(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = peek(tag("create a token ")).parse(input)?;
+    let (input, _) = verify(parse_copy_token_entry_modifiers, |flags| {
+        *flags == (false, false)
+    })
+    .parse(input)?;
+    preceded(tag(" "), complete_exiled_copy_source).parse(input)
 }
 
 fn parse_copy_token_attack_destination(input: &str) -> OracleResult<'_, TokenAttackDestination> {
@@ -319,10 +359,13 @@ fn parse_copy_token_attack_destination(input: &str) -> OracleResult<'_, TokenAtt
 }
 
 fn parse_cost_paid_object_copy_target(lower: &str) -> bool {
-    matches!(
-        lower.trim_end_matches('.'),
-        "the exiled card" | "the card exiled this way"
-    )
+    complete_exiled_copy_source(lower).is_ok()
+        || all_consuming(terminated(
+            tag::<_, _, OracleError<'_>>("the card exiled this way"),
+            opt(tag(".")),
+        ))
+        .parse(lower)
+        .is_ok()
 }
 
 /// CR 707.2 + CR 707.9: Split off a trailing `[, ]except <body>` clause from a
@@ -795,13 +838,13 @@ fn parse_token_description_with_context(
     // CR 111.1 + CR 107.3c: the token count is the shared count position; its
     // noun is the token descriptor. A body with no count word is a named-token
     // preamble ("Tibalt, the Fiend-Blooded, a … token").
-    let (slot_count, slot_where_x, text) = if matches!(parse_count_head(text).0, CountHead::Absent)
-    {
-        (None, None, text)
-    } else {
-        let slot = parse_count_slot(text, &mut ctx.clone())?;
-        (Some(slot.count), slot.where_x, slot.noun)
-    };
+    let (slot_count, slot_where_x, text) =
+        if matches!(parse_count_head(text).ok()?.0, CountHead::Absent) {
+            (None, None, text)
+        } else {
+            let slot = parse_count_slot(text, &mut ctx.clone())?;
+            (Some(slot.count), slot.where_x, slot.noun)
+        };
 
     // CR 508.4 + CR 506.3a: Strip inline "that's tapped and attacking" /
     // "that is tapped and attacking" / "thats tapped and attacking" /
@@ -2131,14 +2174,11 @@ pub(super) fn map_token_keyword(text: &str) -> Option<Keyword> {
     if trimmed.eq_ignore_ascii_case("all creature types") {
         return Some(Keyword::Changeling);
     }
-    match Keyword::from_str(trimmed) {
-        Ok(Keyword::Unknown(_)) => {
+    match super::super::oracle_keyword::parse_oracle_keyword_from_str(trimmed) {
+        Some(Keyword::Unknown(_)) => {
             super::super::oracle_keyword::parse_granted_keyword_fragment(&trimmed.to_lowercase())
         }
-        Ok(keyword) => Some(keyword),
-        Err(_) => {
-            super::super::oracle_keyword::parse_granted_keyword_fragment(&trimmed.to_lowercase())
-        }
+        keyword => keyword,
     }
 }
 
@@ -2372,7 +2412,7 @@ mod tests {
                 "Create an X/X green Ooze creature token, where X is the sacrificed creature's power.",
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::CostPaidObject,
+                        scope: ObjectScope::CostPaidObject, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),
@@ -2380,7 +2420,7 @@ mod tests {
                 "Create an X/X green Ooze creature token, where X is this card's power.",
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source,
+                        scope: ObjectScope::Source, target_slot: crate::types::ability::PowerTargetSlot::Derived,
                     },
                 },
             ),
@@ -3233,8 +3273,8 @@ mod tests {
 
     /// Issue #1424 — The Scarab God activated: 4/4 black Zombie copy exceptions.
     /// CR 707.9d: with no "in addition to its other types" carve-out, color and
-    /// creature subtypes REPLACE the copied values — `SetColor` (not `AddColor`)
-    /// and `RemoveAllSubtypes { Creature }` + `AddType { Creature }`.
+    /// creature subtypes replace the copied values via `SetColor`,
+    /// `RemoveAllSubtypes { Creature }`, and `AddSubtype("Zombie")`.
     #[test]
     fn scarab_god_copy_token_carries_pt_color_and_zombie_modifications() {
         let effect = try_parse_token(
@@ -3265,7 +3305,7 @@ mod tests {
                 set: crate::types::card_type::SubtypeSet::Creature
             }
         )));
-        assert!(additional_modifications.iter().any(|m| matches!(
+        assert!(!additional_modifications.iter().any(|m| matches!(
             m,
             ContinuousModification::AddType {
                 core_type: CoreType::Creature
@@ -3317,7 +3357,7 @@ mod tests {
                 inner.as_ref(),
                 QuantityExpr::Ref {
                     qty: QuantityRef::Power {
-                        scope: ObjectScope::Source
+                        scope: ObjectScope::Source, ..
                     }
                 }
             )

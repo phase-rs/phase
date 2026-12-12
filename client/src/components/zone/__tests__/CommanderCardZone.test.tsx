@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameAction, GameObject, PlayerId, WaitingFor } from "../../../adapter/types.ts";
@@ -21,6 +21,7 @@ import { CommanderCardZone, ConspiracyCardZone } from "../CommanderCardZone.tsx"
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
 }));
 
 const dockDisplay = vi.hoisted(() => ({ mode: "compact" as "compact" | "inline" }));
@@ -156,6 +157,22 @@ describe("CommanderCardZone commander ninjutsu (issue #5239)", () => {
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
+  it("blocks a cancelled pointer's ninjutsu click without blocking keyboard activation", () => {
+    const action = ninjutsuAction(9);
+    seedStores([action]);
+    render(<CommanderCardZone playerId={0} />);
+    const card = screen.getByRole("button");
+    const contact = { pointerId: 1, isPrimary: true, button: 0, pointerType: "mouse" };
+    fireEvent.pointerDown(card, contact);
+    act(() => useGameStore.setState({ pendingUndoId: 7 }));
+    act(() => useGameStore.setState({ pendingUndoId: null }));
+    fireEvent.pointerUp(card, contact);
+    fireEvent.click(card, { detail: 1 });
+    expect(dispatchAction).not.toHaveBeenCalled();
+    fireEvent.click(card, { detail: 0 });
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(action);
+  });
+
   it("identifies the commander card for contextual errors", () => {
     seedStores([castAction()]);
 
@@ -178,6 +195,19 @@ describe("CommanderCardZone commander ninjutsu (issue #5239)", () => {
       objectId: COMMANDER_ID,
       actions,
     });
+  });
+
+  it("rings the commander while the ninjutsu chooser is open", () => {
+    seedStores([ninjutsuAction(9), ninjutsuAction(12)]);
+    const { container } = render(<CommanderCardZone playerId={0} />);
+    const ring = () => container.querySelector('[data-ability-choice-ring="true"]');
+    expect(ring()).toBeNull();
+
+    fireEvent.click(screen.getByRole("button"));
+    expect(ring()).toHaveClass("shadow-[0_0_0_2px_#67e8f9,0_0_14px_4px_rgba(103,232,249,0.55)]");
+
+    act(() => useUiStore.getState().setPendingAbilityChoice(null));
+    expect(ring()).toBeNull();
   });
 
   it("inspects (does not cast) on a single click when only a cast action is legal", () => {

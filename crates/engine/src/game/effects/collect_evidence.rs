@@ -310,11 +310,10 @@ fn complete_cost_payment(
     match resume {
         CollectEvidenceResume::Casting {
             pending_cast,
-            source,
+            source: _,
         } => {
             let mut pending = *pending_cast;
             pending.ability.context.additional_cost_paid = true;
-            pending.additional_cost_source = source;
             // CR 602.2b: An ACTIVATED ability paying collect evidence as its cost
             // (Kylox's Voltstrider) goes on the stack via the activation
             // authority, not the spell-cast path. The exile loop above already
@@ -616,6 +615,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,

@@ -178,6 +178,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         );
     obj.abilities = Arc::new(abilities.clone());
     obj.static_definitions = card_face.static_abilities.clone().into();
+    obj.static_grant_timestamps.clear();
     // CR 702.148a-b: Carry the cleave-cost ability set onto the object so the
     // casting flow can swap it in when the spell is cast for its cleave cost.
     obj.cleave_variant = card_face.cleave_variant.clone();
@@ -351,6 +352,7 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.replace_keywords(back_face.keywords.clone());
     obj.abilities = Arc::new(back_face.abilities.clone());
     obj.static_definitions = back_face.static_definitions.clone();
+    obj.static_grant_timestamps.clear();
     obj.color = back_face.color.clone();
     obj.base_power = back_face.power;
     obj.base_toughness = back_face.toughness;
@@ -980,6 +982,7 @@ pub fn apply_copiable_values(
             &values.replacement_definitions,
         );
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    obj.static_grant_timestamps.clear();
     // CR 709.5b + CR 707.2: carry the copied Room half data. Layer-derived —
     // the Step-1 seed clears it, so it expires with this copy effect.
     obj.copied_room_halves = values.room_halves.clone();
@@ -1012,6 +1015,7 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.abilities = Arc::clone(&values.abilities);
     obj.replacement_definitions = Arc::clone(&values.replacement_definitions).into();
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    obj.static_grant_timestamps.clear();
 
     obj.base_name = values.name.clone();
     obj.base_mana_cost = values.mana_cost.clone();
@@ -1892,7 +1896,7 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
     // "choose a land card name") leaves the AI with zero legal candidates after a
     // game is restored from a persisted snapshot, deadlocking the session.
     if state.all_card_names.is_empty() {
-        state.all_card_names = db.card_names().into();
+        state.all_card_names = db.card_names();
     }
 
     // CR 400.11 + CR 400.11b: stock the sealed-booster shelf for a game that can
@@ -3012,7 +3016,7 @@ mod tests {
                 state
                     .format_config
                     .validate_for_player_count(state.players.len() as u8)?;
-                state.all_card_names = db.card_names().into();
+                state.all_card_names = db.card_names();
                 rehydrate_game_from_card_db_with_finalization(
                     state,
                     &db,
@@ -5228,6 +5232,10 @@ mod tests {
             .collect();
         assert!(!scenario.state.meld_pair_registry.is_empty());
         assert_eq!(scenario.state.all_card_names.len(), db.card_names().len());
+        assert!(
+            std::sync::Arc::ptr_eq(&scenario.state.all_card_names, &db.card_names()),
+            "the game shares the database's card-name allocation"
+        );
         assert_eq!(
             db.face_index.typed_face_count(),
             game_faces + meld_faces.len()

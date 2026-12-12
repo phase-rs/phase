@@ -25,7 +25,7 @@
 //! encode is an independent link.
 
 use super::triggers::{trigger_source_context_for_latch, PendingTrigger, PendingTriggerContext};
-use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
+use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult, ZoneMoveTerminalResult};
 use crate::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
@@ -101,16 +101,17 @@ pub(crate) fn finish_encode(
     card_id: ObjectId,
     creature_id: ObjectId,
     events: &mut Vec<GameEvent>,
-) -> ZoneMoveResult {
+) -> ZoneMoveTerminalResult {
     // CR 702.99a + CR 614.6: the cipher card exiles itself on resolution. Route
     // through the zone-change pipeline so a board-wide `Moved` "would be exiled →
     // ... instead" redirect is consulted (none target Exile in the current pool
     // today, but a future redirect could send the card elsewhere or surface a
     // CR 616.1 ordering choice). The card moves itself, attributed to its own
     // object id.
-    let result = zone_pipeline::move_object(
+    let result = zone_pipeline::move_object_with_terminal(
         state,
         ZoneMoveRequest::effect(card_id, Zone::Exile, card_id),
+        &[],
         events,
     );
     // CR 702.99b: only record the encoded relationship once the card has
@@ -119,8 +120,10 @@ pub(crate) fn finish_encode(
     // could send the card to a different zone — in either case the card is not
     // encoded, so the link must NOT be recorded. The redirect-safe zone check is
     // the single guard that covers both cases.
-    if matches!(result, ZoneMoveResult::Done)
-        && state.objects.get(&card_id).map(|o| o.zone) == Some(Zone::Exile)
+    if matches!(
+        result,
+        ZoneMoveTerminalResult::Completed(crate::types::game_state::ZoneMoveCompletion::Moved)
+    ) && state.objects.get(&card_id).map(|o| o.zone) == Some(Zone::Exile)
     {
         add_encode_link(state, card_id, creature_id);
     }
@@ -292,7 +295,10 @@ pub(crate) fn handle_encode_choice(
     let controller = state.objects.get(&card_id).map(|o| o.controller);
     let chosen = creature
         .filter(|id| controller.is_some_and(|c| legal_encode_creatures(state, c).contains(id)));
-    match chosen {
+    let owes_encode = matches!(state.resolving_stack_outcome,
+        Some(crate::types::game_state::StackReportDebt::Instructions { entry }) if entry == card_id);
+    let start = events.len();
+    let result = match chosen {
         // CR 702.99a–b: the encode self-exile is normally non-pausing (no
         // Exile-targeting `Moved` redirect exists today), but a future redirect
         // could surface a CR 616.1 ordering choice — propagate `finish_encode`'s
@@ -309,12 +315,36 @@ pub(crate) fn handle_encode_choice(
         // choice (two simultaneous redirects) is parked centrally by
         // `move_object`; the caller surfaces the parked prompt instead of
         // returning to priority.
-        None => zone_pipeline::move_object(
+        None => zone_pipeline::move_object_with_terminal(
             state,
             ZoneMoveRequest::spell_resolution_default(card_id, Zone::Graveyard),
+            &[],
             events,
         ),
+    };
+    if owes_encode {
+        super::stack::owe_spell_delivery(
+            state,
+            if chosen.is_some() {
+                Zone::Exile
+            } else {
+                Zone::Graveyard
+            },
+            crate::types::events::StackResolutionOutcome::Resolved,
+        );
+        match result {
+            ZoneMoveTerminalResult::Completed(_) => {
+                if let Some(spell) = state.resolving_stack_object {
+                    super::stack::complete_parked_spell_delivery(state, spell, events);
+                }
+            }
+            ZoneMoveTerminalResult::NeedsChoice(_)
+            | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
+                super::stack::publish_delivered_stack_report(state, events, start)
+            }
+        }
     }
+    result.into_zone_move_result()
 }
 
 /// CR 702.99c: "Whenever this creature deals combat damage to a player, its
@@ -407,6 +437,7 @@ fn recast_trigger(
         description: Some("Cipher — cast a copy of the encoded card".to_string()),
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })

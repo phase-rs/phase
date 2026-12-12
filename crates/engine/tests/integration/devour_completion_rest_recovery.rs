@@ -87,6 +87,7 @@ fn deferred_draw_trigger() -> PendingTriggerContext {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     })
@@ -145,6 +146,62 @@ fn captured_devour_rest_shape_recovers_before_a_stale_pass_can_start_the_next_tu
     assert!(state.priority_passes.is_empty());
     assert_eq!(state.priority_pass_count, 0);
     assert_eq!(result.waiting_for, state.waiting_for);
+}
+
+/// CR 117.3d: the repaired stale pass applied nothing, so it opens no new priority window: the
+/// window counter holds although `waiting_for` moved to the active player and the revision bumped
+/// (intentionally silent to the opponent). A later real pass is an applied action and advances it.
+#[test]
+fn a_repaired_stale_pass_opens_no_priority_window_but_the_next_real_pass_does() {
+    let mut state = GameState::new(FormatConfig::free_for_all(), 4, 0xB152_FCBF);
+    state.phase = Phase::Cleanup;
+    state.active_player = P3;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+    state.priority_pass_count = 3;
+    state.priority_passes.extend([P0, P1, P3]);
+    state.resolving_stack_entry = Some(StackEntry {
+        id: ObjectId(347),
+        source_id: ObjectId(347),
+        controller: P3,
+        kind: StackEntryKind::Spell {
+            card_id: CardId(347),
+            ability: None,
+            casting_variant: CastingVariant::Normal,
+            actual_mana_spent: 4,
+        },
+    });
+    state
+        .resolution_stack
+        .push_post_replacement(PostReplacementDrainStack::default());
+    state.push_devour_change_zone_snapshot([ObjectId(27), ObjectId(31)].into_iter().collect());
+    state.priority_windows_opened = 4;
+    let revision = state.state_revision;
+
+    apply(&mut state, P2, GameAction::PassPriority)
+        .expect("the stale captured pass repairs the ownerless rest state");
+
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P3 },
+        "reach: the repair moved priority to the active player"
+    );
+    assert!(
+        state.state_revision > revision,
+        "the repair bumped the revision"
+    );
+    assert_eq!(
+        state.priority_windows_opened, 4,
+        "CR 117.3d: a repaired stale pass applied nothing, so no window opens"
+    );
+
+    apply(&mut state, P3, GameAction::PassPriority).expect("a real pass is applied");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "reach: the real pass ended at ordinary Priority, got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(state.priority_windows_opened, 5);
 }
 
 /// An actor unauthorized in the captured window cannot consume the recovery
@@ -507,10 +564,74 @@ fn a_stale_pass_does_not_recover_a_devour_rest_owing_a_final_part() {
             .iter()
             .filter(|event| matches!(
                 event,
-                GameEvent::StackResolved { object_id } if *object_id == spell
+                GameEvent::StackResolved { object_id, .. } if *object_id == spell
             ))
             .count(),
         0,
         "nothing reports the spell resolved"
     );
+}
+
+#[test]
+fn devour_rest_cannot_discharge_an_abilitys_outstanding_instruction_report() {
+    use engine::game::{scenario::GameScenario, scenario_db::GameScenarioDbExt};
+    use engine::types::game_state::CastPaymentMode;
+    let db = crate::support::shared_card_db().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, db);
+    let discard = s.add_real_card(P0, "Island", Zone::Hand, db);
+    s.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut runner = s.build();
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: looter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    let entry = runner.state().stack.back().unwrap().id;
+    runner.act(GameAction::PassPriority).unwrap();
+    let prompt = runner.act(GameAction::PassPriority).unwrap();
+    assert!(matches!(
+        prompt.waiting_for,
+        WaitingFor::DiscardChoice { .. }
+    ));
+    let reports = |events: &[GameEvent]| {
+        events
+            .iter()
+            .filter(|event| {
+                matches!(event,
+        GameEvent::StackResolved { object_id, .. } if *object_id == entry)
+            })
+            .count()
+    };
+    assert_eq!(reports(&prompt.events), 0);
+    let raw = serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+    assert_eq!(
+        raw["state"]["resolving_stack_outcome"]["Instructions"]["entry"],
+        serde_json::json!(entry)
+    );
+    let mut rest = runner.state().clone();
+    *rest.resolution_stack = Default::default();
+    rest.resolution_stack
+        .push_post_replacement(PostReplacementDrainStack::default());
+    rest.push_devour_change_zone_snapshot([looter].into_iter().collect());
+    rest.waiting_for = WaitingFor::Priority { player: P0 };
+    rest.priority_player = P0;
+    assert!(PersistedGameState::capture(rest).into_game_state().is_err());
+    let mut honest = serde_json::from_value::<PersistedGameState>(raw)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    let done = apply(
+        &mut honest,
+        P0,
+        GameAction::SelectCards {
+            cards: vec![discard],
+        },
+    )
+    .unwrap();
+    assert_eq!(honest.objects[&discard].zone, Zone::Graveyard);
+    assert_eq!(reports(&done.events), 1);
 }

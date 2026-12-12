@@ -415,12 +415,12 @@ pub fn resolve(
 
     bind_contextual_filter_to_condition(&mut condition, &ability.targets);
 
-    // CR 603.7b: "until your next turn" is fixed at CREATION. The parser emits the
+    // CR 603.7b: The next-turn window is fixed at creation. The parser emits the
     // symbolic `AfterCreationTurn` floor (compile-time AST has no runtime turn
     // number); stamp it to the actual creation turn here, mirroring the
     // `AtNextPhaseForPlayer` gate rewrite below.
     if let DelayedTriggerCondition::WheneverEvent {
-        expiry: crate::types::ability::WheneverEventExpiry::UntilControllersNextTurn { after },
+        expiry: crate::types::ability::WheneverEventExpiry::UntilControllersNextTurn { after, .. },
         ..
     } = &mut condition
     {
@@ -470,6 +470,11 @@ pub fn resolve(
     // result when the delayed ability is created. The later upkeep may see an
     // entirely different battlefield, so the token body stores a fixed count.
     if let Some((result_id, spec)) = &ability.reads_return_result {
+        let crate::types::ability::InstructionResultRead::ZoneChanges(spec) = spec else {
+            return Err(EffectError::InvalidParam(
+                "delayed effect requires a zone-change instruction reader".to_string(),
+            ));
+        };
         let occurrence = state
             .active_return_result_occurrence
             .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
@@ -478,6 +483,9 @@ pub fn resolve(
             .get(&occurrence)
             .and_then(|frame| frame.get(result_id))
             .ok_or_else(|| EffectError::MissingParam("settled return result".to_string()))?;
+        let records = records.zone_changes().ok_or_else(|| {
+            EffectError::InvalidParam("expected a zone-change instruction result".to_string())
+        })?;
         if spec.recipient != crate::types::ability::ControllerRef::You {
             return Err(EffectError::InvalidParam(
                 "unsupported return recipient".to_string(),
@@ -949,7 +957,28 @@ pub fn resolve(
     // (Mirror March #5966) does not make every per-win delayed exile re-resolve
     // to only the final win's token at end-step. Must run while the effect still
     // reads `LastCreated` and before `targets` is consumed downstream.
-    if !snapshot_targets.is_empty() && effect_references_last_created(&delayed_ability.effect) {
+    if state.last_created_token_ids.is_empty()
+        && matches!(
+            &delayed_ability.effect,
+            Effect::ChangeZone {
+                target: TargetFilter::LastCreated,
+                ..
+            } | Effect::ChangeZoneAll {
+                target: TargetFilter::LastCreated,
+                ..
+            } | Effect::Sacrifice {
+                target: TargetFilter::LastCreated,
+                ..
+            }
+        )
+    {
+        // CR 603.7c + CR 609.3: no object was created for this cleanup.
+        // Keep the trigger and its continuation. Leaving a live LastCreated
+        // operand here could move a token from a later resolution.
+        delayed_ability.effect = Effect::NoOp;
+    } else if !snapshot_targets.is_empty()
+        && effect_references_last_created(&delayed_ability.effect)
+    {
         rebind_last_created_to_parent_target(&mut delayed_ability.effect);
     }
 
@@ -1684,10 +1713,10 @@ fn condition_filter_groups(condition: &mut DelayedTriggerCondition) -> Vec<Vec<&
         .collect()
     }
     match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => vec![vec![filter]],
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => vec![vec![filter]],
         DelayedTriggerCondition::WheneverEvent { trigger, .. } => {
             vec![trigger_filters(trigger)]
         }
@@ -1959,10 +1988,10 @@ fn identity_filter(targets: Vec<TargetFilter>, empty: TargetFilter) -> TargetFil
 
 fn bind_tracked_set_to_condition(condition: &mut DelayedTriggerCondition, real_id: TrackedSetId) {
     let filter = match condition {
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => filter,
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. } => filter,
         _ => return,
     };
 
@@ -2408,6 +2437,8 @@ fn bind_tracked_set_to_effect(effect: &mut Effect, real_id: TrackedSetId) {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                // CR 303.4f: a `ChangeZone` has no host restriction to carry over.
+                host_restriction: None,
             };
         }
         _ => {}
@@ -2656,10 +2687,10 @@ fn condition_names_referent_zone_change(condition: &DelayedTriggerCondition) -> 
         // referent; filtered on `SelfRef` it is the SOURCE's zone change.
         // `WhenEntersBattlefield` gets IDENTICAL treatment to the departure
         // family — an entry moves the referent exactly as a departure does.
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter } => {
+        DelayedTriggerCondition::WhenDies { filter, .. }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter, .. }
+        | DelayedTriggerCondition::WhenDiesOrExiled { filter, .. }
+        | DelayedTriggerCondition::WhenEntersBattlefield { filter, .. } => {
             filter_names_parent_object_subject(filter)
         }
 
@@ -2690,9 +2721,9 @@ mod tests {
     use crate::game::game_object::GameObject;
     use crate::types::ability::{
         AbilityDefinition, AbilityKind, BounceSelection, ControllerRef, DamageKindFilter,
-        DelayedTriggerCondition, Effect, ExtraPhaseAnchor, ExtraPhaseRecipient, ManaProduction,
-        ObjectScope, ParentTargetMissingReason, PtValue, QuantityExpr, QuantityRef,
-        TargetReadOrigin, TriggerDefinition, TypedFilter,
+        DelayedTriggerCondition, DelayedTriggerLifetime, Effect, ExtraPhaseAnchor,
+        ExtraPhaseRecipient, ManaProduction, ObjectScope, ParentTargetMissingReason, PtValue,
+        QuantityExpr, QuantityRef, TargetReadOrigin, TriggerDefinition, TypedFilter,
     };
     use crate::types::identifiers::{CardId, ExtraPhaseId, ObjectId, TrackedSetId};
     use crate::types::mana::ManaCost;
@@ -2868,6 +2899,7 @@ mod tests {
                 Effect::CreateDelayedTrigger {
                     condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: TargetFilter::ParentTarget,
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                     effect: Box::new(AbilityDefinition::new(
                         AbilityKind::Spell,
@@ -3233,6 +3265,7 @@ mod tests {
             (
                 DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::Any,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 Some(departure_event.clone()),
                 false,
@@ -3321,15 +3354,19 @@ mod tests {
             },
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenEntersBattlefield {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::Any,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenNextEvent {
                 trigger: trigger(),
@@ -4158,6 +4195,7 @@ mod tests {
         let attacking_bear = ObjectId(10);
         state.current_trigger_event = Some(GameEvent::BlockersDeclared {
             assignments: vec![(blocker_asp, attacking_bear)],
+            blocker_incarnations: Vec::new(),
         });
 
         let effect_def = AbilityDefinition::new(
@@ -4808,6 +4846,7 @@ mod tests {
                     trigger: Box::new(trigger),
                     expiry: WheneverEventExpiry::UntilControllersNextTurn {
                         after: TurnGate::AfterCreationTurn,
+                        ends: crate::types::ability::NextTurnExpiryBoundary::Start,
                     },
                 },
                 effect: Box::new(effect_def),
@@ -4830,6 +4869,7 @@ mod tests {
             *expiry,
             WheneverEventExpiry::UntilControllersNextTurn {
                 after: TurnGate::After(7),
+                ends: crate::types::ability::NextTurnExpiryBoundary::Start,
             },
             "AfterCreationTurn must be stamped to After(creation turn = 7)"
         );
@@ -4860,6 +4900,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let ability = ResolvedAbility::new(
@@ -4920,6 +4961,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let ability = ResolvedAbility::new(
@@ -5005,6 +5047,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         ));
         let ability = ResolvedAbility::new(
@@ -5087,6 +5130,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let effect_def = AbilityDefinition::new(
@@ -5165,6 +5209,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
         );
         let nested_delayed = AbilityDefinition::new(
@@ -5373,15 +5418,19 @@ mod tests {
         for condition in [
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenEntersBattlefield {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenDiesOrExiled {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
         ] {
             for reason in [
@@ -5459,6 +5508,7 @@ mod tests {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(effect_def),
                 uses_tracked_set: true,
@@ -5481,6 +5531,7 @@ mod tests {
                 filter: TargetFilter::TrackedSet {
                     id: TrackedSetId(1)
                 },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             "tracked-set delayed trigger conditions must match only the captured objects"
         );
@@ -5495,14 +5546,20 @@ mod tests {
         let conditions = [
             DelayedTriggerCondition::WhenDies {
                 filter: composite.clone(),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: composite.clone(),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             DelayedTriggerCondition::WhenEntersBattlefield {
                 filter: composite.clone(),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
-            DelayedTriggerCondition::WhenDiesOrExiled { filter: composite },
+            DelayedTriggerCondition::WhenDiesOrExiled {
+                filter: composite,
+                lifetime: DelayedTriggerLifetime::Persistent,
+            },
         ];
 
         for condition in conditions {
@@ -5547,20 +5604,24 @@ mod tests {
             let expected = match condition {
                 DelayedTriggerCondition::WhenDies { .. } => DelayedTriggerCondition::WhenDies {
                     filter: expected_filter,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 DelayedTriggerCondition::WhenLeavesPlayFiltered { .. } => {
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: expected_filter,
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     }
                 }
                 DelayedTriggerCondition::WhenEntersBattlefield { .. } => {
                     DelayedTriggerCondition::WhenEntersBattlefield {
                         filter: expected_filter,
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     }
                 }
                 DelayedTriggerCondition::WhenDiesOrExiled { .. } => {
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: expected_filter,
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     }
                 }
                 other => panic!("unexpected zone condition {other:?}"),
@@ -5573,6 +5634,7 @@ mod tests {
                 filter: TargetFilter::And {
                     filters: vec![TargetFilter::SelfRef, controlled],
                 },
+                lifetime: DelayedTriggerLifetime::Persistent,
             }
         ));
     }
@@ -5599,6 +5661,7 @@ mod tests {
                     filter: TargetFilter::And {
                         filters: vec![TargetFilter::ParentTarget, controller_filter.clone()],
                     },
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(effect),
                 uses_tracked_set: false,
@@ -5617,6 +5680,7 @@ mod tests {
                         controller_filter,
                     ],
                 },
+                lifetime: DelayedTriggerLifetime::Persistent,
             }
         );
     }
@@ -5646,6 +5710,7 @@ mod tests {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenDies {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(effect_def),
                 uses_tracked_set: true,
@@ -5661,6 +5726,7 @@ mod tests {
             state.delayed_triggers[0].condition,
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::SpecificObject { id: victim },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             "single-target WhenDies must bind ParentTarget to the chosen victim, \
              not leave it unbound (0 tokens on Scarblade's Malice)"
@@ -5694,6 +5760,7 @@ mod tests {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(effect_def),
                 uses_tracked_set: true,
@@ -5711,6 +5778,7 @@ mod tests {
                 filter: TargetFilter::TrackedSet {
                     id: TrackedSetId(1)
                 },
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             "tracked-set condition rewrite must run BEFORE the single-target \
              contextual bind, so ParentTarget → TrackedSet passes through untouched"
@@ -5736,6 +5804,7 @@ mod tests {
             Effect::CreateDelayedTrigger {
                 condition: DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::SelfRef,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 effect: Box::new(effect_def),
                 uses_tracked_set: false,
@@ -5751,6 +5820,7 @@ mod tests {
             state.delayed_triggers[0].condition,
             DelayedTriggerCondition::WhenLeavesPlayFiltered {
                 filter: TargetFilter::SelfRef,
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             "SelfRef condition filters must pass through the contextual bind unchanged"
         );
@@ -6042,6 +6112,7 @@ mod tests {
                 &mut fixture,
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: TargetFilter::ParentTarget,
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
                 return_to_battlefield(),
                 vec![],
@@ -7200,6 +7271,37 @@ mod tests {
         (state, create, tokens)
     }
 
+    #[test]
+    fn empty_token_cleanup_keeps_the_independent_delayed_instruction() {
+        let (mut state, mut create, later_tokens) =
+            last_created_sacrifice_fixture(DelayedTriggerCondition::AtNextPhase {
+                phase: Phase::End,
+            });
+        state.last_created_token_ids.clear();
+        let Effect::CreateDelayedTrigger { effect, .. } = &mut create.effect else {
+            unreachable!()
+        };
+        effect.sub_ability = Some(Box::new(AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            },
+        )));
+
+        let mut events = Vec::new();
+        resolve(&mut state, &create, &mut events).unwrap();
+        let [trigger] = state.delayed_triggers.as_slice() else {
+            panic!("the delayed ability must still register");
+        };
+        let fired = trigger.ability.clone();
+        state.last_created_token_ids = later_tokens.clone();
+        let life = state.players[0].life;
+        crate::game::effects::resolve_ability_chain(&mut state, &fired, &mut events, 0).unwrap();
+        assert_eq!(state.players[0].life, life + 3);
+        assert!(later_tokens.iter().all(|id| state.battlefield.contains(id)));
+    }
+
     /// CR 603.7c + CR 400.7: the `LastCreated` snapshot records the incarnation of
     /// each referent, so a token that has left the battlefield by the time the
     /// delayed ability resolves is recognised as gone instead of the ability
@@ -7239,6 +7341,7 @@ mod tests {
         let (mut state, create, tokens) =
             last_created_sacrifice_fixture(DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent,
             });
 
         let mut events = Vec::new();
@@ -7307,6 +7410,7 @@ mod tests {
                 library_position: None,
                 library_shuffle: Default::default(),
                 random_order: false,
+                host_restriction: None,
             },
             vec![],
             ObjectId(100),
@@ -7468,22 +7572,26 @@ mod tests {
 
         // The referent's OWN zone change ⇒ no pin.
         assert!(condition_names_referent_zone_change(&C::WhenDies {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         assert!(condition_names_referent_zone_change(
             &C::WhenLeavesPlayFiltered {
-                filter: TargetFilter::ParentTarget
+                filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent
             }
         ));
         assert!(condition_names_referent_zone_change(&C::WhenDiesOrExiled {
-            filter: TargetFilter::ParentTarget
+            filter: TargetFilter::ParentTarget,
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         // The B-R3-2 arm: entry is a zone change too. `zones.rs` bumps the
         // incarnation unconditionally on `to == Battlefield`, so pinning this
         // would make the card a permanent no-op at 100% of firings.
         assert!(condition_names_referent_zone_change(
             &C::WhenEntersBattlefield {
-                filter: TargetFilter::ParentTarget
+                filter: TargetFilter::ParentTarget,
+                lifetime: DelayedTriggerLifetime::Persistent
             }
         ));
         assert!(condition_names_referent_zone_change(&C::WhenLeavesPlay {
@@ -7495,16 +7603,19 @@ mod tests {
         // SOURCE's departure (Animate Dead's Aura, Golden Guardian's own
         // death), which leaves the REFERENT's expected zone unchanged.
         assert!(!condition_names_referent_zone_change(&C::WhenDies {
-            filter: TargetFilter::SelfRef
+            filter: TargetFilter::SelfRef,
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         assert!(!condition_names_referent_zone_change(
             &C::WhenLeavesPlayFiltered {
-                filter: TargetFilter::SelfRef
+                filter: TargetFilter::SelfRef,
+                lifetime: DelayedTriggerLifetime::Persistent
             }
         ));
         assert!(!condition_names_referent_zone_change(
             &C::WhenEntersBattlefield {
-                filter: TargetFilter::SelfRef
+                filter: TargetFilter::SelfRef,
+                lifetime: DelayedTriggerLifetime::Persistent
             }
         ));
 
@@ -7525,22 +7636,26 @@ mod tests {
         // SITE having moved below a binder — see T-D1, which is the test that
         // detects that.
         assert!(!condition_names_referent_zone_change(&C::WhenDies {
-            filter: TargetFilter::SpecificObject { id: ObjectId(3) }
+            filter: TargetFilter::SpecificObject { id: ObjectId(3) },
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         assert!(!condition_names_referent_zone_change(&C::WhenDies {
             filter: TargetFilter::TrackedSet {
                 id: TrackedSetId(1)
-            }
+            },
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         assert!(!condition_names_referent_zone_change(&C::WhenDies {
-            filter: TargetFilter::Any
+            filter: TargetFilter::Any,
+            lifetime: DelayedTriggerLifetime::Persistent
         }));
         // Lagrella's post-bind shape.
         assert!(!condition_names_referent_zone_change(
             &C::WhenEntersBattlefield {
                 filter: TargetFilter::TrackedSet {
                     id: TrackedSetId(1)
-                }
+                },
+                lifetime: DelayedTriggerLifetime::Persistent
             }
         ));
     }

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Power quantities distinguish legacy creature-slot derivation, announcement with a printed target filter, and reading a previously announced target. An older peer would derive a generic creature slot, losing the printed restriction or introducing an extra target."
+}

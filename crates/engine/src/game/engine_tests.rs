@@ -20,7 +20,7 @@ use crate::types::format::FormatConfig;
 use crate::types::game_state::PostReplacementDrainStack;
 use crate::types::game_state::{
     ActionResult, CastPaymentMode, CastingVariant, PendingCast, ProductionOverride,
-    TargetSelectionProgress, WaitingFor,
+    TapsForManaOccurrence, TargetSelectionProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, TriggerFiring};
 use crate::types::log::{GameLogEntry, LogCategory, LogSegment};
@@ -106,6 +106,7 @@ fn restored_stack_automation_presentation_bounds_transport_but_retains_full_engi
     let mut events: Vec<_> = (0..event_count - 1)
         .map(|id| GameEvent::StackResolved {
             object_id: ObjectId(id),
+            outcome: crate::types::events::StackResolutionOutcome::Resolved,
         })
         .collect();
     events.push(GameEvent::GameOver { winner: Some(P0) });
@@ -185,6 +186,7 @@ fn restored_stack_automation_presentation_distinguishes_noop_progress_and_repair
                 GameEvent::PriorityPassed { player_id: P0 },
                 GameEvent::StackResolved {
                     object_id: ObjectId(1),
+                    outcome: crate::types::events::StackResolutionOutcome::Resolved,
                 },
             ],
             vec![restored_automation_log_entry(1)],
@@ -349,6 +351,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
         description: None,
         may_trigger_origin: None,
         subject_match_count: None,
+        damage_total: None,
         die_result: None,
         provenance: None,
     };
@@ -366,6 +369,7 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
             description: None,
             source_name: "Pinger".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -378,7 +382,8 @@ fn pending_trigger_with_no_legal_target_at_choose_time_drops_not_errors() {
     state.pending_trigger_firing = Some(TriggerFiring::Ordinary);
     let stack_len_before = state.stack.len();
 
-    let result = begin_pending_trigger_target_selection(&mut state, &mut Vec::new());
+    let mut selection_events = Vec::new();
+    let result = begin_pending_trigger_target_selection(&mut state, &mut selection_events);
 
     assert!(
         matches!(result, Ok(None)),
@@ -514,6 +519,7 @@ fn terminal_reconcile_does_not_run_sbas_for_cant_lose_player() {
         up_to: false,
         unless_filter: None,
         discard_frame: None,
+        occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
     };
     let original_waiting_for = state.waiting_for.clone();
     let mut result = ActionResult::applied(Vec::new(), original_waiting_for.clone());
@@ -539,6 +545,7 @@ fn terminal_reconcile_runs_player_loss_sba_for_unprotected_player() {
         up_to: false,
         unless_filter: None,
         discard_frame: None,
+        occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
     };
     let mut result = ActionResult::applied(Vec::new(), state.waiting_for.clone());
 
@@ -3533,6 +3540,7 @@ fn unlock_door_restricted_mana_rejected_for_effect_and_spell_payments() {
         source_types: &["Artifact".to_string()],
         source_subtypes: &["Equipment".to_string()],
         ability_tag: None,
+        granted_mana_spending: None,
         mana_color_constraint: crate::types::mana::ActivationManaColorConstraint::Unrestricted,
     }));
     let _ = ManaType::Red;
@@ -4044,6 +4052,7 @@ fn push_token_trigger(
             description: None,
             source_name: "Token".to_string(),
             subject_match_count: None,
+            damage_total: None,
             die_result: None,
             provenance: None,
         },
@@ -6887,8 +6896,12 @@ fn inline_taps_for_mana_overrides_bind_each_live_trigger_occurrence() {
     }
 }
 
+/// CR 605.4a + CR 608.2d: a stored tap selection belongs to one occurrence,
+/// keyed by the trigger definition and the tapped source. The inline pass
+/// over an unrelated tap leaves every entry, and releasing one tap's event
+/// range removes only that tap's selection.
 #[test]
-fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
+fn tap_selections_are_released_only_with_their_own_tap() {
     let mut state = setup_game_at_main_phase();
     let source = create_object(
         &mut state,
@@ -6912,10 +6925,17 @@ fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
     .next()
     .expect("the test trigger is active")
     .definition_ref;
-    state.pending_taps_for_mana_overrides.insert(
-        definition_ref,
-        ProductionOverride::SingleColor(ManaType::Blue),
-    );
+    let first_land = ObjectId(90_001);
+    let second_land = ObjectId(90_002);
+    for (tapped_source, color) in [(first_land, ManaType::Blue), (second_land, ManaType::Red)] {
+        state.pending_taps_for_mana_overrides.insert(
+            TapsForManaOccurrence {
+                definition: definition_ref.clone(),
+                tapped_source,
+            },
+            ProductionOverride::SingleColor(color),
+        );
+    }
     let serialized_with_override =
         serde_json::to_value(&state).expect("game state with a transient override serializes");
     let mut without_override = state.clone();
@@ -6933,18 +6953,33 @@ fn inline_taps_for_mana_overrides_clear_when_no_trigger_matches() {
         "a restored game state must not retain transient overrides"
     );
 
-    let mut events = vec![GameEvent::TappedForMana {
+    let tap = |source_id| GameEvent::TappedForMana {
         player_id: PlayerId(0),
-        source_id: ObjectId(99_999),
+        source_id,
         produced: vec![ManaType::Green],
         tap_state: ManaTapState::FromTap,
-    }];
+    };
+    let mut events = vec![tap(ObjectId(99_999))];
     super::triggers::resolve_tap_mana_triggers_inline(&mut state, &mut events, 0);
-
-    assert!(
-        state.pending_taps_for_mana_overrides.is_empty(),
-        "the transient override map must clear even when the event has zero matches"
+    assert_eq!(
+        state.pending_taps_for_mana_overrides.len(),
+        2,
+        "an unrelated tap neither consumes nor clears another tap's selection"
     );
+
+    super::triggers::release_tap_selections(&mut state, &[tap(first_land)]);
+    assert_eq!(
+        state
+            .pending_taps_for_mana_overrides
+            .keys()
+            .map(|occurrence| occurrence.tapped_source)
+            .collect::<Vec<_>>(),
+        vec![second_land],
+        "releasing the first land's tap keeps the second land's selection"
+    );
+
+    super::triggers::release_tap_selections(&mut state, &[tap(second_land)]);
+    assert!(state.pending_taps_for_mana_overrides.is_empty());
 }
 
 #[test]
@@ -9390,6 +9425,8 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
+        object_cost_origin: Default::default(),
+        deferred_discard_origin: Default::default(),
         additional_cost_source: crate::types::game_state::SpellCostSource::Other,
         additional_cost_payment_mode: None,
         deferred_modal_choice: None,
@@ -9417,6 +9454,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
+        restore_face_down_in_origin_zone: None,
     }));
     state.waiting_for = WaitingFor::ManaPayment {
         player: PlayerId(0),
@@ -9849,6 +9887,8 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
+        object_cost_origin: Default::default(),
+        deferred_discard_origin: Default::default(),
         additional_cost_source: crate::types::game_state::SpellCostSource::Other,
         additional_cost_payment_mode: None,
         deferred_modal_choice: None,
@@ -9876,6 +9916,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         alt_cost_grant_source: None,
         activation_trigger_collection: None,
         activation_phyrexian_intent: None,
+        restore_face_down_in_origin_zone: None,
     }));
     state.waiting_for = WaitingFor::ManaPayment {
         player: PlayerId(0),
@@ -14188,6 +14229,151 @@ fn stale_list_slot_sibling_from_an_earlier_action_is_not_continued() {
         plant(EffectKind::PutCounter, InstructionWatch::Unwatched),
         Vec::<(usize, usize)>::new()
     );
+}
+
+#[test]
+fn instruction_only_pass_completion_selects_the_after_final_part_pipeline() {
+    use crate::game::scenario::P1;
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::{PendingDiscardBatchCompletion, StackReportDebt};
+    let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let looter = s.add_real_card(P0, "Merfolk Looter", Zone::Battlefield, &db);
+    let crawler = s.add_real_card(P0, "Psychosis Crawler", Zone::Battlefield, &db);
+    let lower = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+    let discard = s.add_real_card(P0, "Plains", Zone::Hand, &db);
+    s.add_real_card(P0, "Forest", Zone::Hand, &db);
+    let drawn = s.add_real_card(P0, "Island", Zone::Library, &db);
+    s.add_real_card(P0, "Forest", Zone::Library, &db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+    );
+    let mut r = s.build();
+    r.cast(lower).commit();
+    r.act(GameAction::ActivateAbility {
+        source_id: looter,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    let entry = r.state().stack.back().unwrap().id;
+    r.act(GameAction::PassPriority).unwrap();
+    let prompt = r.act(GameAction::PassPriority).unwrap();
+    let WaitingFor::DiscardChoice {
+        source_id,
+        discard_frame,
+        ..
+    } = prompt.waiting_for
+    else {
+        panic!("Looter must draw then ask to discard");
+    };
+    assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+    assert_eq!(
+        r.state().resolving_stack_outcome,
+        Some(StackReportDebt::Instructions { entry })
+    );
+    assert!(r
+        .state()
+        .deferred_triggers
+        .iter()
+        .any(|ctx| ctx.pending.source_id == crawler));
+    let selected =
+        crate::types::identifiers::ObjectIncarnationRef::from_object(&r.state().objects[&discard]);
+    let mut events = Vec::new();
+    assert!(matches!(
+        crate::game::effects::discard::discard_caused_by_effect_with_source_and_frame(
+            r.state_mut(),
+            discard,
+            P0,
+            Some(source_id),
+            discard_frame,
+            &mut events,
+        ),
+        crate::game::effects::discard::DiscardOutcome::Complete
+    ));
+    crate::game::effects::finalize_discard_choice_completion(
+        r.state_mut(),
+        &PendingDiscardBatchCompletion::DiscardChoice {
+            chosen: vec![selected],
+        },
+        source_id,
+        discard_frame,
+        &events,
+    );
+    r.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    r.state_mut().priority_player = P0;
+    assert!(resolution_instructions_are_done(r.state()));
+    assert!(r.state().resolving_spell_final_part.is_none());
+    assert!(crate::game::stack::resolving_spell_owes_completion(
+        r.state()
+    ));
+    r.state_mut().priority_passes.insert(P1);
+    let _ = completion_pipeline_probe::take();
+    pass_priority_once_with_pipeline_for(r.state_mut(), P0, &mut events, None).unwrap();
+    assert!(
+        completion_pipeline_probe::take(),
+        "instruction-only completion must select the completion pipeline"
+    );
+    assert_eq!(events.iter().filter(|event| matches!(event,
+        GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == entry)).count(), 1);
+    assert!(r.state().resolving_stack_entry.is_none());
+    assert_eq!(r.state().stack.front().unwrap().id, lower);
+    assert_eq!(r.state().stack.back().unwrap().source_id, crawler);
+    assert!(!events.iter().any(
+        |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == lower)
+    ));
+}
+
+#[test]
+fn completion_pipeline_keeps_final_part_and_ordinary_pass_controls() {
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::events::StackResolutionOutcome;
+    use crate::types::game_state::OwedSpellFinalPart;
+    let db = crate::database::card_db::CardDatabase::from_integration_fixture().unwrap();
+    for final_part_boundary in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let spell = s.add_real_card(P0, "Reach Through Mists", Zone::Hand, &db);
+        let drawn = s.add_real_card(P0, "Island", Zone::Library, &db);
+        s.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        let mut r = s.build();
+        r.cast(spell).commit();
+        if final_part_boundary {
+            // Supplemental completed-instruction boundary, not a prompt producer.
+            let entry = r.state_mut().stack.pop_back().unwrap();
+            let pin = crate::types::identifiers::ObjectIncarnationRef::from_object(
+                &r.state().objects[&spell],
+            );
+            r.state_mut().resolving_stack_entry = Some(entry);
+            r.state_mut().resolving_stack_object = Some(pin);
+            r.state_mut().resolving_spell_final_part = Some(OwedSpellFinalPart { spell });
+            assert!(resolution_instructions_are_done(r.state()));
+        } else {
+            assert!(!crate::game::stack::resolving_spell_owes_completion(
+                r.state()
+            ));
+        }
+        r.state_mut()
+            .priority_passes
+            .insert(crate::game::scenario::P1);
+        let _ = completion_pipeline_probe::take();
+        let mut events = Vec::new();
+        pass_priority_once_with_pipeline_for(r.state_mut(), P0, &mut events, None).unwrap();
+        assert_eq!(completion_pipeline_probe::take(), final_part_boundary);
+        assert_eq!(events.iter().filter(|event| matches!(event,
+            GameEvent::StackResolved { object_id, outcome: StackResolutionOutcome::Resolved } if *object_id == spell)).count(), 1);
+        assert_eq!(r.state().objects[&spell].zone, Zone::Graveyard);
+        assert!(r.state().resolving_stack_entry.is_none());
+        if !final_part_boundary {
+            assert_eq!(r.state().objects[&drawn].zone, Zone::Hand);
+        }
+    }
 }
 
 /// CR 117.3c + CR 608.2g: the pre-action wait is classified from a borrow into

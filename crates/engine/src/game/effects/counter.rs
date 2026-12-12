@@ -1,14 +1,21 @@
 use crate::game::effects::destroy::{self, DestroyOutcome};
+use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::stack::{self, CounteredSpell};
 use crate::game::static_abilities::{check_static_ability, StaticCheckContext};
 use crate::game::targeting::{self, TriggeringSpell};
-use crate::game::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult};
+use crate::game::zone_pipeline::{
+    self, BatchDeliveryResult, BatchMoveResult, PausedMoveOwner, ZoneMoveRequest,
+};
 use crate::types::ability::{
     CounterSourceRider, Duration, Effect, EffectError, EffectKind, ResolvedAbility,
     SpellStackToGraveyardReplacement, StaticDefinition, TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{CastingVariant, GameState, StackEntryKind};
-use crate::types::identifiers::ObjectId;
+use crate::types::game_state::{
+    BatchCompletion, CastingVariant, CounterPopulation, CounterSpellDelivery, GameState,
+    StackEntry, StackEntryKind,
+};
+use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
@@ -57,194 +64,34 @@ pub fn resolve(
         _ => None,
     };
 
-    // CR 701.6a + CR 614.1a: "if that spell is countered this way, put it
-    // <zone> instead of into that player's graveyard" — a destination redirect
-    // on the countered *spell* (Memory Lapse, Remand, Spell Crumple). `None`
-    // keeps the default CR 701.6a graveyard rule.
-    let countered_spell_zone = match &ability.effect {
-        Effect::Counter {
-            countered_spell_zone,
-            ..
-        } => countered_spell_zone.clone(),
-        _ => None,
-    };
-
-    // CR 614.1a: this resolution's own ledger of rider exiles (see the field
-    // doc); a counter that exiles nothing leaves it empty.
+    // CR 614.1a: an exile rider only names cards countered by this instruction.
     state.exile_rider_countered_ids.clear();
-
-    let targets = countered_targets(state, ability);
-
-    // CR 115.1: `Effect::Counter` is single-target by construction — mass
-    // counter is `Effect::CounterAll`. The post-loop rider therefore acts on at
-    // most one countered ability's source permanent.
-    debug_assert!(
-        targets.len() <= 1,
-        "Effect::Counter must be single-target (mass counter is Effect::CounterAll)"
-    );
-
-    // CR 701.6 + CR 608.2c: When an *ability* is countered (not a spell), carry
-    // its source permanent and the rider out of the loop so the follow-up
-    // instruction runs after EffectResolved (see CR 110.1 (a permanent is on the battlefield) + CR 113.1c (a stack ability is an object whose source can be a permanent):
-    // a countered spell is not a permanent, so no rider fires for spells).
-    let mut countered_ability_source: Option<ObjectId> = None;
-
-    for target in targets {
-        if let TargetRef::Object(obj_id) = target {
-            if spell_cant_be_countered(state, obj_id) {
-                continue;
-            }
-
-            let stack_idx = countered_stack_index(state, ability, obj_id);
-            if let Some(idx) = stack_idx {
-                // CR 701.6a: the removal IS the counter, so it goes through the
-                // single CR 405.2 removal authority, which journals it and drops
-                // both per-entry side tables.
-                let removed = crate::game::stack::remove_nonresolving_stack_entry_at(
-                    state,
-                    idx,
-                    crate::game::lifecycle::DelayedTerminalDisposition::Countered,
-                )
-                .expect("rposition yielded a live stack index")
-                .entry;
-                let is_spell = matches!(removed.kind, StackEntryKind::Spell { .. });
-                // CR 702.34a / CR 702.127a / CR 702.180a: Flashback,
-                // Aftermath, and Harmonize exile when leaving the stack for
-                // any reason, including when countered. Escape (CR 702.138)
-                // has no such clause — countered escape spells go to graveyard.
-                let casting_variant = match &removed.kind {
-                    StackEntryKind::Spell {
-                        casting_variant, ..
-                    } => *casting_variant,
-                    _ => CastingVariant::Normal,
-                };
-                let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile();
-                let source_permanent_id = removed.source_id;
-
-                // CR 701.6a: removal from the stack IS the counter; emit the
-                // event now (before the consequent zone move) so a pause on a
-                // graveyard-redirect during delivery does not drop it.
-                events.push(GameEvent::SpellCountered {
-                    object_id: obj_id,
-                    countered_by: ability.source_id,
-                    countered_by_controller: ability.controller,
-                });
-
-                if is_spell {
-                    // CR 701.6a: A countered spell is put into its owner's
-                    // graveyard — unless cast via an alt-cost keyword that
-                    // exiles on leaving the stack (Flashback, Harmonize), or
-                    // the counter ability carries a CR 614.1a "exile it instead
-                    // of putting it into its owner's graveyard" rider (Force
-                    // of Negation, No More Lies, Defabricate) whose printed
-                    // condition applies to THIS spell — Thranduil's Decree
-                    // exiles "a permanent spell" (CR 110.4b) only, so a
-                    // countered instant keeps the graveyard rule. Asked of the concrete object
-                    // ONCE, here, before the move and before the face restore
-                    // below (an Adventure/Omen spell shows its creature face
-                    // after it); the answer is recorded in
-                    // `exile_rider_countered_ids` for the `Exiled` provenance
-                    // stamp of this resolution (issue #8762).
-                    // CR 702.34a / CR 702.127a / CR 702.180a: the exile destination
-                    // is a static destination rule (not a replacement), so it is
-                    // selected here, before the pipeline consult.
-                    let exile_rider = ability.sub_ability.as_deref().filter(|sub| {
-                        super::cast_from_zone::graveyard_exile_rider_applies_to(state, sub, obj_id)
-                    });
-                    let exile_instead_of_graveyard_on_counter = exile_rider.is_some();
-                    if exile_instead_of_graveyard_on_counter {
-                        state.exile_rider_countered_ids.push(obj_id);
-                    }
-                    // CR 122.1 + CR 614.1a: the counters the applying rider puts
-                    // on the card it exiles (Delay: "exile it with three time
-                    // counters on it", issue #8795) travel with the move, so the
-                    // zone pipeline stamps them through the same counter
-                    // authority every other entry counter uses.
-                    let rider_entry_counters = exile_rider
-                        .map(|sub| {
-                            super::cast_from_zone::graveyard_exile_rider_entry_counters(
-                                state, sub, obj_id,
-                            )
-                        })
-                        .unwrap_or_default();
-                    // CR 701.6a + CR 614.1a: choose the countered spell's
-                    // destination. Exile precedence (alt-cost keyword exile-on-
-                    // stack-exit, or the graveyard-exile sub-ability rider) wins
-                    // over the library/hand redirect, which itself wins over the
-                    // default graveyard rule. `library_position` carries the
-                    // top/bottom placement so the pipeline routes through
-                    // `move_to_library_at_index` (no auto-shuffle).
-                    let mut library_position = None;
-                    let dest = if exiles_on_counter || exile_instead_of_graveyard_on_counter {
-                        Zone::Exile
-                    } else {
-                        match &countered_spell_zone {
-                            Some(SpellStackToGraveyardReplacement::Hand) => Zone::Hand,
-                            Some(SpellStackToGraveyardReplacement::Library { position }) => {
-                                library_position = Some(position.clone());
-                                Zone::Library
-                            }
-                            // CR 614.1a: `Exile` is a member of the shared
-                            // destination type (cast-this-way rider), but the
-                            // COUNTER parser never emits it — exile-on-counter is
-                            // handled by the `exile_instead_of_graveyard_on_counter`
-                            // branch above, so reaching here would mean a redundant
-                            // (not double) exile. Kept as an explicit arm to keep
-                            // the match exhaustive without a wildcard.
-                            Some(SpellStackToGraveyardReplacement::Exile) => Zone::Exile,
-                            None => Zone::Graveyard,
-                        }
-                    };
-                    if casting_variant.restores_front_face_after_stack_exit() {
-                        super::super::stack::restore_alternative_spell_face_before_zone_delivery(
-                            state,
-                            obj_id,
-                            casting_variant,
-                        );
-                    }
-                    // CR 701.6a + CR 614.6: route the stack -> graveyard/exile
-                    // move through the zone-change pipeline so `Moved` redirects
-                    // ("if a card would be put into a graveyard from anywhere,
-                    // exile it instead" — Rest in Peace / Leyline of the Void)
-                    // fire on the countered spell. The raw `move_to_zone` never
-                    // proposed the inner ZoneChange, silently dropping those
-                    // redirects (PLAN §8 Risk #3 — confirmed bug). A CR 616.1
-                    // ordering choice (two simultaneous redirects) is parked by
-                    // `move_object` itself (centralized park at its
-                    // `replace_event` NeedsChoice arm); the spell is already off
-                    // the stack (countered), so bail before `EffectResolved` and
-                    // let the replacement-choice resume path deliver it.
-                    let mut req = ZoneMoveRequest::effect(obj_id, dest, ability.source_id);
-                    if !rider_entry_counters.is_empty() {
-                        req = req.with_counters(rider_entry_counters);
-                    }
-                    if let Some(position) = library_position {
-                        // CR 701.6a + CR 614.1a: place at the named library
-                        // position (Memory Lapse top / Spell Crumple bottom)
-                        // rather than shuffling in.
-                        req = req.at_library_position(position);
-                    }
-                    match zone_pipeline::move_object(state, req, events) {
-                        ZoneMoveResult::Done => {}
-                        ZoneMoveResult::NeedsChoice(_)
-                        | ZoneMoveResult::NeedsAuraAttachmentChoice => return Ok(()),
-                    }
-                } else {
-                    // CR 110.1 (a permanent is on the battlefield) + CR 113.1c (a stack ability is an object whose source can be a permanent): An ability was
-                    // countered, so its source is a permanent the rider can act on. Defer the
-                    // rider to the post-loop block so EffectResolved precedes
-                    // any WaitingFor a replacement choice may set.
-                    countered_ability_source = Some(source_permanent_id);
-                }
-            }
-        }
+    let mut seen = std::collections::HashSet::new();
+    let targets = countered_targets(state, ability)
+        .into_iter()
+        .filter_map(|target| {
+            let TargetRef::Object(referent) = target else {
+                return None;
+            };
+            let index = countered_stack_index(state, ability, referent)?;
+            let entry = &state.stack[index];
+            seen.insert(entry.id).then_some(())?;
+            admit_counter(state, ability, entry, referent)
+        })
+        .collect();
+    let mut countered_ability_source = None;
+    if matches!(
+        drive_counters(
+            state,
+            ability,
+            targets,
+            &mut countered_ability_source,
+            events,
+        ),
+        BatchMoveResult::NeedsChoice
+    ) {
+        return Ok(());
     }
-
-    events.push(GameEvent::EffectResolved {
-        kind: EffectKind::from(&ability.effect),
-        source_id: ability.source_id,
-        subject: None,
-    });
 
     // CR 608.2c: The rider is a follow-up instruction conditional on the prior
     // counter outcome — it runs only when an ability (not a spell) was actually
@@ -443,10 +290,10 @@ pub fn resolve_all(
         _ => TargetFilter::None,
     };
 
-    // CR 405.2: Iterate the stack from the bottom upward, collecting every
-    // entry that matches. Snapshot the object IDs first so we can mutate
-    // `state.stack` afterward without invalidating an active borrow.
-    let matching: Vec<ObjectId> = state
+    // CR 608.2f: decide which entries the instruction affects in the common
+    // pre-action state. Stack order identifies members; it does not determine
+    // which affected player gets a replacement choice first.
+    let targets = state
         .stack
         .iter()
         .filter(|entry| {
@@ -458,99 +305,248 @@ pub fn resolve_all(
                 ability.source_id,
             )
         })
-        .map(|entry| entry.id)
+        .filter_map(|entry| admit_counter(state, ability, entry, entry.id))
         .collect();
+    drive_counters(state, ability, targets, &mut None, events);
+    Ok(())
+}
 
-    for obj_id in matching {
-        if spell_cant_be_countered(state, obj_id) {
-            continue;
-        }
+struct AdmittedCounter {
+    entry: ObjectId,
+    referent: ObjectId,
+    spell: Option<AdmittedSpell>,
+}
 
-        // CR 405.2: Look up the stack entry by its own id only. The
-        // `matching` set was populated from `entry.id`, so a `source_id`
-        // fallback would match the wrong entry
-        // when several stack entries share a `source_id` (e.g., two
-        // activated abilities of the same permanent).
-        let stack_idx = state.stack.iter().position(|e| e.id == obj_id);
-        let Some(idx) = stack_idx else { continue };
+struct AdmittedSpell {
+    identity: ObjectIncarnationRef,
+    request: ZoneMoveRequest,
+    casting_variant: CastingVariant,
+    cause: Option<crate::types::ability::ThisWayCause>,
+}
 
-        // CR 701.6a: the removal IS the counter, so it goes through the single
-        // CR 405.2 removal authority, which journals it and drops both
-        // per-entry side tables.
-        let removed = crate::game::stack::remove_nonresolving_stack_entry_at(
+fn admit_counter(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    entry: &StackEntry,
+    referent: ObjectId,
+) -> Option<AdmittedCounter> {
+    // CR 101.2: a counter prohibition is checked before any of the other
+    // entries affected by this instruction are removed.
+    if spell_cant_be_countered(state, referent) {
+        return None;
+    }
+    let spell = if let StackEntryKind::Spell {
+        casting_variant, ..
+    } = entry.kind
+    {
+        let identity = ObjectIncarnationRef::from_object(state.objects.get(&entry.id)?);
+        let (request, cause) = counter_destination(state, ability, entry.id, casting_variant);
+        Some(AdmittedSpell {
+            identity,
+            request,
+            casting_variant,
+            cause,
+        })
+    } else {
+        None
+    };
+    Some(AdmittedCounter {
+        entry: entry.id,
+        referent,
+        spell,
+    })
+}
+
+/// CR 701.6a + CR 608.2f: cancel the entire admitted population as one action.
+/// Its physical cards are a single batch, including cards with different destinations.
+fn drive_counters(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    targets: Vec<AdmittedCounter>,
+    countered_ability_source: &mut Option<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> BatchMoveResult {
+    let mut population = CounterPopulation {
+        source_id: ability.source_id,
+        parent_entry: state.resolving_stack_entry.as_ref().map(|entry| entry.id),
+        kind: EffectKind::from(&ability.effect),
+        track_result: super::resolution_next_needs_tracked_set(state, ability),
+        countered: Vec::with_capacity(targets.len()),
+    };
+    let mut victims = Vec::new();
+    let mut requests = Vec::new();
+    for target in targets {
+        let index = state
+            .stack
+            .iter()
+            .position(|entry| entry.id == target.entry)
+            .expect("admitted stack entry must remain until its simultaneous cancellation");
+        let removed = stack::remove_nonresolving_stack_entry_at(
             state,
-            idx,
+            index,
             crate::game::lifecycle::DelayedTerminalDisposition::Countered,
         )
-        .expect("position yielded a live stack index")
-        .entry;
-        let is_spell = matches!(removed.kind, StackEntryKind::Spell { .. });
-        // CR 702.34a / CR 702.127a / CR 702.180a: Flashback / Aftermath /
-        // Harmonize exile on leaving the stack for any reason, including
-        // counter. Escape (CR 702.138) has no such clause.
-        let casting_variant = match &removed.kind {
-            StackEntryKind::Spell {
-                casting_variant, ..
-            } => *casting_variant,
-            _ => CastingVariant::Normal,
-        };
-        let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile();
-
-        // CR 701.6a: removal from the stack IS the counter; emit the event
-        // before any consequent zone move.
+        .expect("matched entry is on the stack");
         events.push(GameEvent::SpellCountered {
-            object_id: obj_id,
+            object_id: target.referent,
             countered_by: ability.source_id,
             countered_by_controller: ability.controller,
         });
-
-        if is_spell {
-            // CR 701.6a: A countered spell is put into its owner's graveyard —
-            // unless cast via an alt-cost keyword that exiles on leaving the stack.
-            let dest = if exiles_on_counter {
-                Zone::Exile
-            } else {
-                Zone::Graveyard
-            };
-            if casting_variant.restores_front_face_after_stack_exit() {
+        if let Some(spell) = target.spell {
+            if spell.cause.is_some() {
+                state.exile_rider_countered_ids.push(target.entry);
+            }
+            if spell.casting_variant.restores_front_face_after_stack_exit() {
                 super::super::stack::restore_alternative_spell_face_before_zone_delivery(
                     state,
-                    obj_id,
-                    casting_variant,
+                    target.entry,
+                    spell.casting_variant,
                 );
             }
-            // CR 701.6a + CR 614.6: route through the pipeline so graveyard
-            // redirects (Rest in Peace / Leyline of the Void) fire — same
-            // bug-fix as the single-target path (PLAN §8 Risk #3). A single
-            // applicable redirect never prompts; only two simultaneous
-            // redirects produce a CR 616.1 ordering choice, which `move_object`
-            // parks (centralized park). Bail on the parked pause: the paused
-            // spell delivers via the replacement-choice resume path, but stack
-            // entries after it in this mass counter are not yet processed and
-            // are abandoned — the destination varies per spell
-            // (exiles_on_counter), so the single-destination
-            // `PendingBatchDeliveries` continuation does not fit; no parsed
-            // card combines mass counter with a double graveyard redirect, so
-            // this residual gap is documented rather than built for.
-            let req = ZoneMoveRequest::effect(obj_id, dest, ability.source_id);
-            match zone_pipeline::move_object(state, req, events) {
-                ZoneMoveResult::Done => {}
-                ZoneMoveResult::NeedsChoice(_) | ZoneMoveResult::NeedsAuraAttachmentChoice => {
-                    return Ok(())
-                }
-            }
+            victims.push(CounterSpellDelivery {
+                spell: CounteredSpell::from_removed(removed, spell.identity),
+                destination: spell.request.to,
+            });
+            requests.push(spell.request);
+            population.countered.push((target.referent, spell.cause));
+        } else {
+            *countered_ability_source = Some(removed.entry.source_id);
+            population.countered.push((target.referent, None));
+            stack::report_countered_ability(removed, events);
         }
-        // For abilities, removing the stack entry above is sufficient — they
-        // aren't cards and have no zone to move to.
     }
-
+    if !requests.is_empty() {
+        let batch_depth = state.resolution_stack.capture_child_boundary();
+        let result = if population.countered.len() > 1 {
+            zone_pipeline::move_countered_population(state, requests, events)
+        } else {
+            zone_pipeline::move_objects_returning_group(state, requests, events)
+        };
+        if let BatchDeliveryResult::NeedsChoice(parked) = result {
+            state.staged_population_parent =
+                Some(crate::types::game_state::StagedPopulationParent {
+                    group: parked.0.group(),
+                    batch_depth,
+                });
+            let completion = BatchCompletion::CounterDelivery {
+                group_id: parked.0.group(),
+                victims,
+                population: Box::new(population),
+            };
+            zone_pipeline::defer_completion_on_paused_move(
+                state,
+                PausedMoveOwner::Batch(parked),
+                completion,
+            );
+            return BatchMoveResult::NeedsChoice;
+        }
+    }
+    for victim in victims {
+        victim.spell.finish_delivery(events);
+    }
     events.push(GameEvent::EffectResolved {
-        kind: EffectKind::from(&ability.effect),
-        source_id: ability.source_id,
+        kind: population.kind,
+        source_id: population.source_id,
         subject: None,
     });
+    BatchMoveResult::Done
+}
 
-    Ok(())
+pub(crate) fn resume_counter_delivery(
+    state: &mut GameState,
+    victims: Vec<CounterSpellDelivery>,
+    population: CounterPopulation,
+    events: &mut Vec<GameEvent>,
+) -> BatchMoveResult {
+    for victim in victims {
+        victim.spell.finish_delivery(events);
+    }
+    // CR 608.2m: the counter instruction already began resolving. Hand
+    // back what it actually countered even if its controller has left; the
+    // remaining instructions determine which of their actions are possible.
+    if state.game_end.is_none() {
+        if population.track_result {
+            super::publish_tracked_set_with_causes(state, population.countered);
+        }
+        events.push(GameEvent::EffectResolved {
+            kind: population.kind,
+            source_id: population.source_id,
+            subject: None,
+        });
+    }
+    BatchMoveResult::Done
+}
+
+fn counter_destination(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    obj_id: ObjectId,
+    casting_variant: CastingVariant,
+) -> (ZoneMoveRequest, Option<crate::types::ability::ThisWayCause>) {
+    let exiles_on_counter = casting_variant.replaces_stack_to_graveyard_with_exile();
+    let countered_spell_zone = match &ability.effect {
+        Effect::Counter {
+            countered_spell_zone,
+            ..
+        } => countered_spell_zone.as_ref(),
+        _ => None,
+    };
+    let exile_rider = matches!(&ability.effect, Effect::Counter { .. })
+        .then_some(ability)
+        .and_then(|ability| ability.sub_ability.as_deref())
+        .filter(|sub| super::cast_from_zone::graveyard_exile_rider_applies_to(state, sub, obj_id));
+    let exile_instead_of_graveyard_on_counter = exile_rider.is_some();
+    // CR 122.1 + CR 614.1a: the counters the applying rider puts
+    // on the card it exiles (Delay: "exile it with three time
+    // counters on it", issue #8795) travel with the move, so the
+    // zone pipeline stamps them through the same counter
+    // authority every other entry counter uses.
+    let rider_entry_counters = exile_rider
+        .map(|sub| super::cast_from_zone::graveyard_exile_rider_entry_counters(state, sub, obj_id))
+        .unwrap_or_default();
+    // CR 701.6a + CR 614.1a: choose the countered spell's
+    // destination. Exile precedence (alt-cost keyword exile-on-
+    // stack-exit, or the graveyard-exile sub-ability rider) wins
+    // over the library/hand redirect, which itself wins over the
+    // default graveyard rule. `library_position` carries the
+    // top/bottom placement so the pipeline routes through
+    // `move_to_library_at_index` (no auto-shuffle).
+    let mut library_position = None;
+    let dest = if exiles_on_counter || exile_instead_of_graveyard_on_counter {
+        Zone::Exile
+    } else {
+        match countered_spell_zone {
+            Some(SpellStackToGraveyardReplacement::Hand) => Zone::Hand,
+            Some(SpellStackToGraveyardReplacement::Library { position }) => {
+                library_position = Some(position.clone());
+                Zone::Library
+            }
+            // CR 614.1a: `Exile` is a member of the shared
+            // destination type (cast-this-way rider), but the
+            // COUNTER parser never emits it — exile-on-counter is
+            // handled by the `exile_instead_of_graveyard_on_counter`
+            // branch above, so reaching here would mean a redundant
+            // (not double) exile. Kept as an explicit arm to keep
+            // the match exhaustive without a wildcard.
+            Some(SpellStackToGraveyardReplacement::Exile) => Zone::Exile,
+            None => Zone::Graveyard,
+        }
+    };
+    let mut req = ZoneMoveRequest::effect(obj_id, dest, ability.source_id);
+    if !rider_entry_counters.is_empty() {
+        req = req.with_counters(rider_entry_counters);
+    }
+    if let Some(position) = library_position {
+        // CR 701.6a + CR 614.1a: place at the named library
+        // position (Memory Lapse top / Spell Crumple bottom)
+        // rather than shuffling in.
+        req = req.at_library_position(position);
+    }
+    (
+        req,
+        exile_instead_of_graveyard_on_counter
+            .then_some(crate::types::ability::ThisWayCause::Exiled),
+    )
 }
 
 /// CR 611.2: Register a transient continuous effect for a counter's
@@ -754,6 +750,52 @@ mod tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, GameEvent::SpellCountered { .. })));
+    }
+
+    // Double Negative reads “Counter up to two target spells.” Its optional
+    // two-target announcement is not yet admitted by the parser. This checks
+    // the resolver's already-bound target list without claiming cast coverage.
+    #[test]
+    fn targeted_counter_settles_every_bound_spell_once() {
+        let mut state = GameState::new_two_player(42);
+        let mut targets = Vec::new();
+        for name in ["Lightning Bolt", "Shock"] {
+            let id = create_object(&mut state, CardId(1), PlayerId(1), name.into(), Zone::Stack);
+            state.stack.push_back(StackEntry {
+                id,
+                source_id: id,
+                controller: PlayerId(1),
+                kind: StackEntryKind::Spell {
+                    card_id: CardId(1),
+                    ability: None,
+                    casting_variant: CastingVariant::Normal,
+                    actual_mana_spent: 0,
+                },
+            });
+            targets.push(id);
+        }
+        let ability = ResolvedAbility::new(
+            Effect::Counter {
+                target: TargetFilter::StackSpell,
+                source_rider: None,
+                countered_spell_zone: None,
+            },
+            targets.iter().copied().map(TargetRef::Object).collect(),
+            ObjectId(100),
+            PlayerId(0),
+        );
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+
+        for id in targets {
+            assert!(state.players[1].graveyard.contains(&id));
+            assert_eq!(
+                events.iter().filter(|event| matches!(event,
+                    GameEvent::StackResolved { object_id, outcome: crate::types::events::StackResolutionOutcome::Countered }
+                        if *object_id == id)).count(),
+                1
+            );
+        }
     }
 
     #[test]
@@ -960,6 +1002,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1068,6 +1111,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1220,6 +1264,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1309,6 +1354,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1643,6 +1689,7 @@ mod tests {
                 description: None,
                 source_name: String::new(),
                 subject_match_count: None,
+                damage_total: None,
                 die_result: None,
                 provenance: None,
             },
@@ -1828,6 +1875,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },
@@ -1947,6 +1995,7 @@ mod tests {
                     description: None,
                     source_name: String::new(),
                     subject_match_count: None,
+                    damage_total: None,
                     die_result: None,
                     provenance: None,
                 },

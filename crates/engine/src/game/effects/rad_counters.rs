@@ -115,6 +115,7 @@ pub fn resolve(
                 player_id,
                 amount: nonland_count,
                 applied: HashSet::new(),
+                damage_source: Default::default(),
             };
 
             match replacement::replace_event(state, proposed, events) {

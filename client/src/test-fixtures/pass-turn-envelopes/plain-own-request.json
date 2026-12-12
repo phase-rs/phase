@@ -1,0 +1,263 @@
+{
+  "autoPass": {
+    "0": {
+      "type": "UntilTurnBoundary",
+      "until": "EndOfCurrentTurn"
+    }
+  },
+  "scenario": "plain end-of-turn request, own seat",
+  "viewer": 0,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      0
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "witness": {
+          "interactionId": "pass-turn-envelopes.0.1",
+          "response": {
+            "data": {
+              "choiceId": "pass-turn-envelopes.0.1.pass.6"
+            },
+            "type": "choose"
+          }
+        }
+      },
+      "type": "progressAvailable"
+    },
+    "canSubmit": true,
+    "opportunities": [
+      {
+        "interactionId": "pass-turn-envelopes.0.1",
+        "progress": {
+          "aggregate": null,
+          "confirmable": false,
+          "maximum": null,
+          "minimum": 0,
+          "selected": 0
+        },
+        "response": {
+          "data": {
+            "choices": [
+              {
+                "id": "pass-turn-envelopes.0.1.pass.6",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "aa9063230e9a1e8880abc47051b715da0ce68724929194424f44c81e1695ecca0",
+                      "code": "passPriority"
+                    },
+                    "type": "action"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c1",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "ad39766fd0f4f76858294c9f48f990c3fa82c6aa294ec5e554095d1651394cd8c",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 0,
+                      "index": null,
+                      "name": "Counterspell",
+                      "power": null,
+                      "reference": "3",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "auto"
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c2",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "a506a027350d0b2871221719737671005aa8017275cf806d983d807cfb7ecef1c",
+                      "code": "castSpell"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 0,
+                      "index": null,
+                      "name": "Counterspell",
+                      "power": null,
+                      "reference": "3",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "hand"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": null,
+                      "role": "paymentMode",
+                      "value": "manual"
+                    },
+                    "type": "value"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c3",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "ac0e73f8cf1199782e1841efc2a7817892e567a3e98f72955192b067638eb7b4a",
+                      "code": "tapLandForMana"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 0,
+                      "index": null,
+                      "name": "Island",
+                      "power": null,
+                      "reference": "1",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "battlefield"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": 0,
+                      "restrictions": [],
+                      "role": "producedMana",
+                      "symbols": [
+                        "U"
+                      ]
+                    },
+                    "type": "mana"
+                  }
+                ]
+              },
+              {
+                "id": "pass-turn-envelopes.0.1.c4",
+                "status": {
+                  "type": "available"
+                },
+                "surfaces": [
+                  {
+                    "data": {
+                      "code": "candidate"
+                    },
+                    "type": "summary"
+                  },
+                  {
+                    "data": {
+                      "actionId": "afc0c100d52199d59cdad9e7ff4651c534aeff47617e0c534948f5d948b0b6f5f",
+                      "code": "tapLandForMana"
+                    },
+                    "type": "action"
+                  },
+                  {
+                    "data": {
+                      "controller": 0,
+                      "index": null,
+                      "name": "Island",
+                      "power": null,
+                      "reference": "2",
+                      "role": "source",
+                      "tapped": false,
+                      "zone": "battlefield"
+                    },
+                    "type": "object"
+                  },
+                  {
+                    "data": {
+                      "index": 0,
+                      "restrictions": [],
+                      "role": "producedMana",
+                      "symbols": [
+                        "U"
+                      ]
+                    },
+                    "type": "mana"
+                  }
+                ]
+              }
+            ]
+          },
+          "type": "exactChoices"
+        },
+        "surfaces": [
+          {
+            "data": {
+              "code": "decision"
+            },
+            "type": "summary"
+          }
+        ]
+      }
+    ],
+    "passTurnCancelSeats": [
+      0
+    ],
+    "waitingForKind": {
+      "code": "choose",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

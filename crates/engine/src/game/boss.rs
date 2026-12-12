@@ -1673,7 +1673,8 @@ fn apply_hero_event_steps(
     events: &mut Vec<crate::types::events::GameEvent>,
     departure_carry: HeroEventDepartureCarry,
 ) -> HeroEventProgress {
-    for (index, step) in steps.iter().enumerate() {
+    let mut index = 0;
+    while let Some(step) = steps.get(index) {
         // Stepping runs under Priority (fresh dispatch, funnel resume), the
         // consumed HeroEventChoice prompt (queue drain — still set), or
         // whatever state a trigger chain dispatches from (Savanti's
@@ -1682,7 +1683,16 @@ fn apply_hero_event_steps(
         // (regeneration, Library of Leng) moves the variant; an untouched
         // state continues regardless of which variant it holds.
         let before = std::mem::discriminant(&state.waiting_for);
-        let damage_owner = apply_one_hero_event_step(state, horde, event_id, step, events);
+        let (consumed, damage_owner) =
+            apply_hero_damage_group(state, event_id, &steps[index..], events).unwrap_or_else(
+                || {
+                    (
+                        1,
+                        apply_one_hero_event_step(state, horde, event_id, step, events),
+                    )
+                },
+            );
+        index += consumed;
         if (damage_owner.is_some() || std::mem::discriminant(&state.waiting_for) != before)
             && !matches!(state.waiting_for, WaitingFor::Priority { .. })
         {
@@ -1691,7 +1701,7 @@ fn apply_hero_event_steps(
             // names candidates through the parking step while indices cover
             // only the delivered prefix.
             let mut ids = departure_carry.ids;
-            ids.extend(hero_event_departure_candidates(&steps[..=index]));
+            ids.extend(hero_event_departure_candidates(&steps[..index]));
             let mut record_indices = departure_carry.record_indices;
             // Re-pause: the previous parking step left `steps` at the first
             // park, but its departure emitted into THIS segment's buffer
@@ -1705,7 +1715,7 @@ fn apply_hero_event_steps(
             state.pending_hero_event = Some(Box::new(PendingHeroEvent {
                 event_id,
                 horde,
-                steps: steps[index + 1..].to_vec(),
+                steps: steps[index..].to_vec(),
                 copies_pending,
                 damage_owner,
                 departure_carry: HeroEventDepartureCarry {
@@ -1734,6 +1744,42 @@ fn apply_hero_event_steps(
     } else {
         HeroEventProgress::Settled
     }
+}
+
+/// CR 120.4b + CR 615.12: Rampage's consecutive damage steps are one damage
+/// instruction. If its replacements can select an additional action, finish
+/// every hit under the same owner before running that action.
+fn apply_hero_damage_group(
+    state: &mut GameState,
+    event_id: ObjectId,
+    steps: &[HeroEventApplyStep],
+    events: &mut Vec<crate::types::events::GameEvent>,
+) -> Option<(
+    usize,
+    Option<crate::types::identifiers::DamageDeliveryOwnerId>,
+)> {
+    use crate::game::effects::deal_damage::{resolve_internal_damage_group, DamageContext};
+    use crate::types::ability::TargetRef;
+
+    if !matches!(steps.first(), Some(HeroEventApplyStep::Damage { .. }))
+        || !crate::game::replacement::damage_may_have_unpreventable_rider(state, event_id)
+    {
+        return None;
+    }
+    let ctx = DamageContext::from_source(state, event_id)?;
+    let targets: Vec<_> = steps
+        .iter()
+        .map_while(|step| match step {
+            HeroEventApplyStep::Damage { card, amount } => {
+                Some((TargetRef::Object(*card), *amount))
+            }
+            _ => None,
+        })
+        .collect();
+    let consumed = targets.len();
+    let owner = resolve_internal_damage_group(state, ctx, targets, events)
+        .expect("Hero Event damage has a valid owned continuation");
+    Some((consumed, owner))
 }
 
 /// One step through its existing single-object applier. Every applier is the
