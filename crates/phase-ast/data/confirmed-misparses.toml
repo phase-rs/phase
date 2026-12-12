@@ -2199,7 +2199,6 @@ face = [
   { key = "the fallen", class = "dropped_qualifier", clauses = ["At the beginning of your upkeep, this creature deals 1 damage to each opponent and planeswalker it has dealt damage to this game."] },
   { key = "the fantastic four", class = "trigger_wrong", clauses = ["When The Fantastic Four enter and whenever you cast a spell with power, toughness, or mana value 4, choose one that hasn't been chosen this turn."] },
   { key = "the first doctor", class = "extra_effect", clauses = ["and put it into your hand.", "If you search your library this way, shuffle."] },
-  { key = "the flood of mars", class = "condition_wrong", clauses = ["If it's a creature, it becomes a copy of this creature."] },
   { key = "the golden-gear colossus", class = "target_wrong", clauses = ["Whenever The Golden-Gear Colossus enters or attacks, transform up to one other target double-faced artifact you control."] },
   { key = "the grand evolution", class = "wrong_count", clauses = ["Put up to two creature cards from among the milled cards onto the battlefield.", "III — Until end of turn, creatures you control gain \"{1}: This creature fights target creature you don't control.\""] },
   { key = "the grim captain", class = "dropped_qualifier", clauses = ["Then you may put an exiled creature card used to craft The Grim Captain onto the battlefield under your control tapped and attacking."] },
