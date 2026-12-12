@@ -13595,7 +13595,7 @@ fn prospective_affected_ids(
                     .objects
                     .get(&incarnation_ref.object_id)
                     .and_then(|obj| {
-                        if obj.incarnation == incarnation_ref.incarnation {
+                        if incarnation_ref.is_current(state) {
                             Some(obj.id)
                         } else {
                             None
@@ -13690,7 +13690,7 @@ fn apply_continuous_effect_filtered(
                     .objects
                     .get(&incarnation_ref.object_id)
                     .and_then(|obj| {
-                        if obj.incarnation == incarnation_ref.incarnation {
+                        if incarnation_ref.is_current(state) {
                             Some(obj.id)
                         } else {
                             None
@@ -14934,13 +14934,7 @@ pub(crate) fn apply_type_or_color_modification(
         // defines the characteristic in all zones. The guard only applies to
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
-            if characteristic_defining
-                || obj
-                    .card_types
-                    .core_types
-                    .iter()
-                    .any(|ct| core_type_subtype_set(*ct) == Some(SubtypeSet::Creature))
-            {
+            if characteristic_defining || can_have_creature_subtypes(&obj.card_types) {
                 for subtype in all_creature_types {
                     if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
                         obj.card_types.subtypes.push(subtype.clone());

@@ -19,9 +19,10 @@ use engine::game::layers::evaluate_layers;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -1053,50 +1054,47 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
     // Drive until the ETB trigger is on the stack at a priority window
     pump_until_trigger_on_stack(&mut runner);
 
+    // Checkpoint: Life and Limb is still on battlefield, Flickerwisp's ETB trigger
+    // is on the stack targeting Life and Limb
+    assert_eq!(
+        runner.state().objects[&life_and_limb].zone,
+        Zone::Battlefield,
+        "Life and Limb must still be on battlefield when Claws resolves"
+    );
+    assert!(
+        runner.state().stack.iter().any(|entry| {
+            matches!(&entry.kind, StackEntryKind::TriggeredAbility { ability, .. } if ability.targets == vec![TargetRef::Object(life_and_limb)])
+        }),
+        "Flickerwisp's ETB trigger must be on stack targeting Life and Limb"
+    );
+
     // In response to the ETB trigger, cast Volatile Claws
     runner.cast(claws).resolve();
     // Resolve Claws, then the ETB trigger (which exiles Life and Limb)
     runner.advance_until_stack_empty();
 
-    // Flickerwisp is on battlefield, Forest is a creature (Life and Limb still there)
-    // Volatile Claws gives both +2/+0 and all creature types
+    // Checkpoint: Life and Limb is exiled, Flickerwisp is on battlefield
+    assert_eq!(
+        runner.state().objects[&life_and_limb].zone,
+        Zone::Exile,
+        "Life and Limb must be exiled after ETB trigger resolves"
+    );
+    assert!(
+        runner.state().objects[&flickerwisp]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "Flickerwisp must be on battlefield"
+    );
+
+    // Flickerwisp should have many creature types from Claws (it was a creature when Claws resolved)
     let flickerwisp_obj = runner.state().objects[&flickerwisp].clone();
-    assert!(flickerwisp_obj
-        .card_types
-        .core_types
-        .contains(&CoreType::Creature));
-    // Flickerwisp should have many creature types from Claws
     assert!(flickerwisp_obj.card_types.subtypes.len() > 5);
 
     // Advance to end step where Life and Limb returns
     // (Flickerwisp's delayed return trigger fires at beginning of end step)
     runner.advance_to_phase(Phase::End);
     runner.advance_until_stack_empty();
-
-    // DEBUG: Check that Life and Limb returned
-    let life_and_limb_obj = runner.state().objects.get(&life_and_limb);
-    eprintln!(
-        "Life and Limb after end step: {:?}",
-        life_and_limb_obj.map(|o| (&o.name, o.zone))
-    );
-    assert!(life_and_limb_obj.is_some(), "Life and Limb should exist");
-    assert_eq!(
-        life_and_limb_obj.unwrap().zone,
-        Zone::Battlefield,
-        "Life and Limb should be on battlefield"
-    );
-
-    // DEBUG: Check Forest
-    let forest_obj = runner.state().objects.get(&forest);
-    eprintln!(
-        "Forest after end step: {:?}",
-        forest_obj.map(|o| (
-            &o.name,
-            o.zone,
-            &o.card_types.core_types,
-            &o.card_types.subtypes
-        ))
-    );
 
     // Life and Limb has returned with a newer timestamp (CR 613.7d)
     // Dependency loop: Claws (older timestamp) vs Life and Limb (newer)
@@ -1123,6 +1121,9 @@ fn volatile_claws_life_and_limb_flickerwisp_dependency_loop() {
         "Forest should only have Saproling: {:?}",
         forest_obj.card_types.subtypes
     );
+
+    // Forest should be 3/1: 1/1 from Life and Limb +2/+0 from Claws (applied when Forest was a creature)
+    assert_eq!(pt(&runner, forest), (Some(3), Some(1)));
 
     // Flickerwisp should have every creature type (from Volatile Claws)
     let flickerwisp_obj = &runner.state().objects[&flickerwisp];
@@ -1186,4 +1187,192 @@ fn volatile_claws_does_not_affect_later_entrants() {
         bears_obj.card_types.subtypes
     );
     assert!(!has_keyword(&runner, grizzly_bears, &Keyword::Changeling));
+}
+
+/// CR 611.2c + CR 613.6: Volatile Claws with a nonempty affected set at
+/// resolution. A creature that enters the battlefield after Claws resolves
+/// should NOT be affected, and the original recipient should NOT get the
+/// bonus applied again.
+#[test]
+fn volatile_claws_nonempty_fixed_set_excludes_later_entrant() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // One Grizzly Bears already on battlefield
+    let bears1 = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+    let bears2 = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Red,
+                ManaType::Green,
+            ],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    // Premise: bears1 is a vanilla 2/2 Bear
+    assert_eq!(pt(&runner, bears1), (Some(2), Some(2)));
+
+    // Cast Volatile Claws with one creature on battlefield
+    runner.cast(claws).resolve();
+    runner.advance_until_stack_empty();
+
+    // bears1 should get +2/+0 and all creature types -> 4/2 with all types
+    assert_eq!(pt(&runner, bears1), (Some(4), Some(2)));
+    let bears1_subtype_count = runner.state().objects[&bears1]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .count();
+    assert!(
+        bears1_subtype_count > 20,
+        "bears1 should have all creature types"
+    );
+
+    // Now cast the second Grizzly Bears - it should NOT get the Claws bonus
+    runner.cast(bears2).resolve();
+    runner.advance_until_stack_empty();
+
+    // bears1 should remain 4/2 with all creature types (not 6/2)
+    assert_eq!(pt(&runner, bears1), (Some(4), Some(2)));
+    let bears1_subtype_count_after = runner.state().objects[&bears1]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .count();
+    assert!(
+        bears1_subtype_count_after > 20,
+        "bears1 should still have all creature types"
+    );
+
+    // bears2 should be a vanilla 2/2 Bear with only Bear subtype
+    assert_eq!(pt(&runner, bears2), (Some(2), Some(2)));
+    let bears2_subtype_count = runner.state().objects[&bears2]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .count();
+    assert_eq!(
+        bears2_subtype_count,
+        1,
+        "bears2 should only have Bear subtype, got: {:?}",
+        runner.state().objects[&bears2].card_types.subtypes
+    );
+    assert!(!has_keyword(&runner, bears2, &Keyword::Changeling));
+}
+
+/// CR 611.2c + CR 613.8a: Playing a Forest after Volatile Claws resolves
+/// should not create a false dependency loop with Life and Limb.
+#[test]
+fn volatile_claws_later_forest_does_not_create_false_dependency() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Life and Limb (older) + a Forest on battlefield
+    let _life_and_limb = scenario.add_real_card(P0, "Life and Limb", Zone::Battlefield, db());
+    let forest1 = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let claws = scenario.add_real_card(P0, "Volatile Claws", Zone::Hand, db());
+    let forest2 = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    scenario.with_mana_pool(
+        P0,
+        mana(
+            &[ManaType::Red, ManaType::Red, ManaType::Red, ManaType::Green],
+            false,
+        ),
+    );
+    let mut runner = build(scenario);
+
+    // Premise: forest1 is a 1/1 Saproling land creature due to Life and Limb
+    assert!(has_subtype(&runner, forest1, "Saproling"));
+    assert_eq!(pt(&runner, forest1), (Some(1), Some(1)));
+
+    // Cast Volatile Claws
+    runner.cast(claws).resolve();
+    runner.advance_until_stack_empty();
+
+    // forest1 should get +2/+0 and all creature types -> 3/1 with all types
+    assert_eq!(pt(&runner, forest1), (Some(3), Some(1)));
+    let forest1_subtype_count = runner.state().objects[&forest1]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .count();
+    assert!(
+        forest1_subtype_count > 20,
+        "forest1 should have all creature types"
+    );
+
+    // Now play a second Forest from hand - it should become a 1/1 Saproling due to
+    // Life and Limb, but NOT get all creature types from Claws (fixed set)
+    let card_id = runner.state().objects[&forest2].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest2,
+            card_id,
+        })
+        .expect("the land is playable");
+    runner.advance_until_stack_empty();
+
+    // forest2 should be a 1/1 Saproling land creature (only from Life and Limb)
+    let forest2_obj = &runner.state().objects[&forest2];
+    assert!(forest2_obj.card_types.core_types.contains(&CoreType::Land));
+    assert!(forest2_obj
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+    assert_eq!(pt(&runner, forest2), (Some(1), Some(1)));
+    // Forest is a land type (not a creature type), so check all subtypes
+    assert!(forest2_obj
+        .card_types
+        .subtypes
+        .contains(&"Forest".to_string()));
+    assert!(forest2_obj
+        .card_types
+        .subtypes
+        .contains(&"Saproling".to_string()));
+    // Should not have all creature types from Claws
+    let forest2_creature_subtypes: Vec<_> = forest2_obj
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .cloned()
+        .collect();
+    assert_eq!(
+        forest2_creature_subtypes,
+        vec!["Saproling".to_string()],
+        "forest2 should only have Saproling as creature subtype: {:?}",
+        forest2_obj.card_types.subtypes
+    );
+
+    // forest1 should remain 3/1 with all creature types (not revert to 2/2)
+    assert_eq!(pt(&runner, forest1), (Some(3), Some(1)));
+    let forest1_subtype_count_after = runner.state().objects[&forest1]
+        .card_types
+        .subtypes
+        .iter()
+        .filter(|s| runner.state().all_creature_types.contains(&s.to_string()))
+        .count();
+    assert!(
+        forest1_subtype_count_after > 20,
+        "forest1 should still have all creature types"
+    );
+    // forest1 should still have Forest (land type) and Saproling
+    assert!(runner.state().objects[&forest1]
+        .card_types
+        .subtypes
+        .contains(&"Forest".to_string()));
+    assert!(runner.state().objects[&forest1]
+        .card_types
+        .subtypes
+        .contains(&"Saproling".to_string()));
 }

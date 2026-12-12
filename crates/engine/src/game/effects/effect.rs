@@ -287,7 +287,8 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
         ContinuousModification::AddStaticMode {
             mode: StaticMode::CantBeTargeted { .. }
                 | StaticMode::CantBeCountered
-                | StaticMode::LegendRuleDoesntApply,
+                | StaticMode::LegendRuleDoesntApply
+                | StaticMode::CantUntap,
         }
     )
 }
@@ -1057,19 +1058,16 @@ fn bind_transient_effect(
 
     // CR 109.5 + CR 702.11c: "You and permanents you control gain hexproof" — the
     // object broadcast below cannot bind a player, so each player member of an
-    // `Or` binds through its player arm and the object members broadcast together.
+    // `Or` binds through its player arm. Object members are split per object
+    // (not grouped) to preserve the fixed affected set semantics for each recipient.
     if let Some(TargetFilter::Or { filters }) = application_filter {
-        let (players, mut objects): (Vec<_>, Vec<_>) =
+        let (players, objects): (Vec<_>, Vec<_>) =
             filters.iter().cloned().partition(binds_as_player);
         if !players.is_empty() {
-            let objects = match objects.len() {
-                0 => None,
-                1 => objects.pop(),
-                _ => Some(TargetFilter::Or { filters: objects }),
-            };
-            for member in players.into_iter().chain(objects) {
+            // Install player-scoped effects
+            for player_filter in players {
                 let split = StaticDefinition {
-                    affected: Some(member),
+                    affected: Some(player_filter),
                     ..static_def.clone()
                 };
                 bind_transient_effect(
@@ -1081,6 +1079,29 @@ fn bind_transient_effect(
                     end_permission,
                     modifications.clone(),
                 );
+            }
+            // Install object-scoped effects: split each object filter per object
+            // to preserve CR 611.2c fixed affected set per recipient.
+            if !objects.is_empty() {
+                let ctx = filter::FilterContext::from_ability(ability);
+                for object_filter in objects {
+                    let object_ids = affected_object_ids(state, &object_filter, &ctx);
+                    for obj_id in object_ids {
+                        let split = StaticDefinition {
+                            affected: Some(TargetFilter::SpecificObject { id: obj_id }),
+                            ..static_def.clone()
+                        };
+                        bind_transient_effect(
+                            state,
+                            ability,
+                            &split,
+                            None,
+                            duration,
+                            end_permission,
+                            modifications.clone(),
+                        );
+                    }
+                }
             }
             return;
         }
@@ -1333,7 +1354,11 @@ fn bind_transient_effect(
             let is_remove_keyword = modifications
                 .iter()
                 .any(|m| matches!(m, ContinuousModification::RemoveKeyword { .. }));
-            if ability.targets.is_empty() && is_simple_broadcast_filter(&filter) {
+            let has_live_object_rule = modifications.iter().any(is_live_object_rule_effect);
+            if ability.targets.is_empty()
+                && is_simple_broadcast_filter(&filter)
+                && !has_live_object_rule
+            {
                 let ctx = filter::FilterContext::from_ability(ability);
                 let affected_ids = affected_object_ids(state, &filter, &ctx);
                 let fixed_affected_set: Vec<ObjectIncarnationRef> = affected_ids
