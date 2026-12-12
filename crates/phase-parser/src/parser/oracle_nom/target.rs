@@ -296,6 +296,10 @@ fn singular_controller_subject(input: &str) -> OracleResult<'_, ControllerSubjec
             ControllerSubject::Direct(ControllerRef::Opponent),
             tag("an opponent"),
         ),
+        value(
+            ControllerSubject::Direct(ControllerRef::Opponent),
+            tag("each opponent"),
+        ),
         // CR 109.4 + CR 115.1: "target player controls" names the player chosen
         // as a target of the enclosing ability; the consumer surfaces a
         // companion `TargetFilter::Player` slot (`collect_target_slots` in
@@ -1823,6 +1827,10 @@ mod tests {
         let (rest2, c2) = parse_controller_suffix("an opponent controls").unwrap();
         assert_eq!(c2, ControllerRef::Opponent);
         assert_eq!(rest2, "");
+
+        let (rest3, c3) = parse_controller_suffix("each opponent controls").unwrap();
+        assert_eq!(c3, ControllerRef::Opponent);
+        assert_eq!(rest3, "");
     }
 
     /// The type-phrase suffix is the direct, present-tense projection of
@@ -1927,6 +1935,10 @@ mod tests {
             ),
             (
                 "an opponent controls",
+                direct(ControllerRef::Opponent, Singular, Present),
+            ),
+            (
+                "each opponent controls",
                 direct(ControllerRef::Opponent, Singular, Present),
             ),
             (

@@ -3151,7 +3151,6 @@ per-player target announcement.
 - Acorn Catapult
 - Aether Syphon
 - Aggravate
-- Aku Djinn
 - Alora, Cheerful Thief
 - Alpha Brawl
 - Ashiok, Sculptor of Fears
