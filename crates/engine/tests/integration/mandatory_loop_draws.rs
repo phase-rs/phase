@@ -474,12 +474,10 @@ fn build(board: Board, mode: LoopDetectionMode) -> Option<Built> {
         watched = dragon;
     }
     if board.p1_auto_pass {
-        apply(
+        engine::game::engine::select_priority_passing_mode(
             runner.state_mut(),
             P1,
-            GameAction::SetPriorityPassingMode {
-                mode: PriorityPassingMode::AutoPass,
-            },
+            PriorityPassingMode::AutoPass,
         )
         .expect("P1 may set its own mode");
     }

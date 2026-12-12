@@ -5162,7 +5162,15 @@ fn restore_local_game_state_with_intent(
     // A restore over a live game replaces it in place (undo, developer restore, recovery):
     // continue the replaced state's revision and advance it, so the restored snapshot never
     // repeats a revision already used with different rules state (the clients' staleness key).
-    if let Ok(replaced_revision) = with_installed_state(|replaced| replaced.state_revision) {
+    if let Ok(replaced_revision) = with_installed_state(|replaced| {
+        match intent {
+            // An undo does not rewind the players' priority-passing preferences.
+            LocalInstall::Rewind => state.carry_priority_preferences_from(replaced),
+            // An import, resume or recovery takes the file's own.
+            LocalInstall::Replace => {}
+        }
+        replaced.state_revision
+    }) {
         state.state_revision = replaced_revision;
         engine::game::public_state::bump_state_revision(&mut state);
     }
@@ -5641,6 +5649,101 @@ mod restored_card_db_requirements_tests {
             !has_replay_recording(),
             "the rewound game's replay no longer matches it"
         );
+        clear_game_state();
+    }
+
+    /// Selects `mode` for P0 through the real preference action.
+    fn select_priority_mode(
+        state: &mut GameState,
+        mode: engine::types::game_state::PriorityPassingMode,
+    ) {
+        engine::game::engine::select_priority_passing_mode(state, PlayerId(0), mode)
+            .expect("a priority mode is a preference");
+    }
+
+    fn installed_priority_preferences() -> (
+        engine::types::game_state::PriorityPassingMode,
+        Option<engine::types::game_state::PriorityPassingMode>,
+        bool,
+    ) {
+        with_installed_state(|state| {
+            (
+                state.priority_passing_mode(PlayerId(0)),
+                state.priority_passing_returns.get(&PlayerId(0)).copied(),
+                state.phase_stops.contains_key(&PlayerId(0)),
+            )
+        })
+        .expect("a game is installed")
+    }
+
+    #[test]
+    fn undo_keeps_the_live_priority_preferences_and_a_restore_takes_the_files() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = checkpoint_state;
+        select_priority_mode(&mut live, AutoPass);
+        live.phase_stops.insert(
+            PlayerId(0),
+            vec![engine::types::phase::PhaseStop {
+                phase: Phase::End,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }],
+        );
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        // Phase stops follow the checkpoint, which had none.
+        assert_eq!(
+            installed_priority_preferences(),
+            (AutoPass, Some(FullControl), false)
+        );
+
+        restore_game_state_inner(&checkpoint).expect("a restore replaces the game");
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_across_an_expired_auto_pass_leaves_it_expired() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        select_priority_mode(&mut checkpoint_state, AutoPass);
+        assert_eq!(
+            checkpoint_state.priority_passing_mode(PlayerId(0)),
+            AutoPass,
+            "reach guard: the checkpoint holds AutoPass"
+        );
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        // The preferences a later turn start leaves behind.
+        let mut live = checkpoint_state;
+        live.turn_number = 5;
+        live.priority_passing_modes.insert(PlayerId(0), FullControl);
+        live.priority_passing_returns.clear();
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
         clear_game_state();
     }
 
@@ -17025,7 +17128,10 @@ mod teammate_browser_ai_tests {
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
 
         let mode = engine::types::game_state::PriorityPassingMode::FullControl;
-        let preference = GameAction::SetPriorityPassingMode { mode };
+        let preference = GameAction::SetPriorityPassingMode {
+            mode,
+            boundary: None,
+        };
         record_owned_action(P1, Some(P1), preference.clone());
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];

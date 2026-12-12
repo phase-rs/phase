@@ -3196,8 +3196,8 @@
     "description": {
       "FullControl": "Para sempre que você recebe prioridade.",
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
-      "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
-      "AutoPass": "Passa em todas as janelas de prioridade, inclusive em resposta a mágicas e habilidades dos oponentes. Só para em decisões que o jogo exige de você ou até você desativar este modo."
+      "SkipLowUseWindows": "Passa manutenção, compra e etapa final vazias, mesmo que você pudesse agir. Suas paradas continuam valendo.",
+      "AutoPass": "Passa até o início do seu próximo turno, depois o modo anterior volta."
     }
   },
   "playerBar": {

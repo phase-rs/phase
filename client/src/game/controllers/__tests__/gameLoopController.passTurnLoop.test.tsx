@@ -39,6 +39,16 @@ const OPPONENT = 1;
 const PASS_TURN = { type: "UntilTurnBoundary", until: "EndOfCurrentTurn", first_pass: "UnlessResponse" } as const;
 const initialMode = usePreferencesStore.getState().priorityPassingMode;
 
+/** The engine priority modes published with each window. */
+let engineModes: GameState["priority_passing_modes"] = {};
+
+/** A saved base mode, or a live engine Auto-pass over a saved Full Control,
+ *  which must not stop the client's pass. */
+function holdMode(mode: PriorityPassingMode) {
+  usePreferencesStore.setState({ priorityPassingMode: mode === "AutoPass" ? "FullControl" : mode });
+  engineModes = mode === "AutoPass" ? { [LOCAL]: mode } : {};
+}
+
 /** A window with the local seat holding priority and an opposing seat's trigger on
  *  top; the published decision is whatever `recommended` the test injects (not an
  *  engine-emitted post-loop-break envelope). */
@@ -59,6 +69,7 @@ function publishWindow(
     stack: [buildStackEntry({ id: 1, source_id: 1, controller: OPPONENT })],
     waiting_for: buildPriorityWaitingFor({ data: { player: LOCAL } }),
     auto_pass,
+    priority_passing_modes: engineModes,
     derived: { pass_destination: { type: "Step", data: "BeginCombat" }, pass_turn_submission },
   });
   // Not passable: the engine's real envelope for a live request stopped at an
@@ -96,6 +107,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   usePreferencesStore.setState({ priorityPassingMode: initialMode });
+  engineModes = {};
   useGameStore.setState({ viewerInteraction: null, autoPassRecommended: false });
 });
 
@@ -106,7 +118,7 @@ describe("the client beat follows the published recommendation (generic consumpt
   ];
 
   it.each(cases)("sends no further pass while the engine publishes the window as not passable: %s", async (_label, mode, auto_pass) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
+    holdMode(mode);
     publishWindow(false, 1, auto_pass);
     const controller = createGameLoopController({ mode: "online" });
     controller.start();
@@ -124,7 +136,7 @@ describe("the client beat follows the published recommendation (generic consumpt
   });
 
   it.each(cases)("is driven only by that decision: the same window published as passable continues: %s", async (_label, mode, auto_pass) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
+    holdMode(mode);
     publishWindow(true, 1, auto_pass);
     const controller = createGameLoopController({ mode: "online" });
     controller.start();

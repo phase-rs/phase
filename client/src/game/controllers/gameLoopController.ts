@@ -1,4 +1,5 @@
 import { getPlayerId } from "../../hooks/usePlayerId";
+import { effectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode";
 import { useGameStore } from "../../stores/gameStore";
 import { holdsFullControl, usePreferencesStore } from "../../stores/preferencesStore";
 import { pressureMultiplier } from "../../utils/stackPressure";
@@ -96,7 +97,7 @@ export function createGameLoopController(config: GameLoopConfig): GameLoopContro
     ) {
       return null;
     }
-    const fullControl = holdsFullControl(usePreferencesStore.getState());
+    const fullControl = holdsFullControl(effectivePriorityPassingMode());
     if (!shouldAutoPass(gameState, waitingFor, fullControl, store.autoPassRecommended)) {
       return null;
     }

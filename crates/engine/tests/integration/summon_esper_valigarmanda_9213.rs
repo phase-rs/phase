@@ -1904,6 +1904,7 @@ fn canceling_a_linked_cast_restores_prior_life_or_discard_and_settles_the_chapte
             runner
                 .act(GameAction::SetPriorityPassingMode {
                     mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                    boundary: None,
                 })
                 .expect("change an independent preference during payment");
             let order: Vec<_> = runner.state().players[0]

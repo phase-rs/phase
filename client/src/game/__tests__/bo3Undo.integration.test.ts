@@ -3586,7 +3586,9 @@ it.each(["undo", "debug"] as const)(
     try {
       const read = await restored.promise;
       expect(read.state.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
-      expect(trusted().state.priority_passing_modes?.[0]).not.toBe("FullControl");
+      // The restore keeps the live preference: the engine already holds Full Control
+      // before the snapshot is published, and the checkpoint's older mode does not return.
+      expect(trusted().state.priority_passing_modes?.[0]).toBe("FullControl");
       expect(get_legal_actions_for_viewer_js(0).actions).toContainEqual(pass);
       expect(useGameStore.getState().rewindCount).toBe(before.rewindCount);
       expect(useGameStore.getState().pendingUndoId).not.toBeNull();

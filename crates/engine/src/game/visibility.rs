@@ -4169,6 +4169,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered
         .priority_passing_modes
         .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
+    filtered
+        .priority_passing_returns
+        .retain(|pid, _| viewer.is_some_and(|viewer| *pid == viewer));
     // The interruption latch is private to the actor it interrupted.
     filtered
         .priority_passing_interrupted
@@ -10160,6 +10163,11 @@ mod tests {
         state
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::SkipLowUseWindows);
+        for player in [PlayerId(0), PlayerId(1)] {
+            state
+                .priority_passing_returns
+                .insert(player, PriorityPassingMode::FullControl);
+        }
 
         let p0 = filter_state_for_viewer(&state, PlayerId(0));
         assert_eq!(p0.priority_passing_modes.len(), 1);
@@ -10171,6 +10179,38 @@ mod tests {
             p0.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::Standard
         );
+        assert_eq!(p0.priority_passing_returns.len(), 1);
+        assert_eq!(
+            p0.priority_passing_returns.get(&PlayerId(0)),
+            Some(&PriorityPassingMode::FullControl)
+        );
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert!(spectator.priority_passing_modes.is_empty());
+        assert!(spectator.priority_passing_returns.is_empty());
+    }
+
+    /// The Auto-pass expiry count rides on the seat, whose count every viewer sees: each
+    /// increment source (a turn start, the opening mulligans and begin-game abilities, the end
+    /// of a game) is public, and the client stamps its Auto-pass pick with its own seat's count.
+    #[test]
+    fn the_auto_pass_expiry_count_reaches_every_viewer() {
+        let mut state = GameState::new(FormatConfig::standard(), 3, 42);
+        state.players[0].auto_pass_boundary = 2;
+        state.players[1].auto_pass_boundary = 5;
+
+        for viewer in [PlayerId(0), PlayerId(1)] {
+            let seen = filter_state_for_viewer(&state, viewer);
+            assert_eq!(
+                (
+                    seen.auto_pass_boundary(PlayerId(0)),
+                    seen.auto_pass_boundary(PlayerId(1))
+                ),
+                (2, 5),
+                "{viewer:?} reads the count of its own seat"
+            );
+        }
+        let spectator = filter_state_for_unseated_viewer(&state);
+        assert_eq!(spectator.auto_pass_boundary(PlayerId(0)), 2);
     }
 
     #[test]

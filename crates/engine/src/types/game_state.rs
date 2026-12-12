@@ -31792,9 +31792,12 @@ pub enum AutoPassMode {
 /// window where an opponent just put a spell or ability onto the stack. Only a
 /// decision the game requires of the player (a target, mode, cost, ordering,
 /// mulligan: a `WaitingFor` other than `Priority`) or a pass that is not legal
-/// (CR 732.2c) hands the window back; the mode itself stays selected throughout.
+/// (CR 732.2c) hands the window back; handing a window back does not end the mode.
 /// A live stack-resolution session or a bounded Pass turn request does not hold a
 /// window this mode passes; the standing pass outranks both.
+/// The mode ends when its owner's next turn begins (under shared team turns the
+/// team's next turn, CR 805.4a), and the mode held before it comes back
+/// (`GameState::priority_passing_returns`).
 /// The legacy per-actor latch `GameState::priority_passing_interrupted` is no
 /// longer set by stack activity; it is only restored from older records.
 ///
@@ -34615,6 +34618,13 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
     pub priority_passing_modes: HashMap<PlayerId, PriorityPassingMode>,
+
+    /// The mode each seat on [`PriorityPassingMode::AutoPass`] returns to when
+    /// that mode ends. Sparse: no entry means Standard. Private to its seat.
+    /// Lazily boxed (8 B inline, unallocated while empty): the map is empty for
+    /// every seat that is not on Auto-pass, and `game_state_size` bounds the frame.
+    #[serde(default, skip_serializing_if = "LazyBoxedMap::is_empty")]
+    pub priority_passing_returns: LazyBoxedMap<PlayerId, PriorityPassingMode>,
 
     /// Legacy latch: actors whose [`PriorityPassingMode::AutoPass`] window was
     /// interrupted by a new opposing stack object under the previous reading.
@@ -45989,6 +45999,87 @@ impl GameState {
             .unwrap_or_default()
     }
 
+    /// The expiry boundary `player`'s seat is at: how many boundaries it has
+    /// crossed (see [`Player::auto_pass_boundary`]). A seat that is not in the
+    /// game has crossed none.
+    pub fn auto_pass_boundary(&self, player: PlayerId) -> u32 {
+        self.players
+            .iter()
+            .find(|candidate| candidate.id == player)
+            .map_or(0, |seat| seat.auto_pass_boundary)
+    }
+
+    /// `player`'s seat crosses an expiry boundary: a standing
+    /// [`PriorityPassingMode::AutoPass`] is given its end, so an Auto-pass pick
+    /// made against the boundary before this one is stale from now on.
+    pub(crate) fn cross_auto_pass_boundary(&mut self, player: PlayerId) {
+        if let Some(seat) = self.players.iter_mut().find(|seat| seat.id == player) {
+            seat.auto_pass_boundary = seat.auto_pass_boundary.saturating_add(1);
+        }
+    }
+
+    /// End `player`'s standing [`PriorityPassingMode::AutoPass`] and give back
+    /// the mode held before it. A no-op for every other mode.
+    /// `priority_passing_modes` stays sparse: a Standard return removes the
+    /// entry instead of storing it.
+    pub(crate) fn end_standing_auto_pass(&mut self, player: PlayerId) {
+        if self.priority_passing_mode(player) != PriorityPassingMode::AutoPass {
+            return;
+        }
+        match self
+            .priority_passing_returns
+            .remove(&player)
+            .unwrap_or_default()
+        {
+            // A return entry only ever holds a base mode; one that holds AutoPass
+            // (a hand-edited save) must not keep the seat on it.
+            PriorityPassingMode::Standard | PriorityPassingMode::AutoPass => {
+                self.priority_passing_modes.remove(&player)
+            }
+            mode => self.priority_passing_modes.insert(player, mode),
+        };
+        self.priority_passing_interrupted.remove(&player);
+    }
+
+    /// Choosing `AutoPass` is asking to be passed, kept windows included: drop the
+    /// Pass turn records `actor` installed only to keep one released window.
+    pub(crate) fn drop_released_pass_turn_windows(&mut self, actor: PlayerId) {
+        self.pass_turn_shortcuts
+            .retain(|_, record| record.released_window.is_none() || record.installer != actor);
+    }
+
+    /// A rewind (undo, checkpoint restore, takeback) installs an earlier state,
+    /// but a priority-passing preference belongs to its player and is not
+    /// rewound: every seat keeps the mode and return memory `replaced` holds.
+    pub fn carry_priority_preferences_from(&mut self, replaced: &GameState) {
+        self.priority_passing_modes = replaced.priority_passing_modes.clone();
+        self.priority_passing_returns = replaced.priority_passing_returns.clone();
+        // The legacy interruption latch belongs to the mode it interrupted: a
+        // checkpoint's latch must not come back over the live selection.
+        self.priority_passing_interrupted = replaced.priority_passing_interrupted.clone();
+        // A seat on the carried AutoPass asked, when it chose it, to be passed
+        // over kept windows too: a checkpoint's kept-window record must not
+        // bring that hold back.
+        let on_auto_pass: Vec<PlayerId> = self
+            .priority_passing_modes
+            .iter()
+            .filter(|&(_, &mode)| mode == PriorityPassingMode::AutoPass)
+            .map(|(&seat, _)| seat)
+            .collect();
+        for seat in on_auto_pass {
+            self.drop_released_pass_turn_windows(seat);
+        }
+        // The expiry count only moves forward: a restored board never publishes a
+        // boundary the live game already crossed as one it has not, so an Auto-pass
+        // pick made against the abandoned timeline cannot match the count a later
+        // board reaches again.
+        for seat in &mut self.players {
+            if let Some(live) = replaced.players.iter().find(|live| live.id == seat.id) {
+                seat.auto_pass_boundary = seat.auto_pass_boundary.max(live.auto_pass_boundary);
+            }
+        }
+    }
+
     /// Whether this actor carries a legacy interruption latch (see
     /// `priority_passing_interrupted`); never set by new stack activity.
     pub fn priority_passing_interrupted(&self, player: PlayerId) -> bool {
@@ -46506,6 +46597,7 @@ impl GameState {
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
+            priority_passing_returns: LazyBoxedMap::default(),
             priority_passing_interrupted: BTreeSet::new(),
             pass_turn_shortcuts: BTreeMap::new(),
             lands_tapped_for_mana: HashMap::new(),
@@ -48027,6 +48119,12 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // The Auto-pass expiry count advances at every turn start of the seat's side,
+        // so a position one turn cycle later would never compare equal. It is product
+        // state read only by the Auto-pass pick, never game position (CR 104.4b).
+        for seat in &mut clone.players {
+            seat.auto_pass_boundary = 0;
+        }
         clone.next_timestamp = 0;
         clone.next_object_id = 0;
         clone.next_spell_announcement = 0;
@@ -50816,6 +50914,7 @@ impl GameState {
             auto_pass: _,
             phase_stops: _,
             priority_passing_modes: _,
+            priority_passing_returns: _,
             priority_passing_interrupted: _,
             pass_turn_shortcuts: _,
             lands_tapped_for_mana: _,
@@ -52479,6 +52578,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         auto_pass: _,
         phase_stops: _,
         priority_passing_modes: _,
+        priority_passing_returns: _,
         priority_passing_interrupted: _,
         pass_turn_shortcuts: _,
         lands_tapped_for_mana: _,
@@ -53232,6 +53332,7 @@ impl PartialEq for GameState {
             && self.auto_pass == other.auto_pass
             && self.phase_stops == other.phase_stops
             && self.priority_passing_modes == other.priority_passing_modes
+            && self.priority_passing_returns == other.priority_passing_returns
             && self.priority_passing_interrupted == other.priority_passing_interrupted
             && self.pass_turn_shortcuts == other.pass_turn_shortcuts
             && self.lands_tapped_for_mana == other.lands_tapped_for_mana
@@ -72256,6 +72357,47 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
             "states differing only in volatile counters must confirm as a repeat"
         );
+    }
+
+    /// A rewind keeps the larger expiry count of each seat, so the count never steps backwards.
+    #[test]
+    fn a_rewind_never_lowers_the_auto_pass_expiry_count() {
+        let mut live = GameState::new_two_player(7);
+        live.players[0].auto_pass_boundary = 3;
+        let mut restored = GameState::new_two_player(7);
+        restored.players[0].auto_pass_boundary = 1;
+        restored.players[1].auto_pass_boundary = 4;
+
+        restored.carry_priority_preferences_from(&live);
+
+        assert_eq!(restored.auto_pass_boundary(PlayerId(0)), 3);
+        assert_eq!(
+            restored.auto_pass_boundary(PlayerId(1)),
+            4,
+            "a restored count above the live one is kept"
+        );
+    }
+
+    /// CR 104.4b: the Auto-pass expiry count is product state, not game position, so
+    /// two positions that differ only in it compare as one. (The turn-cycle covers in
+    /// `analysis::resource` reach it through this normalization; their rows are the
+    /// coverage of a count that moved across a whole turn cycle.)
+    #[test]
+    fn loop_states_equal_ignores_the_auto_pass_expiry_count() {
+        let base = GameState::new_two_player(7);
+        let mut later = base.clone();
+        later.players[0].auto_pass_boundary = 3;
+        later.players[1].auto_pass_boundary = 2;
+
+        assert!(
+            base != later,
+            "reach guard: the counts are part of the state"
+        );
+        assert!(
+            loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
+            "states differing only in the expiry count must confirm as a repeat"
+        );
+        assert_eq!(later.normalize_for_loop().players[0].auto_pass_boundary, 0);
     }
 
     /// CR 104.4b: the priority-window counter is runtime-only (never serialized) and

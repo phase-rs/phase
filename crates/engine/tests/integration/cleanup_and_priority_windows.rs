@@ -47,6 +47,7 @@ fn passing_mode(runner: &mut GameRunner, seat: PlayerId) {
         seat,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();

@@ -725,7 +725,7 @@ describe("stack count and fan", () => {
     fireEvent.click(dock);
     expect(usePreferencesStore.getState().stackDockSide).toBe("left");
     fireEvent.keyDown(dock, { key: "F" });
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(true);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(true);
     fireEvent.keyDown(document.body, { key: " " });
     expect(dispatchActionMock).toHaveBeenCalledWith({ type: "PassPriority" });
   });

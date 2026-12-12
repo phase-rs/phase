@@ -54,6 +54,7 @@ import {
 } from "../stores/gameStore";
 import { getOpponentDisplayName } from "../stores/multiplayerStore";
 import { holdsFullControl, usePreferencesStore } from "../stores/preferencesStore";
+import { autoPassBoundaryCrossed, effectivePriorityPassingMode } from "../stores/effectivePriorityPassingMode";
 import { claimEngine, currentEngineClaim, isEngineRecovering, recoverIfStateLost, setLostStateHandler } from "../stores/engineRecoveryGate";
 import { useUiStore } from "../stores/uiStore";
 import { recordStackResolutions } from "../utils/stackThroughput";
@@ -156,6 +157,13 @@ interface PendingLocalAction {
   observer?: OutcomeObserver;
   /** The submitting gesture owns its refusal feedback: no generic toast. */
   quiet: boolean;
+  /**
+   * The submitter's own check that this command is still the one it wants sent,
+   * asked when the queue reaches it: the request it was made for may have been
+   * replaced while it waited behind other work. A command that is no longer
+   * wanted is dropped, never sent.
+   */
+  stillWanted?: () => boolean;
   /** The one settlement of this action. Called exactly once, by the queue. */
   settle: (outcome: DispatchOutcome) => void;
   reject: (err: unknown) => void;
@@ -513,7 +521,7 @@ function passStillApplies(pass: PassBinding, actor: number, automated: boolean):
     (isAutomaticPassHeld() ||
       !store.autoPassRecommended ||
       actor !== getPlayerId() ||
-      holdsFullControl(usePreferencesStore.getState()))
+      holdsFullControl(effectivePriorityPassingMode()))
   ) {
     return false;
   }
@@ -539,6 +547,17 @@ function passTurnStillApplies(submission: InteractionSubmission): boolean {
     && live.response.data.choiceId === submission.response.data.choiceId;
 }
 
+/**
+ * Whether an action whose send was lost to an engine failure is sent again on the
+ * board the recovery restored. A one-shot priority-mode pick never is: the player
+ * may have chosen again while the recovery ran, and an older Auto-pass the engine
+ * then holds would outrank the newer pick. The preference sync sends the current
+ * choice on the restored board, and the tile shows the mode the engine really holds.
+ */
+export function replaysAfterRecovery(action: DispatchCommand): boolean {
+  return action.type !== "PassTurnInteraction" && action.type !== "SetPriorityPassingMode";
+}
+
 function isStandingLocalAction(action: DispatchCommand): boolean {
   return action.type === "SetPhaseStops" || action.type === "SetPriorityPassingMode"
     || action.type === "CancelAutoPass" || action.type === "SetMayTriggerAutoChoice"
@@ -557,6 +576,12 @@ function queuedLocalActionStillApplies(next: PendingLocalAction): boolean {
   if (next.action.type === "PassTurnInteraction") return !selectedPositionRefused(next)
     && passTurnStillApplies(next.action.submission);
   if (next.pass) return !selectedPositionRefused(next) && passStillApplies(next.pass, next.actor, next.automated);
+  // An Auto-pass pick lasts until its owner's next expiry boundary. One queued
+  // behind work that crossed that boundary, or whose request was replaced while
+  // it waited, would otherwise start the mode on the very windows its player
+  // was due back at: it is dropped, and the engine checks the boundary again.
+  if (next.action.type === "SetPriorityPassingMode" && next.action.data.mode === "AutoPass"
+    && (next.stillWanted?.() === false || autoPassBoundaryCrossed(next.action.data.boundary))) return false;
   if (isStandingLocalAction(next.action)) return true;
   if (next.action.type === "UnAction") {
     // CR 400.7: an Un-card touch must target the object's exact live incarnation.
@@ -831,7 +856,8 @@ async function runAction(
     if (localResult.kind === "notApplied" && localResult.disposition === "lost" && witness.sentClaim !== undefined) {
       const recovery = await attemptOwnedStateRehydrate(binding, abandonForRecovery, witness.sentClaim, "submitAction");
       const proof = recovery.kind === "installed" ? recovery.retryProof : undefined;
-      if (action.type !== "PassTurnInteraction" && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
+      if (replaysAfterRecovery(action)
+        && recovery.kind === "installed" && trusted && selection && proof?.source === trusted
         && proof.oldPosition.installation === selection.position.installation
         && proof.oldPosition.position === selection.position.position
         && proof.oldPosition.gameNumber === proof.newPosition.gameNumber
@@ -1239,9 +1265,10 @@ async function dispatchActionInternal(
   retry?: DispatchRetry,
   quiet = false,
   observer?: OutcomeObserver,
+  stillWanted?: () => boolean,
 ): Promise<DispatchOutcome> {
   try {
-    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer);
+    return await admitAction(action, actor, session, proposal, proposalOutcome, automated, retry, quiet, observer, stillWanted);
   } catch (error) {
     // Also covers a failure before active processing begins.
     observer?.({ status: "refused", error });
@@ -1259,6 +1286,7 @@ async function admitAction(
   retry: DispatchRetry | undefined,
   quiet: boolean,
   observer: OutcomeObserver | undefined,
+  stillWanted: (() => boolean) | undefined,
 ): Promise<DispatchOutcome> {
   const decide = (outcome: DispatchOutcome) => publishOutcome(outcome, observer);
   if (!isBoundGameSessionCurrent(session)) return decide({ status: "superseded", cause: "abandoned" });
@@ -1352,6 +1380,7 @@ async function admitAction(
         pass,
         observer,
         quiet,
+        stillWanted,
         // The decision reaches an outcome caller before the promise settles.
         settle: (outcome) => {
           observer?.(outcome);
@@ -1593,8 +1622,11 @@ export async function dispatchActionForGameSession(
   adapter: EngineAdapter,
   generation: number,
   actor: number = getPlayerId(),
+  stillWanted?: () => boolean,
 ): Promise<boolean> {
-  return reachedEngine(await dispatchActionInternal(action, actor, { adapter, generation }));
+  return reachedEngine(await dispatchActionInternal(
+    action, actor, { adapter, generation }, undefined, undefined, false, undefined, false, undefined, stillWanted,
+  ));
 }
 
 /** Whether the engine took the command, whether or not this client shows its board. */

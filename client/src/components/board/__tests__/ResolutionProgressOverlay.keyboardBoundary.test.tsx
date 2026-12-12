@@ -84,10 +84,10 @@ describe("ResolutionProgressOverlay global activation boundary", () => {
     mountNotice();
     const dismiss = screen.getByRole("button", { name: "Dismiss" });
     dismiss.focus();
-    const before = holdsFullControl(usePreferencesStore.getState());
+    const before = holdsFullControl(usePreferencesStore.getState().priorityPassingMode);
 
     fireEvent.keyDown(dismiss, { key: "f" });
 
-    expect(holdsFullControl(usePreferencesStore.getState())).toBe(!before);
+    expect(holdsFullControl(usePreferencesStore.getState().priorityPassingMode)).toBe(!before);
   });
 });

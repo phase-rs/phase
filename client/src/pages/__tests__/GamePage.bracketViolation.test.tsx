@@ -1548,12 +1548,12 @@ describe("GamePage — priority mode chips", () => {
 
       // The F shortcut is the control's other way in: a spectator pressing it
       // must not replace the mode saved for the next game they join.
-      act(() => usePreferencesStore.setState({ priorityPassingMode: "AutoPass" }));
+      act(() => usePreferencesStore.setState({ priorityPassingMode: "SkipLowUseWindows" }));
       const stored = localStorage.getItem("phase-preferences");
       act(() => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "f" }));
       });
-      expect(usePreferencesStore.getState().priorityPassingMode).toBe("AutoPass");
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("SkipLowUseWindows");
       expect(localStorage.getItem("phase-preferences")).toBe(stored);
     } finally {
       act(() => usePreferencesStore.setState({ priorityPassingMode: "Standard" }));

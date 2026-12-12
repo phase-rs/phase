@@ -57,12 +57,8 @@ fn sees_own_run(filtered: &GameState, viewer: PlayerId) -> bool {
 }
 
 fn set_mode(runner: &mut GameRunner, seat: PlayerId, mode: PriorityPassingMode) {
-    apply(
-        runner.state_mut(),
-        seat,
-        GameAction::SetPriorityPassingMode { mode },
-    )
-    .expect("a seat may set its own priority passing mode");
+    engine::game::engine::select_priority_passing_mode(runner.state_mut(), seat, mode)
+        .expect("a seat may set its own priority passing mode");
 }
 
 /// The action the client's Resolve All button sends.

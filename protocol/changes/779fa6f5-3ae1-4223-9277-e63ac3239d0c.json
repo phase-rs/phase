@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Auto-pass now ends when its owner's next turn begins and the mode held before it returns (new private GameState field priority_passing_returns, and rewinds keep the live priority preferences). A pick of Auto-pass now names the expiry boundary it was made against (new per-seat count Player.auto_pass_boundary, new optional boundary on SetPriorityPassingMode), and the engine drops one that crossed a boundary and refuses one that names none. A peer on the previous rule decodes the state but keeps passing after that turn start, so two engines replaying the same actions would hand out different priority windows. Saved states still load: the new fields default empty. Action recordings older than replay format 10 that select Auto-pass are rejected."
+}

@@ -623,7 +623,22 @@ fn restart_between_games_with_starting_player(
     }
     // Standing preferences belong to the match's actors; interruption latches
     // and pending pass cycles belong only to the replaced game. Phase stops are
-    // actor-keyed and carry over with the mode.
+    // actor-keyed and carry over with the mode. A live AutoPass does not: it
+    // ends first, so the mode held before it is the one carried.
+    let seats: Vec<PlayerId> = state.priority_passing_modes.keys().copied().collect();
+    for seat in seats {
+        state.end_standing_auto_pass(seat);
+    }
+    // The end of the game is an expiry boundary for every seat, and the count
+    // carries on, so an Auto-pass pick made in the replaced game can never match
+    // the next game's count.
+    let everyone: Vec<PlayerId> = state.players.iter().map(|player| player.id).collect();
+    for seat in everyone {
+        state.cross_auto_pass_boundary(seat);
+    }
+    for (next, current) in next_state.players.iter_mut().zip(&state.players) {
+        next.auto_pass_boundary = current.auto_pass_boundary;
+    }
     next_state.priority_passing_modes = std::mem::take(&mut state.priority_passing_modes);
     next_state.phase_stops = std::mem::take(&mut state.phase_stops);
     let start = super::engine::start_game_with_starting_player(&mut next_state, starting_player);
@@ -1705,8 +1720,9 @@ mod tests {
     }
 
     /// The match's actors keep their standing preferences into the next game
-    /// (CR 723.5: a preference belongs to the actor). The interruption latch
-    /// belongs to the replaced game and is not carried.
+    /// (a product rule: a preference belongs to its player, not to the game).
+    /// A live AutoPass ends first, so its owner carries the mode held before it. The interruption
+    /// latch belongs to the replaced game and is not carried.
     #[test]
     fn between_games_rebuild_keeps_modes_and_stops_but_not_the_latch() {
         use crate::types::game_state::PriorityPassingMode;
@@ -1717,22 +1733,44 @@ mod tests {
             phase: Phase::End,
             scope: PhaseStopScope::OpponentsTurns,
         }];
-        state
-            .priority_passing_modes
-            .insert(PlayerId(0), PriorityPassingMode::AutoPass);
+        for mode in [
+            PriorityPassingMode::FullControl,
+            PriorityPassingMode::AutoPass,
+        ] {
+            crate::game::engine::select_priority_passing_mode(&mut state, PlayerId(0), mode)
+                .unwrap();
+        }
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::AutoPass
+        );
         state
             .priority_passing_modes
             .insert(PlayerId(1), PriorityPassingMode::FullControl);
         state.phase_stops.insert(PlayerId(1), stops.clone());
         state.priority_passing_interrupted.insert(PlayerId(0));
+        // An Auto-pass pick made on the replaced game's board.
+        let stale = GameAction::pick_priority_passing_mode(
+            &state,
+            PlayerId(0),
+            PriorityPassingMode::AutoPass,
+        );
 
         submit_supplementary_match_sideboards(&mut state, 2, 40);
 
         assert_eq!(state.game_number, 2);
+        crate::game::engine::apply(&mut state, PlayerId(0), stale)
+            .expect("a stale pick is dropped, not refused");
         assert_eq!(
             state.priority_passing_mode(PlayerId(0)),
-            PriorityPassingMode::AutoPass
+            PriorityPassingMode::FullControl,
+            "an Auto-pass pick from the replaced game must not start in the next one"
         );
+        assert_eq!(
+            state.priority_passing_mode(PlayerId(0)),
+            PriorityPassingMode::FullControl
+        );
+        assert!(state.priority_passing_returns.is_empty());
         assert_eq!(
             state.priority_passing_mode(PlayerId(1)),
             PriorityPassingMode::FullControl

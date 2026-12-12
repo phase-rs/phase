@@ -2620,6 +2620,10 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     state
         .pass_turn_shortcuts
         .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));
+    // Product rule for the AutoPass preference (not a CR rule; CR 117.3d is the
+    // pass it makes, CR 805.4 + CR 805.4a make a team's turn each member's turn):
+    // it ends for the side whose turn now begins, past both turn-skip returns above.
+    priority::expire_standing_auto_pass_for_turn(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: state.active_player,

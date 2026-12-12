@@ -581,7 +581,10 @@ impl TakebackLedger {
         // new window, so a restored Priority window never repeats a value the discarded branch
         // published.
         let replaced_window = state.priority_windows_opened;
-        *state = pending.target_state;
+        // Priority-passing preferences are the players' own and are not rewound.
+        let mut target_state = pending.target_state;
+        target_state.carry_priority_preferences_from(state);
+        *state = target_state;
         state.state_revision = replaced_revision;
         state.priority_windows_opened = replaced_window;
         crate::game::public_state::bump_state_revision(state);
@@ -1295,6 +1298,95 @@ mod tests {
         assert_eq!(table.state.eliminated_players, vec![P2, P0, P1]);
         assert_eq!(table.request(P0), Ok(TakebackOutcome::Pending));
         assert_eq!(table.respond(P1, true), Ok(APPROVED));
+    }
+
+    /// A rewind to a point taken while the requester was on AutoPass, after the
+    /// mode ended, leaves it ended: preferences are not rewound.
+    #[test]
+    fn a_rollback_past_an_expired_auto_pass_leaves_it_expired() {
+        use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        let (mut table, _) = duel([20, 20], 1, add_bolt);
+        for mode in [FullControl, AutoPass] {
+            table.act(
+                P0,
+                GameAction::pick_priority_passing_mode(&table.state, P0, mode),
+            );
+        }
+        table.pass(P0);
+        assert_eq!(
+            table
+                .ledger
+                .history()
+                .last()
+                .map(|(actor, point)| (actor, point.priority_passing_mode(P0))),
+            Some((P0, AutoPass)),
+            "reach guard: the takeback point holds AutoPass"
+        );
+        // The turn-start expiry, on P0's turn.
+        assert_eq!(table.state.active_player, P0);
+        crate::game::priority::expire_standing_auto_pass_for_turn(&mut table.state);
+        assert_eq!(table.state.priority_passing_mode(P0), FullControl);
+
+        assert_eq!(table.request(P0), Ok(TakebackOutcome::Pending));
+        assert_eq!(table.respond(P1, true), Ok(APPROVED));
+        assert_eq!(table.state.waiting_for, WaitingFor::Priority { player: P0 });
+        assert_eq!(table.state.priority_passing_mode(P0), FullControl);
+        assert!(table.state.priority_passing_returns.is_empty());
+    }
+
+    /// Another seat's takeback rewinds the board and leaves every seat's
+    /// preference, including one selected after the point rewound to.
+    #[test]
+    fn another_seats_rollback_keeps_the_priority_preferences() {
+        use crate::types::game_state::PriorityPassingMode::{
+            AutoPass, FullControl, SkipLowUseWindows,
+        };
+
+        let mut scenario = GameScenario::new_n_player(3, 19);
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut runner = scenario.build();
+        hand_turn_to(&mut runner, P1);
+        let mut table = Table::new(runner.state().clone(), &[]);
+        table.act(
+            P1,
+            GameAction::SetPriorityPassingMode {
+                mode: FullControl,
+                boundary: None,
+            },
+        );
+        table.act(
+            P2,
+            GameAction::SetPriorityPassingMode {
+                mode: SkipLowUseWindows,
+                boundary: None,
+            },
+        );
+        table.pass(P1);
+        for mode in [FullControl, AutoPass] {
+            table.act(
+                P0,
+                GameAction::pick_priority_passing_mode(&table.state, P0, mode),
+            );
+        }
+        assert_eq!(
+            table.state.waiting_for,
+            WaitingFor::Priority { player: P2 },
+            "reach guard: the board moved past P1's point"
+        );
+
+        assert_eq!(table.request(P1), Ok(TakebackOutcome::Pending));
+        assert_eq!(table.respond(P0, true), Ok(TakebackOutcome::Pending));
+        assert_eq!(table.respond(P2, true), Ok(APPROVED));
+
+        assert_eq!(table.state.waiting_for, WaitingFor::Priority { player: P1 });
+        assert_eq!(table.state.priority_passing_mode(P0), AutoPass);
+        assert_eq!(
+            table.state.priority_passing_returns.get(&P0),
+            Some(&FullControl)
+        );
+        assert_eq!(table.state.priority_passing_mode(P1), FullControl);
+        assert_eq!(table.state.priority_passing_mode(P2), SkipLowUseWindows);
     }
 
     /// E1. An approval back past P1's no-op concession forgets it, so a later
