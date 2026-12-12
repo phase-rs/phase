@@ -284,6 +284,13 @@ pub(crate) fn deliver_outside_game_card_entry(
             enter_as_copy.as_deref(),
             events,
         );
+        // CR 614.12 + CR 616.1f: a precomputed copy's acquired optional copy
+        // replacement is not offered on this inline route (known gap).
+        if let Some(copy) = enter_as_copy.as_deref() {
+            crate::game::engine_replacement::fence_unoffered_acquired_copy_replacement(
+                state, entry_ref, copy,
+            );
+        }
         if let (Some(host), Some(entrant)) = (host, projected_authority) {
             apply_entering_aura_hosts(
                 state,
@@ -12348,6 +12355,13 @@ fn deliver_replaced_batch_member(
                 enter_as_copy.as_deref(),
                 events,
             );
+            // CR 614.12 + CR 616.1f: a precomputed copy's acquired optional copy
+            // replacement is not offered on this inline route (known gap).
+            if let Some(copy) = enter_as_copy.as_deref() {
+                crate::game::engine_replacement::fence_unoffered_acquired_copy_replacement(
+                    state, object_id, copy,
+                );
+            }
             // The face-down profile (morph/manifest/disguise/cloak) may have changed
             // the object's characteristics (e.g., a manifested land becomes a creature).
             // Update the battlefield entry record to reflect the entry-time state.

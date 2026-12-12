@@ -172,6 +172,19 @@ pub enum AppliedReplacementKey {
     Protection {
         quality: MatchedProtectionQuality,
     },
+    /// CR 614.5 + CR 616.1f + CR 707.9e: an "enter as a copy" replacement
+    /// applied to an entry, identified by its provenance — the object whose
+    /// copiable values supplied it. An entering permanent that becomes a copy
+    /// acquires the copied object's copy replacement as a new effect at the
+    /// same definition slot its own printed one occupied, so `source`/`index`
+    /// alone cannot tell the two apart; `copied` does. The entrant's own
+    /// replacement is provenanced by the entrant itself, or for a token copy by
+    /// the object the token copies.
+    EnterAsCopyFrom {
+        source: ObjectId,
+        index: u64,
+        copied: ObjectIncarnationRef,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -194,6 +207,11 @@ enum TaggedAppliedReplacementKey {
     },
     Protection {
         quality: MatchedProtectionQuality,
+    },
+    EnterAsCopyFrom {
+        source: ObjectId,
+        index: u64,
+        copied: ObjectIncarnationRef,
     },
 }
 
@@ -237,6 +255,15 @@ impl AppliedReplacementKeyCompat {
             AppliedReplacementKeyCompat::Tagged(TaggedAppliedReplacementKey::Protection {
                 quality,
             }) => AppliedReplacementKey::Protection { quality },
+            AppliedReplacementKeyCompat::Tagged(TaggedAppliedReplacementKey::EnterAsCopyFrom {
+                source,
+                index,
+                copied,
+            }) => AppliedReplacementKey::EnterAsCopyFrom {
+                source,
+                index,
+                copied,
+            },
             AppliedReplacementKeyCompat::Legacy(ReplacementId {
                 source: ObjectId(0),
                 index,
@@ -277,7 +304,8 @@ impl AppliedReplacementKey {
     pub fn source(self) -> ObjectId {
         match self {
             AppliedReplacementKey::Object { source, .. }
-            | AppliedReplacementKey::EntryControllerChoice { source, .. } => source,
+            | AppliedReplacementKey::EntryControllerChoice { source, .. }
+            | AppliedReplacementKey::EnterAsCopyFrom { source, .. } => source,
             AppliedReplacementKey::Floating { .. }
             | AppliedReplacementKey::StepEndMana { .. }
             | AppliedReplacementKey::Protection { .. } => ObjectId(0),
@@ -289,7 +317,8 @@ impl AppliedReplacementKey {
             AppliedReplacementKey::Object { index, .. }
             | AppliedReplacementKey::Floating { index }
             | AppliedReplacementKey::StepEndMana { index }
-            | AppliedReplacementKey::EntryControllerChoice { index, .. } => index,
+            | AppliedReplacementKey::EntryControllerChoice { index, .. }
+            | AppliedReplacementKey::EnterAsCopyFrom { index, .. } => index,
             // Protection never reaches `as_replacement_id`: the aggregate
             // drain matches it before the registry lookup. The 0 is a
             // type-system placeholder, never a registry address.
