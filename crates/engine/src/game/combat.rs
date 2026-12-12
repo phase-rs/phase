@@ -9860,6 +9860,25 @@ pub(crate) fn land_block_declaration(
     assignments: &[(ObjectId, ObjectId)],
     events: &mut Vec<GameEvent>,
 ) -> Result<(), String> {
+    // CR 509.1g: only still-present, still-controlled creatures become
+    // blocking. The tax-resume path re-resolves the snapshot after payment
+    // and drops vanished blockers there; this skips any that reach land
+    // through another caller instead of recording a graveyard object as
+    // blocking (CR 400.7). Tapped blockers still land — tapping to pay
+    // during the 509.1f cost window never retroactively invalidates the
+    // choice. No-op on the validated path, whose blockers are all live.
+    let live: Vec<(ObjectId, ObjectId)> = assignments
+        .iter()
+        .copied()
+        .filter(|(blocker_id, _)| {
+            state.objects.get(blocker_id).is_some_and(|blocker| {
+                blocker.zone == Zone::Battlefield
+                    && blocker.controller == player
+                    && blocker.card_types.core_types.contains(&CoreType::Creature)
+            })
+        })
+        .collect();
+    let assignments: &[(ObjectId, ObjectId)] = &live;
     let combat = state
         .combat
         .as_mut()

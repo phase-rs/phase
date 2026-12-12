@@ -789,7 +789,7 @@ fn accept_combat_tax(
         per_creature,
         pending: pending.clone(),
     };
-    let accepted_block_assignments = match &pending {
+    match &pending {
         CombatTaxPending::Block { assignments } => {
             let restored = super::combat::block_declaration_from_snapshot(state, assignments);
             if restored.len() != assignments.len() {
@@ -800,11 +800,13 @@ fn accept_combat_tax(
             // CR 509.1d: the declaration and its cost were fixed before
             // the mana-ability/payment window. Do not rescore, revalidate,
             // or reprice this exact snapshot here; only reject a stale
-            // incarnation atomically before any payment is taken.
-            Some(restored)
+            // incarnation atomically before any payment is taken. The commit
+            // arm below re-resolves these same refs after payment (CR 509.1g
+            // + CR 400.7), so a blocker the payment itself moved drops there
+            // with the settled payment standing.
         }
-        CombatTaxPending::Attack { .. } => None,
-    };
+        CombatTaxPending::Attack { .. } => {}
+    }
 
     // CR 508.1i–j / CR 509.1e–f + CR 605.4a: pay the locked-in total through
     // the effect-time mana authority, naming this declaration as the typed
@@ -842,9 +844,18 @@ fn accept_combat_tax(
             );
             continue_declare_attackers_after_commit(state, &committed, declaration_start, events)
         }
-        CombatTaxPending::Block { assignments: _ } => {
-            let assignments = accepted_block_assignments
-                .expect("block tax snapshots are restored and validated before payment");
+        CombatTaxPending::Block {
+            assignments: snapshot,
+        } => {
+            // CR 509.1g + CR 400.7: the mana-ability window (CR 509.1e) can
+            // move a chosen blocker — a sacrifice-for-mana payment leaves a
+            // new graveyard object behind — so the pre-payment restore is
+            // stale. Re-resolve the same snapshot refs now, keeping only
+            // still-live incarnations; the settled payment stands (CR 509.1f
+            // forbids partial payments, so a fully-paid tax is never
+            // refunded or voided). An empty survivor list commits as an
+            // empty declaration through the existing path below.
+            let assignments = super::combat::block_declaration_from_snapshot(state, &snapshot);
             resume_declare_blockers(state, player, &assignments, events)
         }
     }

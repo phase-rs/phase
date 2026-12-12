@@ -68,6 +68,7 @@ const MESA_PEGASUS: &str = "Flying\nBanding";
 const LURE: &str = "Enchant creature\nAll creatures able to block enchanted creature do so.";
 const RIVER_BOA: &str = "Islandwalk\n{G}: Regenerate this creature.";
 const BIRDS_OF_PARADISE: &str = "Flying\n{T}: Add one mana of any color.";
+const BLOOD_PET: &str = "Sacrifice this creature: Add {B}.";
 const GEMSTONE_MINE: &str = "This land enters with three mining counters on it.\n{T}, Remove a mining counter from this land: Add one mana of any color. If there are no mining counters on this land, sacrifice it.";
 const INTREPID_ACE: &str = "This creature gets +2/+0 as long as it isn't attacking or blocking.";
 /// Invasion of Zendikar front face, verbatim except the Siege reminder
@@ -2949,6 +2950,313 @@ fn taxed_blocker_tapped_to_pay_its_own_tax_still_commits() {
             .is_some_and(|blockers| blockers == &vec![birds]),
         "the paid block is recorded"
     );
+}
+
+/// Drive any remaining declare-blockers / combat-tax prompts after a taxed
+/// accept (a staged 2HG split parks the teammate's declaration behind the
+/// opener's payment) until the active team holds priority, collecting
+/// every event along the way.
+fn finish_taxed_block_declaration(runner: &mut GameRunner, events: &mut Vec<GameEvent>) {
+    for _ in 0..10 {
+        match &runner.state().waiting_for {
+            WaitingFor::DeclareBlockers { player, .. } => {
+                let seat = *player;
+                events.extend(
+                    declare_blockers_as(runner, seat, &[])
+                        .expect("the teammate declines")
+                        .events,
+                );
+            }
+            WaitingFor::CombatTaxPayment { player, .. } => {
+                let seat = *player;
+                events.extend(
+                    game_engine::apply(
+                        runner.state_mut(),
+                        seat,
+                        GameAction::PayCombatTax { accept: true },
+                    )
+                    .expect("the teammate pays")
+                    .events,
+                );
+            }
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected prompt after the taxed block: {other:?}"),
+        }
+    }
+    panic!(
+        "blockers never finished, stuck at {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Drive from the post-blockers priority window through combat damage,
+/// assigning all of each blocked attacker's damage to its first blocker
+/// and each blocker's damage to its first attacker, then assert `target`
+/// lost exactly `damage` life.
+fn drive_damage_and_assert_life_delta(runner: &mut GameRunner, target: PlayerId, damage: i32) {
+    let life_before: i32 = runner.state().players[target.0 as usize].life;
+    for _ in 0..32 {
+        if runner.state().phase == Phase::CombatDamage
+            || runner.state().phase == Phase::EndCombat
+            || runner.state().phase == Phase::PostCombatMain
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("teams pass priority");
+            }
+            other => panic!("unexpected prompt before combat damage: {other:?}"),
+        }
+    }
+    for _ in 0..32 {
+        if runner.state().phase == Phase::EndCombat || runner.state().phase == Phase::PostCombatMain
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::AssignCombatDamage {
+                total_damage,
+                ref blockers,
+                ..
+            } => {
+                let first = blockers[0].blocker_id;
+                runner
+                    .act(GameAction::AssignCombatDamage {
+                        mode: Default::default(),
+                        assignments: vec![(first, total_damage)],
+                        trample_damage: 0,
+                        controller_damage: 0,
+                    })
+                    .expect("assign the blocked attacker's damage");
+            }
+            WaitingFor::AssignBlockerDamage {
+                total_damage,
+                ref attackers,
+                ..
+            } => {
+                let first = attackers[0];
+                runner
+                    .act(GameAction::AssignBlockerDamage {
+                        assignments: vec![(first, total_damage)],
+                    })
+                    .expect("assign the blocker's damage");
+            }
+            WaitingFor::Priority { .. } => {
+                runner.pass_holding_team().expect("teams pass priority");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                runner.advance_until_stack_empty();
+            }
+            other => panic!("unexpected prompt during combat damage: {other:?}"),
+        }
+    }
+    assert_eq!(
+        runner.state().players[target.0 as usize].life,
+        life_before - damage,
+        "combat damage totals exactly the unblocked power"
+    );
+}
+
+/// CR 509.1d + CR 509.1g + CR 400.7 (review 6310544930 F1): a blocker
+/// sacrificed to pay its own block tax is gone before blockers are
+/// established, so it blocks nothing. P0 attacks with Archangel of Tithes
+/// (block tax {1} while attacking) and Grizzly Bears, both at P2; P2
+/// blocks Bears with Blood Pet (its only black source: the {B} from
+/// sacrificing itself) and Archangel with Storm Crow, paying the {2}
+/// with the sacrifice plus a land. The Pet ends in the graveyard with
+/// no pair recorded and Bears unblocked; the surviving Crow pair
+/// records and Archangel stays blocked.
+#[test]
+fn sacrificed_block_tax_payer_blocks_nothing() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let crow = sc
+        .add_creature_from_oracle(P2, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let _p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (bears, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(pet, bears), (crow, archangel)])
+        .expect("the taxed declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    let mut events = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {2} with the sacrifice plus the land")
+    .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Reach-guard: the Pet's sacrifice actually paid, so the vanished
+    // blocker cannot hide behind an unpaid tax.
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "the Pet sacrificed itself to pay"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&bears)
+            .is_none_or(|blockers| !blockers.contains(&pet)),
+        "no pair is recorded for the sacrificed blocker"
+    );
+    assert!(
+        !combat.declared_block_pairs.contains(&(pet, bears)),
+        "the declared pairs omit the sacrificed blocker"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::BlockersDeclared { assignments, .. }
+            if assignments.contains(&(pet, bears))
+        )),
+        "no declaration event names the sacrificed blocker"
+    );
+    // Reach-guard: the surviving mana-paid blocker still lands, so the
+    // omission is the vanished creature rather than a dropped declaration.
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&archangel)
+            .is_some_and(|blockers| blockers == &vec![crow]),
+        "the surviving paid block is recorded"
+    );
+    let bears_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == bears)
+        .expect("Bears attacks");
+    assert!(
+        !bears_info.blocked,
+        "Bears is unblocked after its only blocker vanished"
+    );
+    let archangel_info = combat
+        .attackers
+        .iter()
+        .find(|info| info.object_id == archangel)
+        .expect("Archangel attacks");
+    assert!(
+        archangel_info.blocked,
+        "Archangel stays blocked by the surviving Crow"
+    );
+
+    // CR 510.2: unblocked Bears deals 2 to the defending team while
+    // blocked Archangel deals none to players.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 2);
+}
+
+/// CR 509.1f + CR 509.1g (review 6310544930 F1 companion): when the ONLY
+/// taxed blocker sacrifices itself to pay, the settled payment stands
+/// (no refund — the Pet stays in the graveyard) and the empty survivor
+/// list commits as an empty declaration through the existing
+/// `handle_empty_blockers` path: no pairs, no events naming the Pet,
+/// both attackers unblocked, and their full power deals damage.
+#[test]
+fn sole_sacrificed_block_tax_payer_commits_empty() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let pet = sc
+        .add_creature_from_oracle(P2, "Blood Pet", 1, 1, BLOOD_PET)
+        .id();
+    let _p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let mut runner = sc.build();
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(
+        &mut runner,
+        P0,
+        &[
+            (archangel, AttackTarget::Player(P2)),
+            (bears, AttackTarget::Player(P2)),
+        ],
+    );
+    drive_to_declare_blockers(&mut runner);
+
+    declare_blockers_as(&mut runner, P2, &[(pet, bears)])
+        .expect("the taxed declaration prompts for payment");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    let mut events = game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1} with the sacrifice")
+    .events;
+    finish_taxed_block_declaration(&mut runner, &mut events);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // CR 509.1f: the fully-paid tax is never refunded — the Pet stays
+    // sacrificed even though nothing blocks.
+    assert_eq!(
+        runner.state().objects[&pet].zone,
+        Zone::Graveyard,
+        "the settled payment stands: the Pet stays sacrificed"
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat.blocker_assignments.is_empty(),
+        "no block is recorded for the vanished sole blocker"
+    );
+    assert!(
+        combat.declared_block_pairs.is_empty(),
+        "no declared pairs survive the vanished sole blocker"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::BlockersDeclared { assignments, .. }
+            if assignments.contains(&(pet, bears))
+        )),
+        "no declaration event names the sacrificed blocker"
+    );
+    assert!(
+        combat.attackers.iter().all(|info| !info.blocked),
+        "both attackers are unblocked after the only blocker vanished"
+    );
+
+    // CR 510.2: Grizzly Bears (2) plus Archangel of Tithes (3) deal 5 to
+    // the defender.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 5);
 }
 
 /// Stacked lures keep effect identity in the team maximum (CodeRabbit
