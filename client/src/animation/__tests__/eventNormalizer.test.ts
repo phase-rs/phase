@@ -1135,16 +1135,74 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
       // Reach-guard: both flurries exist, and the first holds no gain.
       expect(flurryPlayers(steps)).toEqual([1, 2]);
       expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
-        .toEqual([[2, 2, 21]]);
+        .toEqual([[1, 2, 21]]);
+      // The gain rides its flurry's own step (index 1, above), not a life-only step after it.
+      expect(steps).toHaveLength(2);
+      expect(steps[1].effects[0].event.type).toBe("GroupedDamageFlurry");
       expect(steps[0].effects.some(({ event }) => event.type === "LifeChanged" && event.data.amount > 0)).toBe(false);
     });
 
-    it("C3b: two lifelink sources of one seat in two flurries stay two gains, each after its own flurry", () => {
+    it("C3b: two lifelink sources of one seat in two flurries stay two gains, each in its own flurry's step", () => {
       const steps = normalizeEvents([...hits, lifelinkGain(3, 2, 0, 22), lifelinkGain(25, 1, 0, 23), ...aggregates]);
 
       expect(flurryPlayers(steps)).toEqual([1, 2]);
+      expect(steps).toHaveLength(2);
       expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
-        .toEqual([[1, 2, 3], [3, 1, 25]]);
+        .toEqual([[0, 2, 3], [1, 1, 25]]);
+    });
+
+    // Whip of Erebos ("Creatures you control have lifelink") and Rest in Peace ("If a card or token
+    // would be put into a graveyard from anywhere, exile it instead."): seat 0's twelve Scute Swarm
+    // copies hit seat 1, twelve hit seat 2, and three more hit Basri Ket (loyalty 3). Each planeswalker
+    // hit removes a loyalty counter (CR 120.3c) before its damage is reported; all 27 lifelink gains
+    // follow the hits (CR 702.15e), then the two per-player aggregates, then the state-based move of
+    // Basri to exile (CR 704.5i).
+    it("C3f: a planeswalker's exile follows both named-gain flurries of the whole combat report", () => {
+      const BASRI_KET = 60;
+      const atBasri = [41, 42, 43];
+      const planeswalkerHits: GameEvent[] = atBasri.flatMap((source): GameEvent[] => [
+        { type: "CounterRemoved", data: { object_id: BASRI_KET, counter_type: "loyalty", count: 1 } },
+        creatureHit(source, BASRI_KET),
+      ]);
+      const sources = [...seatOne, ...seatTwo, ...atBasri];
+      const steps = normalizeEvents([
+        ...hits, ...planeswalkerHits,
+        ...sources.map((source, i) => lifelinkGain(source, 1, 0, 21 + i)),
+        ...aggregates,
+        { type: "ZoneChanged", data: { object_id: BASRI_KET, from: "Battlefield", to: "Exile" } },
+      ]);
+
+      // Reach-guards: both flurries, all three planeswalker hits and all 27 gains are presented.
+      expect(flurryPlayers(steps)).toEqual([1, 2]);
+      const basriHits = steps.flatMap(({ effects }) => effects.filter(({ event }) =>
+        event.type === "DamageDealt" && "Object" in event.data.target && event.data.target.Object === BASRI_KET));
+      expect(basriHits).toHaveLength(3);
+      const gains = gainsIn(steps);
+      expect(gains.map(({ change }) => change.damage_source).sort((x, y) => x! - y!)).toEqual(sources);
+
+      const typesOf = (step: AnimationStep) => step.effects.map(({ event }) => event.type);
+      const flurryStep = (seat: number) => steps.findIndex(({ effects }) =>
+        effects.some(({ event }) => event.type === "GroupedDamageFlurry" && event.data.player_id === seat));
+      const stepsOfGains = (from: number[]) => new Set(gains
+        .filter(({ change }) => from.includes(change.damage_source!)).map(({ stepIndex }) => stepIndex));
+      const exile = steps.length - 1;
+      expect(typesOf(steps[exile])).toEqual(["ZoneChanged"]);
+      // Each grouped impact and its twelve gains, and every other gain, come before the exile.
+      expect(flurryStep(2)).toBeLessThan(exile);
+      expect(stepsOfGains(seatOne)).toEqual(new Set([flurryStep(1)]));
+      expect(stepsOfGains(seatTwo)).toEqual(new Set([flurryStep(2)]));
+      expect(Math.max(...gains.map(({ stepIndex }) => stepIndex))).toBeLessThan(exile);
+    });
+
+    it("C3e: an unnamed change keeps its own step after the last flurry while a named gain joins its flurry", () => {
+      const steps = normalizeEvents([
+        ...hits, lifelinkGain(3, 2, 0, 22), lifeChanged(0, 1, 23), ...aggregates,
+      ]);
+
+      expect(steps).toHaveLength(3);
+      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.amount, change.damage_source]))
+        .toEqual([[0, 2, 3], [2, 1, undefined]]);
+      expect(steps[2].effects.map(({ event }) => event.type)).toEqual(["LifeChanged"]);
     });
 
     it("C3b: two lifelink sources of one seat in one flurry are not netted into one gain", () => {
@@ -1164,7 +1222,7 @@ describe("a lifelink gain follows its own source's hits (CR 120.3f)", () => {
       ]);
 
       expect(flurryPlayers(steps)).toEqual([1, 2]);
-      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.damage_source])).toEqual([[2, 5]]);
+      expect(gainsIn(steps).map(({ stepIndex, change }) => [stepIndex, change.damage_source])).toEqual([[1, 5]]);
     });
 
     it("C3d: a gain whose source no flurry presents is left to the main loop, not dropped", () => {
