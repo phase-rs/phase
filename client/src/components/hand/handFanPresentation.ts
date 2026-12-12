@@ -161,8 +161,29 @@ export function handHoldPatchGeometry(
   const top = point.y - HOLD_PATCH_ABOVE_PX;
   const height = bar.top - top;
   if (!(height > 0)) return undefined;
-  const left = Math.min(cardLeft, x - 2);
-  const right = Math.max(cardLeft + strip, x + 2);
+  // A tilted card paints less than its upright box on one side, where the card
+  // under it still shows. The hovered card has not lifted yet, so ask the page
+  // which part of the strip is its own, at the pointer and at the bar, and keep
+  // the narrower answer: too small only re-lifts, too large takes a press that
+  // belongs to the neighbour.
+  let from = cardLeft;
+  let to = cardLeft + strip;
+  if (card && typeof document.elementFromPoint === "function") {
+    const paints = (at: number, y: number) => card.contains(document.elementFromPoint(layerRect.left + at, y));
+    for (const y of [point.y, bar.top - 2]) {
+      let first = from;
+      while (first < to && !paints(first, y)) first += 2;
+      let end = to;
+      while (end > first && !paints(end - 1, y)) end -= 2;
+      // A row that shows nothing of the card says nothing about its edges.
+      if (first < end) {
+        from = first;
+        to = end;
+      }
+    }
+  }
+  const left = Math.min(from, x - 2);
+  const right = Math.max(to, x + 2);
   return {
     left,
     top: top - layerRect.top,
