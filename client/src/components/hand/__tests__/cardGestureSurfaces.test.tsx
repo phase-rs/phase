@@ -1122,7 +1122,7 @@ describe("companion surface", () => {
         zIndex={1}
       />,
     );
-    return container.firstElementChild!;
+    return container.querySelector<HTMLElement>("[data-companion-fan-card]")!;
   }
 
   it("does not activate on the cancelled click, but does on a fresh tap", async () => {

@@ -59,6 +59,7 @@ import {
   playerHandFanSizingStyle,
   slimHandCardRotation,
   slimHandCardTransition,
+  slimHandCardY,
   slimHandRestingY,
 } from "./handFanPresentation.ts";
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
@@ -444,7 +445,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       // height, so the arrow and the drop test can never disagree about a point
       // above the peek.
       const insideHand = insideHandDropZone(
-        handDropZone(bounds, slimBar, peekMetrics.peek - fanRaise),
+        handDropZone(bounds, slimBar, peekMetrics.peek, -fanRaise),
         info.point.x,
         info.point.y,
       );
@@ -482,7 +483,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       const insideHand =
         bounds != null
         && insideHandDropZone(
-          handDropZone(bounds, slimBar, peekMetrics.peek - fanRaise),
+          handDropZone(bounds, slimBar, peekMetrics.peek, -fanRaise),
           point.x,
           point.y,
         );
@@ -1166,8 +1167,8 @@ const HandCard = memo(function HandCard({
   // A hold this card owns cannot outlive it: a cast, a hide-filter or a
   // breakpoint change unmounts the card while the finger is still down, and the
   // centred view would stay up with no owner left to clear it. A `slimBar` flip
-  // keeps this component but replaces the layer that captured the press, so it
-  // has to run then too.
+  // re-targets the layer's hold surface, so the hold ends then too rather than
+  // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     if (useUiStore.getState().touchHoldObjectId === objectId) {
       useUiStore.getState().dismissPreview();
@@ -1216,6 +1217,15 @@ const HandCard = memo(function HandCard({
     onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
+  // One Y for the resting pose, the selection's rise and the hover lift: the
+  // resting animation and the gesture's spring home both read it, so a refused
+  // or returned card lands exactly where it lifted.
+  const cardY = slimHandCardY(
+    fanRaise,
+    restingY,
+    arcOffset,
+    lifted ? "lifted" : isSelected && slimBar ? "selected" : "resting",
+  );
 
   // One gesture, owned here: the release decision comes from the pointer, the
   // click that follows a moved drag is swallowed, and a refused or superseded
@@ -1233,7 +1243,7 @@ const HandCard = memo(function HandCard({
     playable: isPlayable,
     // The return lands on the card's own raised resting spot: the expanded slim
     // hand lifts each card by `fanRaise`, so the spring home must too.
-    restY: () => fanRaise + (lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset),
+    restY: () => cardY,
     decide: ({ offset, point }) => onDecideRelease(objectId, offset, point),
     commitPlay: () => commitPlay(objectId),
     commitReorder: (point) => commitReorder(objectId, point),
@@ -1282,8 +1292,6 @@ const HandCard = memo(function HandCard({
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
-  const selectedY = Math.min(0, restingY) - arcOffset - 28;
-  const liftedY = selectedY - 8;
   // Upright while the pointer, the selection or a drag holds it.
   const upright = slimBar && (lifted || isSelected || isDragging);
   const cardTransition = slimBar
@@ -1324,7 +1332,7 @@ const HandCard = memo(function HandCard({
       initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
       animate={{
         opacity: 1,
-        y: fanRaise + (lifted ? liftedY : isSelected && slimBar ? selectedY : restingY + arcOffset),
+        y: cardY,
         scale: lifted ? 1.08 : 1,
         rotate: slimHandCardRotation(rotation, upright),
       }}
@@ -1536,8 +1544,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // A hold this card owns cannot outlive it: a cast, a hide-filter or a
   // breakpoint change unmounts the card while the finger is still down, and the
   // centred view would stay up with no owner left to clear it. A `slimBar` flip
-  // keeps this component but replaces the layer that captured the press, so it
-  // has to run then too.
+  // re-targets the layer's hold surface, so the hold ends then too rather than
+  // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     if (useUiStore.getState().touchHoldObjectId === objectId) {
       useUiStore.getState().dismissPreview();
@@ -1585,14 +1593,21 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // the moment the lift starts.
   const [holdLayer, setHoldLayer] = useState<HTMLElement | null>(null);
   const [holdPatch, setHoldPatch] = useState<CSSProperties | null>(null);
-  const selectedY = Math.min(0, restingY) - arcOffset - 28;
-  const liftedY = selectedY - 8;
   const hover = useRestingHover((element, point) => {
     if (!slimBar) return;
     setHoldPatch(handHoldPatchGeometry(element, point, gesture.scope.current) ?? null);
     onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
+  // One Y for the resting pose, the selection's rise and the hover lift: the
+  // resting animation and the gesture's spring home both read it, so a refused
+  // or returned wing card lands exactly where it lifted.
+  const cardY = slimHandCardY(
+    fanRaise,
+    restingY,
+    arcOffset,
+    lifted ? "lifted" : isSelected && slimBar ? "selected" : "resting",
+  );
   const active = lifted || isSelected || dragging;
   const upright = slimBar && active;
   const cardTransition = slimBar
@@ -1611,7 +1626,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     playable: hasPriority,
     // The return lands on the card's own raised resting spot: the expanded slim
     // hand lifts each card by `fanRaise`, so the spring home must too.
-    restY: () => fanRaise + (lifted ? -arcOffset - 36 : isSelected && slimBar ? -arcOffset - 28 : restingY + arcOffset),
+    restY: () => cardY,
     decide: ({ offset }) => decideCardRelease({
       source: "wing",
       offset,
@@ -1673,7 +1688,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       initial={flightHidden ? false : { opacity: 0, y: restingY + 10 }}
       animate={{
         opacity: 1,
-        y: fanRaise + (lifted ? liftedY : isSelected && slimBar ? selectedY : restingY + arcOffset),
+        y: cardY,
         scale: lifted ? 1.08 : 1,
         rotate: slimHandCardRotation(rotation, upright),
       }}

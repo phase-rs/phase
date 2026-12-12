@@ -23,6 +23,7 @@ import {
   playerHandFanSizingStyle,
   slimHandCardRotation,
   slimHandCardTransition,
+  slimHandCardY,
   slimHandRestingY,
   slimHandTiltOverhang,
 } from "../handFanPresentation.ts";
@@ -136,6 +137,17 @@ describe("player hand fan presentation", () => {
     expect(slimHandCardRotation(12, true)).toBe(0);
   });
 
+  it("raises a selected or lifted card from its own resting Y, portrait clearance included", () => {
+    // Portrait's resting Y is negative (the landscape adjustment becomes the
+    // card's own clearance). A raised pose that dropped that term would spring a
+    // returned card home `-restingY` px below the spot it lifted from.
+    expect(slimHandCardY(0, -40, 10, "resting")).toBe(-30);
+    expect(slimHandCardY(0, -40, 10, "selected")).toBe(-78);
+    expect(slimHandCardY(-50, -40, 10, "lifted")).toBe(-136);
+    // The wide hand has no raise and no arc, so the poses are plain offsets.
+    expect(slimHandCardY(0, 48, 0, "resting")).toBe(48);
+  });
+
   it("lifts in 0.12s and settles back in 0.33s, ease-out, and stays instant under reduced motion", () => {
     expect(slimHandCardTransition(true, true, false)).toMatchObject({ duration: 0.12, ease: "easeOut" });
     expect(slimHandCardTransition(false, true, false)).toMatchObject({ duration: 0.33, ease: "easeOut" });
@@ -175,6 +187,15 @@ describe("player hand fan presentation", () => {
     const bounds = { left: 0, right: 300, top: 100, bottom: 400 };
     // Portrait peeks the whole card plus its tilted corners, more than the box.
     expect(handDropZone(bounds, true, 500).top).toBe(100);
+  });
+
+  it("lifts a slim hand's drop band with the cards an expanded hand raises", () => {
+    const bounds = { left: 0, right: 300, top: 100, bottom: 400 };
+    expect(handDropZone(bounds, true, 80, 50).top).toBe(270);
+    // The portrait clamp still runs first, and the raise then reaches above it.
+    expect(handDropZone(bounds, true, 500, 50).top).toBe(50);
+    // The wide hand never raises its band.
+    expect(handDropZone(bounds, false, 80, 50).top).toBe(100);
   });
 
   it("keeps both tilted upper corners within the landscape peek budget", () => {
@@ -413,6 +434,7 @@ describe("isHandPermutation (issue #5913 — stale reorder guard)", () => {
 describe("handHoldPatchGeometry", () => {
   const CARD_WIDTH = 137;
   const BAR_TOP = 700;
+  const LAYER_LEFT = 100;
   type FanCardKind = "hand" | "wing" | "companion";
   const FAN_ATTRIBUTES: Record<FanCardKind, [string, string]> = {
     hand: ["data-hand-card", ""],
@@ -438,9 +460,16 @@ describe("handHoldPatchGeometry", () => {
     } as DOMRect;
   }
 
-  /** Render the fan's layer > card shape with one entry per card, and return the
-   *  hold-patch width each card would get. */
-  function buildFan(cards: Array<[marginLeft: string, kind: FanCardKind]>): number[] {
+  /** Render the fan's layer > card shape with one entry per card, and return
+   *  each card's hold patch as its left and width in that card's LAYER
+   *  coordinates. Layers are as wide as the card plus its own negative fan
+   *  margin, so a card's `offsetLeft` is that margin and the next layer starts
+   *  where its exposed strip ends. The pointer rests in the middle of the
+   *  strip unless a test asks for another offset from its left edge. */
+  function buildFan(
+    cards: Array<[marginLeft: string, kind: FanCardKind]>,
+    fromStripLeft?: (strip: number) => number,
+  ): Array<{ left: number; width: number }> {
     const bar = document.createElement("div");
     bar.setAttribute("data-player-bar-layout", "");
     bar.getBoundingClientRect = () => rect(0, BAR_TOP, 1500, 200);
@@ -448,43 +477,86 @@ describe("handHoldPatchGeometry", () => {
 
     const row = document.createElement("div");
     const layers: HTMLDivElement[] = [];
-    const cardsAt = cards.map(([marginLeft, kind]) => {
+    let layerLeft = LAYER_LEFT;
+    const fan = cards.map(([marginLeft, kind], index) => {
+      const margin = Number.parseFloat(marginLeft) || 0;
+      const strip = CARD_WIDTH
+        + Math.min(0, index + 1 < cards.length ? Number.parseFloat(cards[index + 1][0]) || 0 : 0);
       const layer = document.createElement("div");
-      layer.getBoundingClientRect = () => rect(100, 0, CARD_WIDTH, 400);
+      const left = layerLeft;
+      layerLeft += CARD_WIDTH + margin;
+      layer.getBoundingClientRect = () => rect(left, 0, CARD_WIDTH + margin, 400);
       const card = document.createElement("div");
       card.setAttribute(...FAN_ATTRIBUTES[kind]);
       card.style.marginLeft = marginLeft;
       Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_WIDTH });
+      // jsdom lays nothing out: the card sits where its own fan margin puts it.
+      Object.defineProperty(card, "offsetLeft", { configurable: true, value: margin });
       layer.append(card);
       row.append(layer);
       layers.push(layer);
-      return card;
+      return { card, margin, strip, left };
     });
     document.body.append(row);
     return layers.map((layer, index) => {
-      const patch = handHoldPatchGeometry(layer, { x: 140, y: BAR_TOP - 10 }, cardsAt[index])!;
-      return Number.parseFloat(String(patch.width));
+      const { card, margin, strip, left } = fan[index];
+      const offset = fromStripLeft ? fromStripLeft(strip) : strip / 2;
+      const patch = handHoldPatchGeometry(
+        layer,
+        { x: left + margin + offset, y: BAR_TOP - 10 },
+        card,
+      )!;
+      return { left: Number(patch.left), width: Number(patch.width) };
     });
   }
 
-  it("takes a first card's strip from the neighbour that covers it", () => {
+  it("covers a first card's own exposed strip, not the neighbour that covers it", () => {
     // The first card has margin 0: the second card's -77px margin is the only
-    // part of it left visible. A whole-card patch there swallowed the second
-    // card's click and drag.
-    expect(buildFan([["0px", "hand"], ["-77px", "hand"]])[0]).toBe(60);
+    // part of it left visible. A pointer-centred patch there swallowed the
+    // second card's click and drag.
+    expect(buildFan([["0px", "hand"], ["-77px", "hand"]])[0]).toEqual({ left: 0, width: 60 });
   });
 
   it("keeps the whole card for a lone card or a fan that does not overlap", () => {
-    expect(buildFan([["0px", "hand"]])[0]).toBe(CARD_WIDTH);
-    expect(buildFan([["0px", "hand"], ["0px", "hand"]])).toEqual([CARD_WIDTH, CARD_WIDTH]);
+    expect(buildFan([["0px", "hand"]])).toEqual([{ left: 0, width: CARD_WIDTH }]);
+    expect(buildFan([["0px", "hand"], ["0px", "hand"]])).toEqual([
+      { left: 0, width: CARD_WIDTH },
+      { left: 0, width: CARD_WIDTH },
+    ]);
   });
 
-  it("keeps a last card's own fan step instead of covering the card before it", () => {
-    expect(buildFan([["-77px", "hand"], ["-77px", "hand"]])[1]).toBe(60);
+  it("gives a last card the whole card even when its own fan margin is negative", () => {
+    // Nothing covers the last card: its own margin says where it starts, not
+    // how much of it is left showing.
+    expect(buildFan([["-77px", "hand"], ["-77px", "hand"]])).toEqual([
+      { left: -77, width: 60 },
+      { left: -77, width: CARD_WIDTH },
+    ]);
   });
 
   it("reads the next wing or companion as the covering card", () => {
-    expect(buildFan([["0px", "hand"], ["-77px", "wing"], ["-77px", "companion"]])).toEqual([60, 60, 60]);
-    expect(buildFan([["0px", "companion"]])[0]).toBe(CARD_WIDTH);
+    expect(buildFan([["0px", "hand"], ["-77px", "wing"], ["-77px", "companion"]])).toEqual([
+      { left: 0, width: 60 },
+      { left: -77, width: 60 },
+      { left: -77, width: CARD_WIDTH },
+    ]);
+    expect(buildFan([["0px", "companion"]])).toEqual([{ left: 0, width: CARD_WIDTH }]);
+  });
+
+  it("keeps a strip narrower than the old 24px floor", () => {
+    expect(buildFan([["0px", "hand"], ["-130px", "hand"]])[0]).toEqual({ left: 0, width: 7 });
+  });
+
+  it("ends the patch where the next card's resting strip begins", () => {
+    // Five pixels inside the right edge of the strip: no widening, so the
+    // patch stops exactly on the boundary a press has to cross to reach the
+    // neighbour's strip.
+    const [inside] = buildFan([["0px", "hand"], ["-77px", "hand"]], (strip) => strip - 5);
+    expect(inside.left + inside.width).toBe(60);
+    // On the very edge the patch widens just enough to hold the pointer, which
+    // may reach 2px past its own strip and no further.
+    const [edge] = buildFan([["0px", "hand"], ["-77px", "hand"]], (strip) => strip - 0.5);
+    expect(edge.left + edge.width).toBeGreaterThan(60);
+    expect(edge.left + edge.width).toBeLessThanOrEqual(62);
   });
 });

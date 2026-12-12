@@ -96,6 +96,8 @@ describe("PlayerHand slim hold patch", () => {
       Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_WIDTH });
       // 137 - 77 = 60, the layer width: one visible strip is one layer step.
       card.style.marginLeft = "-77px";
+      // jsdom lays nothing out: the card sits where its fan margin puts it.
+      Object.defineProperty(card, "offsetLeft", { configurable: true, value: -77 });
     });
 
     const end = layers[14];
@@ -106,11 +108,12 @@ describe("PlayerHand slim hold patch", () => {
     expect(end).toHaveAttribute("data-hand-peek", "active");
     const patch = end.querySelector<HTMLElement>("[data-hand-hold-patch]");
     expect(patch).not.toBeNull();
-    // The visible strip (card width plus the negative fan margin), kept between
-    // 24px and the card.
+    // The end card has no card after it, so its whole card is exposed: the
+    // patch is anchored at its own offset and covers the full card, not a
+    // pointer-centred strip that reaches past it.
     const width = Number.parseFloat(patch!.style.width);
-    expect(width).toBeGreaterThanOrEqual(24);
-    expect(width).toBeLessThanOrEqual(CARD_WIDTH);
+    expect(Number.parseFloat(patch!.style.left)).toBe(-77);
+    expect(width).toBe(CARD_WIDTH);
 
     // One CSS pixel of jitter is still on the patch: the card stays lifted.
     fireEvent.pointerMove(patch!, { pointerType: "mouse", buttons: 0, clientX: point.x + 1, clientY: point.y });

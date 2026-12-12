@@ -68,6 +68,30 @@ export function slimHandCardRotation(rotation: number, active: boolean): number 
   return active ? 0 : rotation;
 }
 
+/** How far a selected card rises clear of the fan, and how much further a
+ *  hovered one goes. */
+const SLIM_HAND_SELECTED_LIFT_PX = 28;
+const SLIM_HAND_HOVER_EXTRA_PX = 8;
+
+export type SlimHandCardPose = "resting" | "selected" | "lifted";
+
+/** One card's Y for its resting, selected or hover-lifted pose: the expanded
+ *  hand's raise, the fan arc, and — for the raised poses — the card's own
+ *  resting Y. That last term is what portrait cards need: their resting Y is
+ *  the negative clearance, so a raised pose computed from the offsets alone
+ *  lands the card `-restingY` px off. The resting animation and the gesture's
+ *  spring home both read this one value so they cannot disagree. */
+export function slimHandCardY(
+  fanRaise: number,
+  restingY: number,
+  arcOffset: number,
+  pose: SlimHandCardPose,
+): number {
+  if (pose === "resting") return fanRaise + restingY + arcOffset;
+  const selected = fanRaise + Math.min(0, restingY) - arcOffset - SLIM_HAND_SELECTED_LIFT_PX;
+  return pose === "lifted" ? selected - SLIM_HAND_HOVER_EXTRA_PX : selected;
+}
+
 /** Motion for one slim fan card. Once the pointer has visited it (or it is
  *  active), lifting and straightening take 0.12s and settling back 0.33s, both
  *  ease-out. A card still dealing in keeps its 0.25s so the stagger reads
@@ -108,16 +132,15 @@ const HOLD_PATCH_ABOVE_PX = 4;
  *
  *  It is positioned in the CARD LAYER's coordinates (the layer is untransformed
  *  in the slim hand), so it does not move when the card lifts and straightens:
- *  the pointer stays on it throughout the lift. It is centred on the pointer x,
- *  is as wide as the card's visible strip in the fan (floored at 24px and capped
- *  at the card), may reach past the upright face for a tilted corner, and ends
- *  at the player bar's top so it never takes a click meant for the bar.
- *
- *  A card's strip is its own negative fan margin when it has one. The first card
- *  of a run carries margin 0 because the NEXT card is the one pulled over it, so
- *  its strip must come from that neighbour's margin instead; using a whole card
- *  there would leave the patch covering the neighbour and swallow its click and
- *  drag. A lone card, or a fan whose cards do not overlap, keeps the full card. */
+ *  the pointer stays on it throughout the lift. It covers exactly the card's
+ *  own RESTING exposed strip in those coordinates — from `offsetLeft` (the
+ *  card's negative fan margin when the card before it covers it) to the left
+ *  edge of the NEXT card, which is the strip's width minus that neighbour's own
+ *  negative margin. A last card has no card after it and stays fully exposed.
+ *  Anchoring it to the strip, not the pointer, is what hands a press just past
+ *  the strip to the neighbour instead of swallowing its click and drag; it is
+ *  widened only enough to contain the pointer that started the rest, and ends
+ *  at the player bar's top so it never takes a click meant for the bar. */
 export function handHoldPatchGeometry(
   layer: Element,
   point: { x: number; y: number },
@@ -128,25 +151,22 @@ export function handHoldPatchGeometry(
   const layerRect = layer.getBoundingClientRect();
   const cardWidth = card?.offsetWidth ?? layerRect.width;
   if (!(cardWidth > 0)) return undefined;
-  const marginLeft = card ? Number.parseFloat(getComputedStyle(card).marginLeft) || 0 : 0;
-  // A run's first card has no margin of its own: the card that covers it is the
-  // next sibling layer's card, and its negative margin is the strip left visible.
-  const covering = marginLeft < 0 || !card
-    ? null
-    : card.parentElement?.nextElementSibling?.querySelector<HTMLElement>(
-        "[data-hand-card], [data-zone-fan-card], [data-fan-edge]",
-      ) ?? null;
-  const overlap = marginLeft < 0
-    ? marginLeft
-    : Math.min(0, (covering && Number.parseFloat(getComputedStyle(covering).marginLeft)) || 0);
-  const strip = Math.min(cardWidth, Math.max(24, cardWidth + overlap));
+  const covering = card?.parentElement?.nextElementSibling?.querySelector<HTMLElement>(
+    "[data-hand-card], [data-zone-fan-card], [data-fan-edge]",
+  ) ?? null;
+  const nextMargin = covering ? Number.parseFloat(getComputedStyle(covering).marginLeft) || 0 : 0;
+  const strip = cardWidth + Math.min(0, nextMargin);
+  const cardLeft = card?.offsetLeft ?? 0;
+  const x = point.x - layerRect.left;
   const top = point.y - HOLD_PATCH_ABOVE_PX;
   const height = bar.top - top;
   if (!(height > 0)) return undefined;
+  const left = Math.min(cardLeft, x - 2);
+  const right = Math.max(cardLeft + strip, x + 2);
   return {
-    left: point.x - layerRect.left - strip / 2,
+    left,
     top: top - layerRect.top,
-    width: strip,
+    width: right - left,
     height,
   };
 }
@@ -160,13 +180,17 @@ export function handDropZone(
   bounds: { left: number; right: number; top: number; bottom: number },
   slimBar: boolean,
   peek: number,
+  /** How far an expanded slim hand lifts its cards above their resting spot. */
+  raise = 0,
 ): { left: number; right: number; top: number; bottom: number } {
   return {
     left: bounds.left,
     right: bounds.right,
     // Portrait's peek is the whole card plus its tilted corners: clamp to the
-    // box instead of letting the band start above it.
-    top: slimBar ? Math.max(bounds.top, bounds.bottom - peek) : bounds.top,
+    // box instead of letting the band start above it. The raise is applied
+    // after that clamp, so the band reaches the lifted cards even when the
+    // resting peek already covers the whole box.
+    top: slimBar ? Math.max(bounds.top, bounds.bottom - peek) - raise : bounds.top,
     bottom: bounds.bottom,
   };
 }

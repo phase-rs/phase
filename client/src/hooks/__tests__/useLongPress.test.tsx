@@ -92,6 +92,29 @@ describe("useLongPress", () => {
     expect(onRelease).toHaveBeenCalledWith("mouse");
   });
 
+  it("still releases a fired hold after the finger moves away", () => {
+    const onFire = vi.fn();
+    const onRelease = vi.fn();
+    render(<PressSurface onFire={onFire} onRelease={onRelease} />);
+
+    press("touch");
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+    expect(onFire).toHaveBeenCalledWith("touch");
+
+    // The finger slides off the held point while the centred view is up. The
+    // move must not forget the press, or the lift never closes the view.
+    fireEvent.pointerMove(screen.getByTestId("surface"), {
+      clientX: 60,
+      clientY: 40,
+      isPrimary: true,
+      pointerId: 1,
+      pointerType: "touch",
+    });
+    fireEvent.pointerUp(screen.getByTestId("surface"), { button: 0, isPrimary: true, pointerId: 1, pointerType: "touch" });
+
+    expect(onRelease).toHaveBeenCalledWith("touch");
+  });
+
   it("still cancels the hold, and its release, when the finger moves before the delay", () => {
     const onFire = vi.fn();
     const onRelease = vi.fn();

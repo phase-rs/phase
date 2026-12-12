@@ -88,7 +88,10 @@ export function useLongPress(
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
       if (pointerIdRef.current !== e.pointerId) return;
-      if (!startPos.current || !timerRef.current) return;
+      // A press that already fired keeps its pointer id until the lift: the
+      // move must not clear it, or the release never reaches `onRelease` and a
+      // centred touch hold stays up.
+      if (firedRef.current || !startPos.current || !timerRef.current) return;
       const dx = e.clientX - startPos.current.x;
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {
