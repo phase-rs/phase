@@ -597,6 +597,15 @@ select.select-dark option {
   }
 }
 
+/* The board column owns the one computed corner-control scale. It is also the
+   portal host for the attack-target overlay, and GamePage writes its layout cap
+   (`--corner-grow-cap`) here, so the corner controls, the overlay, its restore
+   tab and the dialog's height cap all read the same number. Declaring it on
+   :root would miss the per-layout cap. */
+[data-corner-column] {
+  --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {
@@ -614,7 +623,7 @@ select.select-dark option {
 /* The corner column grows only into the room the hand's fan leaves beside it
    (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
 .game-scaled-chrome[data-corner-controls] {
-  zoom: min(var(--corner-scale), var(--corner-grow-cap, 99));
+  zoom: var(--corner-zoom);
 }
 
 /* Split pile faces stop growing in dense lanes; their badges follow the same

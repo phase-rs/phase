@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import i18n from "i18next";
-import { act } from "react";
+import { act, createRef, type RefObject, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameState, ObjectId, UnblockedAttackPreview } from "../../../adapter/types.ts";
@@ -72,6 +72,20 @@ function renderPicker() {
   return { onConfirm, onCancel };
 }
 
+/** Closes on Cancel, the way ActionButton does, so the unmount cleanup runs. */
+function PickerWithCancel({ openerRef }: { openerRef?: RefObject<HTMLButtonElement | null> }) {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <AttackTargetPicker
+      validTargets={TARGETS}
+      selectedAttackers={ATTACKERS}
+      openerRef={openerRef}
+      onConfirm={vi.fn()}
+      onCancel={() => setOpen(false)}
+    />
+  ) : null;
+}
+
 function enterDistribute() {
   fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
 }
@@ -118,20 +132,67 @@ describe("AttackTargetPicker", () => {
     }
   });
 
-  it("takes focus on mount and gives it back to the previously focused button on unmount", () => {
+  it("takes focus on mount, and Cancel returns it to the opener ref it was never focused on", () => {
     const opener = document.body.appendChild(document.createElement("button"));
     try {
-      opener.textContent = "Confirm Attackers";
-      opener.focus();
-      expect(opener).toHaveFocus();
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
 
-      const { unmount } = render(
-        <AttackTargetPicker validTargets={TARGETS} selectedAttackers={ATTACKERS} onConfirm={vi.fn()} onCancel={vi.fn()} />,
-      );
+      render(<PickerWithCancel openerRef={openerRef} />);
       expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+      expect(opener).not.toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+      expect(opener).toHaveFocus();
+    } finally {
+      opener.remove();
+    }
+  });
+
+  it("leaves focus where the player moved it when Cancel closes the dialog", () => {
+    const elsewhere = document.body.appendChild(document.createElement("button"));
+    try {
+      elsewhere.textContent = "Elsewhere";
+      render(<PickerWithCancel />);
+      elsewhere.focus();
+      expect(elsewhere).toHaveFocus();
+
+      fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+      expect(elsewhere).toHaveFocus();
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  it("Cancel without an opener ref restores nothing", () => {
+    render(<PickerWithCancel />);
+    expect(screen.getByRole("dialog", { name: "Choose Attack Target" })).toHaveFocus();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel", exact: true }));
+    expect(document.body).toHaveFocus();
+  });
+
+  it("keeps focus off the opener when the dialog closes on submit", () => {
+    const opener = document.body.appendChild(document.createElement("button"));
+    try {
+      const openerRef = createRef<HTMLButtonElement>();
+      openerRef.current = opener;
+
+      const onConfirm = vi.fn();
+      const { unmount } = render(
+        <AttackTargetPicker
+          validTargets={TARGETS}
+          selectedAttackers={ATTACKERS}
+          openerRef={openerRef}
+          onConfirm={onConfirm}
+          onCancel={vi.fn()}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: /Attack Opp 2 \(Player — 20 life\) with 3 creatures/ }));
+      expect(onConfirm).toHaveBeenCalled();
 
       unmount();
-      expect(opener).toHaveFocus();
+      expect(opener).not.toHaveFocus();
     } finally {
       opener.remove();
     }

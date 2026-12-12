@@ -1,10 +1,11 @@
 import type { TFunction } from "i18next";
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion, useReducedMotion } from "framer-motion";
 import { createPortal } from "react-dom";
 import { Trans, useTranslation } from "react-i18next";
 
 import type { AttackTarget, GameObject, ObjectId } from "../../adapter/types.ts";
+import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { keepActivationKeysLocal } from "../../hooks/useKeyboardShortcuts.ts";
 import { getSeatColor } from "../../hooks/useSeatColor.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
@@ -51,14 +52,20 @@ interface AttackTargetPickerProps {
    */
   validTargetsByAttacker?: Record<string, AttackTarget[]>;
   selectedAttackers: ObjectId[];
+  /**
+   * The control that opened the picker. Cancel returns focus here even when the
+   * activation never focused it (Safari does not focus a button on click);
+   * submit leaves focus alone because the rail may have repainted the same slot
+   * as a different action. Without it, Cancel restores nothing.
+   */
+  openerRef?: RefObject<HTMLButtonElement | null>;
   onConfirm: (attacks: [ObjectId, AttackTarget][]) => void;
   onCancel: () => void;
 }
 
-// The corner column's screen-size growth (index.css), which the dialog sits
-// outside of.
-const CORNER_ZOOM = "min(var(--corner-scale, 1), var(--corner-grow-cap, 99))";
-const SCREEN_ZOOM = { zoom: CORNER_ZOOM };
+// The board column publishes the one corner-control scale (index.css); the
+// dialog sits outside the scaled chrome, so it reads that same value.
+const SCREEN_ZOOM = { zoom: "var(--corner-zoom, 1)" };
 
 // 44px on touch.
 const TARGET_SIZE = "pointer-coarse:min-h-11";
@@ -94,6 +101,7 @@ export function AttackTargetPicker({
   validTargets,
   validTargetsByAttacker,
   selectedAttackers,
+  openerRef,
   onConfirm,
   onCancel,
 }: AttackTargetPickerProps) {
@@ -119,19 +127,23 @@ export function AttackTargetPicker({
   }, [host]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
+  const cancelRequested = useRef(false);
   // Opening moves focus into the dialog itself, never a button, so Enter cannot
-  // act by accident; closing gives it back unless the player moved it elsewhere.
+  // act by accident. Cancel returns focus to the opener ref captured at mount,
+  // even when a pointer activation never focused it; submit leaves focus alone,
+  // since the rail may already have repainted the same slot as a different
+  // action. Either way, a player who moved focus elsewhere keeps it, and with no
+  // opener ref Cancel restores nothing.
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    const previous = document.activeElement;
+    const opener = openerRef?.current ?? null;
     dialog?.focus({ preventScroll: true });
     return () => {
-      if (!(previous instanceof HTMLElement) || !previous.isConnected) return;
-      if (dialog?.contains(document.activeElement) || document.activeElement === document.body) {
-        previous.focus({ preventScroll: true });
-      }
+      if (!cancelRequested.current) return;
+      if (!(dialog?.contains(document.activeElement) || document.activeElement === document.body)) return;
+      if (opener !== null && opener.isConnected) opener.focus({ preventScroll: true });
     };
-  }, []);
+  }, [openerRef]);
 
   const gameState = useGameStore((s) => s.gameState);
   const playerNames = useMultiplayerStore((s) => s.playerNames);
@@ -380,6 +392,12 @@ export function AttackTargetPicker({
     return stack.ids.reduce((n, id) => n + (assignments.get(id) == null ? 1 : 0), 0);
   }
 
+  /** Cancel hands focus back to the opener; submit does not (see the effect). */
+  function handleCancel() {
+    cancelRequested.current = true;
+    onCancel();
+  }
+
   function handleDistributeConfirm() {
     // The button is disabled while anything is unassigned; guard here too so a
     // stray call can't submit an incomplete set. Target legality is the engine's
@@ -402,7 +420,7 @@ export function AttackTargetPicker({
   return createPortal(
     <>
       <motion.div
-        className="fixed inset-0 z-30 flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)]"
+        className={`fixed inset-0 ${GAME_Z_LAYER.boardOverlay} flex items-center justify-center bg-black/60 [container-type:size] pt-[max(env(safe-area-inset-top),0.75rem)] pb-[max(env(safe-area-inset-bottom),0.75rem)] pl-[max(env(safe-area-inset-left),0.75rem)] pr-[max(env(safe-area-inset-right),0.75rem)]`}
         style={{ ...SCREEN_ZOOM, pointerEvents: peeked ? "none" : undefined }}
         animate={slideTransform}
         transition={
@@ -429,7 +447,7 @@ export function AttackTargetPicker({
           role="dialog"
           aria-labelledby={titleId}
         >
-          <div className="flex max-h-[min(100cqh,calc(85dvh/min(var(--corner-scale,1),var(--corner-grow-cap,99))))] flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
+          <div className="flex max-h-[min(100cqh,calc(85dvh/var(--corner-zoom,1)))] flex-col overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar rounded-xl border border-gray-600 bg-gray-900/95 shadow-2xl backdrop-blur-sm">
             {/* Header — pinned, never scrolls */}
             <div className={`shrink-0 pt-5 ${sidePadding}`}>
               <h3 id={titleId} className="mb-4 text-center text-lg font-bold text-gray-100">
@@ -761,7 +779,7 @@ export function AttackTargetPicker({
                 </>
               )}
               <button
-                onClick={onCancel}
+                onClick={handleCancel}
                 className={`w-full ${mode === "distribute" ? "mt-2" : ""} ${gameButtonClass({ tone: "slate", size: "sm", className: TARGET_SIZE })}`}
               >
                 {t("common:actions.cancel")}
@@ -807,7 +825,7 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         scale: { delay: 0.1, duration: 0.2 },
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
-      className="fixed right-3 top-1/2 z-[60] flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white"
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

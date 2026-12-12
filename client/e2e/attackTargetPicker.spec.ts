@@ -2,7 +2,8 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import * as fs from "node:fs";
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 // The Choose Attack Target dialog is opened from the action rail, which a player can drag or resize (Flex Layout). Wherever the
 // rail is, the dialog stays inside the window, scrolls inside itself, and every button can be reached.
@@ -125,6 +126,33 @@ const hittable = (button: Locator) => button.evaluate((element) => {
   return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
 });
 
+/** The used CSS zoom of an element (1 when `zoom` is absent/unset). */
+const zoomOf = (target: Locator) => target.evaluate((element) => {
+  const zoom = Number.parseFloat(getComputedStyle(element).getPropertyValue("zoom"));
+  return Number.isFinite(zoom) ? zoom : 1;
+});
+
+/** Write a custom property on the board column, the same element GamePage measures. */
+async function setColumnProperty(page: Page, name: string, value: string) {
+  await page.locator("[data-game-board-column]").evaluate((element, [property, next]: [string, string]) => {
+    (element as HTMLElement).style.setProperty(property, next);
+  }, [name, value] as const);
+}
+
+/** The overlay, restore tab and corner controls must read one computed scale. */
+async function expectSameZoom(
+  overlay: Locator,
+  restore: Locator,
+  corner: Locator,
+  expected?: number,
+) {
+  await expect.poll(async () => {
+    const zooms = [await zoomOf(overlay), await zoomOf(restore), await zoomOf(corner)];
+    const same = Math.max(...zooms) - Math.min(...zooms) < 0.001;
+    return same && (expected === undefined || zooms.every((zoom) => Math.abs(zoom - expected) < 0.001));
+  }).toBe(true);
+}
+
 const SIZES: [width: number, height: number, touch: boolean][] = [
   [390, 740, true], [844, 390, true], [1024, 1366, true], [1366, 1024, true], [1440, 900, false], [2560, 1440, false],
   [568, 320, true],
@@ -152,6 +180,26 @@ for (const [width, height, touch] of SIZES) {
   });
 }
 
+test("Cancel returns focus to a Confirm Attackers opener its activation never focused", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const dialog = await openPicker(page, 4, 3, "docked");
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  const confirm = page.getByRole("button", { name: "Confirm Attackers (3)", exact: true });
+  await page.getByRole("button", { name: "Clear Attackers", exact: true }).focus();
+  await expect(confirm).not.toBeFocused();
+  // dispatchEvent fires the click without focusing the button: the same
+  // unfocused activation Safari gives a pointer click.
+  await confirm.dispatchEvent("click");
+  const reopened = page.getByRole("dialog", { name: "Choose Attack Target" });
+  await expect(reopened).toBeVisible();
+  await expect(reopened).toBeFocused();
+
+  await reopened.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirm).toBeFocused();
+});
+
 test("the attack dialog's last row and Cancel are reachable by keyboard with the rail resized", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const dialog = await openPicker(page, 4, 3, "resized");
@@ -175,6 +223,57 @@ test("the attack dialog's last row and Cancel are reachable by keyboard with the
   await expect(dialog).toHaveCount(0);
   // Closing gives focus back to the button that opened the dialog.
   await expect(page.getByRole("button", { name: "Confirm Attackers (3)", exact: true })).toBeFocused();
+});
+
+test.describe("touch assignment in the narrow picker", () => {
+  test.use({ viewport: { width: 390, height: 500 }, hasTouch: true, isMobile: true });
+
+  test("a real touch pan reaches and taps an assignment stepper that starts out of view", async ({ page }) => {
+    const dialog = await openPicker(page, 4, 3, "docked");
+    await dialog.getByRole("button", { name: "Distribute", exact: true }).tap();
+    const stack = dialog.locator("button[aria-expanded]").first();
+    await expect(stack).toHaveAttribute("aria-expanded", "false");
+    await stack.tap();
+    await expect(stack).toHaveAttribute("aria-expanded", "true");
+
+    const body = dialog.locator("xpath=./div/div[2]");
+    const plus = dialog.getByRole("button", { name: /^Assign one to / }).last();
+    expect(await body.evaluate((element) => element.scrollTop)).toBe(0);
+    // Precondition: the assignment control exists but is out of view. It is
+    // reached only by real touch panning below, never by script scrolling.
+    expect(await hittable(plus)).toBe(false);
+
+    const bodyBox = (await body.boundingBox())!;
+    const start = {
+      x: Math.round(bodyBox.x + bodyBox.width / 2),
+      y: Math.round(bodyBox.y + bodyBox.height - 12),
+    };
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      for (let attempt = 0; attempt < 10 && !(await hittable(plus)); attempt++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+        for (let step = 1; step <= 12; step++) {
+          await cdp.send("Input.dispatchTouchEvent", {
+            type: "touchMove",
+            touchPoints: [{ x: start.x, y: start.y - step * 10 }],
+          });
+          await page.waitForTimeout(16);
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        // Let any fling settle before the next reachability check.
+        await page.waitForTimeout(150);
+      }
+    } finally {
+      await cdp.detach();
+    }
+    expect(await hittable(plus)).toBe(true);
+
+    const count = plus.locator("xpath=..").getByRole("button", { name: /^Send all to / });
+    await expect(count).toHaveText("0");
+    const box = (await plus.boundingBox())!;
+    await page.touchscreen.tap(Math.round(box.x + box.width / 2), Math.round(box.y + box.height / 2));
+    await expect(count).toHaveText("1");
+  });
 });
 
 test("two players: the dialog opens over the whole window with the rail dragged", async ({ page }) => {
@@ -225,24 +324,188 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
   });
 }
 
-test("the dialog overlay leaves the board column's top strip uncovered", async ({ page }) => {
+// A real online join, so the connection-lost banner is the app's own surface
+// rather than a probe. The mock speaks the handshake and game frames the
+// adapter parses (see ws-adapter.ts:4142-4317 and services/openPhaseSocket.ts:430-575).
+const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
+
+test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await openPicker(page, 4, 3, "docked");
-  const column = page.locator("[data-game-board-column]");
-  await expect(column).toHaveCount(1);
-  // A z-40 probe in the column's top 40px (where the reconnect banner lives) must stay on top of
-  // the dialog's overlay, so the "Return to Menu" button there stays clickable.
-  const hit = await page.evaluate(() => {
-    const probe = document.createElement("div");
-    probe.style.cssText = "position:fixed;top:0;left:0;right:0;height:40px;z-index:40";
-    const host = document.querySelector("[data-game-board-column]")!;
-    host.prepend(probe);
-    const box = probe.getBoundingClientRect();
+  const state = attackState(4, 3);
+  const fullKey = { game_code: "GAME01", generation: 1 };
+  let stateRevision = 1;
+  const sockets: WebSocketRoute[] = [];
+  await page.routeWebSocket(WS_ENDPOINT, (socket) => {
+    sockets.push(socket);
+    // ServerHello: openPhaseSocket.ts:430-443 parses these four fields.
+    socket.send(JSON.stringify({
+      type: "ServerHello",
+      data: {
+        server_version: "0.0.0-test",
+        build_commit: "test",
+        protocol_version: PROTOCOL_VERSION,
+        mode: "Full",
+      },
+    }));
+    socket.onMessage((raw) => {
+      const message = JSON.parse(String(raw)) as { type?: string; data?: { game_code?: string } };
+      if (message.type === "JoinGameWithPassword") {
+        // The join setup frame: ws-adapter.ts:2274-2283.
+        expect(message.data?.game_code).toBe("GAME01");
+        // GameStarted: ws-adapter.ts:4291-4317 (Full key from multiplayerSession.ts:30).
+        socket.send(JSON.stringify({
+          type: "GameStarted",
+          data: {
+            state_revision: stateRevision,
+            state,
+            your_player: 0,
+            player_token: "e2e-player-token",
+            full_key: fullKey,
+          },
+        }));
+      } else if (message.type === "Action") {
+        // The preference sync sends SetPhaseStops/SetPriorityPassingMode through
+        // submitAction; an uncorrelated StateUpdate settles the pending command
+        // (submissionSlot.ts:61-69) and carries the Full key the follow-up guard
+        // requires (ws-adapter.ts:4464-4466, 5002-5004).
+        stateRevision += 1;
+        socket.send(JSON.stringify({
+          type: "StateUpdate",
+          data: { state_revision: stateRevision, state, events: [], full_key: fullKey },
+        }));
+      } else if (message.type === "Reconnect") {
+        // Error is the reconnect interval's refusal: setupConfirmation.ts:236-247,
+        // and ws-adapter.ts:4939-4952 fails the episode on it.
+        socket.send(JSON.stringify({
+          type: "Error",
+          data: { message: "The game session ended", code: "game_not_found" },
+        }));
+      }
+    });
+  });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
+        nativeEngineEnabled: false, logPanelLastChoice: "closed", multiplayerSplitLayoutNudgeDismissed: true,
+        priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto(
+    `/game/attack-target-e2e-ws?mode=join&code=GAME01&server=${encodeURIComponent(WS_ENDPOINT)}&players=4`,
+  );
+  await page.getByRole("button", { name: "Attack with All", exact: true }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Confirm Attackers (3)", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
+  await expect(dialog).toBeVisible();
+  expect(sockets).toHaveLength(1);
+
+  // Drop the real transport; the adapter's reconnect is answered with Error.
+  await sockets[0].close();
+  const returnToMenu = page.getByRole("button", { name: "Return to Menu", exact: true });
+  await expect(returnToMenu).toBeVisible({ timeout: 15_000 });
+  // The app must leave the picker open under the banner.
+  await expect(dialog).toBeVisible();
+
+  const hit = await returnToMenu.evaluate((element) => {
+    const box = element.getBoundingClientRect();
     const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
-    probe.remove();
-    return top === probe;
+    return top !== null && element.contains(top);
   });
   expect(hit).toBe(true);
+
+  await returnToMenu.click();
+  await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
+});
+
+for (const rail of ["docked", "dragged"] as const) {
+  test(`the picker overlay covers ordinary rail controls with the rail ${rail}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openPicker(page, 4, 3, rail);
+    const button = page.getByRole("button", { name: "Clear Attackers", exact: true });
+    const box = (await button.boundingBox())!;
+    const hit = await page.evaluate(({ x, y }) => {
+      const top = document.elementFromPoint(x, y);
+      const overlay = document.querySelector('[role="dialog"]')?.parentElement ?? null;
+      const railButton = [...document.querySelectorAll("button")]
+        .find((candidate) => candidate.textContent?.trim() === "Clear Attackers") ?? null;
+      return {
+        overPicker: top !== null && overlay !== null && overlay.contains(top),
+        overRailButton: top !== null && railButton !== null && railButton.contains(top),
+      };
+    }, { x: box.x + box.width / 2, y: box.y + box.height / 2 });
+    expect(hit).toEqual({ overPicker: true, overRailButton: false });
+  });
+}
+
+test("one corner scale drives the overlay, the restore tab and the corner controls", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  const dialog = await openPicker(page, 4, 3, "docked");
+  await dialog.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
+  const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
+  await expect(restore).toBeVisible();
+  const overlay = dialog.locator("xpath=..");
+  const corner = page.locator("[data-corner-controls]");
+
+  const screenScale = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
+  expect(screenScale).toBeGreaterThan(1);
+  // No hand fan in this fixture: pin the cap high so the no-pressure branch is
+  // deterministic rather than dependent on rail/fan geometry.
+  await setColumnProperty(page, "--corner-grow-cap", "99");
+  await expectSameZoom(overlay, restore, corner);
+  expect(await zoomOf(overlay)).toBeGreaterThan(1);
+
+  // All three consumers must read the shared --corner-zoom, not a private copy.
+  await setColumnProperty(page, "--corner-zoom", "1.07");
+  await expectSameZoom(overlay, restore, corner, 1.07);
+});
+
+test("the corner cap binds the one scale and an overflowing dialog keeps the 85% height cap", async ({ page }) => {
+  await page.setViewportSize({ width: 2560, height: 1440 });
+  const height = await page.evaluate(() => innerHeight);
+  const dialog = await openPicker(page, 6, 3, "docked");
+  const body = dialog.locator("xpath=./div/div[2]");
+  const card = dialog.locator("xpath=./div");
+
+  const screenScale = await page.evaluate(() =>
+    Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
+  expect(screenScale).toBeGreaterThan(1);
+  // No hand fan in this fixture: lift the layout cap so the six-player dialog
+  // overflows for a deterministic reason and the 85% bound is the scaled one.
+  await setColumnProperty(page, "--corner-grow-cap", "99");
+  await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
+  const capped = (await card.boundingBox())!.height;
+  expect(capped).toBeLessThanOrEqual(0.85 * height + 0.5);
+  expect(capped).toBeGreaterThan(0.85 * height - 1);
+
+  await dialog.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Restore dialog", exact: true })).toBeVisible();
+
+  // Sample the binding branch in one task: setting a cap below --corner-scale
+  // resizes the rail, and GamePage's ResizeObserver then republishes its own
+  // cap, so the stable state cannot hold this one. The computed values are read
+  // synchronously, before that republish, and must still agree.
+  const zooms = await page.locator("[data-game-board-column]").evaluate((column, cap: string) => {
+    (column as HTMLElement).style.setProperty("--corner-grow-cap", cap);
+    const overlay = document.querySelector('[role="dialog"]')?.parentElement ?? null;
+    const restore = document.querySelector('[aria-label="Restore dialog"]');
+    const corner = document.querySelector("[data-corner-controls]");
+    return [overlay, restore, corner].map((node) => {
+      if (node === null) return null;
+      const zoom = Number.parseFloat(getComputedStyle(node).getPropertyValue("zoom"));
+      return Number.isFinite(zoom) ? zoom : 1;
+    });
+  }, "1.05");
+  const numeric = zooms.filter((zoom): zoom is number => zoom !== null);
+  expect(numeric).toHaveLength(3);
+  for (const zoom of numeric) expect(zoom).toBeCloseTo(1.05, 3);
 });
 
 test("with the game log docked, the dialog is centred in the play area beside it", async ({ page }) => {
