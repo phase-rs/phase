@@ -146,7 +146,9 @@ describe("the client beat follows the published recommendation (generic consumpt
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(passesSent()).toBeGreaterThanOrEqual(2);
-    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, { automated: true });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, {
+      automated: true, onCardGestureDrop: expect.any(Function),
+    });
     controller.dispose();
   });
 });
@@ -197,7 +199,9 @@ describe("the client beat while a Pass turn press is on its way", () => {
     // No new board: the same still-passable offer is passed.
     await vi.advanceTimersByTimeAsync(1_000);
     expect(passesSent()).toBeGreaterThanOrEqual(1);
-    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, { automated: true });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, LOCAL, {
+      automated: true, onCardGestureDrop: expect.any(Function),
+    });
     controller.dispose();
   });
 });
@@ -266,7 +270,9 @@ describe("the window the engine hands back from a Pass turn loop", () => {
 
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, env.viewer, { automated: true });
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" }, env.viewer, {
+      automated: true, onCardGestureDrop: expect.any(Function),
+    });
     controller.dispose();
   });
 });

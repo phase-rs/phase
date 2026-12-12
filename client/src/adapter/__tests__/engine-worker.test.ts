@@ -1,7 +1,9 @@
+import { URL as NodeURL } from "node:url";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type * as EngineWasm from "@wasm/engine";
 
+import { EngineWorkerClient, type AcceptedLimitedRegistrations } from "../engine-worker-client";
 import type { LocalGamePosition } from "../types";
 
 /** True when some overload of `F` accepts the card data as a string. */
@@ -21,6 +23,8 @@ const wasm = vi.hoisted(() => ({
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   load_card_database: vi.fn(),
+  initialize_draft_match_game: vi.fn(),
+  initialize_draft_match_host_game: vi.fn(),
   classify_deck_js: vi.fn(),
   commanderCandidates: vi.fn(),
   inferCommander: vi.fn(),
@@ -308,6 +312,62 @@ describe("engine worker — requests", () => {
       expect(wasm.classify_deck_js).toHaveBeenCalledWith(["Forest"]);
       expect(responseTo(1006)).toEqual({ type: "result", id: 1006, data: { archetype: "Ramp" } });
     });
+  });
+  it.each([
+    ["initializeGame", wasm.initialize_draft_match_game],
+    ["initializeMultiplayerHostGame", wasm.initialize_draft_match_host_game],
+  ] as const)("draft_worker_dispatch_preserves_registration_for_both_initializers (%s)", async (method, initialize) => {
+    const previousPost = fakeSelf.postMessage;
+    class LoopbackWorker {
+      onmessage?: (event: { data: unknown }) => void;
+      constructor() {
+        fakeSelf.postMessage = vi.fn((data: unknown) => this.onmessage?.({ data }));
+      }
+      postMessage(data: unknown) {
+        void (fakeSelf.onmessage as (message: { data: unknown }) => Promise<void>)({ data });
+      }
+      terminate() {}
+    }
+    // Vite's test transform does not use a browser URL for import.meta.url.
+    vi.stubGlobal("URL", class extends NodeURL {
+      constructor(input: string) { super(input, "file:///"); }
+    });
+    vi.stubGlobal("Worker", LoopbackWorker);
+    const client = new EngineWorkerClient();
+    const stamp = { set_code: "isd", collector_number: "120", finish: { foil: "standard" } };
+    const registration: AcceptedLimitedRegistrations = [{
+      main_slots: [{ kind: "physical", name: "Typhoid Rats", printing: stamp }],
+      sideboard: [{ name: "Typhoid Rats", printing: { ...stamp, finish: "nonfoil" } }],
+    }, null];
+    initialize.mockReturnValue({ events: [], log_entries: [] });
+    try {
+      await client.initialize();
+      await (fakeSelf.onmessage as (message: { data: unknown }) => Promise<void>)({
+        data: { type: "loadCardDb", id: 700, cardData: new TextEncoder().encode("{}") },
+      });
+      const deck = { player: { main_deck: ["Typhoid Rats"] } };
+      const result = method === "initializeGame"
+        ? await client.initializeGame(deck, 42, null, null, 2, 0, 40, registration)
+        : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, 40, undefined, registration);
+      expect(result).toEqual({ events: [], log_entries: [] });
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: 40, accepted_registrations: registration,
+      });
+      initialize.mockClear();
+      const defaultMinimumResult = method === "initializeGame"
+        ? await client.initializeGame(deck, 42, null, null, 2, 0, undefined, registration)
+        : await client.initializeMultiplayerHostGame(deck, 42, null, null, 2, 0, undefined, undefined, registration);
+      expect(defaultMinimumResult).toEqual(result);
+      expect(initialize).toHaveBeenCalledExactlyOnceWith(deck, 42, null, null, 2, 0, {
+        session_min_deck_size: undefined, accepted_registrations: registration,
+      });
+    } finally {
+      client.dispose();
+      fakeSelf.postMessage = previousPost;
+      vi.unstubAllGlobals();
+      vi.stubGlobal("self", fakeSelf);
+      initialize.mockReset();
+    }
   });
 });
 

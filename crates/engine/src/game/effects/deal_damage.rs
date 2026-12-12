@@ -29,7 +29,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, EventLosses,
     GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter, PendingLifelinkGain,
@@ -1038,6 +1038,7 @@ pub(crate) fn apply_damage_after_replacement(
                                 ctx.has_lifelink,
                                 lifelink_amount,
                                 ctx.controller,
+                                ctx.source_id,
                                 events,
                             ) {
                                 // CR 616.1: two or more co-applicable life-gain
@@ -1274,6 +1275,7 @@ pub(crate) fn apply_damage_after_replacement(
             ctx.has_lifelink,
             lifelink_amount,
             ctx.controller,
+            ctx.source_id,
             events,
         ) {
             // CR 616.1: two or more co-applicable life-gain replacements — the gaining
@@ -1917,20 +1919,29 @@ pub(crate) fn recover_legacy_dealt_damage_kinds(
     Ok(changed)
 }
 
-/// CR 702.15b / CR 120.3f: gain the lifelink life for one damage leg. Returns
-/// whether the gain parked on co-applicable life-gain replacements (the prompt
-/// is already in `waiting_for`; the LifeGain arm resumes it). Shared by the
-/// synchronous path and the post-loss resume drain.
+/// CR 702.15b / CR 120.3f: gain the lifelink life for one damage leg, naming
+/// `source_id`, the source that dealt the damage. Returns whether the gain
+/// parked on co-applicable life-gain replacements (the prompt is already in
+/// `waiting_for`; the LifeGain arm resumes it). Shared by the synchronous path
+/// and the post-loss resume drain.
 fn gain_lifelink_for_damage_leg(
     state: &mut GameState,
     has_lifelink: bool,
     lifelink_amount: u32,
     controller: PlayerId,
+    source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     has_lifelink
         && lifelink_amount > 0
-        && super::life::apply_life_gain(state, controller, lifelink_amount, events).is_err()
+        && super::life::apply_damage_lifelink_gain(
+            state,
+            controller,
+            source_id,
+            lifelink_amount,
+            events,
+        )
+        .is_err()
 }
 
 /// Outcome of [`settle_parked_player_damage_results`] (and
@@ -2017,6 +2028,7 @@ pub(crate) fn settle_parked_player_damage_results(
         stashed.has_lifelink,
         stashed.actual_amount + stashed.lifelink_bonus,
         stashed.controller,
+        stashed.source_id,
         events,
     ) {
         // CR 616.1: the gaining player must choose which replacement applies
@@ -2233,6 +2245,7 @@ pub(crate) fn drain_pending_damage_post_counter(
                 ctx.has_lifelink,
                 primary_amount + ctx.lifelink_bonus,
                 ctx.controller,
+                ctx.source_id,
                 events,
             ) {
                 // CR 616.1: the gaining player must choose which replacement
@@ -2908,6 +2921,7 @@ fn run_damage_batch_phases(
                     player_id: gain.controller,
                     amount: gain.amount,
                     applied: HashSet::new(),
+                    damage_source: gain.damage_source,
                 },
                 events,
             );
@@ -3054,6 +3068,8 @@ fn commit_split_damage(
                     PendingLifelinkGain {
                         controller: ctx.controller,
                         amount,
+                        // CR 120.3f + CR 702.15e: one gain per source, naming it.
+                        damage_source: DamageResultSource(Some(ctx.source_id)),
                     },
                 ));
             }
@@ -3313,11 +3329,13 @@ fn stage_split_gains_before_result(
 }
 
 /// CR 616.1: return a staged LifeGain answer to its own noncombat batch.
+/// `answered` is the surviving gain's amount and the source it names (CR 120.3f
+/// + CR 702.15b), or `None` when the answer left no gain.
 pub(crate) fn return_split_lifelink_answer(
     state: &mut GameState,
     owner: Option<DamageDeliveryOwnerId>,
     player: PlayerId,
-    amount: Option<u32>,
+    answered: Option<(u32, DamageResultSource)>,
 ) -> bool {
     let Some(owner) = owner else { return false };
     let matching = state
@@ -3338,10 +3356,11 @@ pub(crate) fn return_split_lifelink_answer(
         return false;
     };
     results.awaiting = None;
-    if let Some(amount) = amount {
+    if let Some((amount, damage_source)) = answered {
         results.staged.push(PendingLifelinkGain {
             controller: player,
             amount,
+            damage_source,
         });
     }
     true
@@ -3757,6 +3776,7 @@ fn run_internal_damage_batch(
         (ctx.has_lifelink && ctx.lifelink_bonus > 0).then_some(PendingLifelinkGain {
             controller: ctx.controller,
             amount: ctx.lifelink_bonus,
+            damage_source: DamageResultSource(Some(ctx.source_id)),
         });
     let portions = targets
         .into_iter()
@@ -11502,6 +11522,63 @@ mod tests {
         );
     }
 
+    /// CR 702.15e + CR 120.3f: a source with lifelink that deals damage as two
+    /// incarnations in one split batch owes one gain per incarnation, and each
+    /// gain names that source. No printed card reaches two incarnations of one
+    /// source inside one batch through the integration harness, so the batch is
+    /// driven directly. `DamageResultSource` equality is transparent, so each
+    /// source is read by `.0`.
+    #[test]
+    fn a_split_batch_names_the_source_on_each_of_its_lifelink_gains() {
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let portion = |incarnation: u64, target: PlayerId, amount: u32| {
+            let mut ctx = DamageContext::fallback(source, PlayerId(0));
+            ctx.has_lifelink = true;
+            ctx.source_incarnation = Some(incarnation);
+            (
+                ctx,
+                ProposedEvent::Damage {
+                    source_id: source,
+                    target: TargetRef::Player(target),
+                    amount,
+                    is_combat: false,
+                    source_name: None,
+                    source_incarnation: Some(incarnation),
+                    applied: HashSet::new(),
+                },
+            )
+        };
+        let mut replaced = vec![portion(1, PlayerId(1), 2), portion(2, PlayerId(0), 3)];
+
+        let results = commit_split_damage(&state, &mut replaced, None);
+
+        assert_eq!(replaced.len(), 2, "reach guard: both portions survive");
+        let gains: Vec<(u32, Option<ObjectId>)> = results
+            .remaining
+            .iter()
+            .map(|gain| (gain.amount, gain.damage_source.0))
+            .collect();
+        assert_eq!(gains, vec![(2, Some(source)), (3, Some(source))]);
+    }
+
+    /// Every life gain in `events` as (player, amount, the source it names).
+    /// `DamageResultSource` equality is transparent, so the source is read by `.0`.
+    fn named_life_gains(events: &[GameEvent]) -> Vec<(PlayerId, i32, Option<ObjectId>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id,
+                    amount,
+                    damage_source,
+                    ..
+                } if *amount > 0 => Some((*player_id, *amount, damage_source.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn make_source_with_keyword(
         state: &mut GameState,
         keyword: crate::types::keywords::Keyword,
@@ -11552,6 +11629,11 @@ mod tests {
         // CR 702.15b: Source controller gains life equal to damage dealt.
         assert_eq!(state.players[1].life, 17); // 20 - 3
         assert_eq!(state.players[0].life, 23); // 20 + 3
+                                               // CR 120.3f: the gain names the source whose damage caused it.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 3, Some(source_id))]
+        );
     }
 
     #[test]
@@ -11595,6 +11677,12 @@ mod tests {
         assert_eq!(
             state.players[0].life, 22,
             "lifelink must come from the triggering source, not the ability source"
+        );
+        // CR 120.3f: the gain names the source that dealt the damage, not the
+        // object whose ability resolved.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 2, Some(triggering_source))]
         );
     }
 
@@ -11731,6 +11819,10 @@ mod tests {
         assert_eq!(state.objects[&target_id].damage_marked, 3);
         // CR 702.15b: Lifelink triggers on creature damage too.
         assert_eq!(state.players[0].life, 23); // 20 + 3
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 3, Some(source_id))]
+        );
     }
 
     /// Issue #2013: Judith grants deathtouch/lifelink to the cast instant/sorcery via a
@@ -11768,6 +11860,11 @@ mod tests {
         assert_eq!(
             state.players[0].life, 22,
             "lifelink from a transient spell grant must apply when the spell deals damage"
+        );
+        // CR 120.3f: a lifelink spell is itself the damage's source, so the gain names it.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 2, Some(spell_id))]
         );
     }
 

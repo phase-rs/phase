@@ -24,7 +24,9 @@ use crate::types::replay::{
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
 };
 
-use super::deck_loading::{load_and_hydrate_decks, resolve_deck_list};
+use super::deck_loading::{
+    load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
+};
 use super::engine::{
     apply, apply_interaction, apply_verified_ai_priority_pass, pre_owned_pass_reads_differently,
     priority_window_holder, resolve_all_ready_access, resolve_all_ready_prefix, start_game,
@@ -68,6 +70,8 @@ pub enum ReplayError {
     MissingCardDatabase,
     #[error("invalid replay format configuration: {0}")]
     InvalidFormat(String),
+    #[error("invalid replay deck registration: {0}")]
+    InvalidRegistration(String),
 }
 
 /// Reconstruct the state immediately after `start_game` (before any recorded
@@ -164,9 +168,32 @@ fn reconstruct_initial_state_for_version(
         }
     }
 
+    if header.accepted_registrations.is_some()
+        && (header.deck_data.is_none()
+            || header.format_config.format != crate::types::format::GameFormat::Limited
+            || header
+                .accepted_registrations
+                .as_ref()
+                .is_some_and(|rows| rows.len() != usize::from(header.player_count)))
+    {
+        return Err(ReplayError::InvalidRegistration(
+            "expected one registration slot per Limited seat".into(),
+        ));
+    }
     match (&header.deck_data, db) {
         (Some(deck_data), Some(db)) => {
-            let payload = resolve_deck_list(db, combos, deck_data);
+            let payload = if let Some(registrations) = &header.accepted_registrations {
+                resolve_deck_list_with_accepted_registrations(
+                    db,
+                    combos,
+                    &mut deck_data.clone(),
+                    &header.format_config,
+                    registrations,
+                )
+                .map_err(ReplayError::InvalidRegistration)?
+            } else {
+                resolve_deck_list(db, combos, deck_data)
+            };
             // Compatible action logs reconstruct basic-land art using the current
             // catalog. Trusted full-state restore keeps the saved appearance.
             load_and_hydrate_decks(&mut state, &payload, Some(&**db));
@@ -624,6 +651,7 @@ mod tests {
 
     fn two_player_header(seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,
@@ -1086,7 +1114,9 @@ mod tests {
             log.push_action(opponent, GameAction::PassPriority);
 
             let mut player = player_from(&initial, log.clone());
-            let replayed = player.seek(1).expect("a v9 bare pass still replays");
+            let replayed = player
+                .seek(1)
+                .expect("a current-format bare pass still replays");
             assert_eq!(replayed.priority_passes, BTreeSet::from([holder, teammate]));
 
             log.format_version = Some(8);
@@ -1152,7 +1182,7 @@ mod tests {
         assert_eq!(
             current
                 .seek(1)
-                .expect("a v9 bare pass still replays")
+                .expect("a current-format bare pass still replays")
                 .priority_passes,
             BTreeSet::from([representative])
         );
@@ -1349,7 +1379,7 @@ mod tests {
             ReplayPlayer::load(log, None, &ComboTable::default())
         };
         use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
-        for version in [7, 8, 9] {
+        for version in [7, 8, 9, 10] {
             let error =
                 log(version, AutoPass).expect_err("the old Auto-pass rule cannot be replayed");
             assert!(matches!(
@@ -1367,7 +1397,7 @@ mod tests {
         Arc::new(CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names)).unwrap())
     }
 
-    /// A format 10 recording of a real game with an Auto-pass window: two players
+    /// A format 11 recording of a real game with an Auto-pass window: two players
     /// with sixty-Forest decks, started from a replayable header, both keep their
     /// hands, and P0 picks Full control and then Auto-pass. Every action is applied
     /// to the live game and recorded with its actor, then the log is written out,
@@ -1500,7 +1530,7 @@ mod tests {
         let decoded: ReplayLog =
             serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
         let mut player = ReplayPlayer::load(decoded, Some(&db), &combos)
-            .expect("a format 10 recording that selects Auto-pass loads");
+            .expect("a format 11 recording that selects Auto-pass loads");
 
         // The live Auto-pass window, as selected.
         let replayed = player.seek(selected_at).expect("the recorded picks replay");
@@ -1610,6 +1640,7 @@ mod tests {
     /// A header for a game started by the engine's own d20 contest.
     fn contest_header(format_config: FormatConfig, player_count: u8, seed: u64) -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count,
@@ -1677,6 +1708,7 @@ mod tests {
             ..Default::default()
         };
         ReplayHeader {
+            accepted_registrations: None,
             deck_data: Some(DeckList {
                 player: deck("Plains"),
                 opponent: deck("Island"),
@@ -2500,6 +2532,7 @@ mod tests {
         // the reconstruction from the original game.
         let sandbox_config = FormatConfig::standard().with_sandbox();
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: sandbox_config,
             match_config: MatchConfig::default(),
             player_count: 2,

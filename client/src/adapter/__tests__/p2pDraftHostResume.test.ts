@@ -13,10 +13,11 @@ vi.mock("../draft-adapter", async (importOriginal) => {
   };
 });
 
-import { P2PDraftHost } from "../p2p-draft-host";
+import { P2PDraftHost, type DraftHostEvent } from "../p2p-draft-host";
+import { DraftPodHostAdapter } from "../draftPodHostAdapter";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../draft-adapter";
 import type { DraftPlayerView, PairingView } from "../draft-adapter";
-import type { DraftMatchBinding } from "../../network/draftProtocol";
+import type { DraftMatchBinding, DraftMatchLaunch, DraftRoomBinding } from "../../network/draftProtocol";
 import type { PersistedDraftHostSession } from "../../services/draftPersistence";
 
 function pairing(round: number, table: number): PairingView {
@@ -102,12 +103,12 @@ function persistedSession(): PersistedDraftHostSession {
   };
 }
 
-function makeHost(restoredView: DraftPlayerView) {
+function makeHost(restoredView: DraftPlayerView, kind: "Premier" | "Traditional" = "Premier") {
   const host = new P2PDraftHost(
     { id: "host" } as never,
     () => () => {},
     { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
-    "Premier",
+    kind,
     8,
     "Host",
     "Swiss",
@@ -139,6 +140,39 @@ function makeHost(restoredView: DraftPlayerView) {
 
   return { host, adapter };
 }
+
+it("relays the names-only Traditional host acceptance through the real adapter", async () => {
+  const view: DraftPlayerView = {
+    ...viewFor("Deckbuilding", 0, []),
+    kind: "Traditional",
+    match_config: { match_type: "Bo3" },
+    seats: [{ seat_index: 0, has_submitted_deck: false, is_bot: false }] as DraftPlayerView["seats"],
+  };
+  const { host, adapter } = makeHost(view, "Traditional");
+  adapter.getViewForSeat = vi.fn(async () => view);
+  const submit = vi.fn(async () => view);
+  adapter.submitDeckForSeat = submit;
+  const wrapper = new DraftPodHostAdapter();
+  const remote = wrapper as unknown as { host: P2PDraftHost; handleHostEvent(event: DraftHostEvent): void };
+  remote.host = host;
+  host.onEvent((event) => remote.handleHostEvent(event));
+  const listener = vi.fn();
+  wrapper.onEvent(listener);
+  try {
+    await host.restoreFromPersisted({
+      ...persistedSession(), kind: "Traditional", draftSessionJson: '{"status":"Deckbuilding"}',
+    });
+    const mainDeck = ["Typhoid Rats", ...Array<string>(39).fill("Forest")];
+    await wrapper.submitDeck(mainDeck, []);
+    expect(submit).toHaveBeenCalledExactlyOnceWith(0, mainDeck, []);
+    expect(listener).toHaveBeenCalledWith({
+      type: "deckOwnerAccepted", view,
+      acceptedDeckOwner: { seat: 0, revision: 1, submissionId: expect.any(String), mainDeck, commanders: [], companion: null, printings: [] },
+    });
+  } finally {
+    await host.dispose();
+  }
+});
 
 describe("P2PDraftHost.restoreFromPersisted — pairing-window recovery", () => {
   it("regenerates pairings when resuming in the Pairing window at round >= 1", async () => {
@@ -184,6 +218,54 @@ describe("P2PDraftHost.restoreFromPersisted — pairing-window recovery", () => 
     // bailing out before the branch.
     expect(adapter.importSession).toHaveBeenCalled();
     expect(adapter.generatePairings).not.toHaveBeenCalled();
+  });
+
+  it("replays the frozen private room without rebuilding either registration", async () => {
+    const active = { ...pairing(1, 0), status: "InProgress" as const };
+    const view = viewFor("MatchInProgress", 1, [active]);
+    view.seats = [0, 1].map((seat_index) => ({ seat_index, is_bot: false })) as DraftPlayerView["seats"];
+    const { host, adapter } = makeHost(view);
+    Reflect.deleteProperty(host, "dispatchMatchLaunch");
+    Reflect.deleteProperty(host, "dispatchMatchLaunchesForSeat");
+    adapter.exportSession = vi.fn(async () => { throw new Error("Frozen room must not be rebuilt"); });
+    const binding: DraftMatchBinding = {
+      podId: "draft-12345678", matchId: active.match_id, round: 1,
+      sessionKey: "session", lease: "lease", nonce: "nonce", revision: 0, matchAuthoritySeat: 0,
+    };
+    const room: DraftRoomBinding = {
+      route: "OrdinaryLimited", roomCode: "ABCDE-match", lifetime: "retained-room",
+      match: binding, minimumDeckSize: 40, gameToPod: [0, 1], podToGame: { 0: 0, 1: 1 },
+    };
+    const deck = { main_deck: ["Typhoid Rats", ...Array<string>(39).fill("Forest")], sideboard: [], commander: [] };
+    const common = {
+      matchId: active.match_id, matchRoomCode: room.roomCode, round: 1,
+      matchHostPeerId: room.roomCode, matchConfig: { match_type: "Bo1" as const }, binding,
+    };
+    const hostLaunch: DraftMatchLaunch = {
+      ...common, type: "HumanHost", localSeat: 0, opponentSeat: 1, opponentName: "Guest",
+      deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+      roomAdmission: { binding: room, guestVerifier: "retained-verifier", registrations: [null, null] },
+    };
+    const guestLaunch: DraftMatchLaunch = {
+      ...common, type: "HumanGuest", localSeat: 1, opponentSeat: 0, opponentName: "Host", localDeck: deck,
+      roomAdmission: { binding: room, credential: "retained-credential" },
+    };
+    const events = vi.fn();
+    host.onEvent(events);
+    try {
+      await host.restoreFromPersisted({
+        ...persistedSession(),
+        matchBindings: [binding],
+        matchLaunches: [
+          { matchId: active.match_id, seat: 0, launch: hostLaunch },
+          { matchId: active.match_id, seat: 1, launch: guestLaunch },
+        ],
+      });
+      expect(events).toHaveBeenCalledWith({ type: "matchStart", launch: hostLaunch });
+      expect(adapter.exportSession).not.toHaveBeenCalled();
+    } finally {
+      await host.dispose();
+    }
   });
 
   it("does not regenerate pairings when resuming with the round complete", async () => {
