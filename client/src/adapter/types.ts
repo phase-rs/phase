@@ -5556,11 +5556,23 @@ export interface LocalGamePosition {
   resumable: boolean;
   gameNumber: number;
   turnNumber: number;
+  /**
+   * The engine's Undo window (`GameState::undo_window`). Every action that
+   * crosses an irreversible boundary (a pass, a new step, a spell or ability
+   * committed to the stack, hidden information revealed) closes it, so a
+   * checkpoint is an Undo step only while its window is still this one.
+   */
+  undoWindow: number;
 }
 
 export interface LocalCheckpoint {
   state: PersistedGameState;
   scope: string;
+}
+
+/** A trusted pre-action checkpoint and the Undo window it was captured in. */
+export interface LocalUndoCheckpoint extends LocalCheckpoint {
+  undoWindow: number;
 }
 
 export type LocalCapture<T> =
@@ -5625,7 +5637,7 @@ export type LocalMutationReceipt<S, C> =
   };
 
 export type LocalMutationWire = LocalMutationReceipt<LocalSnapshotPair, LocalCaptureWire>;
-export type LocalMutationResult = LocalMutationReceipt<EngineSnapshot, LocalCheckpoint>;
+export type LocalMutationResult = LocalMutationReceipt<EngineSnapshot, LocalUndoCheckpoint>;
 
 export interface LocalMutationAdmission {
   admit: LocalInstallAdmission;
@@ -5678,8 +5690,7 @@ export function runLocalMutationInline(
     try {
       const capture = engine.capture(before.position);
       if (capture.kind === "captured" && capture.context.position === before.position
-        && capture.context.scope === before.scope
-        && persistedGameStateView(JSON.parse(capture.json) as PersistedGameState).stack.length === 0) {
+        && capture.context.scope === before.scope) {
         checkpoint = capture;
       }
     } catch (error) {
@@ -6722,10 +6733,12 @@ export type AiProposalSubmission =
 
 /**
  * What an undo did to the engine's game. The engine will not rewind a game that
- * has ended (CR 104.1). It reads the game it would replace in the same
- * operation that replaces it, and a refusal changes nothing.
+ * has ended (CR 104.1), nor step back across an irreversible action
+ * (`windowClosed`: the checkpoint's Undo window is no longer the game's). It
+ * reads the game it would replace in the same operation that replaces it, and
+ * a refusal changes nothing.
  */
-export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
+export type UndoOutcome = { status: "restored" } | { status: "gameEnded" } | { status: "windowClosed" };
 
 export interface EngineAdapter {
   initialize(): Promise<void>;

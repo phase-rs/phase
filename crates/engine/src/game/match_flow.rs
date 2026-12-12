@@ -541,6 +541,9 @@ fn restart_between_games_with_starting_player(
     // Same reason for the priority-window counter: a later window must not repeat a value this
     // session already published.
     next_state.priority_windows_opened = state.priority_windows_opened;
+    // Same reason for the Undo window: no later state may share a window with this game's
+    // checkpoints.
+    next_state.undo_window = state.undo_window;
     // CR 732.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
     // defaults Off), so adopt the match config through the single authority — a raw
     // `next_state.match_config = …` would copy the struct but leave the runtime

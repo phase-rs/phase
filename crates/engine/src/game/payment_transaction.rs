@@ -900,6 +900,9 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     // Runtime-only (serde-skipped) published identity: a checkpoint-derived shadow must not
     // install an older counter and repeat a value already published.
     shadow.priority_windows_opened = live.priority_windows_opened;
+    // A checkpoint-derived shadow must not reopen an Undo window the live game already closed:
+    // a client checkpoint taken before the closing boundary would become restorable again.
+    shadow.undo_window = live.undo_window;
     // CR 701.24a + CR 706.1a + CR 118.12: the accepted prefix's outcomes (including any
     // recorded shuffle permutation) are already in the shadow's state; the
     // future stream belongs to the restored host, whose fresh reseed must not

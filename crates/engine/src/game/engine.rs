@@ -3419,7 +3419,33 @@ impl AnnouncementStep {
     }
 }
 
+/// The action-return finalizer every applied action ends in. Once the action
+/// has settled — its own work, the auto-pass drive and finalization, or a
+/// concession's committed departure — it closes the local Undo's window when
+/// the action crossed an irreversible boundary (`undo_window`). A reversed
+/// action restored its pre-action state and crossed nothing.
 fn finish_action_boundary_with_lifecycle(
+    state: &mut GameState,
+    raw: RawActionApplication,
+    mode: PublicFinalizeMode,
+    return_outer_lifecycle: bool,
+) -> Result<
+    (
+        ActionResult,
+        Option<super::lifecycle::ProspectiveLifecycleFacts>,
+    ),
+    EngineError,
+> {
+    let before = std::sync::Arc::clone(&raw.boundary_snapshot);
+    let journal_start = raw.journal_start;
+    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle)?;
+    if finished.0.disposition.is_applied() {
+        super::undo_window::close_window_if_crossed(state, &before, journal_start);
+    }
+    Ok(finished)
+}
+
+fn settle_action_boundary(
     state: &mut GameState,
     raw: RawActionApplication,
     mode: PublicFinalizeMode,

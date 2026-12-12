@@ -22,6 +22,7 @@ import type {
   GameState,
   GameRestoreSource,
   LocalCheckpoint,
+  LocalUndoCheckpoint,
   TrustedGameStateEnvelope,
   LocalCaptureWire,
   LocalCaptureResult,
@@ -1304,11 +1305,12 @@ export class WasmAdapter
       if (raw.kind === "notApplied") {
         receipt = raw;
       } else {
-        let checkpoint: LocalCheckpoint | undefined;
+        let checkpoint: LocalUndoCheckpoint | undefined;
         if (raw.checkpoint?.kind === "captured" && raw.checkpoint.context.scope) {
           checkpoint = {
             state: JSON.parse(raw.checkpoint.json) as PersistedGameState,
             scope: raw.checkpoint.context.scope,
+            undoWindow: raw.checkpoint.context.undoWindow,
           };
         }
         let pair: Extract<LocalMutationResult, { kind: "completed" }>["pair"];

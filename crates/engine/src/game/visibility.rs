@@ -1915,6 +1915,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // viewer clone carries no window count outside `derived.priority_window_identity`, which
     // `derive_filtered_views` reads from the authoritative state.
     filtered.priority_windows_opened = 0;
+    // The Undo window is local-checkpoint bookkeeping; the browser-local adapter reads it from
+    // the authoritative state (`local_game_position`), so no viewer projection carries it.
+    filtered.undo_window = 0;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.

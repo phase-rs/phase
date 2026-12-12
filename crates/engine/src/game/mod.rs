@@ -227,6 +227,7 @@ pub mod triggers;
 pub mod turn_control;
 pub mod turns;
 pub mod un_actions;
+pub mod undo_window;
 pub mod visibility;
 pub(crate) mod wish_scope;
 pub mod zone_pipeline;

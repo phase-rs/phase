@@ -1,0 +1,193 @@
+//! The local Undo's window: which applied actions a player may step back.
+//!
+//! Undo is product policy, not a rule — the Comprehensive Rules have no
+//! "undo". It steps back one action at a time, and only across actions the
+//! rules would let a player reverse without anyone having gained anything from
+//! them: a mana ability activated while holding priority or paying a cost
+//! (CR 605.3a), and the announcement choices of a spell or ability not yet
+//! cast or activated, which CR 733.1 lets a player back out of. An action that
+//! hands the game on is an irreversible boundary: it ends a turn, phase or step,
+//! passes priority, hands the decision to another player, commits an object to
+//! the stack or resolves one, discloses hidden information or a random outcome,
+//! or removes a player from the game.
+//!
+//! The engine keeps that boundary as a monotone counter,
+//! [`GameState::undo_window`]. Every applied action that crosses a boundary
+//! closes the window ([`close_window_if_crossed`]); a pre-action checkpoint is
+//! eligible for Undo only while its window is still the installed game's
+//! (`LocalCheckpointBoundary::undo_window`). A run of reversible actions keeps
+//! one window, so consecutive Undos step back through it one checkpoint at a
+//! time, and stop at the action that closed the window before it.
+
+use crate::types::game_state::{GameState, PendingCastOwner};
+use crate::types::identifiers::ObjectId;
+use crate::types::resolved_commands::{ResolvedInformationEdit, ResolvedRulesCommand};
+use crate::types::zones::Zone;
+
+/// Why an applied action closed the Undo window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UndoBoundary {
+    /// CR 500.1: a new turn, phase or step began.
+    TurnStructure,
+    /// CR 117.3d: a player passed priority.
+    PriorityPassed,
+    /// The decision moved to another player, or the game has no decision left
+    /// to make (CR 104.1: it ended).
+    DecisionHandedOff,
+    /// CR 601.2i + CR 602.2b + CR 603.3 + CR 608.1: an object was committed to
+    /// the stack, or left it. A spell still being announced (CR 601.2a) is not
+    /// committed: backing out of it removes it again (CR 733.1).
+    StackCommitted,
+    /// CR 400.2 + CR 733.1: a card left a hidden zone for a zone other than the
+    /// stack, a card was put into a library, a library was shuffled, or a card
+    /// in a hidden zone was revealed or looked at.
+    HiddenInformation,
+    /// CR 705.1 + CR 706.1 + CR 701.24a: a random outcome (a coin flip, a die
+    /// roll, a shuffle or a random choice) was decided.
+    RandomOutcome,
+    /// CR 104.3a + CR 800.4a: a player left the game.
+    PlayerLeft,
+}
+
+/// The boundary, if any, that an applied action crossed between `before` (the
+/// state it was applied to) and `after` (the state it left). `journal_start` is
+/// the length of `after.resolved_rules_journal` when the action began.
+pub fn crossed_boundary(
+    before: &GameState,
+    after: &GameState,
+    journal_start: usize,
+) -> Option<UndoBoundary> {
+    if before.turn_number != after.turn_number || before.phase != after.phase {
+        return Some(UndoBoundary::TurnStructure);
+    }
+    if !after.priority_passes.is_subset(&before.priority_passes) {
+        return Some(UndoBoundary::PriorityPassed);
+    }
+    if before
+        .players
+        .iter()
+        .zip(&after.players)
+        .any(|(was, is)| is.is_eliminated && !was.is_eliminated)
+    {
+        return Some(UndoBoundary::PlayerLeft);
+    }
+    if before.waiting_for.acting_players() != after.waiting_for.acting_players() {
+        return Some(UndoBoundary::DecisionHandedOff);
+    }
+    if !committed_stack(before).eq(committed_stack(after)) {
+        return Some(UndoBoundary::StackCommitted);
+    }
+    if after
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .filter_map(|entry| entry.command.as_ref())
+        .any(|command| is_reversal_barrier(after, command, HiddenZoneScope::HiddenZones))
+    {
+        return Some(UndoBoundary::HiddenInformation);
+    }
+    if before.rng.get_word_pos() != after.rng.get_word_pos() {
+        return Some(UndoBoundary::RandomOutcome);
+    }
+    None
+}
+
+/// Close the Undo window when the action that turned `before` into `state`
+/// crossed an irreversible boundary. Runs once per applied action boundary.
+pub(crate) fn close_window_if_crossed(
+    state: &mut GameState,
+    before: &GameState,
+    journal_start: usize,
+) {
+    if crossed_boundary(before, state, journal_start).is_some() {
+        state.undo_window = state.undo_window.wrapping_add(1);
+    }
+}
+
+/// CR 601.2a + CR 601.2i: the stack's committed objects, bottom to top. A spell
+/// whose casting is still being proposed is on the stack (CR 601.2a) but is not
+/// yet cast, and backing out of the proposal takes it off again (CR 733.1); an
+/// activated ability is put on the stack only once its activation completes.
+fn committed_stack(state: &GameState) -> impl Iterator<Item = ObjectId> + '_ {
+    let announced = PendingCastOwner::ALL
+        .into_iter()
+        .filter_map(|owner| state.pending_cast_at(owner))
+        .find(|pending| pending.activation_ability_index.is_none())
+        .map(|pending| pending.object_id);
+    state
+        .stack
+        .iter()
+        .map(|entry| entry.id)
+        .filter(move |id| Some(*id) != announced)
+}
+
+/// The hidden zones a reversal barrier guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HiddenZoneScope {
+    /// CR 733.1: the library alone — the actions an illegal play's reversal
+    /// may not undo.
+    Library,
+    /// CR 400.2: both hidden zones, library and hand. Undo also stops at a card
+    /// leaving a hand for a zone other than the stack (a land played, a card
+    /// discarded) or a card in a hand being revealed: it tells a player
+    /// something a step back cannot take away. Casting a spell from a hand moves
+    /// it to the stack (CR 601.2a), which backing out of the cast reverses.
+    HiddenZones,
+}
+
+impl HiddenZoneScope {
+    fn covers(self, zone: Zone) -> bool {
+        match self {
+            Self::Library => zone == Zone::Library,
+            Self::HiddenZones => matches!(zone, Zone::Library | Zone::Hand),
+        }
+    }
+}
+
+/// CR 733.1: whether a journaled command is one a player may not reverse — it
+/// moved a card to a library, moved a card from a guarded hidden zone to any
+/// zone other than the stack, shuffled a library, or revealed a card in a
+/// guarded hidden zone. `state` is the state after the command.
+pub(crate) fn is_reversal_barrier(
+    state: &GameState,
+    command: &ResolvedRulesCommand,
+    scope: HiddenZoneScope,
+) -> bool {
+    match command {
+        ResolvedRulesCommand::LibraryShuffle(_) => true,
+        ResolvedRulesCommand::ZoneChange(change) => {
+            change.to == Zone::Library || (scope.covers(change.from) && change.to != Zone::Stack)
+        }
+        ResolvedRulesCommand::Information(info) => {
+            info.edit == ResolvedInformationEdit::Reveal
+                && info.occurrences.iter().any(|occurrence| {
+                    state
+                        .objects
+                        .get(&occurrence.object_id)
+                        .is_some_and(|object| scope.covers(object.zone))
+                })
+        }
+        ResolvedRulesCommand::ManaInsert(_)
+        | ResolvedRulesCommand::ManaSpend(_)
+        | ResolvedRulesCommand::PlayerEdit(_)
+        | ResolvedRulesCommand::ObjectStatus(_)
+        | ResolvedRulesCommand::ObjectCounter(_)
+        | ResolvedRulesCommand::ObjectTransform(_)
+        | ResolvedRulesCommand::Attachment(_)
+        | ResolvedRulesCommand::DelayedTriggerInstall(_)
+        | ResolvedRulesCommand::ContinuousEffect(_)
+        | ResolvedRulesCommand::CombatMembership(_)
+        | ResolvedRulesCommand::ControllerOverride(_)
+        | ResolvedRulesCommand::EntryProvenance(_)
+        | ResolvedRulesCommand::ObjectCease(_)
+        | ResolvedRulesCommand::PlayerLeave(_)
+        | ResolvedRulesCommand::TokenCreation(_)
+        | ResolvedRulesCommand::LedgerEdit(_)
+        | ResolvedRulesCommand::FrameTransition(_)
+        | ResolvedRulesCommand::TriggerCollection(_)
+        | ResolvedRulesCommand::StackPush(_)
+        | ResolvedRulesCommand::StackEntryFinalize(_)
+        | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
+        | ResolvedRulesCommand::StackRemoval(_) => false,
+    }
+}

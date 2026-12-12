@@ -25488,6 +25488,8 @@ pub struct LocalCheckpointBoundary {
     pub resumable: bool,
     pub game_number: u8,
     pub turn_number: u32,
+    /// The Undo window the state is in (`GameState::undo_window`).
+    pub undo_window: u64,
 }
 
 impl GameState {
@@ -25505,6 +25507,7 @@ impl GameState {
             resumable: !terminal,
             game_number: self.game_number,
             turn_number: self.turn_number,
+            undo_window: self.undo_window,
         }
     }
 }
@@ -34126,6 +34129,14 @@ declare_game_state! {
     /// for a restored game.
     #[serde(skip, default)]
     pub priority_windows_opened: u64,
+    /// The local Undo's window: how many irreversible boundaries
+    /// (`game::undo_window::UndoBoundary`) the game has crossed. Two states share a window only
+    /// when every action between them can be stepped back, so Undo restores a pre-action
+    /// checkpoint only while that checkpoint's window is still the installed game's. Never a
+    /// game-rules fact: excluded from `PartialEq` and loop identity. Serialized so a captured
+    /// checkpoint carries the window it was taken in.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub undo_window: u64,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -46431,6 +46442,7 @@ impl GameState {
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
             priority_windows_opened: 0,
+            undo_window: 0,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -47994,6 +48006,8 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // Monotone Undo-window counter, not game position.
+        clone.undo_window = 0;
         clone.next_timestamp = 0;
         clone.next_object_id = 0;
         clone.next_spell_announcement = 0;
@@ -50732,6 +50746,8 @@ impl GameState {
             state_revision: _,
             // Monotone counter, not game position: excluded like the interaction ledger.
             priority_windows_opened: _,
+            // Monotone Undo-window counter, not game position.
+            undo_window: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -52383,6 +52399,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         state_revision: _,
         // Monotone counter, not game position: excluded like the interaction ledger.
         priority_windows_opened: _,
+        // Monotone Undo-window counter, not game position.
+        undo_window: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -53140,7 +53158,8 @@ impl PartialEq for GameState {
             && self.state_revision == other.state_revision
             // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
             // position. Unlike `state_revision` (compared above and copied by `same_position`),
-            // excluding it means `same_position` needs no copy.
+            // excluding it means `same_position` needs no copy. `undo_window` is excluded for the
+            // same reason.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -72159,6 +72178,33 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(json.get("priority_windows_opened").is_none());
         let restored: GameState = serde_json::from_value(json).expect("state deserializes");
         assert_eq!(restored.priority_windows_opened, 0);
+    }
+
+    /// CR 104.4b: the Undo window is product bookkeeping, not game position, so it
+    /// perturbs neither `PartialEq` nor loop-detection equality; it is serialized so a
+    /// captured checkpoint carries the window it was taken in.
+    #[test]
+    fn undo_window_is_serialized_but_not_game_position() {
+        let base = GameState::new_two_player(7);
+        let mut later = base.clone();
+        later.undo_window = 9;
+
+        assert!(base == later, "PartialEq excludes the Undo window");
+        assert!(
+            loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
+            "loop equality excludes the Undo window"
+        );
+        assert_eq!(later.local_checkpoint_boundary().undo_window, 9);
+
+        let json = serde_json::to_value(&later).expect("state serializes");
+        assert_eq!(json["undo_window"], 9);
+        let restored: GameState = serde_json::from_value(json).expect("state deserializes");
+        assert_eq!(restored.undo_window, 9);
+        let fresh = serde_json::to_value(&base).expect("state serializes");
+        assert!(
+            fresh.get("undo_window").is_none(),
+            "a game that crossed no boundary serializes as before"
+        );
     }
 
     /// CR 500.1 + CR 500.8: the tally counts each step under its own key. The

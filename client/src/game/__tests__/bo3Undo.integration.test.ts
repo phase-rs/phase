@@ -152,7 +152,7 @@ async function seed(gameId: string, checkpoint: TrustedGameStateEnvelope): Promi
   const scope = useGameStore.getState().localPosition?.scope;
   if (!scope) throw new Error("Expected a playable local checkpoint scope");
   useGameStore.setState({
-    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    stateHistory: [{ state: checkpoint, scope, undoWindow: 0, logSeq: 0 }],
     turnCheckpoints: [{ state: checkpoint, scope }],
   });
   await waitFor(async () => {
