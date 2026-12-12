@@ -53,6 +53,9 @@ pub struct GameDb {
     /// errors.
     #[cfg(test)]
     failing_delivery_reads: Mutex<usize>,
+    /// How many of the next expired-table record writes fail.
+    #[cfg(test)]
+    failing_expired_records: Mutex<usize>,
     #[cfg(test)]
     full_currency_entry: Mutex<Option<std::sync::Arc<tokio::sync::Notify>>>,
 }
@@ -183,6 +186,8 @@ impl GameDb {
             #[cfg(test)]
             failing_delivery_reads: Mutex::new(0),
             #[cfg(test)]
+            failing_expired_records: Mutex::new(0),
+            #[cfg(test)]
             full_currency_entry: Mutex::new(None),
         })
     }
@@ -200,6 +205,12 @@ impl GameDb {
     #[cfg(test)]
     pub(crate) fn set_terminal_prepare_hook(&self, hook: TerminalPrepareHook) {
         *self.terminal_prepare_hook.lock().unwrap() = Some(hook);
+    }
+
+    /// Test fault: the next `count` expired-table record writes fail.
+    #[cfg(test)]
+    pub(crate) fn fail_next_expired_records(&self, count: usize) {
+        *self.failing_expired_records.lock().unwrap() = count;
     }
 
     /// Test fault: the next `count` recipient delivery reads fail. Zero
@@ -1033,16 +1044,25 @@ impl GameDb {
 
     /// Record that the hosted table `key` of pairing `pairing_id` belongs to
     /// tournament `tournament_code`, which has expired, so the generation must
-    /// end with no result. Written before that retirement is attempted, so a
-    /// restart before it lands still knows: startup binds the table again and
-    /// the hosted sweep retries it. The record lasts exactly as long as the
-    /// generation is active; the terminal commit removes it.
+    /// end with no result. Written before each attempt at that retirement, the
+    /// expiry's and every retry's, so a restart before it lands still knows:
+    /// startup binds the table again and the hosted sweep retries it. The
+    /// record lasts exactly as long as the generation is active; the terminal
+    /// commit removes it.
     pub fn record_expired_hosted_table(
         &self,
         key: &FullSessionKey,
         tournament_code: &str,
         pairing_id: lobby_broker::tournament::PairingId,
     ) -> rusqlite::Result<()> {
+        #[cfg(test)]
+        {
+            let mut remaining = self.failing_expired_records.lock().unwrap();
+            if let Some(left) = remaining.checked_sub(1) {
+                *remaining = left;
+                return Err(rusqlite::Error::InvalidQuery);
+            }
+        }
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO expired_hosted_tables

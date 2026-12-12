@@ -2026,8 +2026,8 @@ fn draft_socket_admission_rejection(
 /// > Hosted tournament tables add one branch: `lobby` -> `tournament_hosting`
 /// > -> the registry, which a spawn holds together. So at run time nothing may
 /// > wait for `lobby` or `tournament_hosting` while holding the registry; the
-/// > `sessions` -> `lobby` step above is for startup restore, before any task
-/// > can spawn a table.
+/// > `sessions` -> `lobby` -> `tournament_hosting` nesting is for startup
+/// > restore only, before any task can spawn a table.
 /// >
 /// > Draft projection and spectator registration hold `draft_sessions` through
 /// > their enqueue cutover, then take `draft_spectators`; spectator guards never
@@ -8633,7 +8633,19 @@ async fn close_hosted_table(
         return;
     }
     let (winner, reason, closure) = match (current_standing().await, disposition) {
-        (PairingStanding::Settled { winner, by }, _) => (winner, by.reason(), TableClosure::Forget),
+        (PairingStanding::Settled { winner, by }, _) => {
+            // An event that ended owes this table a no-result retirement. The
+            // record is written again on every attempt, so one that a fault
+            // kept from the expiry is in place before a restart.
+            if matches!(by, SettledBy::EventEnded) && winner.is_none() {
+                if let Err(error) =
+                    game_db.record_expired_hosted_table(&table.key, &table.code, table.pairing_id)
+                {
+                    error!(game = %game_code, %error, "could not record an expired hosted table");
+                }
+            }
+            (winner, by.reason(), TableClosure::Forget)
+        }
         (PairingStanding::Playing, TableDisposition::Keep) => return,
         (PairingStanding::Playing, TableDisposition::Decided { winner }) => (
             winner,
@@ -29168,11 +29180,13 @@ mod game_submission_tests {
         restarted
     }
 
-    /// An expiry whose terminal cannot be written, followed by a restart
-    /// before any retry: startup restores the same generation still owing its
-    /// no-result retirement, the hosted sweep keeps retrying it, and once the
-    /// terminal can be written the table retires with no result. An ordinary
-    /// game restored alongside it goes on untouched.
+    /// An expiry whose terminal cannot be written, and whose own record of the
+    /// owed retirement could not be written either, followed by one retry
+    /// that still cannot write the terminal, then a restart: startup restores
+    /// the same generation still owing its no-result retirement, the hosted
+    /// sweep keeps retrying it, and once the terminal can be written the table
+    /// retires with no result. An ordinary game restored alongside it goes on
+    /// untouched.
     #[tokio::test]
     async fn a_restart_keeps_an_expired_tables_retirement_owed() {
         use lobby_broker::tournament::TournamentStatus;
@@ -29228,6 +29242,7 @@ mod game_submission_tests {
             app.game_db
                 .plant_terminal_conflict(&key)
                 .expect("plant the terminal conflict");
+            app.game_db.fail_next_expired_records(1);
             expire_events(&app).await;
             assert_eq!(
                 app.lobby
@@ -29244,6 +29259,21 @@ mod game_submission_tests {
                 app.game_db.load_active_full_key(&game_code).unwrap(),
                 Some(key.clone()),
                 "reach guard: the retirement did not land"
+            );
+            assert!(
+                app.game_db.load_expired_hosted_tables().unwrap().is_empty(),
+                "reach guard: the expiry could not record the owed retirement"
+            );
+
+            // A retry, which still cannot write the terminal, records it.
+            while app.game_db.load_expired_hosted_tables().unwrap().is_empty() {
+                sweep_tables_at(&app, Instant::now()).await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                app.game_db.load_active_full_key(&game_code).unwrap(),
+                Some(key.clone()),
+                "the retry did not land either"
             );
             (game_code, key, token0, event.pairing_id, room)
         })
