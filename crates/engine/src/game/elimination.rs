@@ -4184,17 +4184,13 @@ fn retire_suppressors_of_controlled_sources_that_left(
 }
 
 /// CR 800.4g: keep the pending seat's choice and let the spell controller
-/// designate a living player to answer it. Later seats keep their own prompts.
+/// designate another player to answer it, another opponent if possible.
+/// Later seats keep their own prompts.
 pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
     use crate::types::ability::ChoiceType;
     use crate::types::game_state::SubstitutedQualityChoice;
 
-    let Some(controller) = state
-        .resolving_stack_entry
-        .as_ref()
-        .map(|entry| entry.controller)
-        .filter(|controller| players::is_alive(state, *controller))
-    else {
+    let Some(entry) = state.resolving_stack_entry.as_ref() else {
         return;
     };
     let WaitingFor::NamedChoice {
@@ -4223,12 +4219,18 @@ pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
         }
         _ => return,
     };
-    let options = players::apnap_order(state)
+    let election = players::substitute_chooser_election_with_preference(
+        state,
+        entry,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original: *seat },
+    );
+    let options = election
+        .candidates
         .into_iter()
         .map(|pid| pid.0.to_string())
         .collect();
     let prompt = WaitingFor::NamedChoice {
-        player: controller,
+        player: election.elector,
         choice_type: ChoiceType::player(),
         options,
         source: source.clone(),

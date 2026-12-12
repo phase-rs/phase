@@ -206,13 +206,15 @@ fn selective_obliteration_resumes_when_pending_seat_concedes() {
         WaitingFor::NamedChoice { player: P1, .. }
     ));
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    // CR 800.4g: an opponent's choice goes to another opponent if possible.
     assert!(matches!(
         &runner.state().waiting_for,
         WaitingFor::NamedChoice {
             player: P0,
+            options,
             substituted_quality: Some(_),
             ..
-        }
+        } if options == &["2"]
     ));
     choose(&mut runner, P0, "2");
     assert!(matches!(
@@ -256,7 +258,7 @@ fn selective_obliteration_elects_a_substitute_when_a_queued_seat_concedes() {
             persist_player: Some(P2),
             substituted_quality: Some(_),
             ..
-        } if options == &["0", "1"]
+        } if options == &["1"]
     ));
     choose(&mut runner, P0, "1");
     assert!(matches!(
