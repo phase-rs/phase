@@ -1484,7 +1484,7 @@ for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2
 test("a press where the neighbour showed before the end card lifted still selects the neighbour", async ({ page }) => {
   // The end card is tilted, so a strip of its neighbour is painted inside the
   // end card's upright box. Lifting the end card must not take that strip.
-  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent());
+  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent(15));
   await page.waitForTimeout(1500);
   const points = await page.evaluate(() => {
     const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
