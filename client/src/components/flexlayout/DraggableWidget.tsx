@@ -57,6 +57,7 @@ export function DraggableWidget({
     drag,
     dragMomentum,
     dragElastic,
+    dragConstraints,
     onDragStart,
     onDrag,
     onDragEnd,
@@ -82,6 +83,7 @@ export function DraggableWidget({
       drag={dragEnabled}
       dragMomentum={dragMomentum}
       dragElastic={dragElastic}
+      dragConstraints={dragConstraints}
       onDragStart={onDragStart}
       onDrag={onDrag}
       onDragEnd={onDragEnd}

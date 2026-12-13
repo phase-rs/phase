@@ -153,12 +153,11 @@ function useBoardChoiceAnchor(
       // A plate dragged to the top edge must not push the choices off screen
       // or over the instruction: the row stays below the prompt's bottom edge.
       const promptBottom = prompt?.getBoundingClientRect().bottom ?? 0;
-      const nextClearance = hud?.height
-        ? Math.max(0, Math.min(
-          Math.ceil(window.innerHeight - hud.top) + 8,
-          window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
-        ))
-        : 0;
+      const boundary = hud?.height ? Math.min(board.bottom, hud.top) : board.bottom;
+      const nextClearance = Math.max(0, Math.min(
+        Math.ceil(window.innerHeight - boundary) + 8,
+        window.innerHeight - actions.offsetHeight - 8 - Math.max(promptBottom, 0),
+      ));
       if (nextLeft !== left) {
         actions.style.left = `${nextLeft}px`;
         if (prompt) prompt.style.left = `${nextLeft}px`;
@@ -167,7 +166,7 @@ function useBoardChoiceAnchor(
         actions.style.right = `${nextRight}px`;
         if (prompt) prompt.style.right = `${nextRight}px`;
       }
-      if (nextClearance !== clearance) actions.style.setProperty("--board-choice-plate-clearance", `${nextClearance}px`);
+      if (nextClearance !== clearance) actions.style.bottom = `${nextClearance}px`;
       left = nextLeft;
       right = nextRight;
       clearance = nextClearance;
@@ -799,15 +798,12 @@ export function TargetingOverlay({
             several rows at narrow widths, so an interactive container would
             block board clicks across a strip that grows with the number of
             seats. The top block does the same. */}
-        {/* Keep irreversible confirmation controls above the resting hand fan.
-            The player row uses this same responsive height expression in
-            GamePage, so the controls remain visible without guessing from the
-            number or rotation of cards in hand. */}
+        {/* The live battlefield edge excludes the entire hand and both docks. */}
         <div
           ref={actionsRef}
           data-board-choice-actions
           className="absolute inset-x-0 flex flex-wrap justify-center gap-4 px-2"
-          style={{ bottom: "max(var(--game-board-choice-bottom), var(--board-choice-plate-clearance, 0px))" }}
+          style={{ bottom: "var(--game-board-choice-bottom)" }}
         >
           {legalPlayerTargets.map((targetPlayerId) => {
             const seatColor = getSeatColor(targetPlayerId, seatOrder);

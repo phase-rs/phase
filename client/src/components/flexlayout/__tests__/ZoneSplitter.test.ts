@@ -8,6 +8,7 @@ import { useResolvedGridRows, useResolvedSplitGridRows } from "../../../hooks/us
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
 const VH = 1000; // round viewport height for easy arithmetic
+const seam = { top: 500, left: 0, width: 1200, size: 100, bandHeight: VH };
 
 describe("resizeBand", () => {
   it("grows the band by the drag delta and keeps pct/pxCap in agreement", () => {
@@ -173,7 +174,7 @@ describe("saved grid boundary", () => {
       version: usePreferencesStore.persist.getOptions().version,
     }));
     await act(async () => { await usePreferencesStore.persist.rehydrate(); });
-    render(createElement(ZoneSplitter, { side: test.side, top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: test.side, size: test.side === "top" ? 100 : 150 }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -206,7 +207,8 @@ describe("saved grid boundary", () => {
     try {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: 3840 });
       Object.defineProperty(window, "innerHeight", { configurable: true, value: 2160 });
-      render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+      const props = { ...seam, size: 200, bandHeight: 2160, side: "top" as const };
+      const view = render(createElement(ZoneSplitter, props));
       const separator = screen.getByRole("separator");
       Object.defineProperties(separator, {
         setPointerCapture: { configurable: true, value: vi.fn() },
@@ -217,6 +219,7 @@ describe("saved grid boundary", () => {
       fireEvent.pointerUp(separator, { pointerId: 1, clientY: 550 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.top).toEqual({ pct: 11.6, pxCap: 125 });
       expect(usePreferencesStore.getState().flexLayout.gridBands.bottom).toEqual({ pct: 18, pxCap: 150 });
+      view.rerender(createElement(ZoneSplitter, { ...props, size: 250, top: 550 }));
       fireEvent.pointerDown(separator, { pointerId: 2, clientY: 550 });
       fireEvent.pointerMove(separator, { pointerId: 2, clientY: 600 });
       fireEvent.pointerUp(separator, { pointerId: 2, clientY: 600 });
@@ -228,7 +231,7 @@ describe("saved grid boundary", () => {
   });
 
   it("stops resizing when the pointer is cancelled, so a later move leaves the band alone", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -247,7 +250,7 @@ describe("saved grid boundary", () => {
   });
 
   it("keeps the active pointer resizing when a different pointer is cancelled, and stops when the active one is", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -276,7 +279,7 @@ describe("saved grid boundary", () => {
   });
 
   it("ignores another pointer's move and release while the active one drags", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -295,7 +298,7 @@ describe("saved grid boundary", () => {
   });
 
   it("ends the drag when the primary button is released while another is held", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },
@@ -315,7 +318,7 @@ describe("saved grid boundary", () => {
   });
 
   it("stops on a lost pointer capture and ignores a secondary button's press", () => {
-    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    render(createElement(ZoneSplitter, { ...seam, side: "top" }));
     const separator = screen.getByRole("separator");
     Object.defineProperties(separator, {
       setPointerCapture: { configurable: true, value: vi.fn() },

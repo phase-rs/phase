@@ -121,7 +121,8 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
   const measure = useCallback(() => {
     if (!panel) return;
     const viewport = getViewportSize();
-    const board = panel.closest<HTMLElement>(".contain-paint");
+    const dock = panel.closest<HTMLElement>("[data-stack-dock]");
+    const board = dock ?? panel.closest<HTMLElement>(".contain-paint");
     const boardRect = board?.getBoundingClientRect();
     const originLeft = boardRect?.left ?? 0;
     const originTop = boardRect?.top ?? 0;
@@ -129,9 +130,9 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     const height = boardRect?.height ?? viewport.height;
     const style = getComputedStyle(panel);
     const safe = (edge: string) => Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0;
-    const rail = document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
+    const rail = dock ? null : document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
     const railRect = rail?.getBoundingClientRect();
-    const menuRect = board?.querySelector<HTMLElement>("[data-game-menu-anchor]")?.getBoundingClientRect();
+    const menuRect = panel.closest(".contain-paint")?.querySelector<HTMLElement>("[data-game-menu-anchor]")?.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
     const left = Number.parseFloat(style.left);
     const right = Number.parseFloat(style.right);
@@ -165,9 +166,10 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
   useLayoutEffect(() => measure());
   useLayoutEffect(() => {
     if (!panel) return;
-    const rail = document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
-    const board = panel.closest<HTMLElement>(".contain-paint");
-    const menu = board?.querySelector<HTMLElement>("[data-game-menu-anchor]");
+    const dock = panel.closest<HTMLElement>("[data-stack-dock]");
+    const rail = dock ? null : document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
+    const board = dock ?? panel.closest<HTMLElement>(".contain-paint");
+    const menu = panel.closest(".contain-paint")?.querySelector<HTMLElement>("[data-game-menu-anchor]");
     const changed = () => {
       measure();
       onChange?.();
@@ -256,8 +258,11 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollEnd, children }:
 
 export function StackDisplay({
   effectiveMultiplayerBoardLayout,
+  onDockWidth,
 }: {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
+  /** Intrinsic width, before the host cap. Keep the reservation through exit. */
+  onDockWidth?: (width: number) => void;
 }) {
   const { t } = useTranslation("game");
   const shouldReduceMotion = useReducedMotion() === true;
@@ -558,7 +563,9 @@ export function StackDisplay({
   // The entry whose ability callout shows: the active one while a callout fits beside the
   // panel; otherwise only one hovered, focused or tapped, since a callout anywhere else
   // would cover other rows or controls (see stackCalloutFitsBeside).
-  const calloutEntry = calloutFitsBeside ? activeEntry : askedEntry;
+  // The reserved dock owns only the pile. Never auto-open a callout across
+  // another slot; explicit inspection still uses the full board overlay.
+  const calloutEntry = !onDockWidth && calloutFitsBeside ? activeEntry : askedEntry;
   const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;
@@ -586,7 +593,7 @@ export function StackDisplay({
   // what overflows it, so a touch screen keeps the full 16px of padding on a phone too.
   const panelPaddingX = viewport.width < 768 && !toggleRoom ? 12 : PANEL_PADDING_X;
   const panelPaddingY = viewport.width < 768 ? 10 : PANEL_PADDING_Y;
-  const rightOffsetPx =
+  const rightOffsetPx = onDockWidth ? 0 :
     viewport.width < 640 ? 12 :
       viewport.width < 1024 ? 28 :
         viewport.width < 1440 ? 56 : STACK_RIGHT_OFFSET_PX;
@@ -605,7 +612,14 @@ export function StackDisplay({
   const preferredPanelWidth = Math.max(
     200, preferredCardSize.width + preferredStaggerX * gaps + panelPaddingX * 2 + 2,
   );
-  const panelWidth = Math.min(preferredPanelWidth, anchorWidth ?? preferredPanelWidth);
+  useLayoutEffect(() => {
+    if (!hasStack && panelExited) onDockWidth?.(0);
+    else if (hasStack && !isCollapsed) onDockWidth?.(preferredPanelWidth);
+    else if (hasStack && panelExited) onDockWidth?.(COLLAPSED_PEEK_PX);
+  }, [hasStack, isCollapsed, panelExited, preferredPanelWidth, onDockWidth]);
+  // Keep the collapse transform's basis when its host releases the space.
+  const panelWidth = isCollapsed && onDockWidth ? preferredPanelWidth
+    : Math.min(preferredPanelWidth, anchorWidth ?? preferredPanelWidth);
   // Fit the card first, then spend remaining room on the fan. Neither scaling
   // nor a deep stack may put controls beyond the panel's clipped body.
   const cardWidth = Math.min(
@@ -701,12 +715,13 @@ export function StackDisplay({
   const panelAnchorStyle: StackPanelAnchorStyle = {
     // Resolve safe areas through CSS, then measure the same values for the
     // translation bounds. Defaults remain native env() values on the board.
-    "--stack-safe-top": "env(safe-area-inset-top, 0px)",
-    "--stack-safe-bottom": "env(safe-area-inset-bottom, 0px)",
-    "--stack-safe-left": "env(safe-area-inset-left, 0px)",
-    "--stack-safe-right": "env(safe-area-inset-right, 0px)",
+    "--stack-safe-top": onDockWidth ? "0px" : "env(safe-area-inset-top, 0px)",
+    "--stack-safe-bottom": onDockWidth ? "0px" : "env(safe-area-inset-bottom, 0px)",
+    "--stack-safe-left": onDockWidth ? "0px" : "env(safe-area-inset-left, 0px)",
+    "--stack-safe-right": onDockWidth ? "0px" : "env(safe-area-inset-right, 0px)",
     width: preferredPanelWidth,
-    maxWidth: `calc(100% - var(--stack-safe-left) - var(--stack-safe-right) - ${rightOffsetPx}px - ${dockedLeft ? "0px" : "var(--game-right-rail-offset, 0px)"})`,
+    maxWidth: isCollapsed && onDockWidth ? undefined
+      : `calc(100% - var(--stack-safe-left) - var(--stack-safe-right) - ${rightOffsetPx}px - ${dockedLeft ? "0px" : "var(--game-right-rail-offset, 0px)"})`,
     ...(dockedLeft
       ? { top: panelTopPx, left: `calc(var(--stack-safe-left) + ${isCollapsed ? 0 : rightOffsetPx}px)` }
       : {
@@ -792,7 +807,7 @@ export function StackDisplay({
     <DraggableWidget
       target={{ kind: "widget", key: "stackPanel" }}
       flexZone={STACK_PANEL_ZONE}
-      className="pointer-events-none fixed z-[35]"
+      className={`pointer-events-none ${onDockWidth ? "absolute" : "fixed"} z-[35]`}
       style={panelPositionStyle}
       scaleKey="stack"
       offsetMode={isCollapsed ? "home" : "saved"}
@@ -818,7 +833,10 @@ export function StackDisplay({
           ref={stackPanelRef}
           animate={{ x: isCollapsed ? collapsedX : 0 }}
           transition={{ type: "spring", stiffness: 340, damping: 34 }}
-          onAnimationComplete={measureCalloutFit}
+          onAnimationComplete={() => {
+            measureCalloutFit();
+            if (isCollapsed && hasStack) onDockWidth?.(COLLAPSED_PEEK_PX);
+          }}
           data-testid="stack-panel"
           // Takes focus (by script only) from a focused card that leaves the stack, so a
           // keyboard user stays in the panel without opening another card's preview.

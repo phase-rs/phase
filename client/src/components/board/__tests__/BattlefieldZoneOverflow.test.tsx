@@ -83,6 +83,7 @@ function makeCreature(id: number, power = 2, toughness = 2): GameObject {
 }
 
 function renderOverflow(options: {
+  capacity?: number;
   groups?: GroupedPermanentType[];
   includePreview?: boolean;
   objects?: Record<string, GameObject>;
@@ -119,6 +120,7 @@ function renderOverflow(options: {
       <BattlefieldZoneOverflow
         groups={groups}
         zone={options.zone ?? "lands"}
+        capacity={options.capacity}
         side="left"
       />
       {options.includePreview ? <GameCardPreview /> : null}
@@ -180,6 +182,14 @@ describe("BattlefieldZoneOverflow", () => {
     cleanup();
     restoreEnvironment();
     vi.clearAllMocks();
+  });
+
+  it("keeps a small row reachable through its drawer when the allocated track is full", () => {
+    usePreferencesStore.setState({ collapseLands: "off" });
+    renderOverflow({ groups: makeGroups(2), capacity: 1 });
+    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+    expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
+    expect(usePreferencesStore.getState().collapseLands).toBe("off");
   });
 
   it("collapses crowded zones into a summary tile with animation anchor ids", () => {

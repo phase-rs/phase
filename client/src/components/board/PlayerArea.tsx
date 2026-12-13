@@ -308,7 +308,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
 
 /** Observe both the viewport and its intrinsic content: either can change
  * overflow without a window resize (cards, Card Size, or the row cap). */
-function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
+function SeatRowsScroller({ children, gap, opponent = false }: { children: ReactNode; gap: string; opponent?: boolean }) {
   const { t } = useTranslation("game");
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -343,8 +343,8 @@ function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: str
   return (
     <div
       ref={viewportRef}
-      data-opponent-rows-scroller
-      data-opponent-rows
+      data-opponent-rows-scroller={opponent ? "" : undefined}
+      data-opponent-rows={opponent ? "" : undefined}
       role={overflows ? "region" : undefined}
       tabIndex={overflows ? 0 : -1}
       aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
@@ -444,6 +444,20 @@ export function PlayerArea({
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
   const seatContentRef = useRef<HTMLDivElement>(null);
+  // Observe only the seat allocated by the board, never a row that may
+  // switch to a summary. The seat is a zero-basis, min-h-0 flex item.
+  const [seat, setSeat] = useState<{ width: number; height: number }>();
+  const hasSeat = Boolean(gameState) && mode !== "compact";
+  useLayoutEffect(() => {
+    const area = seatContentRef.current?.parentElement;
+    if (!area || !hasSeat || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(([entry]) => {
+      const { width, height } = entry.contentRect;
+      setSeat({ width, height });
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [hasSeat]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.
@@ -481,6 +495,14 @@ export function PlayerArea({
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
   const opponentRowsHeightFraction = isCompactHeight ? 0.4 : 0.5;
+  // A middle cell can always show a single group through its fitted row /
+  // scroller. A summary with its own selector is taller than that single card.
+  const capacity = (fraction: number, share: number, minimumRows: number) => {
+    if (!seat) return Infinity;
+    const columns = Math.max(1, Math.floor((seat.width - 16) * share / 52));
+    return columns * Math.max(minimumRows, Math.floor(seat.height * fraction / 52));
+  };
+  const creatureCapacity = capacity(1 - opponentRowsHeightFraction, 1, 0);
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
     const starts = ["0px"];
@@ -586,6 +608,7 @@ export function PlayerArea({
           groups={partitioned?.lands ?? []}
           zone="lands"
           side="left"
+          capacity={capacity(opponentRowsHeightFraction, landSupportRatio, 1)}
           className="justify-start px-0"
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
@@ -613,6 +636,7 @@ export function PlayerArea({
           groups={supportGroups}
           zone="support"
           side="right"
+          capacity={capacity(opponentRowsHeightFraction, 1 - landSupportRatio, 1)}
           dividerBeforeIndex={supportDividerIndex}
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
@@ -736,17 +760,9 @@ export function PlayerArea({
       : { kind: "opponentHud", tableSize: "oneVsOne" };
   const hudBand = hud ? (
     <div
-      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "bottom-[130%] translate-y-full" : "top-[165%] -translate-y-full"}`}
+      className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-0" : "bottom-0"}`}
       data-debug-label="HUD"
       {...(mode === "full" ? { "data-player-hud-anchor": "" } : {})}
-      // The local plate is centred on the hand, which reserves the corner
-      // column on its right and the pile cluster on its left, so the plate
-      // moves by half the difference. On a narrow board (the docked game log)
-      // it stops short of half, so the phase row stays inside the left edge.
-      // Opponent HUDs keep the board centre.
-      style={mode === "full"
-        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))))" }
-        : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
           centering transform is never clobbered. */}
@@ -761,7 +777,7 @@ export function PlayerArea({
 
   const areaGap = splitOverview ? "gap-2.5" : isCompactHeight ? "gap-0.5" : "gap-2";
   const verticalPlacement = mode === "full"
-    ? isCompactHeight ? "pt-0 pb-0.5" : "pt-1 pb-8"
+    ? isCompactHeight ? "pt-0 pb-0.5" : "py-1"
     : splitOverview
       ? "justify-start py-1"
       : isCompactHeight ? "justify-end py-0" : "justify-end py-1";
@@ -798,7 +814,7 @@ export function PlayerArea({
       <div
         ref={seatContentRef}
         data-tap-through={mode === "full" ? "" : undefined}
-        className={`flex min-w-0 flex-1 flex-col px-1 ${constrainOpponentRows ? "min-h-0 " : ""}${areaGap} ${verticalPlacement}`}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col px-1 ${areaGap} ${verticalPlacement}`}
       >
         {isMirrored ? (
           <>
@@ -808,14 +824,14 @@ export function PlayerArea({
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
             >
               {constrainOpponentRows ? (
-                <OpponentRowsScroller gap={areaGap}>
+                <SeatRowsScroller gap={areaGap} opponent>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     <OpponentPaintRow row="other" style={otherPaintStyle ?? {}} heightFraction={opponentRowsHeightFraction}>
                       <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" reserveBlock={false} />
                     </OpponentPaintRow>
                   )}
                   {middleRow}
-                </OpponentRowsScroller>
+                </SeatRowsScroller>
               ) : middleRow}
               {hudBand}
             </div>
@@ -826,6 +842,7 @@ export function PlayerArea({
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
+                capacity={creatureCapacity}
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
@@ -839,14 +856,21 @@ export function PlayerArea({
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
+                capacity={creatureCapacity}
                 side="left"
               />
             </div>
-            <div data-tap-through={mode === "full" ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
-              {middleRow}
+            <div
+              data-tap-through={mode === "full" ? "" : undefined}
+              className="relative flex min-h-0 flex-col"
+              style={{ maxHeight: `${opponentRowsHeightFraction * 100}%` }}
+            >
+              <SeatRowsScroller gap={areaGap}>
+                {middleRow}
+                {(partitioned?.other.length ?? 0) > 0 && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}
+              </SeatRowsScroller>
               {hudBand}
             </div>
-            <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
           </>
         )}
       </div>

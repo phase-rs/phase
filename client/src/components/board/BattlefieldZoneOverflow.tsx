@@ -25,6 +25,8 @@ type OverflowZone = "lands" | "support" | "creatures";
 type DrawerSide = "left" | "right";
 
 interface BattlefieldZoneOverflowProps {
+  /** Number of legible inline groups the allocated seat track can hold. */
+  capacity?: number;
   groups: GroupedPermanent[];
   zone: OverflowZone;
   side: DrawerSide;
@@ -79,6 +81,7 @@ const MANA_COLOR_SHARD: Record<ManaColor | "Colorless", string> = {
 };
 
 export function BattlefieldZoneOverflow({
+  capacity = Infinity,
   groups,
   zone,
   side,
@@ -113,12 +116,8 @@ export function BattlefieldZoneOverflow({
   const collapseSupport = usePreferencesStore((s) => s.collapseSupport);
   const collapseMode: ZoneCollapseMode =
     zone === "lands" ? collapseLands : zone === "support" ? collapseSupport : "auto";
-  const collapsed =
-    collapseMode === "on"
-      ? true
-      : collapseMode === "off"
-        ? false
-        : collapseMetric > threshold;
+  const collapsed = collapseMetric > capacity || collapseMode === "on"
+    || (collapseMode === "auto" && collapseMetric > threshold);
 
   useEffect(() => {
     if (!open) return;
@@ -167,6 +166,7 @@ export function BattlefieldZoneOverflow({
         // (full P/T, keywords, counters, tapped state) rather than a summary
         // pill — combat-selected creatures float to the top for priority sight.
         <CreatureOverview
+          constrained={collapseMetric > capacity}
           groups={groups}
           objectIds={objectIds}
           onOpen={() => setOpen(true)}
@@ -225,6 +225,7 @@ const CREATURE_GRID_VARS: CSSProperties = {
 } as CSSProperties;
 
 interface CreatureOverviewProps {
+  constrained: boolean;
   groups: GroupedPermanent[];
   objectIds: ObjectId[];
   onOpen: () => void;
@@ -240,7 +241,7 @@ interface CreatureOverviewProps {
  *  - Scrollability is made obvious with top/bottom fades, a bouncing chevron,
  *    and a header hint whenever there's more below the fold.
  */
-function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: CreatureOverviewProps) {
+function CreatureOverview({ groups, objectIds, onOpen, opponentCards, constrained }: CreatureOverviewProps) {
   const { t } = useTranslation("game");
   const gameState = useGameStore((s) => s.gameState);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
@@ -297,6 +298,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
   return (
     <div className="flex h-full w-full flex-col gap-1" data-opponent-cards={opponentCards ? "" : undefined}>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-2 pt-0.5">
+        {!constrained && <>
         <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200" data-board-surface="">
           {t("battlefieldOverflow.creatures.label")}
         </span>
@@ -310,6 +312,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
             {t("battlefieldOverflow.creatures.scrollHint")}
           </span>
         )}
+        </>}
         <button
           type="button"
           onClick={onOpen}
@@ -326,7 +329,7 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards }: Creature
           than header + card, where the floor would push into the lands below:
           there a cut first row is reached by scrolling. */}
       {/* While something is tapped the row inside pads its top for the tilt; the region takes the header's gap back for it. */}
-      <div className={`relative flex-1 ${isPhone ? "min-h-0" : "min-h-[calc(var(--card-h)_+_0.25rem)] has-[[data-tap-angle]]:-mt-1"}`} style={CREATURE_GRID_VARS}>
+      <div className={`relative flex-1 ${isPhone || constrained ? "min-h-0" : "min-h-[calc(var(--card-h)_+_0.25rem)] has-[[data-tap-angle]]:-mt-1"}`} style={CREATURE_GRID_VARS}>
         <div
           aria-hidden
           className={`pointer-events-none absolute inset-x-0 top-0 z-10 h-5 bg-gradient-to-b from-slate-950 to-transparent transition-opacity ${edges.top ? "opacity-100" : "opacity-0"}`}

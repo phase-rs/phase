@@ -40,6 +40,7 @@ export interface DraggableWidgetProps {
   drag: boolean;
   dragMomentum: false;
   dragElastic: 0;
+  dragConstraints?: WidgetOffsetBounds;
   onDragStart: (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => void;
   onDrag?: (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => void;
   onDragEnd: () => void;
@@ -105,8 +106,13 @@ export function useDraggableWidget(
     originX: number; originY: number;
     screenX: number; screenY: number;
   } | null>(null);
-  const { left, right, top, bottom } = offsetBounds ?? {};
-  const bounded = offsetBounds !== undefined;
+  // The rail has no free-floating placement. Give Framer the legal region
+  // before its first pointer sample, not a correction after it paints. Unlike
+  // the stack it must never compensate a moving anchor into the battlefield.
+  const rail = target.kind === "widget" && target.key === "actionRail";
+  const constraints = rail ? offsetBounds ?? { left: 0, right: 0, top: 0, bottom: 0 } : undefined;
+  const { left, right, top, bottom } = constraints ?? offsetBounds ?? {};
+  const bounded = !rail && offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
     if (!el) return { x: 0, y: 0 };
@@ -246,7 +252,8 @@ export function useDraggableWidget(
     dragMomentum: false,
     dragElastic: 0,
     onDragStart,
-    onDrag: offsetBounds ? onDrag : undefined,
+    dragConstraints: constraints,
+    onDrag: bounded ? onDrag : undefined,
     onDragEnd,
     onClickCapture: flexEditMode ? onClickCapture : undefined,
     dragging,

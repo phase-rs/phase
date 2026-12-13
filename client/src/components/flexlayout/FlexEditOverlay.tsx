@@ -30,12 +30,17 @@ interface ZoneRect {
 }
 
 interface Measured {
+  left: number;
+  width: number;
+  topSize: number;
+  bottomSize: number;
   topBoundary: number | null;
   bottomBoundary: number | null;
   zones: ZoneRect[];
 }
 
 const EMPTY: Measured = {
+  left: 0, width: 0, topSize: 0, bottomSize: 0,
   topBoundary: null,
   bottomBoundary: null,
   zones: [],
@@ -43,8 +48,9 @@ const EMPTY: Measured = {
 
 /** Read the live `data-flex-zone` element rects from the DOM. */
 function measure(): Measured {
-  const oppRow = document.querySelector('[data-flex-zone="opp-row"]');
-  const battlefield = document.querySelector('[data-flex-zone="battlefield"]');
+  const oppRow = document.querySelector('[data-flex-zone="opp-row"]')?.getBoundingClientRect();
+  const battlefield = document.querySelector('[data-flex-zone="battlefield"]')?.getBoundingClientRect();
+  const hand = document.querySelector('[data-flex-zone="player-row"]')?.getBoundingClientRect();
   const zones: ZoneRect[] = [];
   for (const el of document.querySelectorAll<HTMLElement>("[data-flex-zone]")) {
     const key = el.dataset.flexZone ?? "";
@@ -55,8 +61,12 @@ function measure(): Measured {
     zones.push({ key, labelKey, left: r.left, top: r.top, width: r.width, height: r.height });
   }
   return {
-    topBoundary: oppRow ? oppRow.getBoundingClientRect().bottom : null,
-    bottomBoundary: battlefield ? battlefield.getBoundingClientRect().bottom : null,
+    left: battlefield?.left ?? 0,
+    width: battlefield?.width ?? 0,
+    topSize: oppRow?.height ?? 0,
+    bottomSize: hand?.height ?? 0,
+    topBoundary: battlefield?.top ?? null,
+    bottomBoundary: battlefield?.bottom ?? null,
     zones,
   };
 }
@@ -66,7 +76,7 @@ function measure(): Measured {
  *  the widget drags it enables — only the toolbar and the splitters capture
  *  pointers. Sits at the top of the stack (z-[70]+) above the game log (z-[60])
  *  and hovered cards (z-60) so it can annotate every target. */
-function FlexEditOverlayInner() {
+function FlexEditOverlayInner({ bandHeight }: { bandHeight: number }) {
   const { t } = useTranslation("settings");
   const setFlexEditMode = useUiStore((s) => s.setFlexEditMode);
   const applyFlexPreset = usePreferencesStore((s) => s.applyFlexPreset);
@@ -108,7 +118,7 @@ function FlexEditOverlayInner() {
         {m.topBoundary != null && m.bottomBoundary != null && (
           <div
             className="absolute inset-x-0 bg-sky-400/[0.06] ring-1 ring-inset ring-sky-300/30"
-            style={{ top: m.topBoundary, height: m.bottomBoundary - m.topBoundary }}
+            style={{ left: m.left, width: m.width, top: m.topBoundary, height: m.bottomBoundary - m.topBoundary }}
           />
         )}
         {m.zones.map((z) => (
@@ -132,12 +142,16 @@ function FlexEditOverlayInner() {
       {/* Row-band resize grabbers (own their own pointer capture). The
           lands↔support width grip is no longer here — it rides the cell as a
           ColumnEdgeHandle (order-aware), rendered by PlayerArea. */}
-      {m.topBoundary != null && <ZoneSplitter side="top" top={m.topBoundary} />}
-      {m.bottomBoundary != null && <ZoneSplitter side="bottom" top={m.bottomBoundary} />}
+      {m.topBoundary != null && m.topSize > 0 && (
+        <ZoneSplitter side="top" top={m.topBoundary} left={m.left} width={m.width} size={m.topSize} bandHeight={bandHeight} />
+      )}
+      {m.bottomBoundary != null && (
+        <ZoneSplitter side="bottom" top={m.bottomBoundary} left={m.left} width={m.width} size={m.bottomSize} bandHeight={bandHeight} />
+      )}
 
       {/* Toolbar. */}
-      <div className="pointer-events-auto fixed left-1/2 top-3 z-[72] flex -translate-x-1/2 flex-col items-center gap-1.5 rounded-xl border border-sky-400/40 bg-slate-950/90 px-3 py-2 shadow-xl backdrop-blur">
-        <div className="flex items-center gap-2">
+      <div className="pointer-events-auto relative z-[72] flex max-w-full shrink-0 flex-col items-center gap-1.5 self-center rounded-xl border border-sky-400/40 bg-slate-950/90 px-3 py-2 shadow-xl backdrop-blur">
+        <div className="flex max-w-full flex-wrap items-center justify-center gap-2">
           <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
             {t("flexLayout.title")}
           </span>
@@ -182,8 +196,8 @@ function FlexEditOverlayInner() {
 /** Gate wrapper: render nothing (and run no measurement effects) outside edit
  *  mode. Split so the hooks in {@link FlexEditOverlayInner} never run when the
  *  feature is off. */
-export function FlexEditOverlay() {
+export function FlexEditOverlay({ bandHeight }: { bandHeight: number }) {
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   if (!flexEditMode) return null;
-  return <FlexEditOverlayInner />;
+  return <FlexEditOverlayInner bandHeight={bandHeight} />;
 }

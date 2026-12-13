@@ -345,13 +345,29 @@ it("preserves screen position across both anchor axes, moves from the original g
   expect(position()).toEqual({ x: 200, y: 250 });
 });
 
+it("projects the rail into the reserved runway before drag and persists only legal drops", () => {
+  useUiStore.setState({ flexEditMode: true });
+  usePreferencesStore.getState().setFlexWidgetOffset("actionRail", { dx: -230, dy: -400 });
+  const bounds = { left: 0, right: 0, top: -120, bottom: 0 };
+  const { result } = renderHook(() => useDraggableWidget({ kind: "widget", key: "actionRail" }, bounds));
+  expect(result.current.dragConstraints).toEqual(bounds);
+  expect([result.current.x.get(), result.current.y.get()]).toEqual([0, -120]);
+  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: -230, dy: -400 });
+  act(() => {
+    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
+    result.current.x.set(-200);
+    result.current.y.set(-65);
+    result.current.onDragEnd();
+  });
+  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: 0, dy: -65 });
+});
+
 it.each([
   { kind: "opponentHud", tableSize: "multiplayer" },
   { kind: "opponentHud", tableSize: "oneVsOne" },
   { kind: "widget", key: "playerHud" },
   { kind: "widget", key: "opponentPiles" },
   { kind: "widget", key: "playerPiles" },
-  { kind: "widget", key: "actionRail" },
 ] satisfies DraggableTarget[])("retains unbounded drag/persistence for $kind $key $tableSize", (target) => {
   useUiStore.setState({ flexEditMode: true });
   const store = usePreferencesStore.getState();

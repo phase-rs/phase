@@ -29,8 +29,10 @@ import { OpponentSeatPane } from "./OpponentSeatPane.tsx";
 import { PlayerArea } from "./PlayerArea.tsx";
 import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
+import type { LayoutRect } from "../flexlayout/gameLayout.ts";
 
 interface GameBoardProps {
+  bounds?: LayoutRect;
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   oppHud?: React.ReactNode;
   playerHud?: React.ReactNode;
@@ -48,6 +50,7 @@ interface GameBoardProps {
 }
 
 export const GameBoard = memo(function GameBoard({
+  bounds,
   effectiveMultiplayerBoardLayout,
   oppHud,
   playerHud,
@@ -233,6 +236,9 @@ export const GameBoard = memo(function GameBoard({
   // 3+ player game into the 1v1 inline-pill layout and cram the multi-tab
   // OpponentHud rail into PlayerArea's small `hud` slot.
   const is1v1 = isOneOnOne(gameState);
+  // A split seat needs its three piles and header even with no permanents.
+  // Keep those lanes reachable rather than painting one over the next.
+  const crowdedSplit = bounds && (bounds.width < 144 * opponents.length + 4 || bounds.height < 400);
   // The table wash shows who the game is waiting on. It is decoration only, and
   // an ordinary priority window waits for the shared pause. When the page hands
   // over its backdrop it is painted there, behind the hand row and the docked
@@ -252,7 +258,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <div data-tap-through className={`relative flex min-h-0 min-w-0 flex-1 flex-col ${bounds ? "overflow-clip" : ""}`}>
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -282,15 +288,15 @@ export const GameBoard = memo(function GameBoard({
           >
             {opponents.length > 0 ? (
               <div
-                className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
+                className={`grid min-h-0 min-w-0 flex-1 items-stretch gap-1 px-1 ${crowdedSplit ? "overflow-auto overscroll-contain thin-scrollbar" : "overflow-visible"}`}
                 data-split-seats
                 data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
-                  gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
+                  gridTemplateColumns: `repeat(${opponents.length}, minmax(${crowdedSplit ? "140px" : "0"}, 1fr))`,
                   // One explicit full-height row: an implicit auto row relies on
                   // `align-content` stretching to fill the band, which leaves empty
                   // bands above and below the panes at large viewports.
-                  gridTemplateRows: "minmax(0, 1fr)",
+                  gridTemplateRows: crowdedSplit ? "minmax(176px, 1fr)" : "minmax(0, 1fr)",
                 }}
               >
                 {opponents.map((opponentId) => (
@@ -351,7 +357,7 @@ export const GameBoard = memo(function GameBoard({
           battlefieldView={playerBattlefieldView}
           playerId={myId}
           mode="full"
-          fitSeat={splitBoardActive}
+          fitSeat={!!bounds || splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
         />

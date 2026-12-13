@@ -15,6 +15,10 @@ interface ZoneSplitterProps {
   side: "top" | "bottom";
   /** Viewport Y (px) of the boundary this grabber straddles. */
   top: number;
+  left: number;
+  width: number;
+  size: number;
+  bandHeight: number;
 }
 
 /**
@@ -23,18 +27,21 @@ interface ZoneSplitterProps {
  * absorbs the change. Positioned by {@link FlexEditOverlay} at the measured
  * boundary, so it never needs to know the grid geometry itself.
  */
-export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
+export function ZoneSplitter({ side, top, left, width, size, bandHeight }: ZoneSplitterProps) {
   const setFlexBand = usePreferencesStore((s) => s.setFlexBand);
-  const startRef = useRef<{ y: number; track: CappedTrack; pointerId: number } | null>(null);
+  const startRef = useRef<{ y: number; track: CappedTrack; height: number; pointerId: number } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
-    if (e.button > 0) return;
+    if (e.button > 0 || bandHeight <= 0) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     startRef.current = {
       y: e.clientY,
       pointerId: e.pointerId,
-      track: usePreferencesStore.getState().flexLayout.gridBands[side],
+      // A content floor can exceed the stored intent. Start from the seam
+      // under the pointer so the first movement has no dead zone.
+      track: { pct: size * 100 / bandHeight, pxCap: size / screenScale() },
+      height: bandHeight,
     };
   };
 
@@ -49,7 +56,7 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
     const deltaPx = side === "top" ? dragY : -dragY;
-    setFlexBand(side, resizeBand(start.track, deltaPx, window.innerHeight, DEFAULT_BANDS[side], screenScale()));
+    setFlexBand(side, resizeBand(start.track, deltaPx, start.height, DEFAULT_BANDS[side], screenScale()));
   };
 
   // Only the pointer that owns the drag (the latest press) moves or ends it; another's release or cancel leaves it running.
@@ -73,7 +80,7 @@ export function ZoneSplitter({ side, top }: ZoneSplitterProps) {
       // Capture can be lost with neither of those; a no-op after them.
       onLostPointerCapture={handlePointerUp}
       className="group fixed inset-x-0 z-[71] flex h-6 -translate-y-1/2 cursor-row-resize touch-none items-center justify-center"
-      style={{ top }}
+      style={{ top, left, width }}
     >
       <SplitterHandle orientation="horizontal" />
     </div>

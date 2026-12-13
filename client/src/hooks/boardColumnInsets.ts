@@ -17,7 +17,7 @@ function translateX(element: HTMLElement): number {
 export function boardColumnInsets(element: HTMLElement): { left: number; right: number } {
   const box = element.getBoundingClientRect();
   if (!box.width) return { left: 0, right: 0 };
-  const shift = translateX(element);
+  const shift = translateX(element.closest<HTMLElement>("[data-game-board-column]") ?? element);
   return { left: box.left - shift, right: window.innerWidth - (box.right - shift) };
 }
 
@@ -36,6 +36,9 @@ export function boardColumnInsets(element: HTMLElement): { left: number; right: 
 export function usePublishBoardInsets(
   boardRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<HTMLElement | null>,
+  // Swapping equal-width left/right stack docks moves the field without
+  // a resize. Reattach on that origin change as well.
+  originX = 0,
 ) {
   useLayoutEffect(() => {
     let frame = 0;
@@ -72,5 +75,5 @@ export function usePublishBoardInsets(
       cancelAnimationFrame(frame);
       detach();
     };
-  }, [boardRef, targetRef]);
+  }, [boardRef, targetRef, originX]);
 }
