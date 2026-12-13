@@ -111,9 +111,11 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * its side, `useIsCompactHeight`'s threshold) the status row can wrap up to
  * that middle, with the hand button under the tab. There the tab is 44px tall
  * and placed from the bottom, like the things it has to clear: its top is 200px
- * above the bottom edge, so it ends above the hand button on the row's highest
- * line and, from 375px of height up, starts below the collapsed stack's tab. It
- * never goes above the piles at the top, and a right safe-area inset moves it
+ * above the bottom edge (and any bottom safe-area inset), so it ends above the
+ * hand button on the row's highest line. From 375px of height it also starts
+ * below the collapsed stack's tab; on a shorter screen, or over a home
+ * indicator, it covers that tab's lower end and leaves the tab 44px of its own.
+ * It never goes above the piles at the top, and a right safe-area inset moves it
  * inside the safe area. It is 10px in rather than 12px there, so that its added
  * strip stays off an expanded stack's card. */
 export const PEEK_RESTORE_TAB =

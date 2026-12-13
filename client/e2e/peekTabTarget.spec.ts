@@ -394,6 +394,50 @@ for (const inset of [0, 44]) {
   });
 }
 
+// A home indicator lifts the action rail, and so the restore tab, by the whole bottom inset, but
+// the stack's tab by only half of it: there, and on a shorter screen, the two share a few pixels.
+for (const { width, height, right, bottom } of [
+  { width: 812, height: 375, right: 44, bottom: 21 }, { width: 640, height: 360, right: 0, bottom: 0 },
+]) {
+  test.describe(`coarse ${width}x${height} insets ${right}/${bottom} restore tab among its neighbours`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+    test("the stack's tab keeps 44px of its own and the wrapped hand button stays clear", async ({ page, context }) => {
+      const panics = await load(page, withStack(discard(2)));
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right, bottom } });
+      await page.getByLabel(PEEK).click();
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+      const stackTab = page.getByTestId("stack-collapsed-tab");
+      await expect.poll(async () => {
+        const box = await stackTab.boundingBox();
+        return box ? Math.round(box.x + box.width) : 0;
+      }, { message: "the stack's tab rests at the safe area's edge" }).toBe(width - right);
+      await page.waitForTimeout(700);
+      const tab = await probe(page, RESTORE);
+      const stack = (await stackTab.boundingBox())!;
+      expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+      expect(tab.drawn.h, "the restore tab is 44px tall").toBeCloseTo(44, 0);
+      expect(Math.min(stack.y + stack.height, tab.drawn.top) - stack.y, "the stack's tab keeps 44px clear above it")
+        .toBeGreaterThanOrEqual(44);
+      await page.getByTestId("action-rail-status-row").evaluate((row) => {
+        row.style.maxWidth = "60px";
+        row.style.flexWrap = "wrap-reverse";
+      });
+      const badge = page.getByRole("button", { name: /^View full hand/ }).filter({ visible: true });
+      await expect.poll(async () => (await badge.boundingBox())!.y, { message: "the badge has wrapped up" })
+        .toBeLessThan(height - bottom - 140);
+      const box = (await badge.boundingBox())!;
+      expect((await probe(page, RESTORE)).drawn.bottom, "the tab ends above the hand button").toBeLessThanOrEqual(box.y);
+      await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
+      await expect(page.getByRole("dialog", { name: /^Hand \(/ }), "the hand opens").toBeVisible();
+      await expect(page.getByLabel(RESTORE), "the dialog stays out of the way").toHaveCount(1);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
 // A notched phone on its side: `viewport-fit=cover` runs a full-width choice under the cutout, so
 // its tab has to keep inside the right safe-area inset, and its choices clear of the tab.
 test.describe("coarse 812x375 with a right safe-area inset", () => {
