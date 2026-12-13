@@ -1184,6 +1184,9 @@ const HandCard = memo(function HandCard({
     {
       onRelease: (pointerType) => {
         if (pointerType === "mouse") return;
+        // A later hold on another card owns the view now; this lift is not its.
+        const holder = useUiStore.getState().touchHoldObjectId;
+        if (holder != null && holder !== objectId) return;
         // Dismissal clears the hold atomically, so the exit never re-renders
         // as a docked/cursor preview for a frame.
         dismissPreview();
@@ -1575,6 +1578,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
     {
       onRelease: (pointerType) => {
         if (pointerType === "mouse") return;
+        // A later hold on another card owns the view now; this lift is not its.
+        const holder = useUiStore.getState().touchHoldObjectId;
+        if (holder != null && holder !== objectId) return;
         // Dismissal clears the hold atomically, so the exit never re-renders
         // as a docked/cursor preview for a frame.
         dismissPreview();

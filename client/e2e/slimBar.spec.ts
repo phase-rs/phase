@@ -681,8 +681,8 @@ test("a dense hand hands a low hover from its first card to the second", async (
   });
   expect(geometry.step).toBeGreaterThan(0);
   const reach = Math.ceil(geometry.step) + 24;
-  let next: { x: number; y: number } | null = null;
-  await expect.poll(async () => (next = await page.evaluate(({ x, y, reach }) => {
+  const next: { at: { x: number; y: number } | null } = { at: null };
+  await expect.poll(async () => (next.at = await page.evaluate(({ x, y, reach }) => {
     const second = document.querySelectorAll<HTMLElement>("[data-hand-card]")[1];
     for (let across = 0; across <= reach; across += 2) {
       for (const down of [0, 2]) {
@@ -693,7 +693,7 @@ test("a dense hand hands a low hover from its first card to the second", async (
     return null;
   }, { x: at!.x, y: at!.y, reach })), { timeout: 5_000 }).not.toBeNull();
 
-  await page.mouse.move(next!.x, next!.y);
+  await page.mouse.move(next.at!.x, next.at!.y);
 
   const layers = () => page.evaluate(() => Array.from(
     document.querySelectorAll("[data-hand-peek]"),
