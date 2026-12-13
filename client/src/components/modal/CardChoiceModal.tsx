@@ -1108,7 +1108,8 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
             selectionRule.categories,
           );
         case "TotalManaValue":
-          // The engine validates the selected set's total mana value on submission.
+        case "SharesQualities":
+          // The engine validates the selected set on submission.
           return true;
         default: {
           const exhaustive: never = selectionRule;

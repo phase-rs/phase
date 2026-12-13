@@ -555,7 +555,7 @@ async function loadBoard(page: Page, {
   layout = "focused", cardSize = "medium", seats = 4, bands, withBattle = false, scene,
   display = "full_card", tapRotation = "mtga", motion = "reduced", auraCount = 0,
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
-  logPanelLastChoice, licidCount, companion = false, language = "en", attackTargets = false,
+  logPanelLastChoice, licidCount, companion = false, language = "en",
 }: {
   layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 4 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
@@ -572,8 +572,6 @@ async function loadBoard(page: Page, {
   /** Seat 0 has a declared companion and three mana, so the engine offers "Companion to Hand". */
   companion?: boolean;
   language?: "en" | "de";
-  /** The "attackers" scene offers every opponent as an attack target, so confirming opens the target picker. */
-  attackTargets?: boolean;
   restoredState?: object;
   startAt?: "menu" | "board";
 } = {}) {
@@ -613,12 +611,6 @@ async function loadBoard(page: Page, {
   const restored = restoredState ?? (scene === "linked-exile" ? linkedSave : scene === "dock-badges" ? dockSave : null);
   const state = boardState(seats, withBattle, scene, auraCount, attachmentZone);
   const loaded = licidCount ? withLicids(state, licidCount) : state;
-  if (attackTargets && state.waiting_for.type === "DeclareAttackers") {
-    const targets = Array.from({ length: seats - 1 }, (_, index) => ({ type: "Player", data: index + 1 }));
-    Object.assign(state.waiting_for.data, {
-      valid_attack_targets: targets, valid_attack_targets_by_attacker: { 101: targets },
-    });
-  }
   await page.getByRole("textbox").fill(JSON.stringify(restored ?? (companion ? withCompanion(loaded) : loaded)));
   await page.getByRole("button", { name: language === "de" ? "Laden" : "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
@@ -3411,52 +3403,6 @@ for (const seats of [2, 4] as const) {
     });
   }
 }
-
-// The attack target picker is a full-screen dialog. It is portaled to the body: left inside the
-// rail's layout-contained box it would fill the rail, not the screen.
-test.describe("1920x1080: the attack target picker", () => {
-  test.use({ viewport: { width: 1920, height: 1080 } });
-  test("fills the screen, outside the corner rail", async ({ page }) => {
-    await loadBoard(page, { seats: 4, scene: "attackers", layout: "split", logPanelLastChoice: "closed", attackTargets: true });
-    const panel = page.locator("[data-action-button-panel]");
-    await panel.getByRole("button", { name: "Attack with All", exact: true }).click();
-    const confirm = panel.getByRole("button", { name: /^Confirm Attackers/ });
-    await expect(confirm).toBeVisible();
-    // A click this soon after Attack with All is read as the same tap.
-    await page.waitForTimeout(500);
-    await confirm.click();
-    const dialog = page.getByRole("dialog");
-    await expect(dialog).toBeVisible();
-    await expect(dialog).toContainText("Choose Attack Target");
-    // The picker is portaled after the whole rail, so it takes focus: Tab stays inside it and Escape returns to Confirm.
-    // The focus scope's host is the dialog's grandparent (dialog > backdrop > host).
-    const focusInPicker = () => dialog.evaluate((el) => el.parentElement!.parentElement!.contains(document.activeElement));
-    await expect.poll(focusInPicker).toBe(true);
-    await page.keyboard.press("Tab");
-    expect(await focusInPicker(), "Tab stays inside the picker").toBe(true);
-    const { backdrop, card, inRail, parentIsBody } = await dialog.evaluate((el) => {
-      const backdrop = el.parentElement!.getBoundingClientRect();
-      const card = el.getBoundingClientRect();
-      return {
-        backdrop: [backdrop.x, backdrop.y, backdrop.width, backdrop.height],
-        card: [card.x, card.y, card.width, card.height],
-        inRail: Boolean(el.closest("[data-mobile-action-right]")),
-        parentIsBody: el.parentElement!.parentElement!.parentElement === document.body,
-      };
-    });
-    expect(inRail, "the picker is not inside the corner rail").toBe(false);
-    expect(parentIsBody, "the picker's backdrop hangs off the body").toBe(true);
-    expect(backdrop, "the backdrop covers the viewport").toEqual([0, 0, 1920, 1080]);
-    // The dialog card is centred in the screen, not in the rail.
-    expect(card[0] + card[2] / 2).toBeCloseTo(960, 0);
-    expect(card[1] + card[3] / 2).toBeCloseTo(540, 0);
-    expect(card[2]).toBeGreaterThan(300);
-    // Escape closes the picker and hands focus back to the control that opened it.
-    await page.keyboard.press("Escape");
-    await expect(dialog).toBeHidden();
-    await expect(panel.getByRole("button", { name: /^Confirm Attackers/ })).toBeFocused();
-  });
-});
 
 test.describe("host header target hit ownership", () => {
   test.use({ hasTouch: true });

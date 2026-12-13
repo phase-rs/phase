@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createPortal } from "react-dom";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
@@ -13,7 +12,6 @@ import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
-import { FocusScope } from "../ui/FocusScope.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { AttackTargetPicker } from "../controls/AttackTargetPicker.tsx";
 import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
@@ -157,13 +155,9 @@ export function ActionButton() {
 
   // Attack target picker visibility (multiplayer)
   const [showTargetPicker, setShowTargetPicker] = useState(false);
-  // The picker is portaled to the body, after every control in tab order, so it takes focus on open
-  // and hands it back to the control that opened it.
-  const pickerHost = useRef<HTMLDivElement>(null);
-  const pickerReturn = useRef<HTMLElement | null>(null);
-  useLayoutEffect(() => {
-    if (showTargetPicker) pickerReturn.current = document.activeElement as HTMLElement | null;
-  }, [showTargetPicker]);
+  // The picker returns focus here on Cancel even when Safari's pointer
+  // activation left the button unfocused.
+  const confirmAttackersRef = useRef<HTMLButtonElement>(null);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -511,6 +505,7 @@ export function ActionButton() {
           <>
             {selectedAttackers.length > 0 ? (
               <button
+                ref={confirmAttackersRef}
                 disabled={actionBlocked}
                 onClick={handleConfirmAttackers}
                 className={cornerButtonClass("resolve", "primary", actionBlocked)}
@@ -626,23 +621,15 @@ export function ActionButton() {
         {!showPriorityPanel && showCancelButton && cancelAutoPassButton}
       </div>
 
-      {/* The rail is a size container (layout containment), which would make this
-          fixed full-screen picker fill the rail instead of the screen. */}
-      {showTargetPicker && createPortal(
-        <FocusScope active containerRef={pickerHost} returnFocusRef={pickerReturn} onEscape={() => setShowTargetPicker(false)}>
-          {({ onKeyDown }) => (
-            <div ref={pickerHost} tabIndex={-1} onKeyDown={onKeyDown} className="outline-none">
-              <AttackTargetPicker
-                validTargets={validAttackTargets}
-                validTargetsByAttacker={validAttackTargetsByAttacker}
-                selectedAttackers={selectedAttackers}
-                onConfirm={handleTargetPickerConfirm}
-                onCancel={() => setShowTargetPicker(false)}
-              />
-            </div>
-          )}
-        </FocusScope>,
-        document.body,
+      {showTargetPicker && (
+        <AttackTargetPicker
+          validTargets={validAttackTargets}
+          validTargetsByAttacker={validAttackTargetsByAttacker}
+          selectedAttackers={selectedAttackers}
+          openerRef={confirmAttackersRef}
+          onConfirm={handleTargetPickerConfirm}
+          onCancel={() => setShowTargetPicker(false)}
+        />
       )}
     </>
   );
