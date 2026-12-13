@@ -1008,6 +1008,10 @@ function CardPreviewInner({
   // its replacement is visible and pops back after it has faded.
   const fadesInPlace = animatePreview && !movePreview;
   const [fadeSettled, setFadeSettled] = useState(false);
+  // The detail view unmounts the zoom, so its next instance has to finish its own fade-in.
+  useLayoutEffect(() => {
+    if (showsDetailOverlay) setFadeSettled(false);
+  }, [showsDetailOverlay]);
   const desktopDrag = useUiStore((s) => handPreview && s.isDragging);
   const [exitInterrupted, setExitInterrupted] = useState(false);
   const hideExit = !isPresent && (desktopDrag || exitInterrupted);

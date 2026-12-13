@@ -15,12 +15,28 @@ const playerDefaults = native.players[0];
 
 const printed = (name: string, mana_cost: unknown, core_types: string[], subtypes: string[], supertypes: string[], oracle_text: string) => ({
   name, mana_cost, card_type: { supertypes, core_types, subtypes }, power: null, toughness: null,
-  loyalty: null, defense: null, oracle_text, abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  loyalty: null, defense: null, oracle_text, abilities: [] as unknown[], triggers: [], static_abilities: [], replacements: [],
+  keywords: [] as unknown[],
 });
 const database: Record<string, ReturnType<typeof printed>> = {
   forest: printed("Forest", { type: "NoCost" }, ["Land"], ["Forest"], ["Basic"], "({T}: Add {G}.)"),
   counterspell: printed("Counterspell", { type: "Cost", generic: 0, shards: ["Blue", "Blue"] }, ["Instant"], [], [], "Counter target spell."),
   island: printed("Island", { type: "NoCost" }, ["Land"], ["Island"], ["Basic"], "({T}: Add {U}.)"),
+  "street wraith": {
+    ...printed("Street Wraith", { type: "Cost", generic: 3, shards: ["Black", "Black"] }, ["Creature"], ["Wraith"], [],
+      "Swampwalk (This creature can't be blocked as long as defending player controls a Swamp.)\nCycling\u2014Pay 2 life. (Pay 2 life, Discard this card: Draw a card.)"),
+    keywords: [{ Landwalk: "Swamp" }, { Cycling: { type: "NonMana", data: { type: "PayLife", amount: { type: "Fixed", value: 2 } } } }],
+    abilities: [{
+      kind: "Activated", effect: { type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" } },
+      cost: { type: "Composite", costs: [
+        { type: "PayLife", amount: { type: "Fixed", value: 2 } },
+        { type: "Discard", count: { type: "Fixed", value: 1 }, filter: null, random: false, self_ref: true },
+      ] },
+      sub_ability: null, duration: null, description: null, target_prompt: null, activation_zone: "Hand",
+      ability_tag: { type: "Cycling" }, condition: null, optional_targeting: false, optional: false,
+      forward_result: false, consumes_source: true,
+    }],
+  },
 };
 // With no mana and an empty stack the engine offers the lands and not Counterspell.
 const HAND = ["counterspell", "forest", "counterspell", "island", "counterspell"];
@@ -32,8 +48,8 @@ function handObject(id: number, owner: number, key: string) {
     damage_marked: 0, dealt_deathtouch_damage: false, attached_to: null, attachments: [], counters: {},
     name: c.name, base_name: c.name, power: null, toughness: null, base_power: null, base_toughness: null, loyalty: null,
     card_types: c.card_type, base_card_types: c.card_type, mana_cost: c.mana_cost, base_mana_cost: c.mana_cost,
-    keywords: [], abilities: [], trigger_definitions: [], replacement_definitions: [], static_definitions: [], color: [],
-    base_keywords: [], base_color: [], base_abilities: [], base_trigger_definitions: [], base_replacement_definitions: [],
+    keywords: c.keywords, abilities: c.abilities, trigger_definitions: [], replacement_definitions: [], static_definitions: [], color: [],
+    base_keywords: c.keywords, base_color: [], base_abilities: c.abilities, base_trigger_definitions: [], base_replacement_definitions: [],
     base_static_definitions: [], timestamp: id, entered_battlefield_turn: null,
   };
 }
@@ -544,3 +560,78 @@ for (const seats of [2, 4]) {
     });
   });
 }
+
+test("desktop: the chooser a flicked card opens takes pointer hits while the card settles", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2, ["island", "street wraith", "island"]);
+  const [, wraith] = await shownHand(page);
+  await restingBox(page, wraith);
+  const from = await pointOn(page, wraith);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y - 420, { steps: 12 });
+
+  const hits = await page.evaluateHandle(() => {
+    const seen = { sampledWhileCarried: false, blocked: false };
+    document.addEventListener("pointerup", () => {
+      const deadline = performance.now() + 2000;
+      const sample = () => {
+        if (performance.now() > deadline) return;
+        const button = document.querySelector("[role=dialog] button");
+        if (button && document.querySelector("[data-card-carried]")) {
+          const r = button.getBoundingClientRect();
+          seen.sampledWhileCarried = true;
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          // The board is what must never sit over the chooser; the dialog's own entrance may.
+          if (hit?.closest("[data-game-board-column]")) seen.blocked = true;
+        }
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { capture: true, once: true });
+    return seen;
+  });
+
+  await page.mouse.up();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+  expect(await hits.jsonValue()).toEqual({ sampledWhileCarried: true, blocked: false });
+});
+
+test("desktop: a zoom remounted in reduced motion leaves the fan card painted until it is opaque", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2);
+  const [, forest] = await shownHand(page);
+  const face = page.locator(`[data-hand-card][data-object-id="${forest}"] [data-hand-card-face]`);
+  const preview = page.locator("[data-card-preview]");
+  await restingBox(page, forest);
+  const at = await pointOn(page, forest);
+  await page.mouse.move(at.x, at.y);
+  await expect(preview).toHaveCSS("opacity", "1");
+  await expect(face).toHaveCSS("opacity", "0");
+
+  // Below the fit threshold the passive detail replaces the zoom and the fan keeps its face.
+  await page.setViewportSize({ width: 1440, height: 178 });
+  await expect(face).toHaveCSS("opacity", "1");
+
+  const frames = await face.evaluateHandle((el) => {
+    const seen = { sourceHidden: false, hiddenTooEarly: false };
+    const deadline = performance.now() + 3000;
+    const sample = () => {
+      if (performance.now() > deadline) return;
+      if (getComputedStyle(el).opacity === "0") {
+        seen.sourceHidden = true;
+        const zoom = document.querySelector("[data-card-preview]");
+        if (!zoom || Number(getComputedStyle(zoom).opacity) < 0.99) seen.hiddenTooEarly = true;
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return seen;
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(face).toHaveCSS("opacity", "0");
+  await expect(preview).toHaveCSS("opacity", "1");
+  expect(await frames.jsonValue()).toEqual({ sourceHidden: true, hiddenTooEarly: false });
+});

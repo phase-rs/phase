@@ -1801,12 +1801,13 @@ function GamePageContent({
         tabIndex={-1}
         data-game-board-column=""
         // The class stays while a card is carried: the stack and the hand nudge find the board by it.
-        // Only the clipping is lifted, so the carried card can leave the column.
+        // Only the clipping is lifted, so the carried card can leave the column. The layer stays
+        // below DialogHost: a release can open a chooser while the card is still settling.
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
         data-card-carried={cardCarried || undefined}
         style={cardCarried
-          ? { ...gamePageStyle, zIndex: GAME_Z.handDrag, overflow: "visible", contain: "layout" }
+          ? { ...gamePageStyle, zIndex: GAME_Z.handReturn, overflow: "visible", contain: "layout" }
           : gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
