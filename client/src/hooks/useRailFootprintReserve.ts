@@ -50,9 +50,11 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   });
 }
 
-/** Whether a subtree that came or went holds a battlefield card. */
+/** What a card paints: the card itself, and the exiled cards it shows beside it. */
+const CARD_PAINT = "[data-permanent-card], [data-exile-ghost]";
+/** Whether a subtree that came or went holds any of that. */
 const holdsCard = (node: Node) =>
-  node instanceof Element && (node.matches("[data-permanent-card]") || node.querySelector("[data-permanent-card]") !== null);
+  node instanceof Element && (node.matches(CARD_PAINT) || node.querySelector(CARD_PAINT) !== null);
 
 /**
  * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
@@ -99,7 +101,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // padded row is decided again only when the rail, the row, its columns or its cards have changed.
         const question = [
           ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
-          ...Array.from(row.querySelectorAll("[data-flex-zone]"), (column) => column.className),
+          ...Array.from(row.querySelectorAll("[data-flex-zone], [data-debug-label='Middle Row'] > *"), (column) => column.className),
+          row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
         if (row.dataset.railPadded === question) continue;
         row.style.paddingRight = "";
@@ -199,7 +202,9 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
       if (!records.some((record) => record.type === "attributes"
         ? (record.target as Element).matches("[data-flex-zone]")
-        : [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
+        // The columns themselves changing places moves cards without adding or removing one.
+        : (record.target as Element).matches("[data-debug-label='Middle Row']") ||
+          [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
       schedule();
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
