@@ -1472,9 +1472,11 @@ type PodDeckBuilderMode =
 function PodDeckBuilder({
   responsiveLayout,
   mode,
+  fillDesktopHeight = false,
 }: {
   responsiveLayout: ResponsiveDraftLayout;
   mode: PodDeckBuilderMode;
+  fillDesktopHeight?: boolean;
 }) {
   const { t } = useTranslation("draft");
   const view = useMultiplayerDraftStore((s) => s.view);
@@ -1557,6 +1559,7 @@ function PodDeckBuilder({
         submissionError={submissionError}
         showSuggestions
         responsiveLayout={responsiveLayout}
+        responsiveHeightMode={fillDesktopHeight ? "container" : "viewport"}
       />
       <ConfirmDialog
         open={confirmOpen}
@@ -1792,7 +1795,11 @@ function phaseContent(
         />
       );
     case "deckbuilding":
-      return <PodDeckBuilder responsiveLayout={responsiveLayout} mode={{ kind: "deckbuilding" }} />;
+      return <PodDeckBuilder
+        responsiveLayout={responsiveLayout}
+        mode={{ kind: "deckbuilding" }}
+        fillDesktopHeight={fillEmbeddedHeight && responsiveLayout === "desktop"}
+      />;
     case "betweenGames":
       return <BetweenGamesView responsiveLayout={responsiveLayout} fillEmbeddedHeight={fillEmbeddedHeight} onDismiss={onDismissOverlay} />;
     case "pairing":
@@ -1939,8 +1946,9 @@ function DraftPodPageContent() {
     && !sideboardSubmitted
     && playDrawPrompt === null;
   const tabletDeckbuilding = tabletLayout && (phase === "deckbuilding" || betweenGamesEditorActive);
+  const desktopDeckbuilding = screen === "deckbuilding" && responsiveLayout === "desktop";
   const fillEmbeddedHeight = useInShell()
-    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding);
+    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || desktopDeckbuilding);
 
   useEffect(() => {
     const refreshViewport = () => setResponsiveViewport({
@@ -1987,9 +1995,11 @@ function DraftPodPageContent() {
         ? "phone-deckbuilding"
         : tabletDeckbuilding
           ? "tablet-deckbuilding"
-        : tabletLayout && workspacePhase
-          ? "tablet-drafting"
-          : "default",
+          : desktopDeckbuilding
+            ? "desktop-deckbuilding"
+            : tabletLayout && workspacePhase
+              ? "tablet-drafting"
+              : "default",
     phoneAction,
     "pod",
     !phoneLayout,
@@ -2204,7 +2214,8 @@ function DraftPodPageContent() {
         </DialogShell>
       )}
 
-      {!((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) && (
+      {!(desktopDeckbuilding && fillEmbeddedHeight)
+        && !((workspacePhase || phase === "deckbuilding") && compactHostControlsLayout) && (
         <HostControls
           draftTopActions={hostDraftTopActions}
           endDraftAction={endDraftAction}

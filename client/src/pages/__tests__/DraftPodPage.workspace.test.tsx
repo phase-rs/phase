@@ -799,6 +799,20 @@ describe("DraftPodPage workspace", () => {
     expect(screen.getByTestId("host-controls-floating")).toBeInTheDocument();
   });
 
+  it("moves the host action into shell chrome during embedded desktop deckbuilding", () => {
+    store.state.phase = "deckbuilding";
+    render(
+      <ShellProvider value>
+        <MemoryRouter><DraftPodPage /></MemoryRouter>
+      </ShellProvider>,
+    );
+
+    expect(captured.shellMode).toBe("desktop-deckbuilding");
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
+    expect(captured.topActions.map(({ id }) => id)).toEqual(["end-draft"]);
+    expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
+  });
+
   it("latches two compact end actions from one act before React rerenders", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 768 });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 1024 });

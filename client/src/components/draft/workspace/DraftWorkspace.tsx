@@ -276,6 +276,7 @@ export function DraftWorkspace({
   const sideboardDropActive = dragController?.activeTarget?.zone === "sideboard";
   const dragPreview = dragController?.dragPreview;
   const desktopWorkspace = responsiveLayout === "desktop";
+  const desktopDeckRail = editableBuilder && desktopWorkspace;
   const workspaceProjection = desktopWorkspace ? dragController?.workspaceProjection : undefined;
   const activeDragTarget = workspaceProjection?.target;
   const geometryRevision = dragController?.geometryRevision;
@@ -721,7 +722,11 @@ export function DraftWorkspace({
     <section
       aria-label={t("workspace.zone.deck")}
       data-zone="deck"
-      className={editableBuilder && tabletLayout
+      ref={desktopDeckRail ? dragController?.registerBoard("deck") : undefined}
+      data-builder-deck-scroll={desktopDeckRail ? "" : undefined}
+      className={desktopDeckRail
+        ? "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain"
+        : editableBuilder && tabletLayout
         ? "min-w-0 shrink-0"
         : builderCompact
         ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
@@ -740,7 +745,7 @@ export function DraftWorkspace({
             ? undefined
             : t("workspace.count.deck", { count: counts.deck })}
           deckTypeCounts={editableBuilder ? undefined : deckTypeCounts}
-          deckControls={deckControls}
+          deckControls={desktopDeckRail ? undefined : deckControls}
           trailingControls={phoneDraftVisualControls ?? visualBuilderControls}
           zone="deck"
           pool={pool}
@@ -754,7 +759,7 @@ export function DraftWorkspace({
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
-          registerBoard={dragController?.registerBoard("deck")}
+          registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("deck")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("deck")}
           visualColumnCap={editableBuilder && desktopWorkspace ? 3 : visualColumnCap}
@@ -782,7 +787,7 @@ export function DraftWorkspace({
           }}
           touchDragEnabled={touchDragEnabled}
           touchScrollEnabled={builderPhoneLayout || tabletLayout}
-          desktopCardAreaMinHeight={responsiveLayout === "desktop"}
+          desktopCardAreaMinHeight={desktopWorkspace && !desktopDeckRail}
           draggedSourceInstanceId={draggedSourceInstanceId}
           dragProjection={draggedSourceInstanceId !== undefined && workspaceDragProjectionTarget?.zone === "deck" ? workspaceDragProjectionTarget : undefined}
         />
@@ -860,14 +865,17 @@ export function DraftWorkspace({
       data-workspace-composition="pool-first"
       className={portraitBuilder
         ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
-        : `grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 ${landscapeBuilder
-          ? "flex-1 overflow-hidden"
-          : "overflow-y-auto"}`}
+        : `grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 ${desktopDeckRail
+          ? "flex-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
+          : landscapeBuilder ? "flex-1 overflow-hidden" : "overflow-y-auto"}`}
     >
       <section
         aria-label={t("workspace.zone.sideboard")}
         data-zone="sideboard"
-        className={tabletLayout ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" : "min-w-0"}
+        ref={desktopDeckRail ? dragController?.registerBoard("sideboard") : undefined}
+        className={tabletLayout || desktopDeckRail
+          ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
+          : "min-w-0"}
       >
         <CardPoolBoard
           {...boardFocus("sideboard")}
@@ -886,7 +894,7 @@ export function DraftWorkspace({
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
-          registerBoard={dragController?.registerBoard("sideboard")}
+          registerBoard={desktopDeckRail ? undefined : dragController?.registerBoard("sideboard")}
           registerColumn={dragController?.registerColumn}
           dropState={dragController?.dropState("sideboard")}
           desktopCardAreaMinHeight={desktopWorkspace}
@@ -920,6 +928,19 @@ export function DraftWorkspace({
             <span aria-hidden="true" className={`size-2 shrink-0 border-b-2 border-r-2 border-jade ${builderDeckOpen ? "rotate-45" : "-rotate-[135deg]"}`} />
           </button>
         </div>
+      ) : desktopDeckRail ? (
+        <div data-builder-deck-rail className="flex min-h-0 min-w-0 flex-col gap-2">
+          <header className="shrink-0 space-y-2 px-2 pt-2">
+            <h2 className="font-display text-sm font-semibold text-fg">
+              {t("workspace.count.deck", { count: counts.deck })}
+            </h2>
+            {deckControls}
+          </header>
+          {deck}
+          <footer data-builder-deck-footer className="shrink-0 space-y-2">
+            {deckSummary}
+          </footer>
+        </div>
       ) : (
         <div data-builder-deck-rail className={`flex min-w-0 flex-col gap-2 ${landscapeBuilder ? "min-h-0 overflow-y-auto overscroll-contain" : ""}`}>
           <h2 className="px-2 pt-2 font-display text-sm font-semibold text-fg">
@@ -927,7 +948,6 @@ export function DraftWorkspace({
           </h2>
           {landscapeBuilder && deckSummary}
           {deck}
-          {desktopWorkspace && deckSummary}
         </div>
       )}
     </div>
@@ -974,7 +994,7 @@ export function DraftWorkspace({
           ? "fixed z-[35] flex min-h-0 flex-col overflow-hidden overscroll-contain rounded-card bg-slate-950 text-fg shadow-panel"
           : "hidden"
         : responsiveLayout === "desktop"
-          ? "relative flex min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel"
+          ? `relative flex min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel ${desktopDeckRail ? "flex-1" : ""}`
           : builderPhonePortraitLayout
             ? "relative flex h-full min-h-0 w-full flex-col overflow-y-auto overscroll-contain rounded-card surface-card text-fg shadow-panel"
           : "relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded-card surface-card text-fg shadow-panel"}

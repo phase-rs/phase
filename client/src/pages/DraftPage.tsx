@@ -419,8 +419,9 @@ export function DraftPage() {
   const responsiveDrafting = phase === "drafting" && responsiveLayout !== "desktop";
   const phoneDeckbuilding = phase === "deckbuilding" && phoneLayout;
   const tabletDeckbuilding = phase === "deckbuilding" && tabletLayout;
+  const desktopDeckbuilding = phase === "deckbuilding" && responsiveLayout === "desktop";
   const fillEmbeddedHeight = useInShell()
-    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding);
+    && (responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding || desktopDeckbuilding);
   const compactSteps = responsiveDrafting || phoneDeckbuilding || tabletDeckbuilding;
   useDraftShellChrome(
     phoneLayout && phase === "drafting"
@@ -429,9 +430,11 @@ export function DraftPage() {
         ? "phone-deckbuilding"
         : tabletDeckbuilding
           ? "tablet-deckbuilding"
-        : responsiveDrafting
-          ? "tablet-drafting"
-        : "default",
+          : desktopDeckbuilding
+            ? "desktop-deckbuilding"
+            : responsiveDrafting
+              ? "tablet-drafting"
+              : "default",
       undefined,
       "quick",
       !phoneLayout,
@@ -731,7 +734,7 @@ export function DraftPage() {
           <div
             className={phase === "drafting" && introDismissed
                 ? "mb-4"
-                : "mb-12"}
+                : desktopDeckbuilding ? "mb-12 shrink-0" : "mb-12"}
             data-draft-steps-spacing
           >
             <DraftSteps phase={phase} />
@@ -867,6 +870,7 @@ export function DraftPage() {
         {phase === "deckbuilding" && draftView && workspaceState && (
           <LimitedDeckBuilder
             responsiveLayout={responsiveLayout}
+            responsiveHeightMode={desktopDeckbuilding && fillEmbeddedHeight ? "container" : "viewport"}
             local={{
               view: draftView,
               workspace: workspaceState,

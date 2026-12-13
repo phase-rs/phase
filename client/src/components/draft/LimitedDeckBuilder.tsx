@@ -1165,6 +1165,9 @@ function WorkspaceDeckBuilder({
   );
   const tabletPortraitDeckBar = poolChangesEnabled && responsiveLayout === "tablet-portrait";
   const desktopDeckRail = poolChangesEnabled && responsiveLayout === "desktop";
+  const emptyDeckHint = deckNames.length === 0 && (
+    <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>
+  );
   const workspaceBoard = (
     <DraftWorkspace
       pool={pool}
@@ -1173,7 +1176,9 @@ function WorkspaceDeckBuilder({
       preferences={preferences}
       interactionLocked={interactionLocked}
       dragController={dragController}
-      deckControls={desktopDeckRail ? undefined : desktopDeckControls}
+      deckControls={desktopDeckRail
+        ? <>{desktopDeckControls}{clearFeedback}{emptyDeckHint}</>
+        : desktopDeckControls}
       compactDeckControls={<>{compactLandControls}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
@@ -1191,10 +1196,9 @@ function WorkspaceDeckBuilder({
         <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} compact />
       )}
       deckSummary={<>
-        {deckNames.length === 0 && <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>}
-        {clearFeedback}
+        {!desktopDeckRail && emptyDeckHint}
+        {!desktopDeckRail && clearFeedback}
         {!tabletLayout && <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} presentation="compact" />}
-        {desktopDeckRail && desktopDeckControls}
         {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />}
         {!tabletLayout && desktopSubmitControl}
       </>}
@@ -1334,7 +1338,9 @@ function WorkspaceDeckBuilder({
           ? responsiveHeightMode === "container"
             ? "flex h-full min-h-0 flex-col gap-1 overflow-hidden"
             : "flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-1 overflow-hidden"
-          : "flex h-full flex-col gap-4"}
+          : desktopDeckRail
+            ? `flex min-h-0 flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "h-full" : "h-[calc(100dvh_-_12rem)]"}`
+            : "flex h-full flex-col gap-4"}
     >
       <HoverCardPreview
         card={hoveredCard}

@@ -811,7 +811,7 @@ describe("LimitedDeckBuilder", () => {
     }
   });
 
-  it("places normal desktop Suggest Deck and Submit Deck beside their deck controls", async () => {
+  it("keeps desktop Deck actions and the submission footer outside the scrolling card area", async () => {
     const suggestDeck = vi.fn();
     const submitDeck = vi.fn();
     const { container } = render(
@@ -841,14 +841,20 @@ describe("LimitedDeckBuilder", () => {
     expect(Array.from(deckControls.querySelectorAll("button")).map((button) => button.textContent))
       .toEqual(["Add Lands", "Deck Stats", "Export", "Suggest Deck", "Clear deck"]);
     const deckRail = container.querySelector<HTMLElement>("[data-builder-deck-rail]")!;
-    const deckStatus = deckRail.querySelector("[data-deck-status]")!;
-    const submit = within(deckRail).getByRole("button", { name: "Submit Deck" });
-    expect(deckRail).toContainElement(deckControls);
-    const cardArea = deckRail.querySelector("[data-card-area]")!;
-    const curve = deckRail.querySelector("[data-mana-curve]")!;
-    expect(cardArea.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(curve.compareDocumentPosition(deckControls) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(deckControls.compareDocumentPosition(deckStatus) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    const heading = within(deckRail).getByRole("heading", { name: "Deck (1 card)" });
+    const deckScroll = deckRail.querySelector("[data-builder-deck-scroll]")!;
+    const footer = deckRail.querySelector<HTMLElement>("[data-builder-deck-footer]")!;
+    const deckStatus = footer.querySelector("[data-deck-status]")!;
+    const submit = within(footer).getByRole("button", { name: "Submit Deck" });
+    const cardArea = deckRail.querySelector<HTMLElement>("[data-card-area]")!;
+    expect(heading.compareDocumentPosition(deckControls) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(deckControls.compareDocumentPosition(deckScroll) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(deckScroll).toHaveClass("flex-1", "min-h-0", "overflow-auto");
+    expect(deckScroll).toContainElement(cardArea);
+    expect(deckScroll.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(deckScroll).not.toContainElement(footer);
+    expect(footer).toHaveClass("shrink-0");
+    expect(footer.querySelector("[data-mana-curve]")).toBeInTheDocument();
     await waitFor(() => expect(submit).toHaveClass("w-full", "bg-emerald-950/56"));
     expect(within(deckControls).getByRole("button", { name: "Suggest Deck" }))
       .toHaveClass("bg-emerald-950/56");

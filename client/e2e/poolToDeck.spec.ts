@@ -143,11 +143,20 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
     await startBuilder(page, mode, "mouse");
     const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
     const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
+    const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
+    const deckStatus = page.locator("[data-deck-status]");
+    const expectFooterInViewport = async (count: number) => {
+      await expect(deckStatus).toContainText(`${count} / 40 cards`);
+      await expect(deckStatus).toBeInViewport({ ratio: 1 });
+      await expect(submit).toBeInViewport({ ratio: 1 });
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    };
     const card = pool.locator("[data-instance-id]").first();
     await expect(card).toBeVisible();
     const id = await card.getAttribute("data-instance-id");
     const exact = `[data-instance-id="${id}"]`;
     await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+    await expectFooterInViewport(0);
     await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
     await expect(deck.locator(exact)).toBeVisible();
     await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
@@ -170,8 +179,7 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
     }
     await expect(deck.locator("[data-instance-id]")).toHaveCount(3);
     await addForests(page, 36);
-    const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
-    await expect(page.locator("[data-deck-status]")).toContainText("39 / 40 cards");
+    await expectFooterInViewport(39);
     await expect(submit).toBeDisabled();
     await addForests(page, 1);
     await expect(submit).toBeEnabled();

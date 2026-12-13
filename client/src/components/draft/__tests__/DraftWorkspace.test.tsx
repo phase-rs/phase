@@ -3494,31 +3494,32 @@ describe("editable Pool-first board", () => {
       />;
     }
     const { container } = render(<DragHarness />);
-    const rect = (left: number) => ({
-      left, top: 100, right: left + 180, bottom: 400,
-      width: 180, height: 300, x: left, y: 100, toJSON: () => ({}),
+    const rect = (left: number, bottom = 400) => ({
+      left, top: 100, right: left + 180, bottom,
+      width: 180, height: bottom - 100, x: left, y: 100, toJSON: () => ({}),
     }) as DOMRect;
     const board = (zone: DraftZone) => container.querySelector<HTMLElement>(
       `[data-zone="${zone}"]`,
     )!;
     for (const [zone, left] of [["sideboard", 40], ["deck", 400]] as const) {
       const region = board(zone);
-      const measured = region.querySelector<HTMLElement>("[data-drop-state]")!;
-      measured.getBoundingClientRect = () => rect(left);
+      region.getBoundingClientRect = () => rect(left);
       const column = region.querySelector<HTMLElement>('[data-board-column="0"]')!;
-      column.getBoundingClientRect = () => rect(left);
+      column.getBoundingClientRect = () => rect(left, 460);
     }
-    const drag = (from: DraftZone, start: number, end: number, pointerId: number) => {
+    const drag = (from: DraftZone, start: number, end: number, pointerId: number, endY = 140) => {
       const button = board(from).querySelector<HTMLButtonElement>('[data-instance-id="second"] > button')!;
       button.getBoundingClientRect = () => rect(start);
       button.setPointerCapture = vi.fn();
       button.releasePointerCapture = vi.fn();
       const pointer = { pointerId, pointerType: "mouse", clientY: 140 };
       fireEvent.pointerDown(button, { ...pointer, button: 0, isPrimary: true, clientX: start });
-      fireEvent.pointerMove(button, { ...pointer, clientX: end });
-      fireEvent.pointerUp(button, { ...pointer, clientX: end });
+      fireEvent.pointerMove(button, { ...pointer, clientX: end, clientY: endY });
+      fireEvent.pointerUp(button, { ...pointer, clientX: end, clientY: endY });
     };
     expect(board("deck").querySelector("[data-instance-id]")).toBeNull();
+    drag("sideboard", 70, 440, 70, 420);
+    expect(workspaceChanges).not.toHaveBeenCalled();
     drag("sideboard", 70, 440, 71);
     expect(workspaceChanges).toHaveBeenCalledTimes(1);
     expect(lastWorkspaceChange(workspaceChanges).placements.second).toMatchObject({ zone: "deck", column: 0, row: 0 });
