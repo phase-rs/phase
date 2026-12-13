@@ -4960,6 +4960,7 @@ mod granter_stamp {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             });
         let card_id = runner.state().objects[&fumes].card_id;
         runner

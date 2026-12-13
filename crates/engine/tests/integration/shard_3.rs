@@ -443,6 +443,7 @@ mod invoke_calamity_free_cast;
 mod ir_spell_node_readers;
 mod isildur_object_controller_exile;
 mod issue_1005_suffer_the_past;
+mod issue_10072_end_the_turn_rebound;
 mod issue_1007_fractal_harness_attach;
 mod issue_10088_opponents_graveyard_whole_phrase;
 mod issue_1008_korvold_sacrifice_triggers;

@@ -1773,6 +1773,22 @@ pub(super) fn parse_continuous_modifications_for(
         }
     }
 
+    // CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct in any
+    // position of a coordinated predicate. `extract_keyword_clause` keeps only
+    // the tail after the last grant verb, so an interior conjunct is dropped
+    // there (Wings of Velis Vel: "has base power and toughness 4/4, gains all
+    // creature types, and gains flying"). The list path above already pushed
+    // the grant when the conjunct is the tail.
+    if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
+        && nom_primitives::scan_at_word_boundaries(
+            &unquoted_lower,
+            parse_all_creature_types_grant_conjunct,
+        )
+        .is_some()
+    {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
+    }
+
     // CR 613.1f: Pre-quote keyword recovery for compound lines like Swashbuckler's
     // Whip: 'has reach, "{2}, {T}: ...," and "{8}, {T}: ...".' Stripping the quoted
     // segments can mangle the boundary between the leading bare keyword and the
@@ -1794,6 +1810,8 @@ pub(super) fn parse_continuous_modifications_for(
 
     // CR 702: "lose [keyword]" / "loses [keyword]" — keyword removal.
     if let Some(keyword_text) = extract_lose_keyword_clause(&unquoted_text) {
+        // "loses all creature types" maps to no keyword: its layer-4 removal
+        // comes from `scan_loss_enumeration` (CR 205.1a + CR 613.1d).
         for part in split_keyword_list(keyword_text.trim().trim_end_matches('.')) {
             if let Some(kw) = map_keyword(part.trim().trim_end_matches('.')) {
                 modifications.push(ContinuousModification::RemoveKeyword { keyword: kw });
@@ -1812,6 +1830,17 @@ pub(super) fn parse_continuous_modifications_for(
     ));
 
     modifications
+}
+
+/// nom combinator: a "gain(s)/has/have all creature types" conjunct ending at a
+/// conjunct boundary (",", " and ", " until", ".", or the end). The grant verb
+/// keeps "loses all creature types" out.
+fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
+    let (input, _) = alt((tag("gains "), tag("gain "), tag("has "), tag("have "))).parse(input)?;
+    let (input, _) = tag("all creature types").parse(input)?;
+    let (input, _) =
+        peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;
+    Ok((input, ()))
 }
 
 /// The clause-probe recipe the by-reference grant match evaluates: lowercase →
@@ -2021,6 +2050,13 @@ pub(crate) fn push_grant_clause_modifications(
             });
             return;
         }
+    }
+
+    // CR 205.3 + CR 613.1d: "gain(s) all creature types" is a layer-4 type
+    // change, not a granted Changeling keyword (CR 702.73a is the CDA form).
+    if is_all_creature_types_phrase(part_trimmed) {
+        modifications.push(ContinuousModification::AddAllCreatureTypes);
+        return;
     }
 
     if let Some(kw) = map_keyword(part_trimmed) {

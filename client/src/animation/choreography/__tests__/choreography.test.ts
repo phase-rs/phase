@@ -1028,13 +1028,23 @@ describe("a reciprocal pair's lifelink gains, replayed from the engine's report"
     return { published, calls };
   }
 
-  it("two seats: both gains are published once, in the engine's order, with a delayed lead", () => {
+  it("two seats: one seat's two gains of one exchange publish once each, in order, and show one +3", () => {
     const { published, calls } = replay([0, 1], [], 0, 0);
 
     expect(published).toEqual([[0, 22], [0, 23]]);
+    // Both halves land at one impact, so the seat's gains are one run: one summed number.
     expect(calls.filter((call) => call.startsWith("float:") && call.endsWith("#22c55e"))).toEqual([
-      "float:2:#22c55e",
+      "float:3:#22c55e",
+    ]);
+  });
+
+  it("two seats: gains of different seats in one exchange keep separate numbers", () => {
+    const { published, calls } = replay([0, 1], [], 0, 1);
+
+    expect([...published].sort()).toEqual([[0, 22], [1, 21]]);
+    expect(calls.filter((call) => call.startsWith("float:") && call.endsWith("#22c55e")).sort()).toEqual([
       "float:1:#22c55e",
+      "float:2:#22c55e",
     ]);
   });
 
