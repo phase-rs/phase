@@ -1779,7 +1779,12 @@ impl GameRunner {
     ///
     /// Use this escape hatch to configure game state that the builder doesn't
     /// expose (e.g., `waiting_for`, `combat`, `active_player`).
+    ///
+    /// Handing out mutable state invalidates any cached cascade receipt, because the
+    /// receipt belongs to the action that installed the offer, not to the offer payload
+    /// itself. Restoring a saved state must not revive a stale receipt.
     pub fn state_mut(&mut self) -> &mut GameState {
+        self.last_offer_cascade = None;
         &mut self.state
     }
 

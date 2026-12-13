@@ -10598,6 +10598,25 @@ fn measured_cascade_receipt_is_bound_to_the_installed_offer() {
 
     second.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
     assert_eq!(second.measured_cascade(), None);
+
+    // Restoring a saved offer state after leaving it must NOT bring back a stale receipt.
+    // The receipt belongs to the action that installed the offer, not to the offer payload itself.
+    let mut third = shared_kilo();
+    let saved_offer_state = third.state().clone(); // Save state with standing offer
+                                                   // Leave the offer
+    third.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    assert_eq!(
+        third.measured_cascade(),
+        None,
+        "leaving the offer clears the receipt"
+    );
+    // Restore the saved offer state
+    *third.state_mut() = saved_offer_state;
+    assert_eq!(
+        third.measured_cascade(),
+        None,
+        "restoring state does not revive a stale receipt"
+    );
 }
 
 /// CR 504.1 + CR 704.5b: shared-pile Time Warp — P0 draws from shared pile on extra turn.

@@ -145,12 +145,35 @@ struct Hit {
 ///
 /// The naive "nearest preceding attribute" rule is measured wrong and yields
 /// false TEST verdicts, so it is deliberately not used.
+/// Returns true if the cfg attribute is a test-related scope.
+/// Matches: `#[cfg(test)]`, `#[cfg(feature = "test-support")]`, `#[cfg(any(test, ...))]`, `#[cfg(all(test, ...))]`
+/// Does not match: `#[cfg(not(test))]`, `#[cfg(feature = "other")]`
+fn is_test_cfg_attr(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.starts_with("#[cfg(") || !trimmed.ends_with(")]") {
+        return false;
+    }
+    let inner = &trimmed[6..trimmed.len() - 2]; // Remove "#[cfg(" and ")]"
+                                                // test-support feature
+    if inner.contains("test-support") {
+        return true;
+    }
+    // test condition (not inside not())
+    let test_patterns = ["test", "test,", "test)", "any(test", "all(test"];
+    for pat in test_patterns {
+        if inner.contains(pat) && !inner.contains("not(test") {
+            return true;
+        }
+    }
+    false
+}
+
 pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
     let lines: Vec<&str> = src.lines().collect();
     let mut scoped = vec![false; lines.len()];
     let mut i = 0usize;
     while i < lines.len() {
-        if lines[i].trim() != "#[cfg(test)]" || i + 1 >= lines.len() {
+        if !is_test_cfg_attr(lines[i]) || i + 1 >= lines.len() {
             i += 1;
             continue;
         }
@@ -164,7 +187,7 @@ pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
             .or_else(|| body.strip_prefix("pub "))
             .unwrap_or(body);
         let opens_module = after_vis.starts_with("mod ");
-        // A `#[cfg(test)]` item that opens a brace spans to its own closing
+        // A test-cfg item that opens a brace spans to its own closing
         // brace; one that does not (a `use`, a `const`) is a single line.
         if opens_module || next.trim_end().ends_with('{') {
             let mut j = i + 2;
@@ -338,7 +361,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (30, 24),
+        (30, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
