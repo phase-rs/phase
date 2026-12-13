@@ -1783,20 +1783,25 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     priority::clear_priority_passes(state);
     state.players_attacked_this_step.clear();
     // Engine policy (not a CR rule): step-scoped LKI tables are cleared on step
-    // transition; the incarnation-keyed tables keep what a pending copy can
-    // still read (below).
+    // transition; the incarnation-keyed tables keep what a pending copy or a
+    // live grant can still read (below).
     //
     // CR 608.2h + CR 707.2 + CR 603.7e: a copy effect that reads its own departed
     // source in a later step (Esoteric Duplicator's delayed copy of "that artifact")
     // uses the source's last known copiable values and its departure snapshot's
-    // token image, so the step clear keeps exactly the incarnations a pending
-    // carrier can still read as its own copy source (the collector loop
-    // normalisation uses), read before either table is pruned; every other
-    // entry is history.
+    // token image, so the step clear keeps the incarnations a pending carrier can
+    // still read as its own copy source (the collector loop normalisation uses),
+    // read before either table is pruned. CR 611.2c + CR 400.7: it also keeps the
+    // last known copiable values of every donor a live grant names. The selected
+    // grant carries the ability's text; a granted ability with activation
+    // restrictions reads its donors' values at announcement to tell its own
+    // restrictions from the grant's (Quicksilver Elemental activating, in main 2,
+    // an ability it gained from a creature that died in main 1). Every other entry
+    // is history.
     let readable = state.readable_own_copy_sources();
     state.lki_cache.clear();
     state.lki_copiable_values.clear();
-    state.retain_own_copy_source_lki(&readable);
+    state.retain_readable_lki_at_step_change(&readable);
     state.clear_departed_stack_records();
     // CR 607.2b + CR 113.7a: linked-exile LKI is likewise step-scoped — it only
     // needs to outlive the resolution of the ability whose source just left.
@@ -2617,6 +2622,10 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     state
         .pass_turn_shortcuts
         .retain(|pid, record| state.auto_pass.get(pid) == Some(&record.mode));
+    // Product rule for the AutoPass preference (not a CR rule; CR 117.3d is the
+    // pass it makes, CR 805.4 + CR 805.4a make a team's turn each member's turn):
+    // it ends for the side whose turn now begins, past both turn-skip returns above.
+    priority::expire_standing_auto_pass_for_turn(state);
 
     events.push(GameEvent::TurnStarted {
         player_id: state.active_player,

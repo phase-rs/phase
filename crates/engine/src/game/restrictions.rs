@@ -1270,9 +1270,9 @@ pub fn ability_usage_key(
     Some(ability_usage_key_for_definition(source_id, &definition))
 }
 
-/// CR 602.2a + CR 602.5c: stable identity of an announced ability
-/// definition's `(cost, effect, ability_tag)` triple. Pure function of the
-/// definition body: identical at load synthesis, runtime synthesis, layer
+/// CR 602.2a + CR 602.5c: normalize the definition's `(cost, effect,
+/// ability_tag)` triple. The fingerprint depends on the definition body
+/// and is identical at load synthesis, runtime synthesis, layer
 /// recompute, and index shift — cost concretization runs inside
 /// `activation_ability_definition` before this is computed, so Brawl-style
 /// placeholders never fingerprint as `{0}`.
@@ -1289,7 +1289,7 @@ pub fn ability_usage_key(
 /// The normalized triple prints as its canonical JSON `Value`
 /// (`serde_json::Map` is key-sorted, so the encoding is deterministic within
 /// a save-compatible binary — saves already fail closed across binaries).
-pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+pub(crate) fn ability_text_fingerprint(definition: &AbilityDefinition) -> String {
     use crate::types::ability::TextWordDomain;
     use crate::types::text_word_carriers::{carrier_class, walk_strings, WordClass};
     let mut value = serde_json::to_value((
@@ -1306,11 +1306,16 @@ pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
             leaf.clear();
         }
     });
-    // CR 113.2c + CR 602.5c: Identical abilities carrying concessions from
-    // different transient modifications have independent activation budgets.
+    format!("{value:?}")
+}
+
+/// CR 113.2c + CR 602.5c: identical abilities carrying concessions from
+/// different transient modifications have independent activation budgets.
+pub fn ability_fingerprint(definition: &AbilityDefinition) -> String {
+    let text = ability_text_fingerprint(definition);
     match definition.activated_ability_grant {
-        Some(grant) => format!("{value:?}@{}:{}", grant.transient_id, grant.mod_index),
-        None => format!("{value:?}"),
+        Some(grant) => format!("{text}@{}:{}", grant.transient_id, grant.mod_index),
+        None => text,
     }
 }
 

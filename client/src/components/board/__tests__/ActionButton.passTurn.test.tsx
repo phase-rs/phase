@@ -82,8 +82,11 @@ const submitted = () => vi.mocked(dispatchPassTurnInteraction).mock.calls.map((c
 
 describe("ActionButton secondary Pass sends the shared Pass-turn request", () => {
   it.each(["Standard", "FullControl", "AutoPass"] as PriorityPassingMode[])("%s sends the unchanged raw request", async (mode) => {
-    usePreferencesStore.setState({ priorityPassingMode: mode });
-    seatLocalPlayer(0, priorityState(0));
+    // Auto-pass lives in the engine; the base mode saved under it must not decide.
+    usePreferencesStore.setState({
+      priorityPassingMode: mode === "AutoPass" ? "SkipLowUseWindows" : mode,
+    });
+    seatLocalPlayer(0, priorityState(0, mode === "AutoPass" ? { priority_passing_modes: { 0: mode } } : {}));
     render(<ActionButton />);
 
     fireEvent.click(screen.getByRole("button", { name: "Pass turn" }));
@@ -358,14 +361,18 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
   it.each(["Standard", "FullControl", "AutoPass", "SkipLowUseWindows"] as PriorityPassingMode[])(
     "%s: held shows the priority row, not held shows the cancel",
     (mode) => {
-      usePreferencesStore.setState({ priorityPassingMode: mode });
-      mountEnvelope(heldOwnSeat);
+      usePreferencesStore.setState({
+        priorityPassingMode: mode === "AutoPass" ? "Standard" : mode,
+      });
+      const engineMode = (viewer: number): Partial<GameState> =>
+        mode === "AutoPass" ? { priority_passing_modes: { [viewer]: mode } } : {};
+      mountEnvelope(heldOwnSeat, engineMode(heldOwnSeat.viewer));
       const { unmount } = render(<ActionButton />);
       expect(screen.getByRole("button", { name: "Resolve" })).toBeInTheDocument();
       expect(screen.queryByRole("button", { name: CANCEL })).not.toBeInTheDocument();
       unmount();
 
-      mountEnvelope(plainOwnRequest);
+      mountEnvelope(plainOwnRequest, engineMode(plainOwnRequest.viewer));
       render(<ActionButton />);
       expect(screen.getByRole("button", { name: CANCEL })).toBeInTheDocument();
     },
