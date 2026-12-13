@@ -1347,7 +1347,6 @@ export const PermanentCard = memo(function PermanentCard({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
-      {isAttacking && <AttackArrow upward={attackDirection < 0} />}
       {tapFlashActive && expiredTapFlash !== tapEdge?.sequence && (
         <motion.div
           key={`tap-flash-${tapEdge?.sequence}`}
@@ -1438,7 +1437,7 @@ export const PermanentCard = memo(function PermanentCard({
       {/* Main card — art crop or full card based on preference */}
       {useArtCrop ? (
         <div className="relative z-10 rounded-lg">
-          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} />
+          <ArtCropCard objectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} overlay={isAttacking && <AttackArrow upward={attackDirection < 0} />} />
           {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
               matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
           {isPhasedOut && (
@@ -1461,6 +1460,8 @@ export const PermanentCard = memo(function PermanentCard({
         <>
           <div className="relative z-10 rounded-lg overflow-hidden">
             <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
+            {/* Inside the face's layer, so the P/T, loyalty and counter badges beside it stay on top. */}
+            {isAttacking && <AttackArrow upward={attackDirection < 0} />}
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1836,8 +1837,8 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
 });
 
 /** Two sharp chevrons inside the attacking card's leading edge, pointing the way it attacks. Nothing of them reaches past the card:
- * a front-row card sits against the line between the seats. They lie over the card's face and under its badges, and stay clear of the
- * corners, where the power and toughness are. */
+ * a front-row card sits against the line between the seats. They are drawn inside the face's own layer, so the card's power and
+ * toughness, loyalty and counters stay on top of them. */
 function AttackArrow({ upward }: { upward: boolean }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
@@ -1847,13 +1848,13 @@ function AttackArrow({ upward }: { upward: boolean }) {
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-0 bottom-[76%]" : "bottom-0 top-[76%] rotate-180"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-0 bottom-[76%]" : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}
       transition={{ duration: 0.2, ease: "easeOut" }}
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="block h-full w-full">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className={`block h-full w-full ${upward ? "" : "rotate-180"}`}>
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />

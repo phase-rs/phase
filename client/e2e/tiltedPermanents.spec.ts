@@ -1582,6 +1582,12 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
           const seatBox = area.getBoundingClientRect();
           const past = Math.max(own.left - at.left, own.top - at.top, at.right - own.right, at.bottom - own.bottom, seatBox.top - at.top, at.bottom - seatBox.bottom);
           if (past > 0.5) strays.push(`${arrow.dataset.attackArrow} chevrons: ${past.toFixed(1)}px past their card or seat`);
+          // At the leading edge: their centre stands well over a quarter of the card's height from its middle, on the side they point.
+          const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+          let zoom = 1;
+          for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+          const lead = ((own.top + own.bottom) / 2 - (at.top + at.bottom) / 2) * (arrow.dataset.attackArrow === "up" ? 1 : -1);
+          if (lead < 0.3 * card.offsetHeight * zoom) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${(card.offsetHeight * zoom).toFixed(0)}px card`);
         }
         // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
         const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
