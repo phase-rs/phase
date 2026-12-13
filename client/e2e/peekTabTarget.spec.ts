@@ -159,10 +159,8 @@ const named4 = namedChoice("named4", CREATURE_TYPES.slice(0, 4), 12);
 const named40: Scene = { ...namedChoice("named40", CREATURE_TYPES, 0), flushOpenTab: true };
 // The picker opens in Attack All, whose card is `max-w-[420px]`, centred in an overlay with 12px
 // padding: the gutter is `(width - 420) / 2`, 162px at 744 and 380px at 1180, so a coarse
-// pointer hangs the full 12px. (Its Distribute card would
-// leave exactly 12px at 744, but that mode's 24px side padding is narrower than the 32px the
-// tab's inner 4px band reaches into the card, so the band would sit over the mobile accordion
-// row; the default mode is the one whose padding clears it.)
+// pointer hangs the full 12px. Distribute's card is wider and fills more screens; the row gap
+// tests below cover both modes.
 const attack: Scene = {
   key: "attack", seats: 3, database: basicCards, save: attackState(), narrowOpenIsSquare: false,
   openHitInwardOnly: false,
@@ -389,6 +387,37 @@ for (const viewport of [{ width: 1180, height: 820 }, { width: 744, height: 1133
   test.describe(`coarse tablet ${viewport.width}x${viewport.height} attack picker`, () => {
     test.use({ viewport, hasTouch: true });
     checkTabs(attack, viewport, true);
+  });
+}
+// The picker's own rows end short of the tab's reach, in both modes: a tap meant for an attack
+// target must not land on the tab beside it.
+for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 }]) {
+  test.describe(`coarse ${viewport.width}x${viewport.height} attack picker rows`, () => {
+    test.use({ viewport, hasTouch: true });
+    for (const mode of ["Attack All", "Distribute"] as const) {
+      test(`${mode} rows keep a gap from the open tab's reach`, async ({ page }) => {
+        const panics = await load(page, attack);
+        const dialog = page.getByRole("dialog", { name: "Choose Attack Target", exact: true });
+        if (mode === "Distribute") {
+          await dialog.getByRole("button", { name: "Distribute", exact: true }).click();
+          // Below `md` the rows are an accordion: open the first, so its own controls are measured.
+          const row = dialog.locator("button[aria-expanded]").first();
+          if (await row.isVisible()) await row.click();
+        }
+        await page.waitForTimeout(300);
+        const tab = await probe(page, PEEK);
+        const beside = await dialog.evaluate((el, name) => {
+          const peek = el.querySelector(`[aria-label="${name}"]`)!.getBoundingClientRect();
+          return Array.from(el.querySelectorAll("button, table"), (node) => ({ node, r: node.getBoundingClientRect() }))
+            .filter(({ node, r }) => node.getAttribute("aria-label") !== name && r.width > 0
+              && r.bottom > peek.top && r.top < peek.bottom)
+            .map(({ node, r }) => ({ right: r.right, text: (node.textContent ?? "").trim().slice(0, 40) }));
+        }, PEEK);
+        expect(beside.length, "rows drawn beside the tab").toBeGreaterThan(0);
+        expect(beside.filter((row) => tab.reach.left - row.right < 4), `rows within 4px of the reach, which starts at x ${tab.reach.left}`).toEqual([]);
+        expect(panics, "the engine accepts the scene's state").toEqual([]);
+      });
+    }
   });
 }
 for (const viewport of MICE) {

@@ -416,7 +416,14 @@ export function AttackTargetPicker({
     ? { x: "calc(100vw - 32px)" }
     : { x: 0 };
 
-  const sidePadding = mode === "all" ? "px-8" : "px-4 sm:px-6";
+  // The open peek tab's touch area reaches 32px into a card that fills the overlay (4px less for
+  // each 4px the gutter grows), so on a coarse pointer the rows keep 36px clear of that edge.
+  // Attack All's card (420px) hangs the tab less than 12px while the overlay's content box is under
+  // 428px; Distribute's rows are full width at every size.
+  const sidePadding = mode === "all" ? "px-8 @max-[428px]:pointer-coarse:px-9" : "px-4 sm:px-6";
+  const bodyPadding = mode === "all"
+    ? sidePadding
+    : `${sidePadding} pointer-coarse:pr-9 sm:pointer-coarse:pr-9`;
 
   return createPortal(
     <>
@@ -487,7 +494,7 @@ export function AttackTargetPicker({
                 `overflow-x-auto`); the card's `overscroll-contain` stops a mobile
                 scroll from chaining to the board behind; `thin-scrollbar` keeps any
                 needed scrollbar unobtrusive. */}
-            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${sidePadding}`}>
+            <div className={`min-h-11 flex-1 overflow-y-auto overflow-x-hidden thin-scrollbar pb-2 pt-4 ${bodyPadding}`}>
               {mode === "all" ? (
                 /* Attack All mode: one button per target every selected attacker
                    can legally attack (the engine-provided intersection). */
