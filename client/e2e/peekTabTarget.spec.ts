@@ -8,8 +8,7 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
 // reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
-// On a screen under 500px tall the restore tab is 44px tall and placed from the bottom, and it
-// steps inside the stack's tab while the stack is collapsed.
+// On a screen under 500px tall the restore tab is on the left edge, 44px tall.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
 // must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
@@ -340,7 +339,7 @@ test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       const box = (await badge.boundingBox())!;
-      expect(tab.drawn.bottom, "the tab ends above the badge").toBeLessThanOrEqual(box.y);
+      expect(tab.drawn.right, "the tab stands away from the badge").toBeLessThan(box.x);
       // Inside the strip a centred, 96px restore tab would put over the badge.
       expect(box.y + box.height / 2, "the badge is level with a centred tab's lower end").toBeLessThan((375 + 96) / 2);
       await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
@@ -362,15 +361,15 @@ function withStack(scene: Scene): Scene {
   return { ...scene, save: JSON.stringify(state) };
 }
 
-// The collapsed stack's tab shares the right edge with the restore tab, and moves in with a notch.
+// The collapsed stack's tab keeps the right edge; the restore tab is across the board from it.
 for (const inset of [0, 44]) {
-  test.describe(`coarse 812x375 collapsed stack, right inset ${inset}`, () => {
+  test.describe(`coarse 812x375 collapsed stack, side insets ${inset}`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
     test("the restore tab and the stack's tab keep apart, both inside the safe area", async ({ page, context }) => {
       const panics = await load(page, withStack(discard(2)));
       const cdp = await context.newCDPSession(page);
-      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: inset } });
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: inset, right: inset } });
       await page.getByLabel(PEEK).click();
       await expect(page.getByLabel(RESTORE)).toBeVisible();
       await page.waitForTimeout(700);
@@ -387,27 +386,37 @@ for (const inset of [0, 44]) {
       const stack = (await stackTab.boundingBox())!;
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.drawn.right, "the restore tab stands left of the stack's tab").toBeLessThanOrEqual(stack.x);
-      if (inset) expect(tab.reach.right, "the restore tab is inside the safe area").toBeLessThanOrEqual(812 - inset);
-      await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
+      expect(tab.drawn.left, "the restore tab is inside the safe area").toBeGreaterThanOrEqual(inset);
+      await page.touchscreen.tap(tab.reach.right - 1, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });
 }
 
-// A home indicator lifts the action rail, and so the restore tab, by the whole bottom inset, but
-// the stack's tab by only half of it, and on a shorter screen the two sit at one height.
-for (const { width, height, right, bottom } of [
-  { width: 812, height: 375, right: 44, bottom: 21 }, { width: 640, height: 360, right: 0, bottom: 0 },
-  { width: 640, height: 300, right: 0, bottom: 0 },
+/** `scene` with four opposing creatures, which fill a short screen's creature row. */
+function withCreatures(scene: Scene): Scene {
+  const state = JSON.parse(scene.save) as { objects: Record<string, unknown>; battlefield: number[] };
+  for (const [index, name] of ["Grizzly Bears", "Balduvan Bears", "Runeclaw Bear", "Forest Bear"].entries()) {
+    const id = 600 + index;
+    state.objects[id] = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(1).named(name).withId(id).params({ card_id: id }).build();
+    state.battlefield = [...(state.battlefield ?? []), id];
+  }
+  return { ...scene, save: JSON.stringify(state) };
+}
+
+// The smallest phones held sideways, and a home indicator, with the stack collapsed and a full row.
+for (const { width, height, side, bottom } of [
+  { width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 360, side: 0, bottom: 0 },
+  { width: 640, height: 300, side: 0, bottom: 0 },
 ]) {
-  test.describe(`coarse ${width}x${height} insets ${right}/${bottom} restore tab among its neighbours`, () => {
+  test.describe(`coarse ${width}x${height} insets ${side}/${bottom} restore tab among its neighbours`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-    test("the restore tab stands clear of the stack's tab and of the wrapped hand button", async ({ page, context }) => {
-      const panics = await load(page, withStack(discard(2)));
+    test("the restore tab covers no card and no control, and it and the stack's tab both take touches", async ({ page, context }) => {
+      const panics = await load(page, withCreatures(withStack(discard(2))));
       const cdp = await context.newCDPSession(page);
-      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right, bottom } });
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom } });
       await page.getByLabel(PEEK).click();
       await expect(page.getByLabel(RESTORE)).toBeVisible();
       await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
@@ -415,31 +424,32 @@ for (const { width, height, right, bottom } of [
       await expect.poll(async () => {
         const box = await stackTab.boundingBox();
         return box ? Math.round(box.x + box.width) : 0;
-      }, { message: "the stack's tab rests at the safe area's edge" }).toBe(width - right);
+      }, { message: "the stack's tab rests at the safe area's edge" }).toBe(width - side);
       await page.waitForTimeout(700);
       const tab = await probe(page, RESTORE);
       const stack = (await stackTab.boundingBox())!;
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.drawn.h, "the restore tab is 44px tall").toBeCloseTo(44, 0);
-      expect(tab.drawn.right, "the restore tab stands left of the stack's tab").toBeLessThanOrEqual(stack.x);
+      expect(tab.drawn.left, "inside the safe area").toBeGreaterThanOrEqual(side);
+      expect(tab.drawn.bottom, "above the home indicator").toBeLessThanOrEqual(height - bottom);
+      expect(tab.drawn.right, "across the board from the stack's tab").toBeLessThan(stack.x);
       expect(tab.stolen, "its added area covers no control").toEqual([]);
+      const cards = await page.locator("[data-permanent-card]").evaluateAll((elements) => elements.map((element) => {
+        const r = element.getBoundingClientRect();
+        return { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+      }));
+      expect(cards.length, "the row is occupied").toBeGreaterThanOrEqual(4);
+      expect(cards.filter((card) => card.left < tab.reach.right - 0.5 && card.right > tab.reach.left
+        && card.top < tab.drawn.bottom && card.bottom > tab.drawn.top), "no card lies under the restore tab").toEqual([]);
       // Its left end, which the dialog moved out of the way does not cover.
       await page.touchscreen.tap(stack.x + 4, stack.y + 8);
       await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "a touch opens the stack").toBeVisible();
       await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
       await page.waitForTimeout(700);
-      await page.getByTestId("action-rail-status-row").evaluate((row) => {
-        row.style.maxWidth = "110px";
-        row.style.flexWrap = "wrap-reverse";
-      });
-      const badge = page.getByRole("button", { name: /^View full hand/ }).filter({ visible: true });
-      await expect.poll(async () => (await badge.boundingBox())!.y, { message: "the badge has wrapped up" })
-        .toBeLessThan(height - bottom - 140);
-      const box = (await badge.boundingBox())!;
-      expect((await probe(page, RESTORE)).drawn.bottom, "the tab ends above the hand button").toBeLessThanOrEqual(box.y);
-      await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
-      await expect(page.getByRole("dialog", { name: /^Hand \(/ }), "the hand opens").toBeVisible();
-      await expect(page.getByLabel(RESTORE), "the dialog stays out of the way").toHaveCount(1);
+      const open = await probe(page, RESTORE);
+      expect(open.stolen, "beside the open stack the tab takes no control's tap").toEqual([]);
+      await page.touchscreen.tap(open.reach.right - 1, open.drawn.top + open.drawn.h / 2);
+      await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });
@@ -486,7 +496,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
   const narrow = viewport.width < 640;
   const openSquare = narrow && scene.narrowOpenIsSquare;
   const restoreSquare = narrow;
-  // On a phone on its side the restore tab is shorter and sits higher, clear of the hand button.
+  // On a phone on its side the restore tab is on the left edge and shorter, away from the hand button.
   const restoreShort = !narrow && viewport.height < 500;
   test(`${scene.key} ${scene.seats}p ${viewport.width}x${viewport.height} ${touch ? "touch" : "mouse"}: tabs keep their size, stay on screen, reach 44px by touch and take no control's tap`, async ({ page }) => {
     const panics = await load(page, scene);
@@ -533,7 +543,9 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         // assumed to have a gutter) and for the restore tab, which grows toward the board and
         // never toward the screen edge.
         const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
-        expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? { left: 8, right: 0 } : { left: 4, right: 4 });
+        const towardBoard = state === "peeked" && restoreShort ? { left: 0, right: 8 } : { left: 8, right: 0 };
+        expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? towardBoard : { left: 4, right: 4 });
+        if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(4, 0);
         expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
         expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
         expect(m.reach.right, `${at} reach right on screen`).toBeLessThanOrEqual(m.viewportW);

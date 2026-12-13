@@ -836,7 +836,7 @@ export function StackDisplay({
               type="button"
               ref={toggleRef}
               data-testid="stack-collapsed-tab"
-              // The restore tab of a moved-aside dialog steps inside this one (`PEEK_RESTORE_TAB`).
+              // A moved-aside dialog's restore tab on the left edge steps past this one (`PEEK_RESTORE_TAB`).
               data-dock={dockedLeft ? "left" : "right"}
               data-collapsed-peek={COLLAPSED_PEEK_PX}
               onClick={(event) => toggleCollapsed(event.currentTarget)}

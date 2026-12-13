@@ -16,11 +16,11 @@
  *     leaves no such gutter, so that placement grows 8px inward instead, and
  *     `ChoiceOverlay` reserves room for it;
  *   - the restore tab grows 8px toward the board, never toward the screen edge:
- *     a dialog that fills the width leaves its first card tile peeking out beside
- *     the tab there, and a tap on that tile must stay a tap on the tile. The
- *     board's own right margin is 12px, so a permanent drawn in the rightmost
- *     column at the tab's height can sit under this strip; that is the trade for
- *     a 44px target and is listed in the pull request.
+ *     on the right a dialog that fills the width leaves its first card tile
+ *     peeking out beside the tab, and a tap on that tile must stay a tap on the
+ *     tile. A permanent drawn in the board's outer column at the tab's height can
+ *     sit under this strip; that is the trade for a 44px target and is listed in
+ *     the pull request.
  *
  * The open tab hangs past the dialog's right edge so it reads as attached to it.
  * That overhang must fit in the screen gutter beside the dialog, or the screen
@@ -106,17 +106,23 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
-/** The restore tab is `fixed`, 12px in from the right edge of its containing
- * block, vertically centred and 96px tall. Under 500px of height (a phone on
- * its side, `useIsCompactHeight`'s threshold) the status row can wrap up to
- * that middle, with the hand button under the tab. There the tab is 44px tall
- * and placed from the bottom, like the things it has to clear: its top is 200px
- * above the bottom edge (and any bottom safe-area inset), so it ends above the
- * hand button on the row's highest line. It never goes above the piles at the
- * top, and a right safe-area inset moves it
- * inside the safe area. It is 10px in rather than 12px there, so that its added
- * strip stays off an expanded stack's card. A stack collapsed to its tab on the
- * right shares that edge at a height the screen's size does not fix, so the
- * restore tab then steps inward, past it. */
-export const PEEK_RESTORE_TAB =
-  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.625rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [body:has([data-testid=stack-collapsed-tab][data-dock=right])_&]:[@media(max-height:499px)]:right-[calc(3rem_+_env(safe-area-inset-right,0px))] ${HIT_INWARD}`;
+/** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
+ * 36x96. Under 500px of height (a phone on its side, `useIsCompactHeight`'s
+ * threshold) the right edge is crowded at that height: the status row wraps the
+ * hand button up into it, the stack collapses to a tab there, and the board's
+ * last cards end beside it. So there the tab is on the left edge instead, 4px
+ * inside the safe area, 44px tall with its top 200px above the bottom edge (and
+ * any bottom safe-area inset), never above the piles at the top, its chevron
+ * turned into the board. A stack docked and collapsed on the left takes that
+ * edge, so the tab then steps inward, past it.
+ *
+ * Its added 8px of touch area is always on the board side. */
+export const PEEK_RESTORE_TAB = [
+  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))]`,
+  `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[calc(0.25rem_+_env(safe-area-inset-left,0px))]`,
+  `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
+  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
+  "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
+  "[@media(min-height:500px)]:pointer-coarse:before:-left-[9px] [@media(min-height:500px)]:pointer-coarse:before:-right-px",
+  `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,
+].join(" ");
