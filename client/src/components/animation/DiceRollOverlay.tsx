@@ -553,6 +553,8 @@ function ContestDice({
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
   const shortScreen = useIsCompactHeight();
   const { rowRef, size, slot } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
+  // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
+  const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;
 
   return (
     <div className={`relative flex w-full flex-col items-center select-none ${shortScreen ? "gap-2" : "gap-8"}`}>
@@ -569,8 +571,7 @@ function ContestDice({
       <div ref={rowRef} className="flex w-full justify-center">
       <div
         data-testid="dice-row"
-        // A short screen has no height for a second row: each die keeps to its share of the width.
-        className={`flex items-center justify-center ${shortScreen ? "flex-nowrap" : "flex-wrap"}`}
+        className={`flex items-center justify-center ${oneRow ? "flex-nowrap" : "flex-wrap"}`}
         style={{ gap: shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP }}
       >
         {currentRolls.map((roll) => {
@@ -581,7 +582,7 @@ function ContestDice({
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
               className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
-              style={{ maxWidth: shortScreen ? slot : undefined }}
+              style={{ maxWidth: oneRow ? slot : undefined }}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,
@@ -591,7 +592,7 @@ function ContestDice({
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
             >
               <span
-                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "max-w-full truncate text-sm" : "text-balance text-base"}`}
+                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"} ${oneRow ? "max-w-full truncate" : "text-balance"}`}
                 style={{ color: revealed && isWinner ? `rgb(${GOLD})` : "#cbd5e1" }}
               >
                 {playerLabel(roll.playerId)}
