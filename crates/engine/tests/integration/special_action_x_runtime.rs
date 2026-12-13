@@ -748,9 +748,11 @@ fn a_turn_up_whose_payment_would_fail_is_not_offered() {
     };
 
     assert!(!engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
-    assert!(!engine::ai_support::validated_candidate_actions(runner.state())
-        .iter()
-        .any(|candidate| candidate.action == turn_up));
+    assert!(
+        !engine::ai_support::validated_candidate_actions(runner.state())
+            .iter()
+            .any(|candidate| candidate.action == turn_up)
+    );
     assert!(runner.act(turn_up.clone()).is_err());
 
     // Reach: the same board offers it once both life payments are affordable.
