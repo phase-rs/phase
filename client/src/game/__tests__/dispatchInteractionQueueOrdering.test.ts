@@ -179,6 +179,7 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     let aiSnapshotSeq = -1;
     let interactionSnapshotSeq = -1;
     const committedSeqs: number[] = [];
+    const presentedAtCommit: boolean[] = [];
     let previousCommittedSeq = 0;
 
     const adapter: EngineAdapter = {
@@ -204,10 +205,17 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     seedStore(adapter);
 
     const unsubscribe = useGameStore.subscribe(() => {
-      const seq = useGameStore.getState().lastCommittedSeq;
-      if (seq !== previousCommittedSeq) {
-        committedSeqs.push(seq);
-        previousCommittedSeq = seq;
+      const state = useGameStore.getState();
+      if (state.lastCommittedSeq !== previousCommittedSeq) {
+        committedSeqs.push(state.lastCommittedSeq);
+        // Set in the same `commitEngineSnapshot` write as `lastCommittedSeq`
+        // (gameStore.ts): true only for an accepted commit whose events were
+        // actually handed to the animation/notice pipeline, not merely
+        // accepted into state. Matt's "Closes when" asked for the follow-up
+        // announcement and animation to still run, not just the commit to
+        // land — this is what tells the two apart.
+        presentedAtCommit.push(state.eventsPresented);
+        previousCommittedSeq = state.lastCommittedSeq;
       }
     });
 
@@ -228,5 +236,79 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     // on its own (lower) seq first, never superseded by this interaction's
     // own (higher, chronologically later) commit.
     expect(committedSeqs).toEqual([aiSnapshotSeq, interactionSnapshotSeq]);
+    // ...and both actually reached presentation (the event notice/animation
+    // Matt asked for) — not merely accepted into state while skipped as
+    // hidden-tab or already-stale.
+    expect(presentedAtCommit).toEqual([true, true]);
+  });
+
+  /**
+   * DeepSeek review of the F1 fix above (2026-12-13): the drain loop that
+   * presents a leading run of queued AI follow-up frames stops at the first
+   * non-"remote" entry. `dispatchInteraction`'s own queue branch has no
+   * duplicate suppression (unlike the "local" branch's `actionsEqual` check
+   * a few lines up in this file) — a double-click on the same pick (the
+   * original N14 trigger) queues a second "interaction" entry while the
+   * first is still in flight. If that lands ahead of the AI's own frame in
+   * `pendingQueue`, a drain that stops at the first non-remote entry never
+   * reaches it, reproducing F1 behind a one-line-different trigger. The
+   * drain must walk past (not stop at, and not remove) a non-remote entry to
+   * reach a "remote" one behind it.
+   */
+  it("still presents the AI follow-up frame when a second interaction is queued ahead of it in the same window", async () => {
+    const aiEvent: GameEvent = { type: "LifeChanged", data: { player_id: 1, amount: -1 } };
+    let aiSnapshotSeq = -1;
+    let firstInteractionSeq = -1;
+    let secondInteractionSeq = -1;
+    const committedSeqs: number[] = [];
+    let previousCommittedSeq = 0;
+    let submitInteractionCalls = 0;
+
+    const adapter: EngineAdapter = {
+      ...baseAdapter(),
+      submitAction: vi.fn(async (): Promise<SubmitResult> => ({ events: [], log_entries: [] })),
+      getState: vi.fn(async () => STATE),
+      getLegalActions: vi.fn(async () => LEGAL),
+      submitInteraction: vi.fn(async (): Promise<SubmitResult> => {
+        submitInteractionCalls += 1;
+        if (submitInteractionCalls === 1) {
+          // The "double-click": started, not awaited — exactly what a second
+          // click handler does. `isAnimating` is already true (this very
+          // call is running inside it), so this lands a "interaction" entry
+          // in `pendingQueue` synchronously, ahead of the AI frame below.
+          void dispatchInteraction(SUBMISSION, 0);
+          aiSnapshotSeq = nextSnapshotSeq();
+          void processRemoteUpdate({ state: STATE, legalResult: LEGAL, seq: aiSnapshotSeq }, [aiEvent]);
+        }
+        return { events: [], log_entries: [] };
+      }),
+      getSnapshot: vi.fn(async (): Promise<EngineSnapshot> => {
+        const seq = nextSnapshotSeq();
+        if (submitInteractionCalls === 1) firstInteractionSeq = seq;
+        else secondInteractionSeq = seq;
+        return { state: STATE, legalResult: LEGAL, seq };
+      }),
+    };
+    seedStore(adapter);
+
+    const unsubscribe = useGameStore.subscribe(() => {
+      const seq = useGameStore.getState().lastCommittedSeq;
+      if (seq !== previousCommittedSeq) {
+        committedSeqs.push(seq);
+        previousCommittedSeq = seq;
+      }
+    });
+
+    const interactionDispatch = dispatchInteraction(SUBMISSION, 0);
+    await vi.runAllTimersAsync();
+    await interactionDispatch;
+    unsubscribe();
+
+    expect(adapter.submitInteraction).toHaveBeenCalledTimes(2);
+    expect(aiSnapshotSeq).toBeGreaterThan(0);
+    // The AI frame still committed, ahead of both interactions' own (later)
+    // snapshots — not left queued-then-dropped-as-stale behind the second
+    // interaction's own entry.
+    expect(committedSeqs).toEqual([aiSnapshotSeq, firstInteractionSeq, secondInteractionSeq]);
   });
 });

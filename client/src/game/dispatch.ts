@@ -1610,13 +1610,29 @@ async function runInteraction(
     // publishes its own `stateChanged` frames while `submitInteraction` above
     // is still in flight. With this interaction already holding the mutex,
     // `processRemoteUpdate` queues each one instead of presenting it live.
-    // Drain that leading run now, in arrival order, so every AI move still
-    // gets its own event notice and animation — otherwise this interaction's
-    // own (chronologically later) snapshot commits first below and the
-    // revision gate (`commitEngineSnapshot`) finds every queued AI frame
-    // already superseded, dropping its presentation silently.
-    while (pendingQueue.length > queuedBefore && pendingQueue[queuedBefore].kind === "remote") {
-      const followUp = pendingQueue.splice(queuedBefore, 1)[0] as PendingRemoteUpdate;
+    // Drain every "remote" entry in this window now, in arrival order, so
+    // every AI move still gets its own event notice and animation —
+    // otherwise this interaction's own (chronologically later) snapshot
+    // commits first below and the revision gate (`commitEngineSnapshot`)
+    // finds every queued AI frame already superseded, dropping its
+    // presentation silently. Walk forward rather than stopping at the first
+    // non-remote entry: a concurrent local action or a second interaction
+    // (`dispatchInteraction`'s queue branch has no duplicate suppression, so
+    // a double-click queues one readily) can land ahead of the AI's own
+    // frame in this same window, and skipping past it — without removing or
+    // reordering it — still drains the AI frame behind it instead of leaving
+    // this interaction's own commit to supersede it later. The AI's own
+    // mutation already happened on the engine before any still-queued local
+    // action was even submitted, so presenting it first is chronologically
+    // correct either way.
+    let cursor = queuedBefore;
+    while (cursor < pendingQueue.length && isCurrentDispatchGeneration(generation)) {
+      const entry = pendingQueue[cursor];
+      if (entry.kind !== "remote") {
+        cursor += 1;
+        continue;
+      }
+      const followUp = pendingQueue.splice(cursor, 1)[0] as PendingRemoteUpdate;
       try {
         await processRemoteUpdateInner(
           followUp.snapshot,
