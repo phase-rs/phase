@@ -556,9 +556,9 @@ describe("PermanentCard committed-attacker lunge", () => {
       const fitted = frames(lastCard().animate?.y);
       expect(fitted, "the run goes on").toHaveLength(played.length);
       expect(yTransition(lastCard()).delay, "from where it had got to").toBeCloseTo(-0.15);
-      // Front edge at 340 - half the turned card; the new card ends at 283.
-      const half = (100 * Math.sin((8 * Math.PI) / 180) + 80 * Math.cos((8 * Math.PI) / 180)) / 2;
-      const room = 340 - half - 283;
+      // The default tap style measures a card that is only picked upright: its front edge is 40 px above its centre (340), and the
+      // new card ends at 283.
+      const room = 340 - 40 - 283;
       expect(Math.min(...fitted)).toBeGreaterThanOrEqual(-room);
       expect(Math.max(...fitted), "the pull back is kept").toBeCloseTo(Math.max(...played), 5);
     } finally {
