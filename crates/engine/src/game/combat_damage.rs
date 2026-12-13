@@ -74,8 +74,18 @@ fn process_combat_damage_triggers(
         });
     }
     before_priority_events.extend_from_slice(damage_events);
-    let mut pending =
-        triggers::collect_combat_damage_batch_triggers(state, &before_priority_events);
+    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
+    // mana-drain observers from DeclareBlockers ending) join combat damage's
+    // first APNAP batch.
+    let mut pending = if triggers::should_drain_deferred_triggers_now(state) {
+        triggers::take_turn_based_action_trigger_batch(state)
+    } else {
+        Vec::new()
+    };
+    pending.extend(triggers::collect_combat_damage_batch_triggers(
+        state,
+        &before_priority_events,
+    ));
 
     // Steps 2-4: SBA/trigger loop per CR 704.3.
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger

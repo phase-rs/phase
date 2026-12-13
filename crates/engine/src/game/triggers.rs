@@ -23100,7 +23100,15 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
     events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
-    let normal_pending = collect_triggers_for_batch(state, events);
+    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
+    // mana-drain observers from the preceding step's end) join this step's
+    // declaration triggers in one APNAP batch.
+    let mut normal_pending = if should_drain_deferred_triggers_now(state) {
+        take_turn_based_action_trigger_batch(state)
+    } else {
+        Vec::new()
+    };
+    normal_pending.extend(collect_triggers_for_batch(state, events));
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,

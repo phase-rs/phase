@@ -16,6 +16,7 @@ use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
@@ -53,6 +54,18 @@ const THE_WIZARDLY_BARGE_ORACLE: &str = "Other Wizards you control get +1/+1.\nW
 const UNIVERSAL_AUTOMATON_ORACLE: &str = "Changeling (This card is every creature type.)";
 
 const MURDER_ORACLE: &str = "Destroy target creature.";
+
+const YURLOK_ORACLE: &str = "Vigilance\nA player losing unspent mana causes that player to lose that much life.\n{1}, {T}: Each player adds {B}{R}{G}.";
+
+const INTERMEDIATE_CHIROGRAPHY_ORACLE: &str = "(Gain the next level as a sorcery to add its ability.)\nWhen this Class enters, create a 2/1 white and black Inkling creature token with flying.\n{1}{B}: Level 2\nWhenever you lose life for the first time each turn, put a +1/+1 counter on target creature you control.\n{2}{B}: Level 3\nAt the beginning of each end step, if a modified creature died under your control this turn, create a 2/1 white and black Inkling creature token with flying. (Equipment, Auras you control, and counters are modifications.)";
+
+const HORIZON_STONE_ORACLE: &str =
+    "If you would lose unspent mana, that mana becomes colorless instead.";
+
+const OMNATH_LOCUS_OF_ALL_ORACLE: &str = "If you would lose unspent mana, that mana becomes black instead.\nAt the beginning of your first main phase, look at the top card of your library. You may reveal that card if it has three or more colored mana symbols in its mana cost. If you do, add three mana in any combination of its colors and put it into your hand. If you don't reveal it, put it into your hand.";
+
+const SCROLL_THIEF_ORACLE: &str =
+    "Whenever this creature deals combat damage to a player, draw a card.";
 
 fn build_real_face(
     name: &str,
@@ -1479,5 +1492,817 @@ fn place_priority_batch_order_pause_does_not_double_collect_persistent_delayed_t
             .unwrap_or(0),
         1,
         "Ajani's Pridemate must get 1 +1/+1 counter"
+    );
+}
+
+fn yurlok_face() -> CardFace {
+    build_real_face(
+        "Yurlok of Scorch Thrash",
+        ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Black,
+                ManaCostShard::Red,
+                ManaCostShard::Green,
+            ],
+            generic: 1,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Lizard".to_string(), "Shaman".to_string()],
+        },
+        Some((4, 4)),
+        &["Vigilance"],
+        YURLOK_ORACLE,
+    )
+}
+
+fn intermediate_chirography_face() -> CardFace {
+    build_real_face(
+        "Intermediate Chirography",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 1,
+        },
+        CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Enchantment],
+            subtypes: vec!["Class".to_string()],
+        },
+        None,
+        &[],
+        INTERMEDIATE_CHIROGRAPHY_ORACLE,
+    )
+}
+
+fn horizon_stone_face() -> CardFace {
+    build_real_face(
+        "Horizon Stone",
+        ManaCost::Cost {
+            shards: vec![],
+            generic: 5,
+        },
+        CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Artifact],
+            subtypes: vec![],
+        },
+        None,
+        &[],
+        HORIZON_STONE_ORACLE,
+    )
+}
+
+fn omnath_locus_of_all_face() -> CardFace {
+    build_real_face(
+        "Omnath, Locus of All",
+        ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::White,
+                ManaCostShard::Blue,
+                ManaCostShard::PhyrexianBlack,
+                ManaCostShard::Red,
+                ManaCostShard::Green,
+            ],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Phyrexian".to_string(), "Elemental".to_string()],
+        },
+        Some((4, 4)),
+        &[],
+        OMNATH_LOCUS_OF_ALL_ORACLE,
+    )
+}
+
+fn add_face_object(
+    state: &mut GameState,
+    owner: PlayerId,
+    zone: Zone,
+    face: &CardFace,
+) -> ObjectId {
+    let card_id = CardId(state.next_object_id);
+    let obj_id = create_object(state, card_id, owner, face.name.clone(), zone);
+    apply_card_face_to_object(state.objects.get_mut(&obj_id).unwrap(), face);
+    obj_id
+}
+
+fn tap_land_for_mana(runner: &mut GameRunner, player: PlayerId, land: ObjectId) {
+    let action = engine::game::mana_sources::activatable_mana_actions_for_player(
+        runner.state(),
+        player,
+    )
+    .into_iter()
+    .find(|action| matches!(action, GameAction::TapLandForMana { selection } if selection.source.object_id == land))
+    .unwrap_or_else(|| panic!("expected TapLandForMana action for {land:?}"));
+    runner.act(action).expect("tap land for mana");
+}
+
+fn setup_yurlok_chirography_board(
+    with_sentinel: bool,
+    with_p1_mana_replacements: bool,
+) -> (
+    GameRunner,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    ObjectId,
+    Option<ObjectId>,
+    Option<ObjectId>,
+) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let swamp1 = scenario.add_basic_land(P0, ManaColor::Black);
+    let swamp2 = scenario.add_basic_land(P0, ManaColor::Black);
+    let swamp3 = scenario.add_basic_land(P0, ManaColor::Black);
+    let swamp4 = scenario.add_basic_land(P0, ManaColor::Black);
+    let extra_forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let p1_plains =
+        with_p1_mana_replacements.then(|| scenario.add_basic_land(P1, ManaColor::White));
+    let sentinel = with_sentinel.then(|| {
+        scenario
+            .add_creature_from_oracle(
+                P1,
+                "Sentinel of the Eternal Watch",
+                4,
+                6,
+                SENTINEL_OF_THE_ETERNAL_WATCH_ORACLE,
+            )
+            .with_subtypes(vec!["Giant", "Soldier"])
+            .id()
+    });
+    let mut runner = scenario.build();
+    let yurlok = add_face_object(runner.state_mut(), P0, Zone::Battlefield, &yurlok_face());
+    let chirography = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Hand,
+        &intermediate_chirography_face(),
+    );
+    if with_p1_mana_replacements {
+        add_face_object(
+            runner.state_mut(),
+            P1,
+            Zone::Battlefield,
+            &horizon_stone_face(),
+        );
+        add_face_object(
+            runner.state_mut(),
+            P1,
+            Zone::Battlefield,
+            &omnath_locus_of_all_face(),
+        );
+    }
+
+    // Tap two Swamps explicitly so auto-pay does not invoke Yurlok's {1},{T} mana ability.
+    tap_land_for_mana(&mut runner, P0, swamp1);
+    tap_land_for_mana(&mut runner, P0, swamp2);
+    // Cast Intermediate Chirography and resolve it + its ETB Inkling token trigger.
+    let card_id = runner.state().objects[&chirography].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: chirography,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Intermediate Chirography");
+    pass_both(&mut runner);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Intermediate Chirography ETB token trigger should be on the stack"
+    );
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+
+    let inkling =
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| {
+                runner.state().objects.get(id).is_some_and(|obj| {
+                    obj.controller == P0 && obj.is_token && obj.name == "Inkling"
+                })
+            })
+            .expect("Intermediate Chirography ETB must create a 2/1 Inkling token");
+
+    // Tap the other two Swamps and level Intermediate Chirography to Level 2.
+    tap_land_for_mana(&mut runner, P0, swamp3);
+    tap_land_for_mana(&mut runner, P0, swamp4);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: chirography,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Intermediate Chirography Level 2");
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&chirography].class_level,
+        Some(2),
+        "Intermediate Chirography must be level 2"
+    );
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+
+    (
+        runner,
+        yurlok,
+        chirography,
+        inkling,
+        extra_forest,
+        sentinel,
+        p1_plains,
+    )
+}
+
+/// Regression for PR #12110 review F1 (CR 500.5 + CR 603.3b + CR 603.3d + CR 117.3a):
+/// When P0 loses life from Yurlok of Scorch Thrash as the precombat main phase
+/// ends with unspent mana, Intermediate Chirography's life-loss trigger must be
+/// collected and claimed at the phase-transition boundary so it joins BeginCombat's
+/// first CR 603.3b APNAP batch ahead of P1's Sentinel of the Eternal Watch —
+/// prompting P0 for the Class target first, then P1 for Sentinel's target, then
+/// returning priority to P0, with each effect resolving once on its chosen target.
+#[test]
+fn yurlok_pre_entry_mana_loss_joins_begin_combat_apnap_batch_before_sentinel() {
+    let (mut runner, yurlok, chirography, inkling, extra_forest, sentinel, _) =
+        setup_yurlok_chirography_board(true, false);
+    let sentinel = sentinel.unwrap();
+
+    // Tap the remaining Forest in PreCombatMain and leave {G} unspent.
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    tap_land_for_mana(&mut runner, P0, extra_forest);
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 1);
+
+    // Both players pass priority with an empty stack -> PreCombatMain ends,
+    // Yurlok causes P0 to lose 1 life, and BeginCombat begins.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    let transition = runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_life_before - 1,
+        "Yurlok must cause P0 to lose 1 life as unspent mana empties"
+    );
+    assert!(
+        transition.events.iter().any(|event| matches!(
+            event,
+            GameEvent::LifeChanged {
+                player_id,
+                amount: -1,
+                ..
+            } if *player_id == P0
+        )),
+        "transition events must observe P0's 1 life loss, got {:?}",
+        transition.events
+    );
+
+    // CR 603.3b (APNAP): P0's Intermediate Chirography trigger goes on the stack
+    // FIRST and prompts P0 for its target (NOT P1's Sentinel).
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(
+                *player, P0,
+                "APNAP requires active player P0 to choose Intermediate Chirography's target first"
+            );
+            assert_eq!(target_slots.len(), 1);
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(yurlok)));
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(inkling)));
+        }
+        other => {
+            panic!("expected P0 TriggerTargetSelection for Intermediate Chirography, got {other:?}")
+        }
+    }
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography),
+        "first target prompt must be backed by Intermediate Chirography"
+    );
+
+    // P0 targets the Inkling with Intermediate Chirography's +1/+1 counter trigger.
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P0 chooses Inkling for Intermediate Chirography");
+
+    // CR 603.3b (APNAP): P1's Sentinel of the Eternal Watch trigger prompts SECOND.
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(
+                *player, P1,
+                "non-active player P1 must choose Sentinel's target second"
+            );
+            assert_eq!(target_slots.len(), 1);
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(yurlok)));
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(inkling)));
+        }
+        other => panic!("expected P1 TriggerTargetSelection for Sentinel, got {other:?}"),
+    }
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(sentinel),
+        "second target prompt must be backed by Sentinel of the Eternal Watch"
+    );
+
+    // P1 targets Yurlok with Sentinel's tap trigger.
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(yurlok)),
+        })
+        .expect("P1 chooses Yurlok for Sentinel");
+
+    // CR 117.3a: Priority returns to active player P0 with both triggers on the stack
+    // ([Intermediate Chirography, Sentinel] bottom-to-top).
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "priority must return to active player P0 after both target choices"
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().stack[0].source_id, chirography);
+    assert_eq!(runner.state().stack[1].source_id, sentinel);
+
+    // Resolve Sentinel (top): taps Yurlok; Inkling stays untapped.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(runner.state().objects[&yurlok].tapped);
+    assert!(!runner.state().objects[&inkling].tapped);
+
+    // Resolve Intermediate Chirography: puts exactly one +1/+1 counter on Inkling.
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Inkling must receive exactly one +1/+1 counter"
+    );
+    assert_eq!(
+        runner.state().objects[&yurlok]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        0,
+        "Yurlok must not receive a +1/+1 counter"
+    );
+}
+
+/// Sibling path (CR 500.5 + CR 616.1 + CR 603.3b): When a phase-transition mana
+/// drain pauses mid-drain on another player's CR 616.1 unspent-mana replacement
+/// choice (Horizon Stone + Omnath, Locus of All), P0's pre-pause Yurlok life-loss
+/// trigger is preserved across the pause and still joins BeginCombat's first APNAP
+/// batch ahead of P1's Sentinel of the Eternal Watch.
+#[test]
+fn yurlok_pre_entry_mana_loss_survives_paused_mana_replacement_into_begin_combat_apnap_batch() {
+    let (mut runner, yurlok, chirography, inkling, extra_forest, sentinel, p1_plains) =
+        setup_yurlok_chirography_board(true, true);
+    let sentinel = sentinel.unwrap();
+
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    tap_land_for_mana(&mut runner, P0, extra_forest);
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    tap_land_for_mana(&mut runner, P1, p1_plains.unwrap());
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    // P0 already lost 1 life to Yurlok, and P1 pauses on Horizon Stone vs Omnath.
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_life_before - 1
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == P1
+        ),
+        "expected P1 ReplacementChoice for Horizon Stone vs Omnath, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 answers the replacement choice -> BeginCombat finishes entering and
+    // places P0's preserved Class trigger ahead of P1's Sentinel.
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P1 orders unspent-mana replacement");
+
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P0
+        ),
+        "expected P0 TriggerTargetSelection for Intermediate Chirography after resumed drain, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P0 chooses Inkling");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Sentinel second, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(sentinel)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(yurlok)),
+        })
+        .expect("P1 chooses Yurlok");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert!(runner.state().objects[&yurlok].tapped);
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+}
+
+fn scroll_thief_face() -> CardFace {
+    build_real_face(
+        "Scroll Thief",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 2,
+        },
+        CardType {
+            supertypes: vec![],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Merfolk".to_string(), "Rogue".to_string()],
+        },
+        Some((1, 3)),
+        &[],
+        SCROLL_THIEF_ORACLE,
+    )
+}
+
+/// Sibling path (CR 500.5 + CR 508.1 + CR 603.3b): When Yurlok empties unspent
+/// mana leaving BeginCombat into DeclareAttackers (a step whose first priority
+/// batch is assembled by declaration settlement rather than `process_phase_triggers`),
+/// Intermediate Chirography waits behind DeclareAttackers and joins P0's attack
+/// trigger (Smuggler's Copter) in ONE CR 603.3b `OrderTriggers` batch.
+#[test]
+fn yurlok_pre_entry_mana_loss_joins_declare_attackers_batch() {
+    let (mut runner, _yurlok, chirography, inkling, extra_forest, _, _) =
+        setup_yurlok_chirography_board(false, false);
+
+    // Stage Smuggler's Copter (controlled since turn 0) and a card in P0's library.
+    let copter = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Battlefield,
+        &smugglers_copter_face(),
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&copter)
+        .unwrap()
+        .entered_battlefield_turn = Some(0);
+    let _lib = create_object(
+        runner.state_mut(),
+        CardId(9901),
+        P0,
+        "Forest".to_string(),
+        Zone::Library,
+    );
+
+    // Enter BeginCombat with empty mana pools, crew Smuggler's Copter with Inkling,
+    // float {G}, and pass into DeclareAttackers.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    runner
+        .act(GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![],
+        })
+        .expect("open CrewVehicle selection");
+    runner
+        .act(GameAction::CrewVehicle {
+            vehicle_id: copter,
+            creature_ids: vec![inkling],
+        })
+        .expect("crew Smuggler's Copter with Inkling");
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    tap_land_for_mana(&mut runner, P0, extra_forest);
+    pass_both(&mut runner);
+
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_life_before - 1
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "CR 508.1: DeclareAttackers turn-based action precedes trigger placement, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // Attack P1 with Smuggler's Copter -> Intermediate Chirography (held from
+    // BeginCombat -> DeclareAttackers mana drain) and Smuggler's Copter's attack
+    // trigger join ONE CR 603.3b ordering batch for P0.
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(copter, engine::game::combat::AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("attack with Smuggler's Copter");
+    let WaitingFor::OrderTriggers {
+        player,
+        ref triggers,
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "CR 603.3b: expected OrderTriggers combining Intermediate Chirography and Smuggler's Copter in one batch, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(
+        triggers.len(),
+        2,
+        "held mana-drain trigger and attack trigger must be ordered in one batch"
+    );
+
+    // Order the triggers -> Intermediate Chirography prompts P0 for its target.
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("order DeclareAttackers batch");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P0
+        ),
+        "expected P0 TriggerTargetSelection for Intermediate Chirography, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P0 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+
+    // Resolve both triggers (decline Smuggler's Copter optional loot if prompted).
+    for _ in 0..10 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: false })
+                    .expect("decline optional loot");
+            }
+            other => {
+                panic!("unexpected waiting state while resolving DeclareAttackers batch: {other:?}")
+            }
+        }
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+}
+
+/// Sibling path (CR 500.5 + CR 510.2 + CR 603.3b): When Yurlok empties unspent
+/// mana leaving DeclareBlockers into CombatDamage (a step whose first priority
+/// batch is assembled by `combat_damage::process_combat_damage_triggers`),
+/// Intermediate Chirography joins P0's combat-damage trigger (Scroll Thief) in
+/// ONE CR 603.3b `OrderTriggers` batch.
+#[test]
+fn yurlok_pre_entry_mana_loss_joins_combat_damage_batch() {
+    let (mut runner, _yurlok, chirography, inkling, extra_forest, _, _) =
+        setup_yurlok_chirography_board(false, false);
+
+    let thief = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Battlefield,
+        &scroll_thief_face(),
+    );
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&thief)
+        .unwrap()
+        .entered_battlefield_turn = Some(0);
+    let _lib = create_object(
+        runner.state_mut(),
+        CardId(9902),
+        P0,
+        "Forest".to_string(),
+        Zone::Library,
+    );
+
+    // PreCombatMain -> BeginCombat -> DeclareAttackers (no unspent mana yet).
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+
+    // Attack unblocked with Scroll Thief -> DeclareBlockers.
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(thief, engine::game::combat::AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("attack with Scroll Thief");
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ) {
+        runner
+            .act(GameAction::DeclareBlockers {
+                assignments: Vec::new(),
+            })
+            .expect("P1 declares no blockers");
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    // Float {G} in DeclareBlockers and pass into CombatDamage.
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    let p0_hand_before = runner.state().players[P0.0 as usize].hand.len();
+    tap_land_for_mana(&mut runner, P0, extra_forest);
+    pass_both(&mut runner);
+
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_life_before - 1
+    );
+
+    // CR 603.3b: Intermediate Chirography (held from DeclareBlockers -> CombatDamage
+    // mana drain) and Scroll Thief's combat-damage trigger join ONE ordering batch.
+    let WaitingFor::OrderTriggers {
+        player,
+        ref triggers,
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "CR 603.3b: expected OrderTriggers combining Intermediate Chirography and Scroll Thief in one batch, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(
+        triggers.len(),
+        2,
+        "held mana-drain trigger and combat-damage trigger must be ordered in one batch"
+    );
+
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("order CombatDamage batch");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P0
+        ),
+        "expected P0 TriggerTargetSelection for Intermediate Chirography, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P0 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        p0_hand_before + 1,
+        "Scroll Thief must draw 1 card"
+    );
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Intermediate Chirography must put exactly 1 +1/+1 counter on Inkling"
     );
 }
