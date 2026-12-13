@@ -1179,6 +1179,39 @@ describe("companion surface", () => {
     expect(Number(card.style.zIndex)).toBeLessThan(GAME_Z.slimBar);
   });
 
+  it("forgets a hover that ends while the slim bar holds the companion down", () => {
+    const view = (slimBar: boolean) => (
+      <CompanionFanCard
+        companion={companion}
+        canActivate
+        theme={ZONE_THEME.companion}
+        rotation={0}
+        arcOffset={0}
+        restingY={0}
+        hoverY={0}
+        marginLeft={0}
+        zIndex={1}
+        slimBar={slimBar}
+        expanded={false}
+      />
+    );
+    seed();
+    const { container, rerender } = render(view(false));
+    const card = container.firstElementChild as HTMLElement;
+    const hover = (name: "onHoverStart" | "onHoverEnd") => act(() => {
+      (dragDouble.motionProps.get(card) as Record<string, () => void>)[name]();
+    });
+    const rest = card.style.zIndex;
+
+    hover("onHoverStart");
+    expect(Number(card.style.zIndex)).toBe(GAME_Z.handActive);
+    rerender(view(true));
+    expect(card.style.zIndex).toBe(rest);
+    hover("onHoverEnd");
+    rerender(view(false));
+    expect(card.style.zIndex).toBe(rest);
+  });
+
   it.each(["zero speed", "reduced motion"])("snaps the companion fan and keeps drag scale neutral at %s", (mode) => {
     dragDouble.reducedMotion = mode === "reduced motion";
     if (mode === "zero speed") usePreferencesStore.setState({ animationSpeedMultiplier: 0 });

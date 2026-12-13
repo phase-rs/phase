@@ -27,10 +27,12 @@ export function useFanCardLayer(
 
   return {
     zIndex: phase === "Idle" ? (lifted ? GAME_Z.handActive : resting) : gestureLayer,
-    hoverHandlers: instantHover ? {
+    // Tracked in every layout, so a hover that ends while the slim bar is up
+    // does not come back when the layout changes.
+    hoverHandlers: {
       onHoverStart: () => setHovered(true),
       onHoverEnd: () => setHovered(false),
-    } : undefined,
+    },
   };
 }
 

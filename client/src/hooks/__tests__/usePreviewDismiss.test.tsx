@@ -51,6 +51,13 @@ describe("usePreviewDismiss", () => {
     fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
 
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    // The same node shown again is a hit region again.
+    preview.style.visibility = "";
+    act(() => useUiStore.setState({ inspectedObjectId: 9 }));
+    act(() => vi.runOnlyPendingTimers());
+    fireEvent.pointerDown(document, { clientX: 50, clientY: 50 });
+    expect(useUiStore.getState().inspectedObjectId).toBe(9);
   });
 
   it("keeps a pointerdown over a card or a pointer-events-none preview", () => {
