@@ -263,3 +263,37 @@ test.describe("iPad landscape, touch hold", () => {
     expect((await measure(page)).zoom).toBeNull();
   });
 });
+
+test.describe("phone, release while the held card fades into the drag", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+
+  test("the zoom keeps fading and does not brighten again", async ({ page }) => {
+    // Slowed eight times, so the lift lands well inside the handoff.
+    await loadHand(page, 2, "normal", 8);
+    await expect.poll(() => handPoint(page)).not.toBeNull();
+    const at = (await handPoint(page))!;
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at.x, y: at.y }] });
+    await expect.poll(async () => (await measure(page)).zoom, { timeout: 15_000 }).toBe(1);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: at.x, y: at.y - 60 }] });
+    await expect.poll(async () => (await measure(page)).zoom ?? 1, { intervals: [30] }).toBeLessThan(0.8);
+
+    await page.evaluate(() => {
+      const seen: number[] = [];
+      (window as unknown as { __zoom: number[] }).__zoom = seen;
+      const tick = () => {
+        const zoom = document.querySelector("[data-card-preview]");
+        if (!zoom) return;
+        seen.push(Number(getComputedStyle(zoom).opacity));
+        requestAnimationFrame(tick);
+      };
+      tick();
+    });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect.poll(async () => (await measure(page)).zoom, { timeout: 15_000 }).toBeNull();
+
+    const seen = await page.evaluate(() => (window as unknown as { __zoom: number[] }).__zoom);
+    expect(seen.length).toBeGreaterThan(1);
+    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeLessThanOrEqual(seen[i - 1] + 0.02);
+  });
+});

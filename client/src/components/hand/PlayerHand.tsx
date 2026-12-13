@@ -1765,7 +1765,8 @@ const ZoneFanCard = memo(function ZoneFanCard({
         onPointerEnter: hover.handlers.onPointerEnter,
         onPointerMove: (event) => {
           longPressHandlers.onPointerMove(event);
-          if (hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
+          // As the card's own recovery above; a phone-width hand takes no hover at all.
+          if (!isMobile && hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
           hover.handlers.onPointerMove(event);
         },
         onPointerLeave: (event) => {

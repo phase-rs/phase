@@ -1144,7 +1144,9 @@ function CardPreviewInner({
 
   // An open zoom leaves by shrinking back onto its source card. A centred touch
   // hold without a measured origin (a wing, or a tablet long press) fades.
+  // Lifted while it was fading into the dragged card, it keeps fading instead.
   const holdReturnsToCard = movePreview
+    && activeMobileHandDragObjectId == null
     && (touchHoldCard ? handOrigin != null : handPreview);
 
   return (
