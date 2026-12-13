@@ -3667,8 +3667,8 @@ fn drain_combat_lifelink(
             }
         }
     }
-    // CR 615.12: the selected actions follow the batch results. Their amount
-    // and recipient were fixed while Phase B settled each damage proposal.
+    // CR 615.5 + CR 615.12: the selected actions follow the batch results.
+    // Phase B bound each recipient and accumulated the offered and prevented amounts.
     let mut riders = std::mem::take(&mut record.unpreventable_damage_riders);
     let rank = apnap_ranker(state);
     riders.sort_by_key(|rider| rank(rider.authority));

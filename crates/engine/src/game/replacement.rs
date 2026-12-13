@@ -9058,27 +9058,10 @@ fn queue_unpreventable_prevention_rider(
     else {
         unreachable!("a damage prevention rider requires damage");
     };
-    // CR 510.2 + CR 615.12a: an all-damage shield scoped to the recipient
-    // applies once across the damage offered to that recipient. Shields
-    // qualified by source and riders that name the source retain their bindings.
     let recipient_prevention = stored_replacement_definition(state, rid)
-        .filter(|def| {
-            matches!(
-                def.shield_kind,
-                ShieldKind::Prevention {
-                    amount: PreventionAmount::All
-                }
-            ) && def.damage_source_filter.is_none()
-        })
-        .filter(|def| {
-            state.replacement_rider(def).is_none()
-                && !def
-                    .execute
-                    .as_deref()
-                    .is_some_and(prevention_rider_reads_damage_source)
-        })
+        .filter(|def| is_recipient_scoped_prevention_rider(state, def))
         .map(|_| AppliedReplacementKey::for_event(event, rid));
-    let mut drain = mandatory_post_drain(
+    let drain = mandatory_post_drain(
         continuation,
         rid.source,
         controller,
@@ -9097,34 +9080,64 @@ fn queue_unpreventable_prevention_rider(
             .as_mut()
             .or(ledger.held_riders.as_mut())
     }) {
-        if let Some(prior) = recipient_prevention.and_then(|key| {
-            riders.iter_mut().find(|rider| {
-                rider.recipient_prevention == Some(key)
-                    && rider.drain.event_target.as_ref() == Some(target)
-            })
-        }) {
-            prior.drain.damage_offered = Some(
-                prior
-                    .drain
-                    .damage_offered
-                    .unwrap_or_default()
-                    .saturating_add(*amount),
-            );
-            return;
-        }
-        if recipient_prevention.is_some() {
-            drain.event_source = None;
-        }
-        riders.push(HeldBatchRider {
-            authority,
-            timing: RiderTiming::AfterEvent,
-            drain,
-            host_incarnation: None,
-            recipient_prevention,
-        });
+        queue_batch_prevention_rider(riders, authority, drain, recipient_prevention);
     } else {
         stash_ready_damage_rider(state, drain);
     }
+}
+
+// CR 510.2 + CR 615.5: an all-damage template rider can bind to the
+// recipient across sources if neither the shield nor the rider names a source.
+fn is_recipient_scoped_prevention_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    matches!(
+        def.shield_kind,
+        ShieldKind::Prevention {
+            amount: PreventionAmount::All
+        }
+    ) && def.damage_source_filter.is_none()
+        && state.replacement_rider(def).is_none()
+        && !def
+            .execute
+            .as_deref()
+            .is_some_and(prevention_rider_reads_damage_source)
+}
+
+// CR 510.2 + CR 615.5 + CR 615.12a: all portions of one shield application
+// share a rider. Unpreventable portions add to the offered amount only.
+fn queue_batch_prevention_rider(
+    riders: &mut Vec<HeldBatchRider>,
+    authority: PlayerId,
+    mut drain: PostReplacementDrain,
+    recipient_prevention: Option<AppliedReplacementKey>,
+) {
+    if let Some(prior) = recipient_prevention.and_then(|key| {
+        riders.iter_mut().find(|rider| {
+            rider.recipient_prevention == Some(key)
+                && rider.drain.event_target == drain.event_target
+        })
+    }) {
+        prior.drain.damage_offered = prior
+            .drain
+            .damage_offered
+            .zip(drain.damage_offered)
+            .map(|(previous, portion)| previous.saturating_add(portion));
+        prior.drain.event_amount = prior
+            .drain
+            .event_amount
+            .zip(drain.event_amount)
+            .map(|(previous, portion)| previous.saturating_add(portion));
+        return;
+    }
+    if recipient_prevention.is_some() {
+        drain.event_source = None;
+    }
+    riders.push(HeldBatchRider {
+        authority,
+        timing: RiderTiming::AfterEvent,
+        drain,
+        host_incarnation: None,
+        recipient_prevention,
+    });
 }
 
 fn prevention_rider_reads_damage_source(def: &AbilityDefinition) -> bool {
@@ -14760,9 +14773,8 @@ fn apply_single_replacement(
                 // Static permanent-ability shields (e.g. Weeping Angel's "prevent
                 // that damage and that creature's owner shuffles it into their
                 // library") only carry an `execute` AST template — no
-                // `runtime_execute`. These must fire per-event inline so the event
-                // target (`PostReplacementDamageTarget`) is correctly populated for
-                // each victim creature. Do NOT suppress their stash.
+                // `runtime_execute`. Capture their rider with its actual recipient.
+                // Source-dependent templates still fire per-event.
                 // CR 615.5 + CR 120.1: A rider that reflects PER SOURCE (Comeuppance:
                 // "if damage from a creature source is prevented this way, deal that
                 // much damage to that creature") cannot ride the aggregate batch path
@@ -15210,6 +15222,24 @@ fn apply_single_replacement(
                 )),
                 _ => None,
             });
+    // CR 510.2 + CR 615.5: successful prevention and its unpreventable
+    // counterpart share the combat batch's rider queue. Proportional
+    // self-removal carries its own per-portion amount and incarnation.
+    let combat_recipient_prevention = damage_batch_application
+        .filter(|_| {
+            state
+                .damage_batch_ledger
+                .as_ref()
+                .is_some_and(|ledger| ledger.unpreventable_combat_riders.is_some())
+        })
+        .filter(|_| {
+            stored_replacement_definition(state, rid).is_some_and(|def| {
+                matches!(def.mode, ReplacementMode::Mandatory)
+                    && is_recipient_scoped_prevention_rider(state, def)
+                    && proportional_counter_removal(def).is_none()
+            })
+        })
+        .map(|(key, _, _)| (key, proposed.affected_player(state)));
     // CR 614.5 + CR 609.7b: a one-shot replacement is consumed when it
     // *successfully applies*. The single exception is a `PreventionOneShot`
     // damage shield whose applier returns the event UNMODIFIED — the
@@ -15670,6 +15700,19 @@ fn apply_single_replacement(
                             ),
                         },
                     );
+                    let combat_rider_queue =
+                        combat_recipient_prevention.and_then(|(key, authority)| {
+                            let riders = state
+                                .damage_batch_ledger
+                                .as_mut()?
+                                .unpreventable_combat_riders
+                                .as_mut()?;
+                            Some((riders, key, authority))
+                        });
+                    if let Some((riders, key, authority)) = combat_rider_queue {
+                        queue_batch_prevention_rider(riders, authority, drain, Some(key));
+                        return Err(ApplyResult::Prevented);
+                    }
                     let drain = if is_damage_event {
                         hold_damage_rider(state, rid, proposed_event_target.as_ref(), drain)
                     } else {

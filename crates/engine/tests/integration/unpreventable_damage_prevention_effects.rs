@@ -663,19 +663,52 @@ fn gloom_surgeon_exiles_for_unpreventable_malignus_damage() {
     );
 }
 
+/// CR 510.2 + CR 615.5: one shield covers both preventable hits.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_preventable_damage() {
+    assert_champion_spends_one_counter(false, false, 2, 0);
+}
+
+/// CR 510.2 + CR 615.12: the same shield covers the Elf and Malignus together.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_mixed_damage() {
+    assert_champion_spends_one_counter(false, true, 1, 2);
+}
+
 /// CR 510.2 + CR 615.12a: both blockers deal damage, and the rider applies once.
 #[test]
 fn undergrowth_champion_loses_one_counter_for_simultaneous_unpreventable_damage() {
+    assert_champion_spends_one_counter(true, false, 0, 2);
+}
+
+fn assert_champion_spends_one_counter(
+    leyline: bool,
+    malignus: bool,
+    expected_prevented: u32,
+    expected_marked: u32,
+) {
     let db = crate::support::shared_card_db().expect("integration card database");
     let mut scenario = rider_board();
-    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    scenario.with_life(P0, 4);
+    if leyline {
+        scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    }
     scenario.add_real_card(P0, "Exploration", Zone::Battlefield, db);
     let champion = scenario.add_real_card(P0, "Undergrowth Champion", Zone::Battlefield, db);
     let lands = [
         scenario.add_real_card(P0, "Mountain", Zone::Hand, db),
         scenario.add_real_card(P0, "Forest", Zone::Hand, db),
     ];
-    let first = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let first = scenario.add_real_card(
+        P1,
+        if malignus {
+            "Malignus"
+        } else {
+            "Llanowar Elves"
+        },
+        Zone::Battlefield,
+        db,
+    );
     let second = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
     let mut runner = scenario.build();
     for land in lands {
@@ -699,16 +732,48 @@ fn undergrowth_champion_loses_one_counter_for_simultaneous_unpreventable_damage(
         None,
     );
     assert_batch_settled(&runner);
-    assert_eq!(damage_dealt_to(&combat.events, champion), vec![1, 1]);
-    assert_eq!(prevented(&combat.events), 0);
-    let removals = removed_plus_counters(&combat.events, champion);
-    assert!(
-        matches!(removals.as_slice(), [(_, 1)]),
-        "counter removals: {removals:?}"
+    let hits = damage_dealt_to(&combat.events, champion);
+    let malignus_hit = if leyline {
+        assert_eq!(hits, vec![1, 1]);
+        None
+    } else if malignus {
+        assert_eq!(hits, vec![2]);
+        let from_malignus = dealt(&combat.events, first, champion);
+        let [(index, 2)] = from_malignus.as_slice() else {
+            panic!("expected one 2-damage hit from Malignus, got {from_malignus:?}");
+        };
+        Some(*index)
+    } else {
+        assert!(hits.is_empty());
+        None
+    };
+    let prevented_amounts: Vec<_> = combat
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Object(target),
+                amount,
+                ..
+            } if *target == champion => Some(*amount),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prevented_amounts.iter().sum::<u32>(), expected_prevented);
+    assert_eq!(
+        prevented(&combat.events),
+        usize::from(expected_prevented > 0)
     );
+    let removals = removed_plus_counters(&combat.events, champion);
+    let [(removed_at, 1)] = removals.as_slice() else {
+        panic!("expected one counter removal, got {removals:?}");
+    };
+    if let Some(hit_at) = malignus_hit {
+        assert!(hit_at < *removed_at, "the rider follows the combat hit");
+    }
     let object = &runner.state().objects[&champion];
     assert_eq!(object.zone, Zone::Battlefield);
-    assert_eq!(object.damage_marked, 2);
+    assert_eq!(object.damage_marked, expected_marked);
     assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
     assert_eq!(plus_counters(&runner, champion), 1);
 }
