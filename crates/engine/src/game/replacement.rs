@@ -8634,6 +8634,23 @@ pub fn replacement_registry() -> &'static IndexMap<ReplacementEvent, Replacement
 
 // --- Prevention gating ---
 
+/// CR 615.7 + CR 614.5: whether a replacement definition spends a limited
+/// shared damage capacity when applied.
+fn replacement_definition_spends_shared_capacity(definition: &ReplacementDefinition) -> bool {
+    definition.consume_on_apply
+        || match definition.shield_kind {
+            ShieldKind::Prevention {
+                amount: PreventionAmount::Next(_),
+            }
+            | ShieldKind::PreventionOneShot
+            | ShieldKind::DamageReplacementOneShot => true,
+            ShieldKind::Redirection {
+                amount, lifetime, ..
+            } => matches!(amount, PreventionAmount::Next(_)) || lifetime.is_one_opportunity(),
+            ShieldKind::None | ShieldKind::Regeneration | ShieldKind::Prevention { .. } => false,
+        }
+}
+
 /// CR 615.7 + CR 614.5: whether applying `rid` spends a limited capacity another damage event
 /// could have used: a one-shot shield, a "prevent the next N damage" shield, a capped or
 /// one-opportunity redirect, or a replacement consumed on use.
@@ -8647,22 +8664,7 @@ pub(crate) fn replacement_spends_shared_capacity(state: &GameState, rid: Replace
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.is_some_and(|repl| {
-        repl.consume_on_apply
-            || match repl.shield_kind {
-                ShieldKind::Prevention {
-                    amount: PreventionAmount::Next(_),
-                }
-                | ShieldKind::PreventionOneShot
-                | ShieldKind::DamageReplacementOneShot => true,
-                ShieldKind::Redirection {
-                    amount, lifetime, ..
-                } => matches!(amount, PreventionAmount::Next(_)) || lifetime.is_one_opportunity(),
-                ShieldKind::None | ShieldKind::Regeneration | ShieldKind::Prevention { .. } => {
-                    false
-                }
-            }
-    })
+    repl.is_some_and(replacement_definition_spends_shared_capacity)
 }
 
 /// CR 615.7 + CR 614.5: the replacements applicable to this damage event that spend a shared
@@ -8818,23 +8820,7 @@ pub(crate) fn damage_may_have_one_shot_source_replacement(
     use crate::types::replacements::ReplacementEvent;
 
     let one_shot = |definition: &ReplacementDefinition| {
-        !definition.is_consumed
-            && (definition.consume_on_apply
-                || matches!(
-                    definition.shield_kind,
-                    ShieldKind::Prevention {
-                        amount: PreventionAmount::Next(_)
-                    } | ShieldKind::PreventionOneShot
-                        | ShieldKind::DamageReplacementOneShot
-                        | ShieldKind::Redirection {
-                            amount: PreventionAmount::Next(_),
-                            ..
-                        }
-                        | ShieldKind::Redirection {
-                            lifetime: RedirectionLifetime::OneOpportunity,
-                            ..
-                        }
-                ))
+        !definition.is_consumed && replacement_definition_spends_shared_capacity(definition)
     };
 
     let pending = state.pending_damage_replacements.iter().any(|definition| {
