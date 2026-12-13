@@ -397,7 +397,6 @@ test("a rail dragged clear of every card leaves the rows as they are", async ({ 
   await page.keyboard.press("Control+Shift+L");
   const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
   const box = (await panel.boundingBox())!;
-  const support = (await page.locator("[data-flex-zone='support-col'] [data-permanent-card]").first().boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + 12);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width / 2 - 480, box.y + 12, { steps: 8 });
