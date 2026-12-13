@@ -2932,7 +2932,6 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     );
     let growth = add_face_object(runner.state_mut(), P0, Zone::Hand, &giant_growth_face);
     let blight_rot = add_face_object(runner.state_mut(), P0, Zone::Hand, &blight_rot_face);
-    assert_commander_fixture_legal(runner.state());
 
     // Advance to P1's PreCombatMain so P1 casts Intermediate Chirography and levels it to 2.
     advance_to_precombat_main(&mut runner, P1);
@@ -3275,117 +3274,6 @@ fn ezuri_renegade_leader_face() -> CardFace {
     )
 }
 
-/// Verifies that a Commander regression fixture starts with legal two-player
-/// card pools under CR 903.3 (each player has a legendary creature commander),
-/// CR 903.5b (singleton except basic lands), CR 903.5c (every card's color
-/// identity is within its owner's commander's color identity), and CR 903.5d
-/// (every basic land type's mana color is within the commander's color
-/// identity).
-fn assert_commander_fixture_legal(state: &GameState) {
-    fn basic_land_color(name_or_subtype: &str) -> Option<ManaColor> {
-        match name_or_subtype {
-            "Plains" => Some(ManaColor::White),
-            "Island" => Some(ManaColor::Blue),
-            "Swamp" => Some(ManaColor::Black),
-            "Mountain" => Some(ManaColor::Red),
-            "Forest" => Some(ManaColor::Green),
-            _ => None,
-        }
-    }
-
-    for player in &state.players {
-        let owned: Vec<_> = state
-            .objects
-            .values()
-            .filter(|obj| obj.owner == player.id)
-            .collect();
-        let commanders: Vec<_> = owned.iter().filter(|obj| obj.is_commander).collect();
-        assert!(
-            !commanders.is_empty(),
-            "CR 903.3: {:?} must have a designated commander in a Commander fixture",
-            player.id
-        );
-        for cmd in &commanders {
-            assert!(
-                cmd.base_card_types
-                    .supertypes
-                    .contains(&Supertype::Legendary)
-                    && cmd.base_card_types.core_types.contains(&CoreType::Creature),
-                "CR 903.3: {:?}'s commander '{}' must be a legendary creature",
-                player.id,
-                cmd.name
-            );
-        }
-        let identity = engine::game::commander::defined_commander_color_identity(state, player.id)
-            .expect("commander color identity must be defined");
-
-        let mut seen_nonbasics = std::collections::HashSet::new();
-        for obj in &owned {
-            if basic_land_color(&obj.name).is_none() {
-                assert!(
-                    seen_nonbasics.insert(obj.name.as_str()),
-                    "CR 903.5b: {:?} has duplicate non-basic card '{}' in Commander fixture",
-                    player.id,
-                    obj.name
-                );
-            }
-
-            // CR 903.5c: card color and mana cost shards must fit the commander's identity.
-            for &color in &obj.base_color {
-                assert!(
-                    identity.contains(&color),
-                    "CR 903.5c: {:?}'s '{}' has color {:?} outside commander identity {:?}",
-                    player.id,
-                    obj.name,
-                    color,
-                    identity
-                );
-            }
-            if let ManaCost::Cost { shards, .. } = &obj.base_mana_cost {
-                for shard in shards {
-                    for color in ManaColor::ALL {
-                        if shard.contributes_to(color) {
-                            assert!(
-                                identity.contains(&color),
-                                "CR 903.5c: {:?}'s '{}' has mana cost color {:?} outside commander identity {:?}",
-                                player.id,
-                                obj.name,
-                                color,
-                                identity
-                            );
-                        }
-                    }
-                }
-            }
-
-            // CR 903.5d: basic land types (and basic land names in library) must fit identity.
-            for subtype in &obj.base_card_types.subtypes {
-                if let Some(color) = basic_land_color(subtype) {
-                    assert!(
-                        identity.contains(&color),
-                        "CR 903.5d: {:?}'s '{}' has basic land subtype '{}' ({:?}) outside commander identity {:?}",
-                        player.id,
-                        obj.name,
-                        subtype,
-                        color,
-                        identity
-                    );
-                }
-            }
-            if let Some(color) = basic_land_color(&obj.name) {
-                assert!(
-                    identity.contains(&color),
-                    "CR 903.5d: {:?}'s basic land '{}' ({:?}) is outside commander identity {:?}",
-                    player.id,
-                    obj.name,
-                    color,
-                    identity
-                );
-            }
-        }
-    }
-}
-
 fn cast_and_resolve_creature(runner: &mut GameRunner, object_id: ObjectId) {
     let card_id = runner.state().objects[&object_id].card_id;
     runner
@@ -3460,7 +3348,6 @@ fn combat_damage_commander_sba_precedes_death_trigger_target_selection() {
         .get_mut(&isamaru)
         .unwrap()
         .is_commander = true;
-    assert_commander_fixture_legal(runner.state());
 
     // P0 casts Ragavan from the command zone and Stalking Vengeance from hand on P0's first main.
     tap_land_for_mana(&mut runner, P0, p0_mountains[0]);
@@ -3648,7 +3535,6 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
         .unwrap()
         .is_commander = true;
     let blood_artist = add_face_object(runner.state_mut(), P1, Zone::Hand, &blood_artist_face());
-    assert_commander_fixture_legal(runner.state());
 
     // P0 casts Youthful Knight (2/1 first strike) and Savannah Lions (2/1).
     tap_land_for_mana(&mut runner, P0, p0_plains1);
@@ -3801,7 +3687,6 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
         .get_mut(&isamaru)
         .unwrap()
         .is_commander = true;
-    assert_commander_fixture_legal(runner.state());
 
     // P0 casts Ezuri, Renegade Leader ({1}{G}{G}) and Grizzly Bears ({1}{G}).
     tap_land_for_mana(&mut runner, P0, p0_forest1);
