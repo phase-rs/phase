@@ -8728,18 +8728,25 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // prevented, bound when the replacement applied (`replacement::replaced_event_amount`), or
     // when it was queued behind an earlier rider. "That many" reads it, not whatever other work
     // stamped since.
-    let captured_amount = state
+    let scope = state
         .active_post_replacement_drains()
         .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
-        .and_then(|drain| drain.event_amount);
+        .map(|drain| crate::types::game_state::ReplacementActionScope {
+            amount: drain
+                .event_amount
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+            damage_offered: drain
+                .damage_offered
+                .map(crate::game::arithmetic::u32_to_i32_saturating),
+        })?;
     // CR 614.12a + CR 603.6d: the entrant's delivery already holds its entry
     // when a pause came before this as-enters roll; read before the dispatch
     // takes the continuation.
     let adopts = source.is_some_and(|entrant| entrant_entry_is_pending(state, entrant))
         && as_enters_roll_chain_mut(state).is_some();
     let (continuation, dispatch) = state.begin_post_replacement_dispatch()?;
-    if let Some(amount) = captured_amount {
-        state.last_effect_count = Some(crate::game::arithmetic::u32_to_i32_saturating(amount));
+    if let Some(amount) = scope.amount {
+        state.last_effect_count = Some(amount);
     }
     // CR 603.3b + CR 608.2c: this dispatch is now live on this thread's call
     // stack. Constructed AFTER the mint so the `?` early-return path never
@@ -8767,7 +8774,6 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
     // Work the action leaves for a later `apply()` (a step after a child prompt) carries this
     // scope on its `PendingContinuation` and re-enters it when it resumes
     // (`effects::drain_pending_continuation`).
-    let owned_amount = captured_amount.map(crate::game::arithmetic::u32_to_i32_saturating);
     // CR 608.2c + CR 614.6: the replacement resolves independently. Park
     // the enclosing receipt with the child if it needs another action.
     let enclosing_discard = state.settled_discards_this_way.take();
@@ -8775,7 +8781,7 @@ pub(crate) fn dispatch_pending_post_replacement_effect(
         // CR 615.5: an independent replacement action can deal its own damage,
         // even with the same source as the delivery it modified.
         let _damage_scope = effects::DamageDeliveryScope::enter(None);
-        crate::game::quantity::with_replacement_action_scope(owned_amount, || match continuation {
+        crate::game::quantity::with_captured_replacement_action(scope, || match continuation {
             PostReplacementContinuation::Resolved(resolved) => {
                 apply_post_replacement_resolved_effect(
                     state,

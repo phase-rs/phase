@@ -2212,6 +2212,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             )
         }
         QuantityRef::EventContextAmount => "event amount".into(),
+        QuantityRef::PreventionDamageAmount { basis } => match basis {
+            crate::types::ability::PreventionDamageBasis::Offered => "damage offered to prevention",
+            crate::types::ability::PreventionDamageBasis::Prevented => "damage prevented",
+        }
+        .into(),
         QuantityRef::SpellsCast {
             scope,
             filter,
@@ -12610,6 +12615,7 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -13202,6 +13208,7 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
             window: TurnWindow::LastTurn,
         } => ("LifeLostLastTurn", Handled),
         QuantityRef::EventContextAmount => ("EventContextAmount", Handled),
+        QuantityRef::PreventionDamageAmount { basis: _ } => ("PreventionDamageAmount", Handled),
         QuantityRef::SpellsCast {
             window: TurnWindow::ThisTurn,
             ..

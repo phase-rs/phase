@@ -16822,6 +16822,14 @@ fn parse_damage_prevention_replacement_with_provenance(
         );
         history.extend(lowered.history);
         let mut followup_def = lowered.value;
+        let followup_lower = followup.to_lowercase();
+        if condition.is_none()
+            && !nom_primitives::scan_contains(&followup_lower, "prevented this way")
+            && (nom_primitives::scan_contains(&followup_lower, "that many ")
+                || nom_primitives::scan_contains(&followup_lower, "that much "))
+        {
+            bind_offered_prevention_amount(&mut followup_def);
+        }
         // CR 615.5 + CR 609.7: `parse_target` maps "the source's controller" /
         // "that source's controller" to `ParentTargetController` (correct for
         // anaphoric "its controller" in non-prevention contexts). Inside a
@@ -16882,6 +16890,30 @@ fn parse_damage_prevention_replacement_with_provenance(
         value: def,
         history,
     })
+}
+
+/// CR 615.5 + CR 615.12: A bare demonstrative in a prevention rider
+/// refers to the damage offered to the effect.
+fn bind_offered_prevention_amount(def: &mut AbilityDefinition) {
+    let mut rebind = |expr: &mut QuantityExpr| {
+        expr.each_ref_mut(&mut |qty| {
+            if *qty == QuantityRef::EventContextAmount {
+                *qty = QuantityRef::PreventionDamageAmount {
+                    basis: crate::types::ability::PreventionDamageBasis::Offered,
+                };
+            }
+        });
+    };
+    crate::parser::oracle_effect::each_quantity_expr_mut(&mut def.effect, &mut rebind);
+    if let Some(repeat) = &mut def.repeat_for {
+        rebind(repeat);
+    }
+    if let Some(sub) = &mut def.sub_ability {
+        bind_offered_prevention_amount(sub);
+    }
+    if let Some(other) = &mut def.else_ability {
+        bind_offered_prevention_amount(other);
+    }
 }
 
 #[cfg(test)]
@@ -19129,8 +19161,7 @@ mod tests {
     /// 2. The rider parses to `Effect::RemoveCounter` (not `Unimplemented`),
     ///    so the four-card class (Protean Hydra, Ugin's Conjurant, Polukranos
     ///    Unchained, Underdark Beholder) is unlocked.
-    /// 3. The rider's "that many" count resolves to `EventContextAmount` (the
-    ///    prevented-damage amount), mirroring the Vigor `PutCounter` cohort.
+    /// 3. The rider's "that many" count resolves to the damage offered.
     /// 4. "from it" binds to the shield-bearing permanent (`SelfRef`).
     #[test]
     fn protean_hydra_prevent_and_remove_that_many_counters() {
@@ -19148,7 +19179,7 @@ mod tests {
             "self-scoped prevention must not use a broad damage_target_filter"
         );
 
-        // (2) + (3) + (4) Rider removes EventContextAmount counters from self.
+        // (2) + (3) + (4) Rider removes counters equal to the damage offered.
         let execute = def.execute.as_ref().expect("execute follow-up present");
         match &*execute.effect {
             Effect::RemoveCounter {
@@ -19162,9 +19193,11 @@ mod tests {
                 assert_eq!(
                     *count,
                     QuantityExpr::Ref {
-                        qty: QuantityRef::EventContextAmount
+                        qty: QuantityRef::PreventionDamageAmount {
+                            basis: crate::types::ability::PreventionDamageBasis::Offered,
+                        }
                     },
-                    "\"that many\" must bind the prevented-damage amount"
+                    "\"that many\" must bind the offered damage"
                 );
             }
             other => panic!("expected Effect::RemoveCounter, got {other:?}"),
@@ -21555,10 +21588,12 @@ mod tests {
                     matches!(
                         count,
                         QuantityExpr::Ref {
-                            qty: QuantityRef::EventContextAmount
+                            qty: QuantityRef::PreventionDamageAmount {
+                                basis: crate::types::ability::PreventionDamageBasis::Offered,
+                            }
                         }
                     ),
-                    "counter count must be the prevented amount; got {count:?}"
+                    "counter count must be the offered damage; got {count:?}"
                 );
             }
             other => panic!("expected Effect::PutCounter, got {other:?}"),

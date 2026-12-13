@@ -10981,6 +10981,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -11861,6 +11862,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::Speed { .. }
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
@@ -14266,6 +14268,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         // likewise consult ability-carried records.
         QuantityRef::Variable { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
         QuantityRef::PropertyAggregate(aggregate) => {
@@ -15202,6 +15205,13 @@ impl PowerTargetSlot {
     }
 }
 
+/// CR 615.5 + CR 615.12: The two amounts a prevention rider can refer to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PreventionDamageBasis {
+    Offered,
+    Prevented,
+}
+
 /// A dynamic game quantity — a runtime lookup into the game state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -15783,6 +15793,8 @@ pub enum QuantityRef {
     /// CR 603.7c: Numeric value from the triggering event.
     /// Extracts amount/count from DamageDealt, LifeChanged, CardsDrawn, CounterAdded, etc.
     EventContextAmount,
+    /// CR 615.5 + CR 615.12: Damage measured at this prevention's application.
+    PreventionDamageAmount { basis: PreventionDamageBasis },
     /// CR 120.1 + CR 603.2c + CR 608.2c: Count distinct players named by the
     /// current triggering event batch, after applying a player filter relative
     /// to the resolving ability's controller. Used by "for each opponent dealt
@@ -16371,6 +16383,7 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -16538,6 +16551,7 @@ impl QuantityRef {
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::Speed { .. }
             | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
             | QuantityRef::EventContextSourceModesChosen
@@ -16649,6 +16663,7 @@ impl QuantityRef {
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
             | QuantityRef::EventContextAmount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::AttachmentsOnLeavingObject { .. }
             | QuantityRef::EventContextSourceCostX
@@ -17581,7 +17596,8 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::Variable { .. } | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount | QuantityRef::UnspentMana { .. }
-        | QuantityRef::EventContextAmount | QuantityRef::EventContextSourceCostX
+        | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ } | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
         | QuantityRef::EnergyPaidOrLostThisTurn
@@ -31452,6 +31468,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn

@@ -6031,9 +6031,7 @@ fn parse_enter_from_zone_redirect_replacement(norm_lower: &str) -> Option<Effect
 ///
 /// Emits `Effect::PreventDamage { amount: All, target: ParentTarget,
 /// scope: AllDamage }` with `duration: UntilEndOfTurn`, and (when the rider is
-/// present) a `PutCounter` sub-ability with `repeat_for: EventContextAmount`.
-/// The CR 615.5 prevented-amount stash by the runtime damage applier resolves
-/// the repeat count to the prevented amount per fired prevention event.
+/// present) a `PutCounter` sub-ability that repeats for the damage offered.
 ///
 /// Distinct from `try_parse_next_time_source_damage_replacement` (which covers
 /// "the next time X would deal damage" — a depletion-by-event-source shape).
@@ -6112,13 +6110,12 @@ fn try_parse_conditional_damage_prevention_with_followup(text: &str) -> Option<P
             .ok()?;
             parse_optional_period_and_end(rest)?;
             // CR 615.5 + CR 609.7: emit the rider as a `PutCounter` with `count: 1`
-            // and `repeat_for: EventContextAmount` so the runtime invokes the
-            // counter effect once per damage prevented this fire. Mirrors the
-            // shape produced for Brace for Impact and other "for each 1 damage
-            // prevented this way, put a counter on that creature" cards.
+            // and a repeat count bound to the damage offered to this prevention.
             Some(AbilityDefinition {
                 repeat_for: Some(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
+                    qty: QuantityRef::PreventionDamageAmount {
+                        basis: crate::types::ability::PreventionDamageBasis::Offered,
+                    },
                 }),
                 ..AbilityDefinition::new(
                     AbilityKind::Spell,
@@ -18906,6 +18903,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -28411,6 +28409,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::StartingDeckSize { .. }
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::TriggeringScryBottomCount
             | QuantityRef::ObjectCount { .. }
             | QuantityRef::ObjectCountDistinct { .. }
@@ -48336,11 +48335,8 @@ fn strip_trailing_activation_restriction_sentence(text: &str) -> String {
 
 /// CR 608.2c + CR 107.1a: Apply `f` to every `QuantityExpr` reachable through
 /// the common quantity-bearing fields of an `Effect`. This is a pragmatic
-/// visitor — it covers the subset of `Effect` variants whose counts /
-/// amounts meaningfully reference player-scoped possessives ("their life",
-/// "their hand") in Oracle text. Variants not listed here keep their
-/// expressions untouched; add arms here when a new variant surfaces a
-/// possessive quantity.
+/// visitor — it covers the `Effect` variants whose counts or amounts can
+/// carry the contextual references rewritten by its callers.
 pub(crate) fn each_quantity_expr_mut(effect: &mut Effect, f: &mut impl FnMut(&mut QuantityExpr)) {
     match effect {
         Effect::LoseLife { amount, .. }
@@ -48352,7 +48348,8 @@ pub(crate) fn each_quantity_expr_mut(effect: &mut Effect, f: &mut impl FnMut(&mu
         | Effect::Discard { count, .. }
         | Effect::Scry { count, .. }
         | Effect::Surveil { count, .. }
-        | Effect::PutCounter { count, .. } => f(count),
+        | Effect::PutCounter { count, .. }
+        | Effect::RemoveCounter { count, .. } => f(count),
         Effect::Sacrifice { count, .. } => {
             if let Some(count) = count.count_expr_mut() {
                 f(count);

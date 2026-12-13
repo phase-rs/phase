@@ -3915,6 +3915,9 @@ pub(crate) fn fire_batch_prevention_riders(
             .and_then(crate::types::game_state::PostReplacementDrainStack::resident_mut)
         {
             drain.event_amount = u32::try_from(total_prevented).ok();
+            // CR 615.5: each portion in this all-damage shield's tally was
+            // completely prevented, so the offered and prevented totals agree.
+            drain.damage_offered = drain.event_amount;
             if let Some(source) = event_source {
                 drain.event_source = Some(source);
             }

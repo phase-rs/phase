@@ -610,6 +610,109 @@ fn undergrowth_champion_removes_its_landfall_counter_for_unpreventable_damage() 
     assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
 }
 
+/// CR 615.5 + CR 615.12: Gloom Surgeon exiles cards equal to the damage offered.
+#[test]
+fn gloom_surgeon_exiles_for_unpreventable_malignus_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    for _ in 0..4 {
+        scenario.add_real_card(P1, "Mountain", Zone::Library, db);
+    }
+    let malignus = scenario.add_real_card(P0, "Malignus", Zone::Battlefield, db);
+    let surgeon = scenario.add_creature_from_oracle(
+        P1,
+        "Gloom Surgeon",
+        2,
+        1,
+        "If combat damage would be dealt to this creature, prevent that damage and exile that many cards from the top of your library.",
+    )
+    .id();
+    let mut runner = scenario.build();
+    assert_eq!(runner.state().players[1].life, 20);
+    let original_library_size = runner.state().library_of(P1).len();
+    assert!(original_library_size >= 10);
+
+    let combat = fight(&mut runner, &[malignus], &[(surgeon, malignus)], None);
+    assert_batch_settled(&runner);
+    assert_eq!(prevented(&combat.events), 0);
+    let hits = dealt(&combat.events, malignus, surgeon);
+    let [(hit, 10)] = hits.as_slice() else {
+        panic!("expected one 10-damage hit from Malignus, got {hits:?}");
+    };
+    let exiles: Vec<_> = combat
+        .events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(
+                event,
+                GameEvent::ZoneChanged {
+                    from: Some(Zone::Library),
+                    to: Zone::Exile,
+                    ..
+                }
+            )
+            .then_some(index)
+        })
+        .collect();
+    assert_eq!(exiles.len(), 10);
+    assert!(exiles.iter().all(|index| index > hit));
+    assert_eq!(
+        runner.state().library_of(P1).len(),
+        original_library_size - 10
+    );
+}
+
+/// CR 510.2 + CR 615.12a: both blockers deal damage, and the rider applies once.
+#[test]
+fn undergrowth_champion_loses_one_counter_for_simultaneous_unpreventable_damage() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Exploration", Zone::Battlefield, db);
+    let champion = scenario.add_real_card(P0, "Undergrowth Champion", Zone::Battlefield, db);
+    let lands = [
+        scenario.add_real_card(P0, "Mountain", Zone::Hand, db),
+        scenario.add_real_card(P0, "Forest", Zone::Hand, db),
+    ];
+    let first = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let second = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    for land in lands {
+        let card_id = runner.state().objects[&land].card_id;
+        let mut events = runner
+            .act(GameAction::PlayLand {
+                object_id: land,
+                card_id,
+            })
+            .expect("play a land and trigger landfall")
+            .events;
+        drive(&mut runner, &mut vec![], &mut events);
+        assert_settled(&runner);
+    }
+    assert_eq!(plus_counters(&runner, champion), 2);
+
+    let combat = fight(
+        &mut runner,
+        &[champion],
+        &[(first, champion), (second, champion)],
+        None,
+    );
+    assert_batch_settled(&runner);
+    assert_eq!(damage_dealt_to(&combat.events, champion), vec![1, 1]);
+    assert_eq!(prevented(&combat.events), 0);
+    let removals = removed_plus_counters(&combat.events, champion);
+    assert!(
+        matches!(removals.as_slice(), [(_, 1)]),
+        "counter removals: {removals:?}"
+    );
+    let object = &runner.state().objects[&champion];
+    assert_eq!(object.zone, Zone::Battlefield);
+    assert_eq!(object.damage_marked, 2);
+    assert_eq!((object.power, object.toughness), (Some(3), Some(3)));
+    assert_eq!(plus_counters(&runner, champion), 1);
+}
+
 /// CR 122.1c + CR 510.2 + CR 615.12: one shield effect covers both hits.
 /// Its counter comes off once, including when neither hit can be prevented.
 #[test]
@@ -4421,7 +4524,10 @@ fn channel_harms_may_is_asked_after_the_batch() {
         assert_eq!(prevented(&events), 1, "{label}");
         assert_eq!(
             offered_in(&runner),
-            Some(ReplacementActionScope { amount: Some(3) }),
+            Some(ReplacementActionScope {
+                amount: Some(3),
+                damage_offered: Some(3)
+            }),
             "{label}"
         );
         // Seam guard (A3): the prompt is Phase D's park, not a leg's, and it was raised outside
@@ -4442,7 +4548,10 @@ fn channel_harms_may_is_asked_after_the_batch() {
             save_and_load(&mut runner);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: Some(3) }),
+                Some(ReplacementActionScope {
+                    amount: Some(3),
+                    damage_offered: Some(3)
+                }),
                 "{label}"
             );
         }
@@ -5228,7 +5337,10 @@ fn channel_harms_may_deals_the_prevented_amount_after_a_spell() {
             runner.state().waiting_for
         );
         assert_eq!(prevented(&events), 1, "{label}");
-        let action = Some(ReplacementActionScope { amount: Some(3) });
+        let action = Some(ReplacementActionScope {
+            amount: Some(3),
+            damage_offered: Some(3),
+        });
         assert_eq!(offered_in(&runner), action, "{label}");
         if reload {
             let json = serde_json::to_string(runner.state()).expect("serialize at the prompt");
@@ -5349,7 +5461,10 @@ fn channel_harms_may_reads_the_prevented_amount_inside_a_resolving_trigger() {
                     assert_eq!(prevented(&events), 1);
                     assert_eq!(
                         offered_in(&runner),
-                        Some(ReplacementActionScope { amount: Some(1) })
+                        Some(ReplacementActionScope {
+                            amount: Some(1),
+                            damage_offered: Some(1)
+                        })
                     );
                     asked = true;
                     GameAction::DecideOptionalEffect { accept }
@@ -5557,7 +5672,10 @@ fn two_channel_harms_loop_until_a_player_declines() {
             choosers.push(player);
             assert_eq!(
                 offered_in(&runner),
-                Some(ReplacementActionScope { amount: Some(3) }),
+                Some(ReplacementActionScope {
+                    amount: Some(3),
+                    damage_offered: Some(3)
+                }),
                 "{label}"
             );
             decide(&mut runner, accept, &mut events);
@@ -5638,7 +5756,8 @@ fn a_riders_may_amount_does_not_reach_the_spells_tail() {
         assert_eq!(
             offered_in(&runner),
             Some(ReplacementActionScope {
-                amount: Some(i32::try_from(rider).expect("a small amount"))
+                amount: Some(i32::try_from(rider).expect("a small amount")),
+                damage_offered: Some(i32::try_from(rider).expect("a small amount")),
             }),
             "{label}"
         );
@@ -7767,7 +7886,10 @@ fn channel_harms_may_is_asked_in_each_combat_damage_step() {
         GameAction::DecideOptionalEffect { accept: true }
     });
 
-    let one = Some(ReplacementActionScope { amount: Some(1) });
+    let one = Some(ReplacementActionScope {
+        amount: Some(1),
+        damage_offered: Some(1),
+    });
     // At the second step's prompt the Swiftblade holds the first step's 1 and the Bears' 2
     // regular damage (Phase C precedes the riders, CR 615.5); no state-based action has been
     // checked inside the batch (CR 704.3 + CR 510.2).

@@ -1053,6 +1053,7 @@ struct ReplacedEventContext {
     source: Option<ObjectId>,
     target: Option<TargetRef>,
     amount: Option<u32>,
+    damage_offered: Option<u32>,
 }
 
 /// CR 614.6: Install a mandatory post-effect's continuation — the replacement's own
@@ -1173,6 +1174,7 @@ fn hold_damage_rider(
             timing,
             drain,
             host_incarnation: None,
+            recipient_prevention: None,
         });
     }
     None
@@ -1200,6 +1202,7 @@ fn mandatory_post_drain(
         source: event_source,
         target: event_target,
         amount: event_amount,
+        damage_offered,
     } = replaced;
     PostReplacementDrain {
         status: DrainStatus::Ready(continuation),
@@ -1210,6 +1213,7 @@ fn mandatory_post_drain(
         // CR 614.6 + CR 615.5: the amount this replacement replaced or prevented, latched as it
         // applied (`replaced_event_amount`).
         event_amount,
+        damage_offered,
         // CR 109.5: "you" in the continuation is the REPLACING ability's
         // controller. Carried beside `source` rather than derived from it,
         // because `source` is the affected object on every zone-change
@@ -1225,6 +1229,11 @@ fn mandatory_post_drain(
         enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
     }
+}
+
+fn stash_ready_damage_rider(state: &mut GameState, drain: PostReplacementDrain) {
+    let placement = damage_rider_placement(state);
+    stash_post_replacement_continuation(state, drain, placement);
 }
 
 /// CR 615.5 + CR 608.2c: where a damage replacement's actions wait: behind a rider of the same
@@ -4653,6 +4662,17 @@ fn damage_shape_prevents(repl: &ReplacementDefinition) -> Option<bool> {
         | ShieldKind::DamageReplacementOneShot
         | ShieldKind::Redirection { .. } => None,
     }
+}
+
+/// CR 615.5: The proposed damage is captured independently of what was prevented.
+fn prevention_offered_amount(
+    state: &GameState,
+    rid: ReplacementId,
+    amount: Option<u32>,
+) -> Option<u32> {
+    stored_replacement_definition(state, rid)
+        .filter(|definition| is_damage_prevention_replacement(definition))
+        .and(amount)
 }
 
 /// CR 614.6 + CR 615.5: the amount of the event replacement `rid` replaced or prevented — a
@@ -8796,6 +8816,9 @@ fn proportional_counter_removal(def: &ReplacementDefinition) -> Option<&AbilityD
             counter_type: Some(_),
             count: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount
+                    | QuantityRef::PreventionDamageAmount {
+                        basis: crate::types::ability::PreventionDamageBasis::Offered,
+                    }
             },
             target: TargetFilter::SelfRef,
             scope: EffectScope::Single,
@@ -8925,10 +8948,26 @@ fn hold_unpreventable_counter_removal(
     else {
         unreachable!("a proportional prevention rider requires damage");
     };
+    // Old templates use the general event amount for this one proportional
+    // removal. The typed template reads damage_offered and keeps prevention at zero.
+    let legacy_amount = stored_replacement_definition(state, rid)
+        .and_then(proportional_counter_removal)
+        .is_some_and(|action| {
+            matches!(
+                *action.effect,
+                Effect::RemoveCounter {
+                    count: QuantityExpr::Ref {
+                        qty: QuantityRef::EventContextAmount
+                    },
+                    ..
+                }
+            )
+        });
     let replaced = ReplacedEventContext {
         source: Some(*source_id),
         target: Some(target.clone()),
-        amount: Some(*amount),
+        amount: Some(if legacy_amount { *amount } else { 0 }),
+        damage_offered: Some(*amount),
     };
     proposed.mark_applied(rid);
     events.push(GameEvent::ReplacementApplied {
@@ -8946,6 +8985,7 @@ fn hold_unpreventable_counter_removal(
             replaced,
         ),
         host_incarnation: Some(host.incarnation),
+        recipient_prevention: None,
     };
     let ledger = state
         .damage_batch_ledger
@@ -8984,12 +9024,21 @@ fn has_unpreventable_prevention_rider(
     has_prevention_additional_effect(state, definition)
 }
 
+fn captured_replacement_continuation(
+    state: &GameState,
+    definition: &ReplacementDefinition,
+) -> Option<PostReplacementContinuation> {
+    state
+        .replacement_rider(definition)
+        .cloned()
+        .map(|rider| PostReplacementContinuation::Resolved(Box::new(rider)))
+}
+
 fn has_prevention_additional_effect(state: &GameState, definition: &ReplacementDefinition) -> bool {
     definition.execute.is_some() || state.replacement_rider(definition).is_some()
 }
 
-/// CR 615.5 + CR 615.12: queue the additional effect for after the damage, with
-/// the original source and recipient and an explicitly zero prevented amount.
+/// CR 615.5 + CR 615.12: queue the additional effect for after the damage.
 fn queue_unpreventable_prevention_rider(
     state: &mut GameState,
     event: &ProposedEvent,
@@ -8998,12 +9047,35 @@ fn queue_unpreventable_prevention_rider(
     controller: Option<PlayerId>,
 ) {
     let ProposedEvent::Damage {
-        source_id, target, ..
+        source_id,
+        target,
+        amount,
+        ..
     } = event
     else {
         unreachable!("a damage prevention rider requires damage");
     };
-    let drain = mandatory_post_drain(
+    // CR 510.2 + CR 615.12a: an all-damage shield scoped to the recipient
+    // applies once across the damage offered to that recipient. Shields
+    // qualified by source and riders that name the source retain their bindings.
+    let recipient_prevention = stored_replacement_definition(state, rid)
+        .filter(|def| {
+            matches!(
+                def.shield_kind,
+                ShieldKind::Prevention {
+                    amount: PreventionAmount::All
+                }
+            ) && def.damage_source_filter.is_none()
+        })
+        .filter(|def| {
+            state.replacement_rider(def).is_none()
+                && !def
+                    .execute
+                    .as_deref()
+                    .is_some_and(prevention_rider_reads_damage_source)
+        })
+        .map(|_| AppliedReplacementKey::for_event(event, rid));
+    let mut drain = mandatory_post_drain(
         continuation,
         rid.source,
         controller,
@@ -9012,24 +9084,71 @@ fn queue_unpreventable_prevention_rider(
             source: Some(*source_id),
             target: Some(target.clone()),
             amount: Some(0),
+            damage_offered: Some(*amount),
         },
     );
     let authority = event.affected_player(state);
-    if let Some(riders) = state
-        .damage_batch_ledger
-        .as_mut()
-        .and_then(|ledger| ledger.unpreventable_combat_riders.as_mut())
-    {
+    if let Some(riders) = state.damage_batch_ledger.as_mut().and_then(|ledger| {
+        ledger
+            .unpreventable_combat_riders
+            .as_mut()
+            .or(ledger.held_riders.as_mut())
+    }) {
+        if let Some(prior) = recipient_prevention.and_then(|key| {
+            riders.iter_mut().find(|rider| {
+                rider.recipient_prevention == Some(key)
+                    && rider.drain.event_target.as_ref() == Some(target)
+            })
+        }) {
+            prior.drain.damage_offered = Some(
+                prior
+                    .drain
+                    .damage_offered
+                    .unwrap_or_default()
+                    .saturating_add(*amount),
+            );
+            return;
+        }
+        if recipient_prevention.is_some() {
+            drain.event_source = None;
+        }
         riders.push(HeldBatchRider {
             authority,
             timing: RiderTiming::AfterEvent,
             drain,
             host_incarnation: None,
+            recipient_prevention,
         });
-    } else if let Some(drain) = hold_damage_rider(state, rid, Some(target), drain) {
-        let placement = damage_rider_placement(state);
-        stash_post_replacement_continuation(state, drain, placement);
+    } else {
+        stash_ready_damage_rider(state, drain);
     }
+}
+
+fn prevention_rider_reads_damage_source(def: &AbilityDefinition) -> bool {
+    use crate::types::ability::AbilityCondition;
+
+    let mut effect = def.effect.as_ref().clone();
+    let mut reads_source = false;
+    crate::parser::oracle_effect::each_target_filter_mut(&mut effect, &mut |target| {
+        reads_source |= matches!(
+            target,
+            TargetFilter::PostReplacementDamageSource
+                | TargetFilter::PostReplacementSourceController
+        );
+    });
+    reads_source
+        || matches!(
+            def.condition,
+            Some(AbilityCondition::PostReplacementDamageSourceMatchesFilter { .. })
+        )
+        || def
+            .sub_ability
+            .as_deref()
+            .is_some_and(prevention_rider_reads_damage_source)
+        || def
+            .else_ability
+            .as_deref()
+            .is_some_and(prevention_rider_reads_damage_source)
 }
 
 /// Check if a replacement definition is a damage prevention replacement.
@@ -14692,8 +14811,8 @@ fn apply_single_replacement(
                         let folds_no_link = branch_folds_no_link_into_event(
                             state, rid, repl_def, ability, &proposed,
                         );
-                        if let Some(runtime) = state.replacement_rider(repl_def).cloned() {
-                            Some(PostReplacementContinuation::Resolved(Box::new(runtime)))
+                        if let Some(runtime) = captured_replacement_continuation(state, repl_def) {
+                            Some(runtime)
                         } else {
                             // `ability` (not `repl_def.execute`): on a gated
                             // battlefield entry this is the grant-stripped
@@ -15457,6 +15576,11 @@ fn apply_single_replacement(
                             // `proposed_event_target` match above), so no
                             // existing continuation's event-target slot changes.
                             target: proposed_event_target.clone(),
+                            damage_offered: prevention_offered_amount(
+                                state,
+                                rid,
+                                replaced_quantity,
+                            ),
                             // CR 614.6 + CR 615.5: the amount a partial prevention
                             // prevented, or none when this replacement owns none.
                             amount: replaced_event_amount(
@@ -15473,10 +15597,11 @@ fn apply_single_replacement(
                         Some(drain)
                     };
                     if let Some(drain) = drain {
-                        let placement = is_damage_event
-                            .then(|| damage_rider_placement(state))
-                            .flatten();
-                        stash_post_replacement_continuation(state, drain, placement);
+                        if is_damage_event {
+                            stash_ready_damage_rider(state, drain);
+                        } else {
+                            stash_post_replacement_continuation(state, drain, None);
+                        }
                     }
                 }
                 events.push(GameEvent::ReplacementApplied {
@@ -15527,6 +15652,11 @@ fn apply_single_replacement(
                         ReplacedEventContext {
                             source: proposed_damage_source,
                             target: proposed_event_target.clone(),
+                            damage_offered: prevention_offered_amount(
+                                state,
+                                rid,
+                                replaced_quantity,
+                            ),
                             // CR 614.1a + CR 615.5: a substitution's "that many",
                             // or the damage a prevention prevented.
                             amount: replaced_event_amount(
@@ -21229,6 +21359,7 @@ fn continue_replacement_impl(
             ) => ReplacedEventContext {
                 source: Some(*source_id),
                 target: Some(target.clone()),
+                damage_offered: prevention_offered_amount(state, rid, event_quantity(&proposed)),
                 amount: replaced_event_amount(
                     state,
                     rid,
@@ -21240,6 +21371,7 @@ fn continue_replacement_impl(
                 source: None,
                 target: None,
                 amount: None,
+                damage_offered: None,
             },
         };
         match (branch, post_effect) {
@@ -21249,9 +21381,7 @@ fn continue_replacement_impl(
                 }) =>
             {
                 let continuation = stored_replacement_definition(state, rid)
-                    .and_then(|definition| state.replacement_rider(definition))
-                    .cloned()
-                    .map(|ability| PostReplacementContinuation::Resolved(Box::new(ability)))
+                    .and_then(|definition| captured_replacement_continuation(state, definition))
                     .or_else(|| post.map(PostReplacementContinuation::Template));
                 if let Some(continuation) = continuation {
                     proposed.mark_applied(rid);
@@ -21272,6 +21402,7 @@ fn continue_replacement_impl(
                     event_source: replaced.source,
                     event_target: replaced.target,
                     event_amount: replaced.amount,
+                    damage_offered: replaced.damage_offered,
                     // CR 109.5: same split as the mandatory stash — the
                     // zone-change drain rebinds `source` to the entering /
                     // moving object, so the branch's "you" needs its own slot.
@@ -28623,6 +28754,7 @@ mod tests {
                     event_source: None,
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
+                    damage_offered: None,
                     controller: Some(PlayerId(0)),
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),

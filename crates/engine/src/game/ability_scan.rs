@@ -3844,14 +3844,16 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_scope(player));
             acc
         }
-        QuantityRef::EventContextAmount => Axes {
-            event: true,
-            sibling: SiblingReads::None,
-            projected: false,
-            source_counters: false,
-            history: HistoryReads::NONE,
-            that_player: false,
-        },
+        QuantityRef::EventContextAmount | QuantityRef::PreventionDamageAmount { basis: _ } => {
+            Axes {
+                event: true,
+                sibling: SiblingReads::None,
+                projected: false,
+                source_counters: false,
+                history: HistoryReads::NONE,
+                that_player: false,
+            }
+        }
         QuantityRef::AttachmentsOnLeavingObject { controller, .. } => {
             let mut acc = Axes::NONE;
             if let Some(x) = controller {

@@ -4527,6 +4527,9 @@ pub struct ReplacementActionScope {
     /// replacement applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub amount: Option<i32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, before its result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<i32>,
 }
 
 /// CR 118.12 + CR 614.17b: how a resolution-time payment enters the single
@@ -33545,6 +33548,10 @@ pub struct HeldBatchRider {
     /// incarnation of the host named by `drain.source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
+    /// CR 510.2 + CR 615.12a: recipient-scoped applications coalesce by this key
+    /// and the recipient already carried by the drain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipient_prevention: Option<AppliedReplacementKey>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
@@ -40010,12 +40017,15 @@ pub struct PostReplacementDrain {
     /// prevented, latched when it applied (`replacement::replaced_event_amount`): a damage or
     /// life substitution's replaced amount ("that many"), or the damage a prevention actually
     /// prevented, zero included ("for each 1 damage prevented this way"). Dispatch binds it as
-    /// the action's own amount (`quantity::with_replacement_action_scope`), ahead of the die
+    /// the action's own amount (`quantity::with_captured_replacement_action`), ahead of the die
     /// result and the enclosing trigger's amounts; work the action leaves behind a prompt
     /// carries it (`PendingContinuation::replacement_action`). `None` when the replacement owns
     /// no amount.
     #[serde(default)]
     pub event_amount: Option<u32>,
+    /// CR 615.5 + CR 615.12: Damage offered to the prevention, which may prevent zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_offered: Option<u32>,
 
     /// CR 109.5: the player "you" names inside this continuation — the
     /// controller of the object whose ability is doing the replacing.
@@ -40178,6 +40188,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: Vec::new(),
@@ -40195,6 +40206,7 @@ impl PostReplacementDrain {
             event_source: None,
             event_target: None,
             event_amount: None,
+            damage_offered: None,
             controller: None,
             enclosing_discard_receipt: None,
             parked_entrants: vec![entrant],
