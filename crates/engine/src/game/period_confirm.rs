@@ -463,8 +463,8 @@ pub(crate) struct BoundedOfferParts {
     /// The witness built with the other parking, performed beside the suggestion.
     pub(crate) other_suggestion: Option<DecisionTemplate>,
     /// The production mint's own measured cascade, carried with the candidate through the
-    /// confirmer's selection and recorded only where the engine installs the offer
-    /// (`engine::measured_cascade_for_tests`), so a test read names the installed offer's
+    /// confirmer's selection and attached to the installing `ActionResult`
+    /// (`ActionResult::measured_cascade_for_tests`), so a test read names the installed offer's
     /// cascade rather than a candidate the confirmer measured and refused or discarded.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) measured_cascade: Option<MeasuredCascadeForTests>,

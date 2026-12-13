@@ -31802,6 +31802,24 @@ impl LoopDetectionMode {
     }
 }
 
+/// One measured cascade for test reads: `(count, entries)`, each entry `(repetition, seats)`.
+#[cfg(any(test, feature = "test-support"))]
+pub type MeasuredCascadeForTests = (u32, Vec<(u32, BTreeSet<PlayerId>)>);
+
+/// Test-only observation carried on the [`ActionResult`] that installed a bounded
+/// [`WaitingFor::LoopShortcut`] offer. Excluded from serialization and equality so production
+/// wire format and `ActionResult` round-trip equality are unchanged.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MeasuredCascadeReceipt(pub(crate) Option<MeasuredCascadeForTests>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl PartialEq for MeasuredCascadeReceipt {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionResult {
     pub events: Vec<GameEvent>,
@@ -31813,6 +31831,9 @@ pub struct ActionResult {
     /// serializes exactly as it did before the field existed.
     #[serde(default, skip_serializing_if = "ActionDisposition::is_applied")]
     pub disposition: ActionDisposition,
+    #[cfg(any(test, feature = "test-support"))]
+    #[serde(skip)]
+    pub(crate) measured_cascade: MeasuredCascadeReceipt,
 }
 
 impl ActionResult {
@@ -31824,6 +31845,8 @@ impl ActionResult {
             waiting_for,
             log_entries: Vec::new(),
             disposition: ActionDisposition::Applied,
+            #[cfg(any(test, feature = "test-support"))]
+            measured_cascade: MeasuredCascadeReceipt::default(),
         }
     }
 
@@ -31842,7 +31865,31 @@ impl ActionResult {
             waiting_for,
             log_entries: Vec::new(),
             disposition: ActionDisposition::Reversed,
+            #[cfg(any(test, feature = "test-support"))]
+            measured_cascade: MeasuredCascadeReceipt::default(),
         }
+    }
+
+    /// Test-support setter used solely where `game::engine` installs a `WaitingFor::LoopShortcut`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_measured_cascade_for_tests(
+        &mut self,
+        cascade: Option<MeasuredCascadeForTests>,
+    ) {
+        self.measured_cascade = MeasuredCascadeReceipt(cascade);
+    }
+
+    /// Test-support read of the cascade the production mint measured for the
+    /// `WaitingFor::LoopShortcut` offer installed by this `ActionResult` — the same
+    /// post-truncation cascade whose count the mint publishes, not a reconstruction.
+    ///
+    /// Returns `None` unless this `ActionResult` itself installed a bounded shortcut offer
+    /// and still ends on `WaitingFor::LoopShortcut`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn measured_cascade_for_tests(&self) -> Option<&MeasuredCascadeForTests> {
+        matches!(self.waiting_for, WaitingFor::LoopShortcut { .. })
+            .then_some(self.measured_cascade.0.as_ref())
+            .flatten()
     }
 }
 
