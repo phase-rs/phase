@@ -252,6 +252,9 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.mouse.down();
   await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
   await page.mouse.up();
+  // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
   // On the narrow rail the enlargement stops below the battlefield, and at this size the
   // two-row panel leaves almost no room above it, so the grip's 2x barely grows the rail.
   await expect.poll(() => rail.evaluate((element) => {
@@ -292,6 +295,13 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await expect.poll(translation).toEqual([0, 0]);
   await page.keyboard.press("Escape");
   await checkScaledDock();
+
+  // Below the desktop layout the narrow rail's limit no longer applies: the saved enlargement comes back.
+  await page.setViewportSize({ width: 900, height: 768 });
+  await expect.poll(() => rail.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
+  })).toBeGreaterThan(1.5);
 });
 
 test.describe("action rail tooltips", () => {

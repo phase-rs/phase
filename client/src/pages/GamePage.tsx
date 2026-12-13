@@ -1014,11 +1014,12 @@ interface GamePageContentProps {
 const MIN_BAR_BESIDE_RAIL_PX = 265;
 
 /**
- * The largest scale at which the docked rail's controls stay below the player's own battlefield.
- * The rail grows up and left from its bottom-right corner, so this is measured from its docked
- * position: dragging it does not change its size.
+ * The largest scale at which the docked rail's controls stay off the player's own battlefield.
+ * The rail grows up and left from its bottom-right corner, so a control meets a card only once
+ * the scale carries it past both the card's right and bottom edges. Measured from the rail's
+ * docked position: dragging it does not change its size.
  */
-function railScaleClearingBoard(rail: HTMLElement, playerId: number, widthCap: number): number {
+function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   const box = rail.getBoundingClientRect();
   if (!rail.offsetWidth || !box.width) return Infinity;
   const scale = box.width / rail.offsetWidth;
@@ -1026,20 +1027,25 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number, widthCap: n
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   const bottom = box.bottom - f;
   const right = box.right - e;
-  const tops = Array.from(rail.querySelectorAll("[data-mobile-action-right] button"), (button) => button.getBoundingClientRect())
+  // The offer list stands for its buttons: scrolled-out offers are not on screen.
+  const controls = Array.from(
+    rail.querySelectorAll("[data-mobile-action-right] button:not(.corner-action-offers button), [data-mobile-action-right] .corner-action-offers"),
+    (control) => control.getBoundingClientRect(),
+  )
     .filter((control) => control.height > 0)
-    .map((control) => control.top);
-  if (tops.length === 0) return Infinity;
-  const height = (box.bottom - Math.min(...tops)) / scale;
-  // Cards left of the widest the rail can get are never under it.
-  const left = right - rail.offsetWidth * Math.min(widthCap, 2);
-  const cards = document.querySelectorAll(
-    `[data-testid="player-area-${playerId}"] [data-permanent-card], [data-command-dock="player"] [data-object-id]`,
-  );
+    .map((control) => ({ x: (box.right - control.left) / scale, y: (box.bottom - control.top) / scale }));
+  const area = `[data-testid="player-area-${playerId}"]`;
+  const surfaces = Array.from(
+    document.querySelectorAll(
+      `${area} [data-permanent-card], ${area} [data-zone-summary], [data-command-dock="player"] [data-object-id], [data-command-dock="player"] button`,
+    ),
+    (surface) => surface.getBoundingClientRect(),
+  ).filter((surface) => surface.height > 0);
   let cap = Infinity;
-  for (const card of cards) {
-    const rect = card.getBoundingClientRect();
-    if (rect.height > 0 && rect.right > left) cap = Math.min(cap, (bottom - rect.bottom) / height);
+  for (const surface of surfaces) {
+    for (const control of controls) {
+      cap = Math.min(cap, Math.max((right - surface.right) / control.x, (bottom - surface.bottom) / control.y));
+    }
   }
   return Math.floor(cap * 100) / 100;
 }
@@ -1638,9 +1644,12 @@ function GamePageContent({
       }
       // On the narrow rail the enlargement also stops short of the battlefield.
       const boardCap = column && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1"
-        ? railScaleClearingBoard(rail, perspectivePlayerId, widthCap)
+        ? railScaleClearingBoard(rail, perspectivePlayerId)
         : Infinity;
       setRailMaxScale(Math.max(1, Math.min(widthCap, boardCap)));
+      // A drag of the battlefield's split moves its cards without resizing the board around them.
+      const ownArea = document.querySelector(`[data-testid="player-area-${perspectivePlayerId}"]`);
+      if (ownArea) observer.observe(ownArea);
       const box = rail.getBoundingClientRect();
       const baseWidth = box.width / grown;
       page.style.setProperty("--corner-column-width", `${baseWidth}px`);
@@ -1710,6 +1719,8 @@ function GamePageContent({
       page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
+      // A limit measured for this layout does not carry into one without the desktop rail.
+      setRailMaxScale(Infinity);
     };
   }, [reservesRail, slimBar, perspectivePlayerId]);
 
