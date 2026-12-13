@@ -565,9 +565,7 @@ export function StackDisplay({
   // The entry whose ability callout shows: the active one while a callout fits beside the
   // panel; otherwise only one hovered, focused or tapped, since a callout anywhere else
   // would cover other rows or controls (see stackCalloutFitsBeside).
-  // The reserved dock owns only the pile. Never auto-open a callout across
-  // another slot; explicit inspection still uses the full board overlay.
-  const calloutEntry = !onDockWidth && calloutFitsBeside ? activeEntry : askedEntry;
+  const calloutEntry = calloutFitsBeside ? activeEntry : askedEntry;
   const calloutRepresentative = calloutEntry === undefined
     ? null
     : stackEntryRepresentatives.get(calloutEntry) ?? calloutEntry;

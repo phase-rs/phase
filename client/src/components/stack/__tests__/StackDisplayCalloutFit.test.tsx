@@ -50,7 +50,7 @@ describe("StackDisplay bubble room during a drag", () => {
   // The panel dragged away from its dock (a transform written each frame, no re-render) loses
   // the room beside it: the bubble that opened unasked shuts. Dragged back, it opens again.
   // This depends on nothing else re-rendering the stack during the drag.
-  it("shuts and reopens the unasked bubble as a drag moves the panel across its room", async () => {
+  it.each(["standalone", "docked"])("%s: shuts and reopens the unasked bubble as the available room changes", async (placement) => {
     const reflexive = (id: number) =>
       buildStackEntry({
         id,
@@ -75,7 +75,8 @@ describe("StackDisplay bubble room during a drag", () => {
     act(() => {
       useGameStore.setState({ gameState, waitingFor: gameState.waiting_for });
     });
-    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    const onDockWidth = placement === "docked" ? vi.fn() : undefined;
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" onDockWidth={onDockWidth} />);
     const widget = screen.getByTestId("stack-panel-anchor");
     // Longer than anything the stack queues: the panel's entrance and the bubble's 0.18s fade.
     const SETTLE_MS = 2000;

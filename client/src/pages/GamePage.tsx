@@ -1580,7 +1580,7 @@ function GamePageContent({
       ? isMobile ? "4.25rem" : "4.75rem"
       : "0.25rem",
     "--hand-fan-width-budget": `${plan.fanWidth}px`,
-    "--hand-piles-reserve": `${Math.max(0, plan.hand.width - plan.fanWidth - 16)}px`,
+    "--hand-piles-reserve": `${plan.pileWidth}px`,
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
@@ -1879,6 +1879,7 @@ function GamePageContent({
             target={{ kind: "widget", key: "playerPiles" }}
             flexZone="playerPiles"
             scaleKey="playerPiles"
+            maxScale={plan.pileScale}
             className="pointer-events-none absolute left-0 bottom-0 z-10 flex w-fit flex-col items-start justify-end gap-0.5 p-1 lg:gap-1 lg:p-3 [&>*]:pointer-events-auto [&>div>*]:pointer-events-auto"
             // Anchor box-scale to the bottom-left dock corner. No left-rail
             // offset here: this pile is absolutely positioned inside the board

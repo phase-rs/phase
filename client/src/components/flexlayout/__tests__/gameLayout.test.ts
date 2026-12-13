@@ -8,7 +8,7 @@ function inputs(width: number, height: number): GameLayoutInputs {
   return {
     width, height, mobile, compact: height < 500, portrait: width <= height,
     bands: { top: { pct: 12, pxCap: 100 }, bottom: { pct: 18, pxCap: 150 } },
-    split: false, scale: 1, railScale: 1, railHeight: 154, stackWidth: 0, stackSide: "right",
+    split: false, scale: 1, railScale: 1, pileScale: 1, railHeight: 154, stackWidth: 0, stackSide: "right",
     piles: mobile ? { width: 138, height: 61 } : { width: 190, height: 104 },
     barHeight: mobile ? 0 : 54,
     hand: { count: 7, cardHeight: mobile ? 82 : 180, reach: -48, organizer: !mobile }, heldReach: 0,
@@ -39,6 +39,32 @@ describe("game column reservations", () => {
             for (const slot of [battlefield, hand, path]) expect(intersects(stack, slot)).toBe(false);
           }
         }
+      }
+    },
+  );
+
+  it("fits double-size piles beside a visible fan on a 568×320 phone", () => {
+    const input = { ...inputs(568, 320), pileScale: 2 };
+    const plan = resolveGameLayout(input);
+    expect(plan.rail.width).toBe(282);
+    expect(plan.hand.width).toBe(286);
+    expect(plan.fanWidth).toBe(128);
+    expect(plan.pileWidth).toBe(142);
+    expect(plan.pileScale * input.piles.width).toBeCloseTo(plan.pileWidth);
+    expect(plan.hand.height).toBe(Math.ceil(61 * plan.pileScale));
+    expect(resolveGameLayout({ ...input, width: 812 }).pileScale).toBe(2);
+  });
+
+  it.each([[375, 812], [480, 320], [568, 320], [812, 375], [1024, 1366], [1366, 1024], [3840, 2160]])(
+    "reserves the painted fan before granting pile and rail scales at %i × %i", (width, height) => {
+      for (const pileScale of [0.5, 1, 2]) for (const railScale of [0.5, 1, 2]) {
+        const input = { ...inputs(width, height), pileScale, railScale };
+        const p = resolveGameLayout(input);
+        expect(p.fanWidth).toBeGreaterThanOrEqual(128);
+        expect(p.pileScale).toBeGreaterThanOrEqual(0.5);
+        expect(p.pileScale).toBeLessThanOrEqual(pileScale);
+        expect(p.pileScale * input.piles.width + p.fanWidth + 16).toBeLessThanOrEqual(p.hand.width + 0.01);
+        expect(intersects(p.hand, p.rail)).toBe(false);
       }
     },
   );

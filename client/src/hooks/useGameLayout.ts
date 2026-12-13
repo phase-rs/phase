@@ -48,7 +48,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const [previousSideDock, setPreviousSideDock] = useState(false);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock,
-    piles: { width: Math.ceil(sizes.pileWidth * pileScale), height: Math.ceil(sizes.pileHeight * pileScale) },
+    piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale,
   }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.

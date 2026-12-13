@@ -15,7 +15,9 @@ export interface GameLayoutInputs extends Size {
   scale: number;
   railScale: number;
   railHeight: number;
+  /** Transform-free CSS dimensions. The requested box scale may yield to the fan. */
   piles: Size;
+  pileScale: number;
   barHeight: number;
   hand: HandDemand;
   heldReach: number;
@@ -37,6 +39,8 @@ export interface LayoutPlan {
   fanAnchor: number;
   fanReach: number;
   fanWidth: number;
+  pileWidth: number;
+  pileScale: number;
   bandHeight: number;
   frameHeight: number;
   frameScroll: boolean;
@@ -44,6 +48,9 @@ export interface LayoutPlan {
   gridTemplateColumns: string;
   gridTemplateRows: string;
 }
+
+const MIN_FAN_WIDTH = 128;
+const FAN_GUTTER = 16;
 
 /** Everything is relative to the safe, in-flow game column (after the log,
  * banners and edit toolbar). Width decisions never depend on measured heights:
@@ -57,9 +64,19 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const railInline = portrait ? Math.max(0, width - 2 * gap)
     : (mobile ? 270 : width < 1120 ? 200 : 344) * cornerZoom;
   // Leave the narrowest complete bar (265 HUD px) and the actual pile cluster.
-  const spare = width - piles.width - (bar ? 265 * scale : 160) - 2 * gap - 8;
-  const railScale = Math.min(input.railScale, portrait ? 1 : Math.max(1, spare / railInline));
-  const railWidth = portrait ? width : Math.min(width, Math.ceil(railInline * railScale) + 2 * gap);
+  const requestedPileWidth = Math.ceil(piles.width * input.pileScale);
+  const spare = width - requestedPileWidth - (bar ? 265 * scale : 160) - 2 * gap - 8;
+  // Preserve a usable ribbon and the piles at their minimum preference
+  // before granting the rail any space. Portrait has a separate rail row.
+  const railRoom = width - MIN_FAN_WIDTH - FAN_GUTTER - Math.ceil(piles.width / 2) - 2 * gap;
+  const railScale = Math.min(input.railScale, portrait ? 1
+    : Math.min(Math.max(1, spare / railInline), Math.max(0.5, railRoom / railInline)));
+  const railWidth = portrait ? width : Math.ceil(railInline * railScale) + 2 * gap;
+  const handWidth = width - (portrait ? 0 : railWidth);
+  const pileWidth = Math.min(requestedPileWidth, Math.max(0, handWidth - FAN_GUTTER - MIN_FAN_WIDTH));
+  const pileScale = pileWidth < requestedPileWidth ? pileWidth / piles.width : input.pileScale;
+  const pileHeight = Math.ceil(piles.height * pileScale);
+  const fanWidth = handWidth - pileWidth - FAN_GUTTER;
   const naturalHeight = Math.ceil(input.railHeight * railScale) + 2 * gap;
   const stackOnRight = stackSide === "right";
   // Two seats need a creature and a support track each, plus the combat
@@ -69,14 +86,12 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const fieldMinimum = (input.split ? Math.ceil(seatMinimum / 0.4) : 2 * seatMinimum) + 10;
   // When the frame has to scroll anyway, keep the opponent piles (53px)
   // above the first seat. Otherwise preserve the compact band's saved size.
-  const topMin = !input.split && mobile && compact && height < fieldMinimum + piles.height + 53 ? 53 : 0;
-  const columnFloor = fieldMinimum + topMin + piles.height;
+  const topMin = !input.split && mobile && compact && height < fieldMinimum + pileHeight + 53 ? 53 : 0;
+  const columnFloor = fieldMinimum + topMin + pileHeight;
   const maxHeight = Math.max(44 + 2 * gap, portrait ? Math.floor(height * 0.4)
     : Math.max(height, columnFloor) - (stackWidth && stackOnRight ? STACK_MIN_DOCK_PX : 0));
   const railHeight = Math.min(naturalHeight, maxHeight);
   const railBelow = portrait ? railHeight : 0;
-  const handWidth = width - (portrait ? 0 : railWidth);
-  const fanWidth = Math.max(0, handWidth - piles.width - 16);
 
   // The anchor is independent of the live band: growing it opens space *above*
   // the hand. The reach additionally includes tilt, lift and departing cards.
@@ -86,7 +101,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     : bar ? Math.min(ribbon + hand.cardHeight / 4, hand.cardHeight + 48) : ribbon));
   const fanReach = Math.max(hand.organizer ? fanAnchor + 10 : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
-  const handFloor = Math.max(bar, piles.height, fanReach, input.heldReach);
+  const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
   const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
@@ -130,7 +145,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanReach, fanWidth, bandHeight,
+    fanAnchor, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,
     gridTemplateRows: `${top}px minmax(0,1fr) ${stackRow}px ${bottom}px ${railBelow}px`,
   };
