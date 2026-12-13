@@ -671,7 +671,8 @@ test("a dense hand hands a low hover from its first card to the second", async (
   // One fan step: the strip the next card's negative margin leaves visible. The
   // first card's patch is anchored to that strip, so crossing the boundary is
   // what hands the hover over. Hunt the nearest painted point of the second
-  // card, at most a step plus the first card's tilt away.
+  // card, at most a step plus the first card's tilt away. The first card's face
+  // covers that strip until its lift has finished, so hunt until one shows.
   const geometry = await page.evaluate(() => {
     const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
     return {
@@ -680,7 +681,8 @@ test("a dense hand hands a low hover from its first card to the second", async (
   });
   expect(geometry.step).toBeGreaterThan(0);
   const reach = Math.ceil(geometry.step) + 24;
-  const next = await page.evaluate(({ x, y, reach }) => {
+  let next: { x: number; y: number } | null = null;
+  await expect.poll(async () => (next = await page.evaluate(({ x, y, reach }) => {
     const second = document.querySelectorAll<HTMLElement>("[data-hand-card]")[1];
     for (let across = 0; across <= reach; across += 2) {
       for (const down of [0, 2]) {
@@ -689,8 +691,7 @@ test("a dense hand hands a low hover from its first card to the second", async (
       }
     }
     return null;
-  }, { x: at!.x, y: at!.y, reach });
-  expect(next).not.toBeNull();
+  }, { x: at!.x, y: at!.y, reach })), { timeout: 5_000 }).not.toBeNull();
 
   await page.mouse.move(next!.x, next!.y);
 
