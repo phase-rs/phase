@@ -374,9 +374,9 @@ export function PeekTab({
     direction === "right"
       ? // The phone tap area grows outward only: inward are the dialog's own choices.
         "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3 touch-phone:before:!left-0 touch-phone:before:!-right-[10px]"
-      : // On a phone the tab sits fully on screen at 44px: a tap area that hangs a third of
-        // its height off the top of the screen is cut short by the screen's edge.
-        "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:top-0 touch-phone:h-11 touch-phone:w-11 touch-phone:translate-y-0";
+      : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
+        // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
+        "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:!-bottom-[17px]";
 
   // The chevron points the way the modal exits: right as-is, down when rotated.
   const iconClass =

@@ -263,11 +263,13 @@ export function PeekRestoreTab({
   // Inset by `right-3` / `bottom-3` so all four borders render fully —
   // flush-to-edge positioning clips the outer border on some browsers
   // (especially with non-zero safe-area insets).
-  // On a phone the side tab's tap area grows toward the screen edge only: the
-  // collapsed stack's tab is on its other side.
+  // On a phone the side tab's tap area grows away from the collapsed stack's
+  // tab, which sits just inside the right safe-area inset. With no inset the
+  // stack is at the screen edge, so the extra 8px go left; with one, the stack
+  // is left of this tab, so they go right.
   const positionClass =
     direction === "right"
-      ? "right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl touch-phone:before:!left-0 touch-phone:before:!-right-[10px]"
+      ? "right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl touch-phone:before:!-left-[calc(9px_-_min(8px,env(safe-area-inset-right,0px)))] touch-phone:before:!-right-[calc(1px_+_min(8px,env(safe-area-inset-right,0px)))]"
       : "left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl";
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";

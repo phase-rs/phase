@@ -198,11 +198,21 @@ for (const { width, height } of PHONES) {
             { what: "heading", ...box(heading) }, { what: "continue hint", ...box(hint) }, { what: "winner caption", ...box(caption) },
             ...Array.from(row.children).map((die, index) => ({ what: `die ${index + 1}`, ...box(die) })),
           ],
+          faces: Array.from(row.children).map((die) => {
+            const face = Array.from(die.querySelectorAll<HTMLElement>("*")).find((element) => element.style.width !== "")!;
+            const { left, top, width, height } = face.getBoundingClientRect();
+            return { x: left + width / 2, y: top + height / 2, size: face.offsetWidth };
+          }),
         };
       }, undefined, { timeout: 60_000 })).jsonValue();
       if (!snapshot) throw new Error("the roll never showed all its parts at once");
       // The heading, the hint, the winner caption and one die for each seat.
       expect(snapshot.parts).toHaveLength(3 + seats);
+      // A die pulses to 1.14x as it lands: neighbours in a row stay apart even when both peak together.
+      for (const [index, face] of snapshot.faces.entries()) {
+        const next = snapshot.faces[index + 1];
+        if (next && Math.abs(next.y - face.y) < face.size / 2) expect(next.x - face.x).toBeGreaterThanOrEqual(face.size * 1.14 - 0.5);
+      }
       for (const part of snapshot.parts) {
         expect({ what: part.what, left: part.left >= 0, top: part.top >= 0, right: part.right <= snapshot.width, bottom: part.bottom <= snapshot.height })
           .toEqual({ what: part.what, left: true, top: true, right: true, bottom: true });
@@ -346,17 +356,17 @@ for (const { width, height } of PHONES) {
       await openScene(page, "target", 2);
       await expectReach44(page.getByRole("button", { name: "Cancel", exact: true }));
       await openScene(page, "mode", 2);
-      await expectReach44(page.getByRole("button", { name: "Move dialog out of the way", exact: true }));
+      const moveAway = page.getByRole("button", { name: "Move dialog out of the way", exact: true });
+      await expectReach44(moveAway);
+      // The tab is drawn clear of the dialog's title.
+      await expect.poll(async () => {
+        const tab = (await moveAway.boundingBox())!;
+        const title = (await page.getByRole("dialog", { name: /^Choose 2/ }).getByRole("heading").boundingBox())!;
+        return tab.x < title.x + title.width && title.x < tab.x + tab.width && tab.y < title.y + title.height && title.y < tab.y + tab.height;
+      }).toBe(false);
       // And the tab that brings the dialog back.
-      await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
-      const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
-      await expectReach44(restore);
-      // Docked on the right (640px and wider) its added area grows toward the screen edge only: the collapsed stack's
-      // tab is on the other side.
-      if (width >= 640) expect(await restore.evaluate((button) => {
-        const box = button.getBoundingClientRect();
-        return document.elementFromPoint(box.left - 2, box.top + box.height / 2) === button;
-      })).toBe(false);
+      await moveAway.click();
+      await expectReach44(page.getByRole("button", { name: "Restore dialog", exact: true }));
     });
 
     if (height > width) {
@@ -428,6 +438,42 @@ test.describe("phone 320x480", () => {
     const overlapping = faces.flatMap((a, i) => faces.slice(i + 1)
       .filter((b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1));
     expect(overlapping).toEqual([]);
+  });
+});
+
+// A notched phone on its side has a right safe-area inset, and the collapsed stack's tab sits just inside it.
+test.describe("phone on its side, with and without a right safe-area inset", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the Restore tab's tap area never grows toward the collapsed stack's tab", async ({ page }) => {
+    await openScene(page, "stack", 2);
+    await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).tap();
+    const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
+    const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
+    const tab = page.getByTestId("stack-collapsed-tab");
+    await collapse.tap();
+    const session = await page.context().newCDPSession(page);
+    for (const inset of [0, 44]) {
+      await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: inset } });
+      // The collapsed stack's tab settles just inside the inset.
+      await expect.poll(async () => {
+        const box = await tab.boundingBox();
+        return box && Math.round(box.x + box.width);
+      }).toBe(812 - inset);
+      await expectReach44(restore);
+      // 2px past the Restore tab's face on the stack tab's side (right with no inset, left with one).
+      const stackBox = (await tab.boundingBox())!;
+      expect(await restore.evaluate((button, stackCentre) => {
+        const box = button.getBoundingClientRect();
+        const x = stackCentre > box.left + box.width / 2 ? box.right + 2 : box.left - 2;
+        return document.elementFromPoint(x, box.top + box.height / 2) === button;
+      }, stackBox.x + stackBox.width / 2), `at a ${inset}px inset`).toBe(false);
+    }
+    // Both tabs still work by touch.
+    await tab.tap();
+    await expect(collapse).toBeVisible();
+    await restore.tap();
+    await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
   });
 });
 
