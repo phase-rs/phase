@@ -4,6 +4,43 @@
         "version": "5.3.0"
     },
     "data": {
+        "Kaheera, the Orphanguard": [
+            {
+                "name": "Kaheera, the Orphanguard",
+                "manaCost": "{1}{G/W}{G/W}",
+                "colors": [
+                    "G",
+                    "W"
+                ],
+                "colorIdentity": [
+                    "G",
+                    "W"
+                ],
+                "power": "3",
+                "toughness": "2",
+                "text": "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)\nVigilance\nEach other creature you control that's a Cat, Elemental, Nightmare, Dinosaur, or Beast gets +1/+1 and has vigilance.",
+                "layout": "normal",
+                "type": "Legendary Creature — Cat Beast",
+                "types": [
+                    "Creature"
+                ],
+                "subtypes": [
+                    "Cat",
+                    "Beast"
+                ],
+                "supertypes": [
+                    "Legendary"
+                ],
+                "keywords": [
+                    "Companion",
+                    "Vigilance"
+                ],
+                "manaValue": 3.0,
+                "identifiers": {
+                    "scryfallOracleId": "35428c77-9731-4d4d-8f75-e939a491cf86"
+                }
+            }
+        ],
         "Colfenor's Urn": [
             {
                 "colorIdentity": [],

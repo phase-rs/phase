@@ -19,6 +19,7 @@ use crate::types::zones::Zone;
 use super::casting::{self, SpecialActionManaPayment};
 use super::deck_validation::companion_fits_commander_identity;
 use super::engine::{EngineError, PriorityPrincipal};
+use super::layers::defines_all_creature_types;
 use super::zones;
 
 /// CR 702.139: Companion costs {3} generic mana to move to hand.
@@ -95,6 +96,11 @@ pub fn validate_companion_condition_with_min_deck_size(
                     .subtypes
                     .iter()
                     .any(|st| allowed_types.iter().any(|at| at.eq_ignore_ascii_case(st)))
+                    // CR 702.73a + CR 604.3: Changeling and equivalent CDAs
+                    // define creature types even before the game begins.
+                    // allow-raw-authority: DeckEntry holds the printed face before there is a GameState.
+                    || entry.card.keywords.contains(&Keyword::Changeling)
+                    || entry.card.static_abilities.iter().any(defines_all_creature_types)
             })
         }
 

@@ -12,10 +12,12 @@
 use std::str::FromStr;
 
 use nom::branch::alt;
-use nom::bytes::complete::{tag, take_till, take_while_m_n};
-use nom::character::complete::{digit1, space1};
-use nom::combinator::{map, map_opt, map_res, not, opt, peek, recognize, value};
-use nom::multi::many0;
+use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
+use nom::character::complete::{alphanumeric1, digit1, space0, space1};
+use nom::combinator::{
+    all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
+};
+use nom::multi::{many0, separated_list1};
 use nom::sequence::{preceded, terminated};
 use nom::{IResult, Parser};
 
@@ -266,13 +268,56 @@ const SUBTYPE_PLURALS: &[(&str, &str)] = &[
 /// recognizes the "outlaw[s]" head noun.
 pub const OUTLAW_SUBTYPES: [&str; 5] = ["Assassin", "Mercenary", "Pirate", "Rogue", "Warlock"];
 
-/// MTGJSON CardTypes-derived **creature** subtype vocabulary (`oracle-subtypes.json`),
-/// merged at load with canonical noncreature tables from `card_type.rs`.
+/// Try to match a *creature* subtype (CR 205.3m) at the start of `text`.
+/// Returns `(canonical_name, bytes_consumed)` or `None`. Unlike `parse_subtype`,
+/// which also matches noncreature subtypes (Aura, Saga, Equipment, …), this is
+/// restricted to creature types — the correct vocabulary for "secretly choose
+/// <T1>, <T2>, or <T3>" candidate enumeration.
+pub fn parse_creature_subtype(text: &str) -> Option<(String, usize)> {
+    oracle_subtypes().iter().find_map(|subtype| {
+        let (name, consumed) = parse_subtype_entry_borrowed(text, subtype)?;
+        noncreature_subtype_set(name)
+            .is_none()
+            .then(|| (name.to_owned(), consumed))
+    })
+}
+
+/// CR 205.3m: Parse a list of creature subtypes, leaving the following clause.
+pub fn parse_creature_subtype_list(input: &str) -> OracleResult<'_, Vec<String>> {
+    separated_list1(alt((tag(", or "), tag(", "), tag(" or "))), |input| {
+        let (canonical, len) = parse_creature_subtype(input)
+            .ok_or_else(|| nom::Err::Error(OracleError::new(input, nom::error::ErrorKind::Tag)))?;
+        Ok((&input[len..], canonical))
+    })
+    .parse(input)
+}
+
+/// CR 702.139a + CR 702.139b: Read a starting-deck creature subtype restriction.
+/// Once the lead matches, failure in the list or its tail commits the error.
+pub fn parse_companion_creature_restriction(input: &str) -> OracleResult<'_, Vec<String>> {
+    preceded(
+        terminated(
+            tag_no_case("each creature card in your starting deck is a"),
+            not(alphanumeric1),
+        ),
+        cut(all_consuming(preceded(
+            space1,
+            terminated(
+                parse_creature_subtype_list,
+                (tag_no_case(" card"), opt(tag(".")), space0),
+            ),
+        ))),
+    )
+    .parse(input)
+}
+
+/// MTGJSON CardTypes-derived subtype vocabulary, merged at load with canonical
+/// noncreature tables from `card_type.rs`.
 static ORACLE_SUBTYPES: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
-    let creature: Vec<String> =
+    let subtypes: Vec<String> =
         serde_json::from_str(include_str!("../../data/oracle-subtypes.json"))
             .expect("oracle-subtypes.json well-formed");
-    crate::types::card_type::build_parser_subtype_vocabulary(&creature)
+    crate::types::card_type::build_parser_subtype_vocabulary(&subtypes)
 });
 
 pub fn oracle_subtypes() -> &'static [String] {

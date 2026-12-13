@@ -355,14 +355,18 @@ pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
         .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
 }
 
-/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+/// CR 702.73a + CR 604.3: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn defines_all_creature_types(def: &StaticDefinition) -> bool {
+    def.characteristic_defining
+        && matches!(def.affected, Some(TargetFilter::SelfRef))
+        && def
+            .modifications
+            .contains(&ContinuousModification::AddAllCreatureTypes)
+}
+
 pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
     obj.static_definitions.iter_all().any(|def| {
-        def.characteristic_defining
-            && matches!(def.affected, Some(TargetFilter::SelfRef))
-            && def
-                .modifications
-                .contains(&ContinuousModification::AddAllCreatureTypes)
+        defines_all_creature_types(def)
             && super::functioning_abilities::static_functions_in_zone(obj, def)
     })
 }
