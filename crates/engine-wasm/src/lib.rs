@@ -4976,7 +4976,7 @@ fn decode_and_rehydrate_restored_game_state(
 ) -> Result<DecodedRestoredGameState, String> {
     let restored = prepare_restored_game_state(json_str)?;
     let debug_permitted_was_serialized = restored.debug_permitted_was_serialized;
-    let state = restored
+    let mut state = restored
         .state
         .finalize_after_rehydration(|state| {
             // Keep the generic decode body compatible with legacy local undo
@@ -4986,13 +4986,13 @@ fn decode_and_rehydrate_restored_game_state(
             // (Issue #8692); widening the format bounds would instead make
             // the saved config fail its own deserialization admission gate.
             rehydrate_restored_state_from_card_db(state)?;
-            // Combat declaration snapshots are display data derived from the rehydrated
-            // live board. Rebuild them before this external state becomes interactive.
-            engine::game::combat::refresh_combat_declaration_waiting_for(state);
             restore_runtime(state)?;
             Ok(())
         })
         .map_err(|error| format!("Failed to restore GameState: {error}"))?;
+    // CR 509.1a + CR 613.1f: rebuild combat declarations only after layers reapply
+    // ability grants, so legal blocker targets and available room use the same board.
+    engine::game::combat::refresh_combat_declaration_waiting_for(&mut state);
     let restored = DecodedRestoredGameState {
         state,
         debug_permitted_was_serialized,
@@ -8825,8 +8825,16 @@ mod combat_prompt_restore_tests {
 
     use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
     use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::parser::oracle::parse_oracle_text;
+    use engine::types::ability::PtValue;
+    use engine::types::card::CardFace;
+    use engine::types::card_type::{CardType, CoreType};
     use engine::types::game_state::WaitingFor;
+    use engine::types::keywords::Keyword;
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
     use engine::types::phase::Phase;
+    use engine::types::zones::Zone;
 
     #[test]
     fn restore_rebuilds_an_empty_declare_attackers_target_snapshot() {
@@ -8959,6 +8967,119 @@ mod combat_prompt_restore_tests {
         })
         .expect("restored state remains available")
         .expect("restored blocker choices reach the declaration reducer");
+        clear_game_state();
+    }
+
+    #[test]
+    fn restore_rebuilds_blocker_offer_after_layers_settle() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+
+        const HIGH_GROUND: &str =
+            "Each creature you control can block an additional creature each combat.";
+        const JUMP: &str = "Target creature gains flying until end of turn.";
+        let high_ground = CardFace {
+            name: "High Ground".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::White],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Enchantment],
+                ..Default::default()
+            },
+            oracle_text: Some(HIGH_GROUND.into()),
+            static_abilities: parse_oracle_text(
+                HIGH_GROUND,
+                "High Ground",
+                &[],
+                &["Enchantment".into()],
+                &[],
+            )
+            .statics,
+            scryfall_oracle_id: Some("b59053d5-b5f2-44aa-a29c-7f3908d86577".into()),
+            ..Default::default()
+        };
+        let bears = CardFace {
+            name: "Grizzly Bears".into(),
+            mana_cost: ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Green],
+            },
+            card_type: CardType {
+                core_types: vec![CoreType::Creature],
+                subtypes: vec!["Bear".into()],
+                ..Default::default()
+            },
+            power: Some(PtValue::Fixed(2)),
+            toughness: Some(PtValue::Fixed(2)),
+            oracle_text: Some(String::new()),
+            scryfall_oracle_id: Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0".into()),
+            ..Default::default()
+        };
+        let db = CardDatabase::from_json_str(
+            &serde_json::json!({ "high ground": high_ground, "grizzly bears": bears }).to_string(),
+        )
+        .expect("printed battlefield faces deserialize");
+
+        let mut scenario = GameScenario::new_n_player(2, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let [first_ground, second_ground, flyer] = std::array::from_fn(|_| {
+            scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db)
+        });
+        let blocker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
+        scenario.add_real_card(P1, "High Ground", Zone::Battlefield, &db);
+        let jump = scenario
+            .add_spell_to_hand_from_oracle(P0, "Jump", true, JUMP)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::Blue],
+            })
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])],
+        );
+        CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+
+        let mut runner = scenario.build();
+        let _ = runner.cast(jump).target_object(flyer).resolve();
+        runner.advance_to_combat();
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: [first_ground, second_ground, flyer]
+                    .into_iter()
+                    .map(|attacker| (attacker, AttackTarget::Player(P1)))
+                    .collect(),
+                bands: vec![],
+            })
+            .expect("all three creatures enter combat");
+        runner.pass_both_players();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { .. }
+        ));
+        assert!(runner.state().objects[&flyer].has_keyword(&Keyword::Flying));
+
+        let json = serde_json::to_string(runner.state()).expect("blocker prompt serializes");
+        restore_game_state(&json).expect("external restore succeeds");
+
+        with_state(|state| match &state.waiting_for {
+            WaitingFor::DeclareBlockers {
+                valid_block_targets,
+                block_capacities,
+                block_draft_rooms,
+                ..
+            } => {
+                assert_eq!(block_capacities[&blocker], Some(2));
+                let targets = &valid_block_targets[&blocker];
+                assert_eq!(targets.len(), 2, "Jump's target cannot be blocked");
+                assert!(targets.contains(&first_ground) && targets.contains(&second_ground));
+                assert_eq!(block_draft_rooms[&blocker].as_slice(), &[2, 1]);
+            }
+            waiting_for => panic!("expected DeclareBlockers after restore, got {waiting_for:?}"),
+        })
+        .expect("restored state remains available");
         clear_game_state();
     }
 }

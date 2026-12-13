@@ -8,35 +8,22 @@
 //! creatures."), and High Ground ("Each creature you control can block an
 //! additional creature each combat.").
 
-use engine::database::CardDatabase;
-use engine::game::combat::{
-    block_draft_rooms, refresh_combat_declaration_waiting_for, validate_blockers_for_player,
-    AttackTarget,
-};
+use engine::game::combat::{block_draft_rooms, validate_blockers_for_player, AttackTarget};
 use engine::game::engine::apply;
 use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
-use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
-use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::PtValue;
 use engine::types::actions::{DebugAction, GameAction};
-use engine::types::card::CardFace;
-use engine::types::card_type::{CardType, CoreType};
 use engine::types::game_state::{
-    AutoPassRequest, FirstPass, GameState, PersistedGameState, PersistedRestoreFinalization,
-    TurnBoundary, WaitingFor,
+    AutoPassRequest, FirstPass, GameState, PersistedGameState, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionAvailability, InteractionId, InteractionReasonCode, InteractionSessionId,
     ViewerInteraction,
 };
-use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::zones::Zone;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -578,116 +565,6 @@ fn a_legacy_parked_blocker_prompt_is_reissued_on_restore() {
             "{case}: the restored prompt reissues every blocker's rooms"
         );
     }
-}
-
-#[test]
-fn deferred_printed_face_restore_reissues_nonempty_blocker_rooms() {
-    let high_ground = CardFace {
-        name: "High Ground".into(),
-        mana_cost: ManaCost::Cost {
-            generic: 0,
-            shards: vec![ManaCostShard::White],
-        },
-        card_type: CardType {
-            core_types: vec![CoreType::Enchantment],
-            ..Default::default()
-        },
-        oracle_text: Some(HIGH_GROUND.into()),
-        static_abilities: parse_oracle_text(
-            HIGH_GROUND,
-            "High Ground",
-            &[],
-            &["Enchantment".into()],
-            &[],
-        )
-        .statics,
-        scryfall_oracle_id: Some("b59053d5-b5f2-44aa-a29c-7f3908d86577".into()),
-        ..Default::default()
-    };
-    let bears = CardFace {
-        name: "Grizzly Bears".into(),
-        mana_cost: ManaCost::Cost {
-            generic: 1,
-            shards: vec![ManaCostShard::Green],
-        },
-        card_type: CardType {
-            core_types: vec![CoreType::Creature],
-            subtypes: vec!["Bear".into()],
-            ..Default::default()
-        },
-        power: Some(PtValue::Fixed(2)),
-        toughness: Some(PtValue::Fixed(2)),
-        oracle_text: Some(String::new()),
-        scryfall_oracle_id: Some("14c8f55d-d177-4c25-a931-ebeb9e6062a0".into()),
-        ..Default::default()
-    };
-    let db = CardDatabase::from_json_str(
-        &json!({ "high ground": high_ground, "grizzly bears": bears }).to_string(),
-    )
-    .unwrap();
-
-    let mut scenario = GameScenario::new_n_player(2, 42);
-    scenario.at_phase(Phase::PreCombatMain);
-    let attackers = [
-        scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db),
-        scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, &db),
-    ];
-    let blocker = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, &db);
-    scenario.add_real_card(P1, "High Ground", Zone::Battlefield, &db);
-
-    let mut runner = scenario.build();
-    drive_to_declare_attackers(&mut runner);
-    runner
-        .act(GameAction::DeclareAttackers {
-            attacks: attackers
-                .iter()
-                .map(|&id| (id, AttackTarget::Player(P1)))
-                .collect(),
-            bands: vec![],
-        })
-        .unwrap();
-    drive_to_declare_blockers(&mut runner);
-    let published_capacities = block_capacities(&runner);
-    let published_rooms = block_draft_rooms_published(&runner);
-    assert_eq!(published_capacities, HashMap::from([(blocker, Some(2))]));
-    assert_eq!(published_rooms, HashMap::from([(blocker, vec![2, 1])]));
-
-    let save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
-    let restored = serde_json::from_str::<PersistedGameState>(&save)
-        .unwrap()
-        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
-        .unwrap()
-        .finalize_after_rehydration(|state| {
-            rehydrate_game_from_card_db_with_finalization(
-                state,
-                &db,
-                CardDbRehydrationFinalization::Defer,
-            );
-            refresh_combat_declaration_waiting_for(state);
-            let WaitingFor::DeclareBlockers {
-                block_capacities,
-                block_draft_rooms,
-                ..
-            } = &state.waiting_for
-            else {
-                panic!("expected the blocker prompt after the pre-layer refresh");
-            };
-            assert_eq!(block_capacities[&blocker], Some(1));
-            assert_eq!(
-                block_draft_rooms[&blocker].as_slice(),
-                &[1],
-                "the refresh before layers settle loses High Ground's extra room"
-            );
-            Ok(())
-        })
-        .unwrap();
-
-    let mut restored = GameRunner::from_state(restored);
-    assert_eq!(block_draft_rooms_published(&restored), published_rooms);
-    assert_eq!(block_capacities(&restored), published_capacities);
-    restored
-        .declare_blockers(&attackers.map(|attacker| (blocker, attacker)))
-        .expect("High Ground allows the restored two-attacker block");
 }
 
 /// CR 509.1a + CR 509.1c: Taunting Elf ("All creatures able to block this
