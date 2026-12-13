@@ -4094,7 +4094,11 @@ pub(crate) fn park_damage_batch(
 ) -> Result<DamageTail, EffectError> {
     let mut parked = parked;
     if parked.joined_damage_run.is_none() {
-        parked.joined_damage_run = ability.context.joined_damage_run.clone();
+        parked.joined_damage_run = state
+            .damage_batch_ledger
+            .as_ref()
+            .and_then(|ledger| ledger.joined_damage_run.clone())
+            .or_else(|| ability.context.joined_damage_run.clone());
     }
     let replaced = replaced
         .iter()
@@ -4525,6 +4529,11 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         .parked_damage_batch
         .as_ref()
         .and_then(|parked| parked.awaited_context.clone());
+    let parked_joined_damage_run = batch
+        .context
+        .parked_damage_batch
+        .as_ref()
+        .and_then(|parked| parked.joined_damage_run.clone());
     // CR 608.2f + CR 700.1: the answer re-scans its portion under the guards its batch read
     // (`replacement::continue_replacement` reads them off the parked record only when no ledger
     // is open, so this one carries them).
@@ -4545,6 +4554,7 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
         split_portions: Some(Vec::new()),
         unpreventable_combat_riders: None,
         damage_instruction_result,
+        joined_damage_run: ledger.joined_damage_run.or(parked_joined_damage_run),
         ..ledger
     }));
     // CR 615.13: the answered portion's prevention is part of its batch's one application, so
@@ -4560,6 +4570,10 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
     let held = take_held_riders(state);
     // CR 614.9: a capped redirect the answer applied splits a portion off into the batch too.
     let split = take_split_portions(state, context.as_ref());
+    let joined_damage_run = state
+        .damage_batch_ledger
+        .as_ref()
+        .and_then(|ledger| ledger.joined_damage_run.clone());
     state.damage_batch_ledger = saved;
     if let Some(batch) = awaiting_batch(state, source, incarnation, owner) {
         if batch.context.parked_damage_batch.is_some()
@@ -4577,6 +4591,9 @@ pub(crate) fn hold_riders_for_awaited_portion<T>(
             }
             parked.split.extend(split);
             parked.prevention_tally = prevention_tally;
+            if joined_damage_run.is_some() {
+                parked.joined_damage_run = joined_damage_run;
+            }
         }
     }
     result
@@ -4745,11 +4762,10 @@ pub(crate) fn resolve_resume_damage_batch(
         .cloned()
         .unwrap_or_default();
     let mut resume_ability = ability.clone();
-    resume_ability.context.joined_damage_run = resume_ability
-        .context
+    resume_ability.context.joined_damage_run = parked
         .joined_damage_run
         .clone()
-        .or_else(|| parked.joined_damage_run.clone());
+        .or_else(|| resume_ability.context.joined_damage_run.clone());
     replacement::with_damage_batch(state, &resume_ability, |state| {
         run_damage_batch(
             state,
