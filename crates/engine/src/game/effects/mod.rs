@@ -6113,7 +6113,8 @@ fn try_materialize_reflexive_trigger_step(
     depth: u32,
 ) -> Result<Option<ResolutionProgress>, EffectError> {
     let missing_reason = state.last_parent_target_missing_reason;
-    let amount = reflexive_event_amount(state, reflexive);
+    // CR 603.12 + CR 608.2c: count against the ability the creation gate read.
+    let amount = reflexive_event_amount(state, reflexive, parent.unwrap_or(reflexive));
     let result = crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
@@ -6170,7 +6171,7 @@ fn settle_attach_reflexive(
         return continue_after_missed_attach_reflexive(state, reflexive, events, depth);
     }
     settle_entries_before_instruction(state, events, reflexive, None);
-    let amount = reflexive_event_amount(state, reflexive);
+    let amount = reflexive_event_amount(state, reflexive, reflexive);
     crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
@@ -38137,7 +38138,16 @@ fn zone_changed_this_way_count(
 /// "… this way" head — which the reflexive's "that many" names (Augusta, Order
 /// Returned: "When one or more nonland cards are exiled this way, put that many
 /// +1/+1 counters …"). `None` when the creation gate names no zone change.
-fn reflexive_event_amount(state: &GameState, reflexive: &ResolvedAbility) -> Option<i32> {
+///
+/// The head comes from `reflexive`; the count is taken against `gate_ability`,
+/// the ability its creation gate was evaluated against (the parent instruction
+/// on the inline sub-chain route, the reflexive itself otherwise), so the gate
+/// and "that many" read one input.
+fn reflexive_event_amount(
+    state: &GameState,
+    reflexive: &ResolvedAbility,
+    gate_ability: &ResolvedAbility,
+) -> Option<i32> {
     let AbilityCondition::ZoneChangedThisWay {
         filter,
         destination,
@@ -38147,7 +38157,7 @@ fn reflexive_event_amount(state: &GameState, reflexive: &ResolvedAbility) -> Opt
         return None;
     };
     Some(crate::game::arithmetic::usize_to_i32_saturating(
-        zone_changed_this_way_count(state, reflexive, filter, destination, arrival_controller),
+        zone_changed_this_way_count(state, gate_ability, filter, destination, arrival_controller),
     ))
 }
 

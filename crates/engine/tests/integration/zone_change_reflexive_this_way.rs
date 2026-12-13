@@ -13,7 +13,9 @@ use std::collections::VecDeque;
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{AbilityDefinition, Effect, TargetRef};
+use engine::types::ability::{
+    AbilityCondition, AbilityDefinition, Effect, FilterProp, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -1147,6 +1149,80 @@ fn nyssa_body_that_many_bounds_targets_and_draw() {
         r.state().players[0].hand.len(),
         hand_before - 1 + 2,
         "drew that many (two); the cast spell left the hand"
+    );
+}
+
+/// CR 603.12 + CR 608.2c: on the inline sub-chain route the creation gate is
+/// evaluated against the parent instruction, so the reflexive's "that many"
+/// must count the head against that same ability. A head that reads the
+/// parent's own target ("cards with the same name as that card") matches the
+/// exiled card through the parent's target; counted against the unbound
+/// reflexive (which has no target) it would match nothing, so the gate would
+/// pass with "that many" at zero. SYNTHETIC text: no printed card has a
+/// zone-change reflexive head that reads its ability's context. The nearest
+/// printed cards take this same inline route with a bare type head: Nyssa of
+/// Traken's "that many" body and Agatha's Soul Cauldron's "Exile target card
+/// from a graveyard" producer.
+#[test]
+fn inline_reflexive_counts_the_head_against_the_ability_the_gate_read() {
+    const TEXT: &str = "Exile target card from a graveyard. When one or more cards with the same name as that card are exiled this way, tap up to that many target creatures and draw that many cards.";
+    let def = spell_ability(TEXT, "Probe");
+    assert_supported_zone_change_reflexive(&def);
+    let reflexive = def
+        .sub_ability
+        .as_deref()
+        .expect("the reflexive follows the exile");
+    assert!(
+        matches!(
+            reflexive
+                .condition
+                .as_ref()
+                .and_then(AbilityCondition::zone_changed_this_way_head),
+            Some(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Typed(typed),
+                ..
+            }) if typed.properties.contains(&FilterProp::SameNameAsParentTarget)
+        ),
+        "reach guard: the head reads the parent's target: {reflexive:?}"
+    );
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Probe", false, TEXT)
+        .id();
+    let dead = s.add_creature_to_graveyard(P1, "Dead Bear", 2, 2).id();
+    // A second graveyard card, so the spell's own target is a real choice.
+    s.add_land_to_graveyard(P1, "Old Land");
+    let o1 = s.add_creature(P1, "Opp One", 1, 1).id();
+    let o2 = s.add_creature(P1, "Opp Two", 1, 1).id();
+    s.with_library_top(P0, &["Draw One", "Draw Two"]);
+    let mut r = s.build();
+    let hand_before = r.state().players[0].hand.len();
+    cast(&mut r, spell);
+    let out = drive(
+        &mut r,
+        Plan::new(dead)
+            .target(vec![TargetRef::Object(dead)])
+            .target(vec![TargetRef::Object(o1)]),
+    );
+    let state = r.state();
+    assert_eq!(state.objects[&dead].zone, Zone::Exile, "reach: exiled");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the resolution completed"
+    );
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard, Zone::Exile],
+        "the reflexive offers one target, after the exile"
+    );
+    assert!(state.objects[&o1].tapped, "tapped up to that many (one)");
+    assert!(!state.objects[&o2].tapped, "no other creature is tapped");
+    assert_eq!(
+        state.players[0].hand.len(),
+        hand_before - 1 + 1,
+        "drew that many (one); the cast spell left the hand"
     );
 }
 
