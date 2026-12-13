@@ -73,7 +73,7 @@ async function serveDraftData(page: Page): Promise<void> {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase() }));
 }
 
-async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft") {
+async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "mouse" | "touch") {
   await serveDraftData(page);
   await page.goto("/draft");
   await page.getByRole("button", { name: new RegExp(`^${mode}`) }).click();
@@ -93,8 +93,13 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft") {
       );
       const cards = page.locator("[data-pack-card-activation]");
       const first = pick === 0 ? cards.and(page.getByRole("button", { name: NONBASIC, exact: true })) : cards.first();
-      await first.click();
-      await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+      if (input === "touch") {
+        await first.tap();
+        await page.locator("[data-mobile-pick-dock]").getByRole("button", { name: "Pool", exact: true }).tap();
+      } else {
+        await first.click();
+        await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+      }
     }
   }
   await expect(page.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
@@ -122,7 +127,7 @@ async function addForests(page: Page, count: number) {
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {
   test(`${mode} builds from an empty desktop Deck by exact copy`, async ({ page }) => {
-    await startBuilder(page, mode);
+    await startBuilder(page, mode, "mouse");
     const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
     const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
     const card = pool.locator("[data-instance-id]").first();
@@ -164,7 +169,7 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
   test.describe(`${mode} touch builder`, () => {
     test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
     test("moves the nonbasic land and steps basic copies without changing the Deck tab count", async ({ page }) => {
-      await startBuilder(page, mode);
+      await startBuilder(page, mode, "touch");
       const poolTab = page.locator('[data-pool-tab="sideboard"]');
       const deckTab = page.locator('[data-pool-tab="deck"]');
       const dock = page.locator("[data-mobile-builder-submit-dock]");

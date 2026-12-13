@@ -2282,13 +2282,9 @@ describe("LimitedDeckBuilder — CR 903.3 commander designation", () => {
    * value: the partner-candidate query already received the drafted set codes
    * and the compatibility request did not, which is the reported bug.
    *
-   * This pair renders `view=`, which reaches the TEST-ONLY
-   * ControlledDeckBuilder arm: every `<LimitedDeckBuilder>` render in
-   * client/src outside __tests__ passes `local`, so ControlledDeckBuilder is
-   * test-only today. Regenerate with
-   * `grep -rn -A2 "<LimitedDeckBuilder" client/src --include=*.tsx | grep -v __tests__`.
-   * Neither row of this pair discriminates alone: with only the granting row, a
-   * client that hard-coded ["CMM"] would pass.
+   * The controller harness feeds each fixture view into the live builder.
+   * The granting fixture catches dropped set codes, and the empty fixture
+   * catches a client that hard-codes ["CMM"].
    */
   it("sends the drafted set codes with the controlled compatibility request", async () => {
     render(
