@@ -5,7 +5,10 @@
  *
  * Both tabs are drawn 36px wide and stay that way. On a coarse pointer an
  * invisible `::before` box widens what a touch reaches to 44px, the width of a
- * tap target; a mouse gets exactly the drawn box. The added area is small and
+ * tap target; a mouse gets exactly the drawn box. Two cases fall short of that:
+ * the 36x36 square tabs a narrow screen draws have no added area, and a tab the
+ * screen edge clips (the mulligan panel's, on a narrow screen) reaches only what
+ * is on screen. The added area is small and
  * sits where it takes least:
  *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog's
  *     own right edge, next to the 24-32px the drawn tab already covers (the
@@ -23,8 +26,8 @@
  * The open tab hangs past the dialog's right edge so it reads as attached to it.
  * That overhang must fit in the screen gutter beside the dialog, or the screen
  * edge clips the drawn tab. On a coarse pointer the 4px its hit area adds must
- * fit too, since a clipped band is lost reach. From `lg` up every surface
- * leaves room, so the tab hangs a fixed 12px there. Below it a `dialog` or
+ * fit too, since a clipped band is lost reach. From `lg` up the `dialog` and
+ * `choice` surfaces leave room, so the tab hangs a fixed 12px there. Below it a `dialog` or
  * `choice` card can leave as little as its own 4px or 8px gutter, and the
  * picker's `tight` card 12px at its narrowest, so those placements compute
  * `right` from the card's distance to the screen edge. A mouse has no band to
@@ -103,6 +106,6 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
-/** The restore tab is a fixed 12px from the screen edge, whatever dialog it
- * restores. */
+/** The restore tab is a fixed 12px in from the right edge of the screen (of the
+ * board column, for the attack picker), whatever dialog it restores. */
 export const PEEK_RESTORE_TAB_HIT = HIT_INWARD;

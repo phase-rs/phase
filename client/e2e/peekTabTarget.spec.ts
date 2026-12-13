@@ -393,8 +393,10 @@ for (const viewport of [{ width: 1180, height: 820 }, { width: 744, height: 1133
 }
 // The picker's own rows end short of the tab's reach, in both modes: a tap meant for an attack
 // target must not land on the tab beside it. Every row in the scrolling body counts, wherever it
-// sits now, since any of them can scroll level with the tab.
-for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 }]) {
+// sits now, since any of them can scroll level with the tab. On the two short screens the tab is
+// level with Distribute's footer buttons too.
+for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 },
+  { width: 568, height: 320 }, { width: 812, height: 375 }]) {
   test.describe(`coarse ${viewport.width}x${viewport.height} attack picker rows`, () => {
     test.use({ viewport, hasTouch: true });
     for (const mode of ["Attack All", "Distribute"] as const) {
