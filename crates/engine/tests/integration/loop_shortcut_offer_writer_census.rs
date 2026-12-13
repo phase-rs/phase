@@ -79,19 +79,20 @@
 // resource, locally, on engine-source edits. It is NOT checked in GitHub CI, and CI
 // enrollment is policy-blocked (`.agents/pr-review-policy.toml` `[hard_stops]` lists
 // `.github/workflows/**`). A green block in a merged commit is not a CI-verified block.
-// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:d69797cdfe9c9a2a
-// instrument rustc = rustc 1.97.0-nightly (0febdbab2 2026-04-18)
+// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:d592703ee2528eb9
+// instrument rustc = rustc 1.102.0-nightly (65ce8611f 2026-11-18)
 // | probe | mutation | expect | verdict | firing assertion (anchor) | provenance |
 // |---|---|---|---|---|---|
 // | P0_control | (none) | pass | pass | (control; no mounts) | — |
-// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (28, 24) / right: (29, 24) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (29, 23) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (30, 24) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (31, 24) / right: (29, 24) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (30, 25) / right: (31, 25) / THE TEST HALF HAS BEEN ADJUDICATED ELEVEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (31, 24) / right: (31, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (32, 25) / right: (31, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (33, 25) / right: (31, 25) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 6) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice / engine/src/game/scenario.rs | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P7_coverage_half_unpaired | decision_template.rs ×1 | fail | fail | validating pin VALUES without also running | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P8_authority_call_site_removed | engine.rs ×1 | fail | fail | expected 1 definition + 2 call sites / left: [("engine/src/analysis/decision_template.rs", 1), ("engine/src/game/interaction.rs", 1)] | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P9_negated_test_support_guard_is_production | play_trace.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice / engine/src/game/play_trace.rs | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // probe-pin validates only the lines between BEGIN and END. Prose outside is never checked.
 // PROBE-PIN:END
 
@@ -131,7 +132,8 @@ struct Hit {
 }
 
 /// CR-neutral source classification: which lines of `src` sit inside a
-/// `#[cfg(test)]` scope?
+/// test-only `cfg` scope (`#[cfg(test)]`, or any predicate [`is_test_cfg_attr`] positively
+/// identifies as test-only)?
 ///
 /// THE CORRECTED RULE (the shipped `.combofb-cfgscope.sh` gets this wrong with a
 /// bare `/^mod /`, which reports every hit inside a `#[cfg(test)] pub mod tests
@@ -145,27 +147,131 @@ struct Hit {
 ///
 /// The naive "nearest preceding attribute" rule is measured wrong and yields
 /// false TEST verdicts, so it is deliberately not used.
-/// Returns true if the cfg attribute is a test-related scope.
-/// Matches: `#[cfg(test)]`, `#[cfg(feature = "test-support")]`, `#[cfg(any(test, ...))]`, `#[cfg(all(test, ...))]`
-/// Does not match: `#[cfg(not(test))]`, `#[cfg(feature = "other")]`
+///
+/// WHICH ATTRIBUTES OPEN A TEST SCOPE is decided by [`is_test_cfg_attr`], which parses the
+/// `cfg` predicate rather than searching it for a substring. A substring rule cannot tell
+/// `#[cfg(feature = "test-support")]` from `#[cfg(not(feature = "test-support"))]`, and the
+/// second guards PRODUCTION code (`game/play_trace.rs`'s non-test-support `metered`); scoping it
+/// as test would let a production writer or authority call under it drop out of every census
+/// that shares this classifier.
 fn is_test_cfg_attr(line: &str) -> bool {
-    let trimmed = line.trim();
-    if !trimmed.starts_with("#[cfg(") || !trimmed.ends_with(")]") {
-        return false;
+    line.trim()
+        .strip_prefix("#[cfg(")
+        .and_then(|rest| rest.strip_suffix(")]"))
+        .and_then(CfgPredicate::parse)
+        .is_some_and(|predicate| predicate.holds_only_in_test_builds())
+}
+
+/// A `cfg` predicate, parsed only as far as [`is_test_cfg_attr`] needs: enough structure to
+/// decide whether the gated item can exist outside a test build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CfgPredicate {
+    /// `test`.
+    Test,
+    /// `feature = "<name>"`.
+    Feature(String),
+    /// `not(..)`.
+    Not(Box<CfgPredicate>),
+    /// `any(..)`.
+    Any(Vec<CfgPredicate>),
+    /// `all(..)`.
+    All(Vec<CfgPredicate>),
+    /// Any other configuration option (`debug_assertions`, `unix`, `target_os = ".."`, ...).
+    Other,
+}
+
+impl CfgPredicate {
+    /// Parses one predicate; `None` when the text is not a well-formed predicate, which
+    /// [`is_test_cfg_attr`] reads as "not positively test-only".
+    fn parse(src: &str) -> Option<Self> {
+        let src = src.trim();
+        if src == "test" {
+            return Some(Self::Test);
+        }
+        if let Some(args) = Self::call_args(src, "not") {
+            let [inner] = args.as_slice() else {
+                return None;
+            };
+            return Self::parse(inner).map(|p| Self::Not(Box::new(p)));
+        }
+        if let Some(args) = Self::call_args(src, "any") {
+            return args
+                .into_iter()
+                .map(Self::parse)
+                .collect::<Option<_>>()
+                .map(Self::Any);
+        }
+        if let Some(args) = Self::call_args(src, "all") {
+            return args
+                .into_iter()
+                .map(Self::parse)
+                .collect::<Option<_>>()
+                .map(Self::All);
+        }
+        if let Some(value) = src
+            .strip_prefix("feature")
+            .map(str::trim_start)
+            .and_then(|rest| rest.strip_prefix('='))
+            .map(str::trim)
+        {
+            return value
+                .strip_prefix('"')
+                .and_then(|rest| rest.strip_suffix('"'))
+                .map(|name| Self::Feature(name.to_string()));
+        }
+        Some(Self::Other)
     }
-    let inner = &trimmed[6..trimmed.len() - 2]; // Remove "#[cfg(" and ")]"
-                                                // test-support feature
-    if inner.contains("test-support") {
-        return true;
+
+    /// The comma-separated operands of `name(..)`, split at parenthesis depth zero outside
+    /// string literals; `None` when `src` is not a call of `name` or its parentheses do not
+    /// balance.
+    fn call_args<'a>(src: &'a str, name: &str) -> Option<Vec<&'a str>> {
+        let inner = src
+            .strip_prefix(name)?
+            .trim_start()
+            .strip_prefix('(')?
+            .strip_suffix(')')?;
+        let mut args = Vec::new();
+        let (mut depth, mut in_string, mut start) = (0usize, false, 0usize);
+        for (i, c) in inner.char_indices() {
+            match c {
+                '"' => in_string = !in_string,
+                '(' if !in_string => depth += 1,
+                ')' if !in_string => depth = depth.checked_sub(1)?,
+                ',' if !in_string && depth == 0 => {
+                    args.push(&inner[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        if depth != 0 || in_string {
+            return None;
+        }
+        // A trailing comma leaves an empty final operand, which is not one.
+        let last = &inner[start..];
+        if !last.trim().is_empty() {
+            args.push(last);
+        }
+        Some(args)
     }
-    // test condition (not inside not())
-    let test_patterns = ["test", "test,", "test)", "any(test", "all(test"];
-    for pat in test_patterns {
-        if inner.contains(pat) && !inner.contains("not(test") {
-            return true;
+
+    /// True only for a predicate POSITIVELY identified as test-only: `test`, the
+    /// `test-support` feature (which exists solely to expose test helpers to integration
+    /// tests), `any(..)` whose every operand is test-only, and `all(..)` with at least one
+    /// test-only operand. Everything else — `not(..)` of anything, other features, other
+    /// options — can hold in a production build and scores production.
+    fn holds_only_in_test_builds(&self) -> bool {
+        match self {
+            Self::Test => true,
+            Self::Feature(name) => name == "test-support",
+            Self::Not(_) | Self::Other => false,
+            Self::Any(operands) => {
+                !operands.is_empty() && operands.iter().all(Self::holds_only_in_test_builds)
+            }
+            Self::All(operands) => operands.iter().any(Self::holds_only_in_test_builds),
         }
     }
-    false
 }
 
 pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
@@ -328,7 +434,17 @@ fn census(needle: &str) -> Vec<Hit> {
 /// already open: it mints no offer, certifies nothing, and cannot run unless the offer is open.
 /// A tenth benign read, `normalize_restored_loop_shortcut_offer` in `types/game_state.rs`, retires
 /// a restored offer that carries no measured headroom to ordinary priority: it reads an offer a
-/// save already holds, mints none, and cannot run unless one is open.
+/// save already holds, mints none, and cannot run unless one is open. An eleventh benign read,
+/// `WaitingFor::activation_announcement_stage` in `types/game_state.rs`, names the variant only in
+/// its exhaustive `=> FollowsAnnouncement` arm: a classifier taking `&self` that maps each prompt
+/// to its activation-announcement stage for the checked restore's refusal of legacy saves. It
+/// mints no offer, certifies nothing, reads none of the offer's fields, and its arm cannot run
+/// unless an offer is already open.
+///
+/// THE TEST HALF'S LATEST ADJUDICATION is `ActionResult::measured_cascade_for_tests` in
+/// `types/game_state.rs`, under `#[cfg(any(test, feature = "test-support"))]`: a `matches!` read
+/// that hands a test the cascade the production mint measured for the offer that same result
+/// installed. It mints no offer, certifies nothing, and does not exist in a production build.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -361,7 +477,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (30, 25),
+        (31, 25),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -381,7 +497,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
          certify without declaring or driving — §10 ruling condition (2), i.e. \
          answer-legality-at-certification becomes OWED WORK and the U-series stops. A new READ \
          site is the benign case; adjudicate, do not relax the assert.\n\
-         THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES.\n\
+         THE TEST HALF HAS BEEN ADJUDICATED ELEVEN TIMES.\n\
          measured per-file production multiset: {multiset:?}\n\
          production: {production:?}\n\
          test: {in_test:?}"
@@ -398,7 +514,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),
             ("engine/src/game/visibility.rs".to_string(), 3),
-            ("engine/src/types/game_state.rs".to_string(), 7),
+            ("engine/src/types/game_state.rs".to_string(), 8),
             ("phase-ai/src/decision_kind.rs".to_string(), 1),
             ("phase-ai/src/policies/loop_shortcut.rs".to_string(), 1),
             ("phase-ai/src/projection.rs".to_string(), 1),
@@ -588,4 +704,75 @@ fn the_cfg_scope_classifier_sees_four_foreign_forms_the_construction_anchor_miss
              rather than a constant. hits: {old_hits:?}"
         );
     }
+}
+
+/// THE CFG CLASSIFIER SCOPES ONLY POSITIVELY TEST-ONLY PREDICATES.
+///
+/// Two live guards bound the rule from either side. `ActionResult::measured_cascade_for_tests`
+/// sits under `#[cfg(any(test, feature = "test-support"))]` and must score test; `play_trace.rs`'s
+/// production `metered` sits under `#[cfg(not(feature = "test-support"))]` and must score
+/// production, so an authority call planted beneath it still reaches the production filter that
+/// the `validate_pins(` conjunct above reads. A substring classifier scores both as test.
+#[test]
+fn the_cfg_scope_classifier_scopes_only_positively_test_only_predicates() {
+    for (attr, test_only) in [
+        ("#[cfg(test)]", true),
+        ("#[cfg(feature = \"test-support\")]", true),
+        ("#[cfg(any(test, feature = \"test-support\"))]", true),
+        ("#[cfg(all(test, feature = \"test-support\"))]", true),
+        ("#[cfg(all(debug_assertions, test))]", true),
+        ("    #[cfg(any(test, feature = \"test-support\",))]", true),
+        ("#[cfg(not(feature = \"test-support\"))]", false),
+        ("#[cfg(not(test))]", false),
+        ("#[cfg(not(any(test, feature = \"test-support\")))]", false),
+        ("#[cfg(all(debug_assertions, not(test)))]", false),
+        ("#[cfg(any(test, feature = \"combo-verify\"))]", false),
+        ("#[cfg(feature = \"test-support-extra\")]", false),
+        ("#[cfg(feature = \"latest\")]", false),
+        ("#[cfg(debug_assertions)]", false),
+        ("#[cfg(any())]", false),
+        ("#[cfg(any(test, feature = \"test-support\")]", false),
+        ("#[cfg_attr(test, derive(Debug))]", false),
+    ] {
+        assert_eq!(
+            is_test_cfg_attr(attr),
+            test_only,
+            "`{attr}` must score {}",
+            if test_only { "test" } else { "production" }
+        );
+    }
+
+    let bare = anchor();
+    let src = format!(
+        "#[cfg(any(test, feature = \"test-support\"))]\n\
+         pub fn measured_cascade_for_tests(&self) -> bool {{\n\
+         \x20   matches!(self.waiting_for, {bare} .. }})\n\
+         }}\n\
+         \n\
+         #[cfg(not(feature = \"test-support\"))]\n\
+         fn metered<R>(hook: impl FnOnce() -> R) -> R {{\n\
+         \x20   let _ = {bare} .. }};\n\
+         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+         \x20   hook()\n\
+         }}\n"
+    );
+    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        offer_hits,
+        vec![true, false],
+        "the getter's guard scopes its read as test; the negated guard leaves its site in production"
+    );
+    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        pins_hits,
+        vec![false],
+        "an authority call under `not(feature = \"test-support\")` is production and must reach \
+         the census's production filter"
+    );
 }

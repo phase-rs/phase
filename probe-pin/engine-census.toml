@@ -113,9 +113,9 @@ claim = "the production half fails DOWNWARD, and the pinned tuple + adjudication
   count = 0
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (28, 24)",
-             "right: (29, 24)",
-             "THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES"]
+  anchor  = ["left: (30, 25)",
+             "right: (31, 25)",
+             "THE TEST HALF HAS BEEN ADJUDICATED ELEVEN TIMES"]
 
 [[probe]]
 id    = "P2_test_site_removed"
@@ -131,7 +131,7 @@ claim = "the cfg(test) half is pinned INDEPENDENTLY of the production half"
   count = 1
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (29, 23)", "right: (29, 24)"]
+  anchor  = ["left: (31, 24)", "right: (31, 25)"]
 
 [[probe]]
 id    = "P3_walk_reaches_phase_ai_and_skips_comments"
@@ -148,7 +148,7 @@ claim = "the phase-ai root is walked, zero-hit files are visited, and COMMENT li
   count = 4
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (30, 24)", "right: (29, 24)"]
+  anchor  = ["left: (32, 25)", "right: (31, 25)"]
 
 [[probe]]
 id    = "P4_counting_is_per_line"
@@ -164,7 +164,7 @@ claim = "the count sums LINES, not files -- two planted lines in one file move i
   count = 2
   [probe.expect]
   outcome = "fail"
-  anchor  = ["left: (31, 24)", "right: (29, 24)"]
+  anchor  = ["left: (33, 25)", "right: (31, 25)"]
 
 [[probe]]
 id    = "P5_relocation_preserves_the_count"
@@ -208,7 +208,9 @@ claim = "pin-VALUE legality has exactly ONE production consumer"
   count = 1
   [probe.expect]
   outcome = "fail"
-  anchor  = ["expected `validate_pins(` to appear in production exactly twice"]
+  # The file path separates this row from P9, which plants the same consumer line elsewhere.
+  anchor  = ["expected `validate_pins(` to appear in production exactly twice",
+             "engine/src/game/scenario.rs"]
 
 [[probe]]
 id    = "P7_coverage_half_unpaired"
@@ -244,3 +246,22 @@ claim = "every declare-time site routes through the shared authority"
   outcome = "fail"
   anchor  = ["expected 1 definition + 2 call sites",
              "left: [(\"engine/src/analysis/decision_template.rs\", 1), (\"engine/src/game/interaction.rs\", 1)]"]
+
+[[probe]]
+id    = "P9_negated_test_support_guard_is_production"
+claim = "a `not(feature = \"test-support\")` guard scopes PRODUCTION -- a consumer under it still trips the census"
+  [[probe.mutation]]
+  kind    = "replace"
+  file    = "crates/engine/src/game/play_trace.rs"
+  find    = "fn metered<R>(hook: impl FnOnce() -> R) -> R {\n    hook()\n"
+  replace = "fn metered<R>(hook: impl FnOnce() -> R) -> R {\n    let _pp = validate_pins(schema, template, 1, state);\n    hook()\n"
+  [[probe.assert_count]]
+  file  = "crates/engine/src/game/play_trace.rs"
+  text  = "validate_pins("
+  count = 1
+  [probe.expect]
+  outcome = "fail"
+  # The file path is what separates this row from P6: both plant the same consumer line, and only
+  # the classifier keeps this one in the production hits the message lists.
+  anchor  = ["expected `validate_pins(` to appear in production exactly twice",
+             "engine/src/game/play_trace.rs"]
