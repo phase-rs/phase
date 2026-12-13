@@ -25,6 +25,8 @@
     "endContinuousEffect": "结束{{source}}的效应 ——",
     "pass": "让过本回合",
     "stopPassing": "停止自动让过",
+    "passHint": "让过优先权",
+    "spaceKey": "空格",
     "passToEndTooltip": "自动让过直到结束步骤，除非被选择、停止点或完全操控中断。快捷键：Enter。",
     "priorityTooltip": "让过优先权。若堆叠为空，则推进至当前优先权窗口之后。快捷键：空格。",
     "resetBlocks": "重置阻挡",
@@ -1311,9 +1313,10 @@
     "title": "移动{{counter}}指示物"
   },
   "counterRemoval": {
-    "removeLabel": "移除",
-    "subtitle": "{{source}}有{{count}}个可用。剩余：{{remaining}}",
-    "title": "移除{{counter}}指示物"
+    "decline": "拒绝",
+    "remaining": "剩余：{{remaining}}",
+    "removeLabel": "移去",
+    "title": "移去指示物"
   },
   "counterTooltip": {
     "descriptions": {
@@ -2792,6 +2795,7 @@
     },
     "waitingFor": "等待<player>{{player}}</player>",
     "waitingForReason": "等待<player>{{player}}</player> —— {{reason}}",
+    "chooseAttackers": "选择攻击者",
     "yourPriority": "你的优先权",
     "yourPriorityReason": "你的优先权 —— {{reason}}"
   },
@@ -3200,8 +3204,8 @@
     "description": {
       "FullControl": "每次获得优先权时都停下。",
       "Standard": "当你可以行动时或在指定的停顿点停下。",
-      "SkipLowUseWindows": "堆叠为空时，每个回合都会在维持、抓牌和结束步骤让过，即使你有可用的瞬间或异能。你的停顿点仍然有效。",
-      "AutoPass": "在每个获得优先权的时机都让过，包括对对手的咒语和异能的应对。仅在游戏要求你作出决定时停下，直到你关闭此模式。"
+      "SkipLowUseWindows": "让过空的维持、抓牌和结束步骤，即使你可以行动。你的停顿点仍然有效。",
+      "AutoPass": "一直让过，直到你的下一个回合开始，之后恢复你先前的模式。"
     }
   },
   "playerBar": {

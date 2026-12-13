@@ -1764,7 +1764,7 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
                 counter_type: Some(crate::types::counter::CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: delta.abs() },
                 target: TargetFilter::SelfRef,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
                 exact_selection: None,
                 multi_target: None,
             },
@@ -19836,7 +19836,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         }) => {
             // "each of N" is a `Chosen` lead in `try_parse_remove_counter`, so a
             // fixed exact selection is never a mass removal.
-            debug_assert_eq!(scope, EffectScope::Single);
+            debug_assert_eq!(scope, crate::types::ability::CounterRemovalScope::Single);
             let removal = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RemoveCounter {
@@ -19845,7 +19845,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     target: TargetFilter::TrackedSet {
                         id: crate::types::identifiers::TrackedSetId(0),
                     },
-                    scope: EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             );
             let mut clause = parsed_clause(Effect::ChooseObjectsIntoTrackedSet {
@@ -20086,7 +20086,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     ..
                 } => {
                     // "each of N target" is a `Chosen` lead, never a mass removal.
-                    debug_assert_eq!(*scope, EffectScope::Single);
+                    debug_assert_eq!(*scope, crate::types::ability::CounterRemovalScope::Single);
                     multi_target.clone()
                 }
                 _ => None,
@@ -37567,7 +37567,7 @@ mod loyalty_symbol_effect_tests {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             } if *value == count
         )
     }

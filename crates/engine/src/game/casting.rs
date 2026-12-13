@@ -32949,17 +32949,18 @@ pub(crate) fn removable_counter_count(
 }
 
 pub(crate) fn removable_counter_count_for_cost_selection(
+    state: &GameState,
     obj: &crate::game::game_object::GameObject,
     counter_type: &crate::types::counter::CounterMatch,
     selection: CounterCostSelection,
 ) -> u32 {
-    match (counter_type, selection) {
-        (crate::types::counter::CounterMatch::Any, CounterCostSelection::AmongObjects) => {
-            // CR 122.1: exact total clamped to u32. This bounds how many counters
-            // may be selected, an availability ("at least N") use only.
-            u32::try_from(crate::types::counter::counter_total(&obj.counters)).unwrap_or(u32::MAX)
+    match selection {
+        CounterCostSelection::SingleObject => removable_counter_count(obj, counter_type),
+        // CR 118.3 + CR 122.1: The announced cost can only use removable counters.
+        CounterCostSelection::AmongObjects => {
+            super::effects::counters::removable_counter_entries(state, obj, counter_type)
+                .fold(0u32, |total, (_, count)| total.saturating_add(count))
         }
-        _ => removable_counter_count(obj, counter_type),
     }
 }
 
@@ -37388,7 +37389,12 @@ fn activate_with_cost_carrier(
                         .iter()
                         .filter_map(|object_id| state.objects.get(object_id))
                         .map(|obj| {
-                            removable_counter_count_for_cost_selection(obj, counter_type, selection)
+                            removable_counter_count_for_cost_selection(
+                                state,
+                                obj,
+                                counter_type,
+                                selection,
+                            )
                         })
                         .fold(0, u32::saturating_add);
                     if removable_count < count {
@@ -39144,6 +39150,7 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
             stickers: NameStickerSet::ThatSticker,
             letters: _,
         }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }

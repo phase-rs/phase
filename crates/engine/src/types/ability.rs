@@ -996,7 +996,7 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
         | Effect::PumpAll { target, .. }
         | Effect::PutCounterAll { target, .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }

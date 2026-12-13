@@ -20817,6 +20817,7 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
             stickers: NameStickerSet::ThatSticker,
             letters: _,
         }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::TimesCostPaidThisResolution
@@ -58776,7 +58777,7 @@ pub mod tests {
                         count: QuantityExpr::Fixed { value: 2 },
                     }],
                 )),
-                scope: crate::types::ability::EffectScope::All,
+                scope: crate::types::ability::CounterRemovalScope::All,
             },
             Vec::new(),
             ObjectId(0),
@@ -58931,7 +58932,7 @@ pub mod tests {
                     TypedFilter::new(TypeFilter::Artifact)
                         .properties(vec![FilterProp::Another, condition]),
                 ),
-                scope: crate::types::ability::EffectScope::All,
+                scope: crate::types::ability::CounterRemovalScope::All,
             },
             Vec::new(),
             ObjectId(0),

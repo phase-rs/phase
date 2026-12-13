@@ -13,8 +13,11 @@ use std::collections::VecDeque;
 use engine::game::combat::{has_cant_be_blocked_static, AttackTarget};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{AbilityDefinition, Effect, TargetRef};
+use engine::types::ability::{
+    AbilityCondition, AbilityDefinition, Effect, FilterProp, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
@@ -22,6 +25,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 /// What happened while driving one resolution to an empty stack.
@@ -29,6 +33,8 @@ use engine::types::zones::Zone;
 struct Drive {
     /// Zone of the watched object at each target prompt, in order.
     target_prompts: Vec<Zone>,
+    /// Number of target slots offered at each target prompt, in order.
+    target_slots: Vec<usize>,
     /// Cards offered at each `EffectZoneChoice`, in order.
     zone_choices: Vec<Vec<ObjectId>>,
     /// Distinct triggered abilities seen on top of the stack at a priority
@@ -97,9 +103,11 @@ fn drive(r: &mut GameRunner, mut plan: Plan) -> Drive {
         }
         let result =
             match r.state().waiting_for.clone() {
-                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                WaitingFor::TargetSelection { target_slots, .. }
+                | WaitingFor::TriggerTargetSelection { target_slots, .. } => {
                     out.target_prompts
                         .push(r.state().objects[&plan.watched].zone);
+                    out.target_slots.push(target_slots.len());
                     let targets = plan.targets.pop_front().unwrap_or_default();
                     r.act(GameAction::SelectTargets { targets })
                 }
@@ -736,17 +744,118 @@ fn agatha_body_reflexive_targets_after_a_creature_card_is_exiled() {
     }
 }
 
-/// Augusta, Order Returned (fail closed): "each player exiles a card from their
-/// graveyard" resolves its gated clause once per player, so the single CR
-/// 603.12 event "one or more nonland cards are exiled this way" would create
-/// one reflexive per player. Measured on the spell form: the first reflexive's
-/// target prompt opened while the opponent's card was still in the graveyard.
-#[test]
-fn augusta_reflexive_over_a_player_iteration_fails_closed() {
+// ---------------------------------------------------------------------------
+// Player-iterating producers
+// ---------------------------------------------------------------------------
+
+/// Augusta, Order Returned (MTGJSON 5.3.0+20261015), verbatim.
+const AUGUSTA: &str = "Flying, vigilance\nWhenever Augusta attacks, each player exiles a card from their graveyard. When one or more nonland cards are exiled this way, put that many +1/+1 counters on target attacking creature.";
+
+const AUGUSTA_PLAYERS: u8 = 4;
+const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
+const AUGUSTA_SEATS: [PlayerId; 4] = [P0, P1, P2, P3];
+
+/// A graveyard card on an Augusta board.
+#[derive(Clone, Copy)]
+enum Grave {
+    Sorcery,
+    Creature,
+    Land,
+}
+
+/// One seat's graveyard: the card it exiles and, when it holds a second card,
+/// the one it keeps (a seat with two cards is prompted for its choice).
+#[derive(Clone, Copy)]
+struct Seat {
+    exiled: Option<Grave>,
+    kept: Option<Grave>,
+}
+
+const EMPTY: Seat = Seat {
+    exiled: None,
+    kept: None,
+};
+
+const fn exiles(card: Grave) -> Seat {
+    Seat {
+        exiled: Some(card),
+        kept: None,
+    }
+}
+
+const fn chooses(exiled: Grave, kept: Grave) -> Seat {
+    Seat {
+        exiled: Some(exiled),
+        kept: Some(kept),
+    }
+}
+
+struct AugustaBoard {
+    runner: GameRunner,
+    augusta: ObjectId,
+    ally: ObjectId,
+    /// Each seat's exiled card, in seat order.
+    picks_by_seat: [Option<ObjectId>; 4],
+    /// Every card a prompted seat keeps.
+    unpicked: Vec<ObjectId>,
+}
+
+impl AugustaBoard {
+    fn picks(&self) -> Vec<ObjectId> {
+        self.picks_by_seat.iter().flatten().copied().collect()
+    }
+}
+
+/// Four players; P0 controls Augusta and an "Ally" 2/2, and each seat's
+/// graveyard holds the cards `seats` names.
+fn augusta_board(seed: u64, seats: [Seat; 4]) -> AugustaBoard {
+    let mut s = GameScenario::new_n_player(AUGUSTA_PLAYERS, seed);
+    s.at_phase(Phase::PreCombatMain);
+    let augusta = s
+        .add_creature_from_oracle(P0, "Augusta, Order Returned", 1, 3, AUGUSTA)
+        .id();
+    let ally = s.add_creature(P0, "Ally", 2, 2).id();
+    let mut add = |player, card: Grave| match card {
+        Grave::Sorcery => s.add_spell_to_graveyard(player, "Old Sorcery", false).id(),
+        Grave::Creature => s.add_creature_to_graveyard(player, "Dead Bear", 2, 2).id(),
+        Grave::Land => s.add_land_to_graveyard(player, "Old Land").id(),
+    };
+    let mut picks_by_seat = [None; 4];
+    let mut unpicked = Vec::new();
+    for (seat, (player, spec)) in AUGUSTA_SEATS.into_iter().zip(seats).enumerate() {
+        picks_by_seat[seat] = spec.exiled.map(|card| add(player, card));
+        unpicked.extend(spec.kept.map(|card| add(player, card)));
+    }
+    AugustaBoard {
+        runner: s.build(),
+        augusta,
+        ally,
+        picks_by_seat,
+        unpicked,
+    }
+}
+
+/// Augusta and the Ally attack P1, which puts Augusta's trigger on the stack.
+fn augusta_attacks(board: &mut AugustaBoard) {
+    board.runner.advance_to_phase(Phase::DeclareAttackers);
+    board
+        .runner
+        .declare_attackers(&[
+            (board.augusta, AttackTarget::Player(P1)),
+            (board.ally, AttackTarget::Player(P1)),
+        ])
+        .expect("Augusta and the Ally attack");
+}
+
+/// The reach guards every Augusta row shares: the printed text parses to the
+/// supported reflexive, every seat exiled its pick, the kept cards stayed, and
+/// the resolution completed.
+fn assert_augusta_resolved(board: &AugustaBoard) {
     let parsed = parse_oracle_text(
-        "Whenever Augusta attacks, each player exiles a card from their graveyard. When one or more nonland cards are exiled this way, put that many +1/+1 counters on target attacking creature.",
+        AUGUSTA,
         "Augusta, Order Returned",
-        &[],
+        &["Flying".to_string(), "Vigilance".to_string()],
         &["Creature".to_string()],
         &[],
     );
@@ -755,10 +864,219 @@ fn augusta_reflexive_over_a_player_iteration_fails_closed() {
         execute.player_scope.is_some(),
         "reach guard: the producer iterates players"
     );
+    assert_supported_zone_change_reflexive(execute);
+    let state = board.runner.state();
+    for pick in board.picks() {
+        assert_eq!(state.objects[&pick].zone, Zone::Exile, "every pick exiled");
+    }
+    for kept in &board.unpicked {
+        assert_eq!(
+            state.objects[kept].zone,
+            Zone::Graveyard,
+            "every unpicked card stays in its graveyard"
+        );
+    }
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }),
+        "the resolution completed: {:?}",
+        state.waiting_for
+    );
+    assert!(state.stack.is_empty(), "the stack is empty");
+}
+
+/// The paused-route board: P0 {Sorcery}; P1 {Bear, Land}, exiles Bear; P2
+/// {Land}; P3 {Sorcery, Land}, exiles Land. Two nonland cards are exiled, by
+/// two owners, and the last seat exiles a land.
+const PAUSED_BOARD: [Seat; 4] = [
+    exiles(Grave::Sorcery),
+    chooses(Grave::Creature, Grave::Land),
+    exiles(Grave::Land),
+    chooses(Grave::Land, Grave::Sorcery),
+];
+
+/// CR 603.12 + CR 603.2c + CR 608.2c + CR 608.2f (rulings: every chosen card
+/// is exiled at the same time; the reflexive's target is chosen as it goes on
+/// the stack): "each player exiles a card from their graveyard" is one action,
+/// so "one or more nonland cards are exiled this way" is one event. One
+/// reflexive is created, after the last seat's exile, and "that many" is the
+/// number of nonland cards exiled across every player (2), not the last seat's
+/// count, the player count or the cards exiled.
+#[test]
+fn augusta_counts_every_players_nonland_exile_once() {
+    let mut board = augusta_board(11993, PAUSED_BOARD);
+    let last_pick = board.picks_by_seat[3].expect("P3 exiles a card");
+    augusta_attacks(&mut board);
+    let ally = board.ally;
+    let plan = Plan::new(last_pick)
+        .picks(board.picks())
+        .target(vec![TargetRef::Object(ally)]);
+    let out = drive(&mut board.runner, plan);
+    assert_augusta_resolved(&board);
+    assert_eq!(out.zone_choices.len(), 2, "reach: P1 and P3 were prompted");
     assert_eq!(
-        unimplemented_name(execute).as_deref(),
-        Some("zone_change_reflexive_event_source"),
-        "{execute:?}"
+        out.target_prompts,
+        vec![Zone::Exile],
+        "one target prompt, opened after the last seat's exile"
+    );
+    assert_eq!(
+        out.triggers_on_stack, 2,
+        "the attack trigger and exactly one reflexive"
+    );
+    assert_eq!(
+        counters(&board.runner, ally),
+        2,
+        "that many = the nonland cards exiled"
+    );
+    assert_eq!(counters(&board.runner, board.augusta), 0);
+}
+
+/// CR 608.2f: with no seat prompted the clause resolves synchronously, and
+/// "that many" is still every player's nonland exiles (3), not the last
+/// seat's (1).
+#[test]
+fn augusta_counts_nonland_exiles_without_a_pause() {
+    let mut board = augusta_board(
+        11994,
+        [
+            exiles(Grave::Sorcery),
+            exiles(Grave::Creature),
+            exiles(Grave::Land),
+            exiles(Grave::Sorcery),
+        ],
+    );
+    augusta_attacks(&mut board);
+    let ally = board.ally;
+    let plan = Plan::new(ally).target(vec![TargetRef::Object(ally)]);
+    let out = drive(&mut board.runner, plan);
+    assert_augusta_resolved(&board);
+    assert!(
+        out.zone_choices.is_empty(),
+        "reach: no seat was prompted (the synchronous route)"
+    );
+    assert_eq!(out.target_prompts.len(), 1, "one target prompt");
+    assert_eq!(
+        out.triggers_on_stack, 2,
+        "the attack trigger and exactly one reflexive"
+    );
+    assert_eq!(counters(&board.runner, ally), 3);
+    assert_eq!(counters(&board.runner, board.augusta), 0);
+}
+
+/// CR 603.12: every exiled card is a land, so no nonland card was exiled this
+/// way and no reflexive is created.
+#[test]
+fn augusta_all_land_exiles_create_no_reflexive() {
+    let mut board = augusta_board(
+        11995,
+        [
+            exiles(Grave::Land),
+            chooses(Grave::Land, Grave::Sorcery),
+            exiles(Grave::Land),
+            exiles(Grave::Land),
+        ],
+    );
+    augusta_attacks(&mut board);
+    let ally = board.ally;
+    let plan = Plan::new(ally)
+        .picks(board.picks())
+        .target(vec![TargetRef::Object(ally)]);
+    let out = drive(&mut board.runner, plan);
+    assert_augusta_resolved(&board);
+    assert_eq!(out.zone_choices.len(), 1, "reach: P1's choice was answered");
+    assert!(out.target_prompts.is_empty(), "no target prompt");
+    assert_eq!(out.triggers_on_stack, 1, "only the attack trigger");
+    assert_eq!(counters(&board.runner, ally), 0);
+    assert_eq!(counters(&board.runner, board.augusta), 0);
+}
+
+/// CR 603.12 + CR 608.2c: every graveyard is empty, so nothing was exiled
+/// this way and no reflexive is created.
+#[test]
+fn augusta_empty_graveyards_create_no_reflexive() {
+    let mut board = augusta_board(11996, [EMPTY; 4]);
+    augusta_attacks(&mut board);
+    let ally = board.ally;
+    let out = drive(
+        &mut board.runner,
+        Plan::new(ally).target(vec![TargetRef::Object(ally)]),
+    );
+    assert_augusta_resolved(&board);
+    assert!(out.zone_choices.is_empty(), "nothing to choose");
+    assert!(out.target_prompts.is_empty(), "no target prompt");
+    assert_eq!(
+        out.triggers_on_stack, 1,
+        "reach: the attack trigger resolved, and nothing else"
+    );
+    assert_eq!(counters(&board.runner, ally), 0);
+    assert_eq!(counters(&board.runner, board.augusta), 0);
+}
+
+/// CR 608.2e + CR 101.4: a save/restore taken while P1 is choosing keeps the
+/// earlier seats' part of the action, so the restored game still counts both
+/// nonland cards.
+#[test]
+fn augusta_count_survives_save_and_restore_at_a_seats_choice() {
+    let mut board = augusta_board(11997, PAUSED_BOARD);
+    augusta_attacks(&mut board);
+    for _ in 0..20 {
+        match board.runner.state().waiting_for.clone() {
+            WaitingFor::EffectZoneChoice { .. } => break,
+            WaitingFor::Priority { .. } => {
+                board
+                    .runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority passes");
+            }
+            other => panic!("unexpected prompt {other:?}"),
+        }
+    }
+    let WaitingFor::EffectZoneChoice { player, cards, .. } =
+        board.runner.state().waiting_for.clone()
+    else {
+        panic!("reach: the clause pauses for a seat's choice");
+    };
+    assert_eq!(player, P1, "reach: paused at P1's choice");
+    let p1_pick = board.picks_by_seat[1].expect("P1 exiles a card");
+    assert_eq!(cards.len(), 2, "P1 chooses between its two cards");
+    assert!(cards.contains(&p1_pick));
+    let json = serde_json::to_string(&PersistedGameState::capture(board.runner.state().clone()))
+        .expect("state serializes");
+    let state = serde_json::from_str::<PersistedGameState>(&json)
+        .expect("persisted state decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("persisted state is admissible")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restored state is publishable");
+    board.runner = GameRunner::from_state(state);
+    let ally = board.ally;
+    let plan = Plan::new(ally)
+        .picks(board.picks())
+        .target(vec![TargetRef::Object(ally)]);
+    drive(&mut board.runner, plan);
+    assert_augusta_resolved(&board);
+    assert_eq!(counters(&board.runner, ally), 2);
+}
+
+/// CR 603.2c + CR 603.12a: the players' exiles are one simultaneous action
+/// with one occurrence per card, so a single-occurrence head after a
+/// player-iterating producer would trigger once per card while the creation
+/// gate makes one trigger: fails closed. SYNTHETIC text: no printed card has
+/// this shape; the nearest printed card is Augusta, Order Returned.
+#[test]
+fn single_occurrence_head_after_a_player_iteration_fails_closed() {
+    let single = spell_ability(
+        "Each player exiles a card from their graveyard. When a card is exiled this way, you gain 1 life.",
+        "Probe",
+    );
+    assert!(
+        matches!(single.effect.as_ref(), Effect::ChangeZone { .. })
+            && single.player_scope.is_some(),
+        "reach guard: the head follows a player-iterated move: {single:?}"
+    );
+    assert_eq!(
+        unimplemented_name(&single).as_deref(),
+        Some("zone_change_reflexive_occurrence"),
+        "{single:?}"
     );
 }
 
@@ -835,6 +1153,382 @@ fn nyssa_body_that_many_bounds_targets_and_draw() {
         r.state().players[0].hand.len(),
         hand_before - 1 + 2,
         "drew that many (two); the cast spell left the hand"
+    );
+}
+
+/// CR 603.12 + CR 608.2c: on the inline sub-chain route the creation gate is
+/// evaluated against the parent instruction, so the reflexive's "that many"
+/// must count the head against that same ability. A head that reads the
+/// parent's own target ("cards with the same name as that card") matches the
+/// exiled card through the parent's target; counted against the unbound
+/// reflexive (which has no target) it would match nothing, so the gate would
+/// pass with "that many" at zero. SYNTHETIC text: no printed card has a
+/// zone-change reflexive head that reads its ability's context. The nearest
+/// printed card on this inline route is Agatha's Soul Cauldron, whose "Exile
+/// target card from a graveyard" producer this text reuses with a bare type
+/// head; the body is Nyssa of Traken's "that many" body (Nyssa itself reaches
+/// its reflexive through the paused-sacrifice continuation, not this route).
+#[test]
+fn inline_reflexive_counts_the_head_against_the_ability_the_gate_read() {
+    const TEXT: &str = "Exile target card from a graveyard. When one or more cards with the same name as that card are exiled this way, tap up to that many target creatures and draw that many cards.";
+    let def = spell_ability(TEXT, "Probe");
+    assert_supported_zone_change_reflexive(&def);
+    let reflexive = def
+        .sub_ability
+        .as_deref()
+        .expect("the reflexive follows the exile");
+    assert!(
+        matches!(
+            reflexive
+                .condition
+                .as_ref()
+                .and_then(AbilityCondition::zone_changed_this_way_head),
+            Some(AbilityCondition::ZoneChangedThisWay {
+                filter: TargetFilter::Typed(typed),
+                ..
+            }) if typed.properties.contains(&FilterProp::SameNameAsParentTarget)
+        ),
+        "reach guard: the head reads the parent's target: {reflexive:?}"
+    );
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Probe", false, TEXT)
+        .id();
+    let dead = s.add_creature_to_graveyard(P1, "Dead Bear", 2, 2).id();
+    // A second graveyard card, so the spell's own target is a real choice.
+    s.add_land_to_graveyard(P1, "Old Land");
+    let o1 = s.add_creature(P1, "Opp One", 1, 1).id();
+    let o2 = s.add_creature(P1, "Opp Two", 1, 1).id();
+    s.with_library_top(P0, &["Draw One", "Draw Two"]);
+    let mut r = s.build();
+    let hand_before = r.state().players[0].hand.len();
+    cast(&mut r, spell);
+    let out = drive(
+        &mut r,
+        Plan::new(dead)
+            .target(vec![TargetRef::Object(dead)])
+            .target(vec![TargetRef::Object(o1)]),
+    );
+    let state = r.state();
+    assert_eq!(state.objects[&dead].zone, Zone::Exile, "reach: exiled");
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the resolution completed"
+    );
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard, Zone::Exile],
+        "the reflexive offers one target, after the exile"
+    );
+    assert!(state.objects[&o1].tapped, "tapped up to that many (one)");
+    assert!(!state.objects[&o2].tapped, "no other creature is tapped");
+    assert_eq!(
+        state.players[0].hand.len(),
+        hand_before - 1 + 1,
+        "drew that many (one); the cast spell left the hand"
+    );
+}
+
+/// CR 603.12 + CR 608.2c: on the inline sub-chain route, "that many" is the
+/// number of moved objects that match the head, not every object the producer
+/// moved. The producer exiles two cards and only the creature card matches
+/// "creature cards", so "that many" is one where the producer's total is two.
+/// SYNTHETIC text: no printed card has a "one or more … this way" head
+/// narrower than its producer's move with a "that many" body on this route.
+/// The nearest printed card is Seasoned Cryomancer ("draw two cards, then
+/// discard two cards. When you discard one or more nonland cards this way, tap
+/// up to that many target creatures …"), whose reflexive fails closed on its
+/// unbound "each of them" (`reflexive_with_an_unbound_recipient_fails_closed`);
+/// the body is Nyssa of Traken's "that many" body.
+#[test]
+fn inline_reflexive_counts_only_the_moved_objects_matching_the_head() {
+    const TEXT: &str = "Exile all cards from target player's graveyard. When one or more creature cards are exiled this way, tap up to that many target creatures and draw that many cards.";
+    let def = spell_ability(TEXT, "Probe");
+    assert_supported_zone_change_reflexive(&def);
+    assert!(
+        def.sub_ability.as_deref().is_some_and(|reflexive| reflexive
+            .condition
+            .as_ref()
+            .and_then(AbilityCondition::zone_changed_this_way_head)
+            .is_some()),
+        "reach guard: the reflexive rides the exile as its sub: {def:?}"
+    );
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Probe", false, TEXT)
+        .id();
+    let dead = s.add_creature_to_graveyard(P1, "Dead Bear", 2, 2).id();
+    let old_land = s.add_land_to_graveyard(P1, "Old Land").id();
+    let o1 = s.add_creature(P1, "Opp One", 1, 1).id();
+    let o2 = s.add_creature(P1, "Opp Two", 1, 1).id();
+    s.with_library_top(P0, &["Draw One", "Draw Two", "Draw Three"]);
+    let mut r = s.build();
+    let hand_before = r.state().players[0].hand.len();
+    cast(&mut r, spell);
+    let out = drive(
+        &mut r,
+        Plan::new(dead)
+            .target(vec![TargetRef::Player(P1)])
+            .target(vec![TargetRef::Object(o1)]),
+    );
+    let state = r.state();
+    assert_eq!(
+        (state.objects[&dead].zone, state.objects[&old_land].zone),
+        (Zone::Exile, Zone::Exile),
+        "reach: the producer exiled both cards, one of them a creature card"
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the resolution completed"
+    );
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard, Zone::Exile],
+        "the spell's player target, then the reflexive's after the exile"
+    );
+    assert_eq!(
+        out.target_slots.last(),
+        Some(&1),
+        "up to that many (one) target creatures, not the two cards exiled"
+    );
+    assert!(state.objects[&o1].tapped, "tapped up to that many (one)");
+    assert!(!state.objects[&o2].tapped, "no other creature is tapped");
+    assert_eq!(
+        state.players[0].hand.len(),
+        hand_before - 1 + 1,
+        "drew that many (one); the cast spell left the hand"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Look-back reads (CR 603.10a)
+// ---------------------------------------------------------------------------
+
+/// Nyssa of Traken (MTGJSON 5.3.0+20261015), verbatim.
+const NYSSA_OF_TRAKEN: &str = "You have no maximum hand size.\nSonic Booster — Whenever Nyssa of Traken attacks, sacrifice any number of artifacts. When you sacrifice one or more artifacts this way, tap up to that many target creatures and draw that many cards.\nDoctor's companion (You can have two commanders if the other is the Doctor.)";
+
+/// Mycosynth Lattice (MTGJSON 5.3.0+20261015), verbatim.
+const MYCOSYNTH_LATTICE: &str = "All permanents are artifacts in addition to their other types.\nAll cards that aren't on the battlefield, spells, and permanents are colorless.\nPlayers may spend mana as though it were mana of any color.";
+
+/// Come Back Wrong (MTGJSON 5.3.0+20261015), verbatim.
+const COME_BACK_WRONG: &str = "Destroy target creature. If a creature card is put into a graveyard this way, return it to the battlefield under your control. Sacrifice it at the beginning of your next end step.";
+
+/// Smuggler's Copter (MTGJSON 5.3.0+20261015), verbatim.
+const SMUGGLERS_COPTER: &str = "Flying\nWhenever this Vehicle attacks or blocks, you may draw a card. If you do, discard a card.\nCrew 1 (Tap any number of creatures you control with total power 1 or more: This Vehicle becomes an artifact creature until end of turn.)";
+
+struct NyssaBoard {
+    runner: GameRunner,
+    nyssa: ObjectId,
+    /// An artifact card.
+    relic: ObjectId,
+    /// A creature card, an artifact only through Mycosynth Lattice.
+    bear: ObjectId,
+    opponents: [ObjectId; 3],
+}
+
+/// P0 controls Nyssa of Traken, Mycosynth Lattice, an artifact ("Relic One")
+/// and a creature ("Bear"), with three cards in its library; P1 controls three
+/// creatures.
+fn nyssa_lattice_board() -> NyssaBoard {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let nyssa = s
+        .add_creature_from_oracle(P0, "Nyssa of Traken", 3, 4, NYSSA_OF_TRAKEN)
+        .id();
+    s.add_artifact_from_oracle(P0, "Mycosynth Lattice", MYCOSYNTH_LATTICE);
+    let relic = s.add_creature(P0, "Relic One", 0, 1).as_artifact().id();
+    let bear = s.add_creature(P0, "Bear", 2, 2).id();
+    let opponents = [
+        s.add_creature(P1, "Opp One", 1, 1).id(),
+        s.add_creature(P1, "Opp Two", 1, 1).id(),
+        s.add_creature(P1, "Opp Three", 1, 1).id(),
+    ];
+    s.with_library_top(P0, &["Draw One", "Draw Two", "Draw Three"]);
+    NyssaBoard {
+        runner: s.build(),
+        nyssa,
+        relic,
+        bear,
+        opponents,
+    }
+}
+
+/// Nyssa attacks and P0 sacrifices `picks`, then targets `targets`. Returns the
+/// drive record and the number of cards drawn. Reach guards: Lattice made the
+/// Bear an artifact P0 could sacrifice, it is in the graveyard, and there it is
+/// no longer an artifact (so only its look-back reading answers the head).
+fn nyssa_sacrifices(
+    board: &mut NyssaBoard,
+    picks: Vec<ObjectId>,
+    targets: Vec<TargetRef>,
+) -> (Drive, usize) {
+    board.runner.advance_to_phase(Phase::DeclareAttackers);
+    board
+        .runner
+        .declare_attackers(&[(board.nyssa, AttackTarget::Player(P1))])
+        .expect("Nyssa attacks");
+    let hand_before = board.runner.state().players[0].hand.len();
+    let out = drive(
+        &mut board.runner,
+        Plan::new(board.bear).picks(picks).target(targets),
+    );
+    let state = board.runner.state();
+    assert!(
+        out.zone_choices
+            .first()
+            .is_some_and(|offered| offered.contains(&board.bear)),
+        "reach: Lattice made the Bear a sacrificeable artifact: {:?}",
+        out.zone_choices
+    );
+    assert_eq!(state.objects[&board.bear].zone, Zone::Graveyard);
+    assert!(
+        !state.objects[&board.bear]
+            .card_types
+            .core_types
+            .contains(&CoreType::Artifact),
+        "reach: in the graveyard the Bear is no longer an artifact"
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the resolution completed"
+    );
+    let drawn = state.players[0].hand.len() - hand_before;
+    (out, drawn)
+}
+
+/// CR 603.10a + CR 608.2i (rulings: the number of targets doesn't change the
+/// number drawn; Lattice makes only permanents artifacts): "When you sacrifice
+/// one or more artifacts this way" looks back in time, so each sacrificed
+/// permanent counts as it was when sacrificed. The Relic and the Bear (an
+/// artifact through Lattice) are two artifacts: tap up to two, draw two.
+#[test]
+fn nyssa_counts_an_artifact_as_it_was_sacrificed() {
+    let mut board = nyssa_lattice_board();
+    let [o1, o2, _] = board.opponents;
+    let picks = vec![board.relic, board.bear];
+    let (out, drawn) = nyssa_sacrifices(
+        &mut board,
+        picks,
+        vec![TargetRef::Object(o1), TargetRef::Object(o2)],
+    );
+    let state = board.runner.state();
+    assert_eq!(state.objects[&board.relic].zone, Zone::Graveyard);
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard],
+        "one target prompt, after the sacrifice"
+    );
+    assert_eq!(drawn, 2, "drew that many (two)");
+    assert!(state.objects[&o1].tapped && state.objects[&o2].tapped);
+}
+
+/// CR 603.10a + CR 608.2i: the Bear alone was an artifact when sacrificed (it
+/// was one through Lattice), so one artifact was sacrificed this way: the
+/// reflexive triggers, taps up to one creature and draws one card.
+#[test]
+fn nyssa_reflexive_for_an_artifact_only_through_lattice() {
+    let mut board = nyssa_lattice_board();
+    let [o1, o2, _] = board.opponents;
+    let picks = vec![board.bear];
+    let (out, drawn) = nyssa_sacrifices(&mut board, picks, vec![TargetRef::Object(o1)]);
+    let state = board.runner.state();
+    assert_eq!(
+        state.objects[&board.relic].zone,
+        Zone::Battlefield,
+        "reach: only the Bear was sacrificed"
+    );
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard],
+        "one target prompt, after the sacrifice"
+    );
+    assert_eq!(drawn, 1, "drew that many (one)");
+    assert!(state.objects[&o1].tapped, "the target is tapped");
+    assert!(!state.objects[&o2].tapped, "no other creature is tapped");
+}
+
+/// P0 controls Smuggler's Copter, crewed by a "Crewer", and casts Come Back
+/// Wrong at the Copter (`target_copter`) or at P1's "Bear". Returns the
+/// resolved runner, the Copter and the Bear.
+fn come_back_wrong_at(target_copter: bool) -> (GameRunner, ObjectId, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let copter = s
+        .add_creature(P0, "Smuggler's Copter", 3, 3)
+        .as_artifact()
+        .with_subtypes(vec!["Vehicle"])
+        .from_oracle_text(SMUGGLERS_COPTER)
+        .id();
+    let crewer = s.add_creature(P0, "Crewer", 2, 2).id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Come Back Wrong", false, COME_BACK_WRONG)
+        .id();
+    let bear = s.add_creature(P1, "Bear", 2, 2).id();
+    let mut r = s.build();
+    // CR 702.122a: crew 1 with the 2/2.
+    r.act(GameAction::CrewVehicle {
+        vehicle_id: copter,
+        creature_ids: vec![],
+    })
+    .expect("enter crew selection");
+    r.act(GameAction::CrewVehicle {
+        vehicle_id: copter,
+        creature_ids: vec![crewer],
+    })
+    .expect("pay the crew cost");
+    r.advance_until_stack_empty();
+    assert!(
+        r.state().objects[&copter]
+            .card_types
+            .core_types
+            .contains(&CoreType::Creature),
+        "reach: the crewed Copter is an artifact creature"
+    );
+    let victim = if target_copter { copter } else { bear };
+    cast(&mut r, spell);
+    drive(
+        &mut r,
+        Plan::new(victim).target(vec![TargetRef::Object(victim)]),
+    );
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { .. }) && r.state().stack.is_empty(),
+        "the spell resolved"
+    );
+    (r, copter, bear)
+}
+
+/// CR 109.2a + CR 400.7 + CR 702.122a: "If a creature card is put into a
+/// graveyard this way" names a card in the graveyard. The destroyed crewed
+/// Copter is a new object there whose crew effect has ended, an Artifact —
+/// Vehicle card, so it is not returned. A destroyed creature card is (the
+/// return path is reachable).
+#[test]
+fn come_back_wrong_does_not_return_a_crewed_vehicle() {
+    let (r, copter, _) = come_back_wrong_at(true);
+    assert_eq!(
+        r.state().objects[&copter].zone,
+        Zone::Graveyard,
+        "the Copter stays in the graveyard"
+    );
+    assert!(
+        r.state().players[0].graveyard.contains(&copter),
+        "in its owner's graveyard"
+    );
+
+    let (r, _, bear) = come_back_wrong_at(false);
+    assert_eq!(
+        r.state().objects[&bear].zone,
+        Zone::Battlefield,
+        "a destroyed creature card returns"
+    );
+    assert_eq!(
+        r.state().objects[&bear].controller,
+        P0,
+        "under your control"
     );
 }
 
@@ -1149,8 +1843,8 @@ fn reflexive_survives_save_and_restore_at_the_producers_discard_choice() {
 /// stack object cannot carry — Hans Eriksson (its event is put onto the
 /// battlefield by a branch of the reveal, and "it fights" was left as the
 /// parent's target), Three Dog ("a copy of that Aura" has no copy source), and
-/// Saruman of Many Colors ("each opponent mills" resolves its gate once per
-/// opponent).
+/// Saruman of Many Colors (its Mill producer is not on the `publishes_event`
+/// allowlist).
 #[test]
 fn reflexive_with_an_object_the_stack_cannot_carry_fails_closed() {
     /// Every node of the body, through both branches.

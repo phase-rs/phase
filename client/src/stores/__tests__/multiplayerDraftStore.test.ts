@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -21,6 +22,7 @@ import {
 } from "../multiplayerDraftStore";
 import {
   clearDraftSettlementOutbox, draftMatchGameId, loadDraftSettlementOutbox,
+  type PersistedDraftGuestSession,
   type PersistedDraftHostSession,
 } from "../../services/draftPersistence";
 import { clearGame, loadP2PHostSessionStrict, saveDraftRoomHostStrict } from "../../services/gamePersistence";
@@ -39,7 +41,7 @@ import { setSavedDeckTxnLockWaitForTests, withSavedDeckLibrary } from "../../ser
 import { DraftPodHostAdapter } from "../../adapter/draftPodHostAdapter";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { draftViewPresentation, type DraftPlayerView } from "../../adapter/draft-adapter";
-import type { ActionRejection, EngineAdapter, GameState } from "../../adapter/types";
+import type { ActionRejection, EngineAdapter, EngineSnapshot, GameState } from "../../adapter/types";
 import { actionRejectionError } from "../../adapter/types";
 import { ACTIVE_DRAFT_GUEST_KEY, ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { DraftPauseReason, type DraftMatchLaunch } from "../../network/draftProtocol";
@@ -52,8 +54,13 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { useConnectivityStore } from "../connectivityStore";
 import { usePreferencesStore } from "../preferencesStore";
+import { useEffectivePriorityPassingMode } from "../effectivePriorityPassingMode";
+import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
+import { useMultiplayerStore } from "../multiplayerStore";
+import { clearP2PSession, saveP2PSessionStrict } from "../../services/p2pSession";
 import { detectAndParseDeck, expandParsedDeck } from "../../services/deckParser";
 import type { PrintingEntry } from "../../services/scryfall";
+import type * as DispatchModule from "../../game/dispatch";
 import type * as Scryfall from "../../services/scryfall";
 import type { SubmissionDeck } from "../../services/deckSubmission";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -81,6 +88,17 @@ const submissionIo = vi.hoisted(() => ({
   hostDestroy: vi.fn(), guestDestroy: vi.fn(),
 }));
 const hostRoomFull = vi.hoisted(() => vi.fn(() => true));
+/** Whether a host adapter finds a saved board to resume; a fresh room has none. */
+const hostResume = vi.hoisted(() => ({ restored: true }));
+/** The gameplay preference sender. The real dispatch layer needs a live engine. */
+const preferenceDispatch = vi.hoisted(() => ({
+  send: vi.fn(async (_action: unknown, _adapter: unknown, _generation?: number) => true),
+}));
+
+vi.mock("../../game/dispatch", async (importOriginal) => ({
+  ...(await importOriginal<typeof DispatchModule>()),
+  dispatchActionForGameSession: preferenceDispatch.send,
+}));
 
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
@@ -105,7 +123,7 @@ vi.mock("../../adapter/p2p-adapter", () => ({
       initialize: vi.fn(async () => { if (hostRoomFull()) listener?.({ type: "roomFull" }); }),
       startPregameGame: vi.fn(async () => ({ log_entries: [] })),
       isDraftRoomUnavailable: vi.fn(() => false),
-      resumeRestoredGameState: vi.fn(async () => true),
+      resumeRestoredGameState: vi.fn(async () => hostResume.restored),
       getSnapshot: wasmMatchAdapterMock.adapter.getSnapshot,
       terminateGame: vi.fn(async () => {}),
       dispose: vi.fn(),
@@ -420,6 +438,7 @@ describe("multiplayerDraftStore", () => {
     capturedGuestEventHandler = null;
     guestRecovery.inspect.mockReturnValue({ type: "absent" });
     guestRecovery.loadSession.mockResolvedValue(null);
+    hostResume.restored = true;
     useConnectivityStore.setState({ forcedOffline: false, browserOnline: true });
     setArrivingCardBoardPreferences(createDefaultDraftWorkspacePreferences().deck);
     useMultiplayerDraftStore.getState().reset();
@@ -4061,6 +4080,50 @@ describe("multiplayerDraftStore", () => {
       };
     }
 
+    /** The board an engine hands a match adapter; its seat modes are the load's saved ones. */
+    function matchBoard(seq: number, state: Partial<GameState>): EngineSnapshot {
+      return {
+        seq,
+        state: { waiting_for: { type: "Priority", data: {} }, ...state },
+        legalResult: {
+          actions: [], autoPassRecommended: false, endContinuousEffectOffers: [],
+          manaPaymentShortcutActions: [], spellCosts: {}, legalActionsByObject: {},
+        },
+      } as unknown as EngineSnapshot;
+    }
+    /** The base modes the preference sync sent to the match adapter, in order. */
+    function modeSends(): Array<string | undefined> {
+      return preferenceDispatch.send.mock.calls.flatMap(([action]) => {
+        const preference = action as { type?: string; data?: { mode?: string } };
+        return preference.type === "SetPriorityPassingMode" ? [preference.data?.mode] : [];
+      });
+    }
+    /** Both hooks the expiry is observed through, mounted together. */
+    function renderPreferenceHooks() {
+      return renderHook(() => {
+        useGameplayPreferencesSync();
+        return useEffectivePriorityPassingMode();
+      });
+    }
+    const holdPreference = () => {
+      const priorSeq = useGameStore.getState().lastCommittedSeq;
+      submissionIo.face.mockResolvedValue(null);
+      submissionIo.printings.mockResolvedValue([]);
+      submissionIo.bounds.mockResolvedValue(undefined);
+      usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+      return priorSeq;
+    };
+    const releasePreference = async (priorSeq: number, cleanupGame: () => Promise<void> | void) => {
+      cleanup();
+      usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+      useMultiplayerStore.getState().setActivePlayerId(null);
+      useGameStore.setState({ lastCommittedSeq: priorSeq });
+      submissionIo.face.mockReset();
+      submissionIo.printings.mockReset();
+      submissionIo.bounds.mockReset();
+      await cleanupGame();
+    };
+
     it("opens the same table in a second pod and resumes its own checkpoint", async () => {
       submissionIo.face.mockResolvedValue(null);
       submissionIo.bounds.mockResolvedValue(undefined);
@@ -4161,6 +4224,144 @@ describe("multiplayerDraftStore", () => {
         await clearDraftSettlementOutbox(launch.binding);
         await clearP2PTerminalResult(saved.sessionKey);
         await clearGame(saved.gameId);
+      }
+    });
+
+    it("adopts the saved return mode of a recovered host board for seat 0", async () => {
+      const launch = frozenRoom("return-mode-pod");
+      const saved = retainedHost(launch);
+      const priorSeq = holdPreference();
+      useMultiplayerStore.getState().setActivePlayerId(0);
+      wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
+        priority_passing_modes: { 0: "AutoPass" },
+        priority_passing_returns: { 0: "FullControl" },
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        await saveDraftRoomHostStrict(saved, () => true);
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+
+        expect(await useMultiplayerDraftStore.getState().recoverDraftMatch(
+          saved.gameId, new AbortController().signal,
+        )).toEqual({ status: "started", gameId: saved.gameId });
+        // The saved board holds the load's live Auto-pass until the expiry ends it.
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+
+        act(() => {
+          // The engine ended the Auto-pass at this player's next turn start and
+          // gave back the saved base mode. The sync must not now install Standard.
+          useGameStore.getState().commitEngineSnapshot(matchBoard(priorSeq + 2, {
+            priority_passing_modes: { 0: "FullControl" },
+          }), {});
+        });
+        await waitFor(() => expect(view.result.current).toBe("FullControl"));
+        await waitFor(() => expect(modeSends()).toEqual(["FullControl"]));
+        expect(modeSends()).not.toContain("Standard");
+      } finally {
+        await releasePreference(priorSeq, () => clearGame(saved.gameId));
+      }
+    });
+
+    /** The player changes the mode and changes it back: the value is unchanged. */
+    const pickAndRevert = () => {
+      const { setPriorityPassingMode } = usePreferencesStore.getState();
+      setPriorityPassingMode("SkipLowUseWindows");
+      setPriorityPassingMode("Standard");
+    };
+
+    it.each([
+      ["adopts the saved return mode of a rejoined guest board for its seat", undefined, "FullControl"],
+      ["keeps a mode picked again while a guest rejoins", pickAndRevert, "Standard"],
+    ] as const)("%s", async (_title, duringRejoin, expected) => {
+      const hostRoom = frozenRoom("guest-return-mode-pod");
+      const binding = hostRoom.roomAdmission.binding;
+      const launch: DraftMatchLaunch = {
+        type: "HumanGuest", matchId: hostRoom.matchId, matchRoomCode: hostRoom.matchRoomCode,
+        round: hostRoom.round, localSeat: 1, opponentSeat: 0, opponentName: "Host",
+        matchHostPeerId: hostRoom.matchHostPeerId, localDeck: hostRoom.deckPayload.player,
+        roomAdmission: { binding, credential: crypto.randomUUID() },
+        matchConfig: hostRoom.matchConfig, binding: hostRoom.binding,
+      };
+      const gameId = draftMatchGameId(launch);
+      const session: PersistedDraftGuestSession = {
+        hostPeerId: launch.matchHostPeerId, draftToken: crypto.randomUUID(), seatIndex: 1,
+        draftCode: "ABCDE", roomCode: launch.matchRoomCode, displayName: "Guest",
+        timestamp: Date.now(), capabilityId: crypto.randomUUID(),
+      };
+      const tokenKey = `${session.capabilityId}:${gameId}:${binding.lifetime}`;
+      await saveP2PSessionStrict(tokenKey, {
+        playerToken: "retained-player-token", playerId: 1,
+        authority: { sessionKey: binding.match.sessionKey, hostIncarnation: crypto.randomUUID() },
+      });
+      // The retained-guest attempt reads the active locator and its own retained
+      // capability; that pair is what makes `existing` find the token.
+      const locator = {
+        roomCode: launch.matchRoomCode, displayName: session.displayName,
+        hostPeerId: session.hostPeerId, timestamp: 1,
+      };
+      guestRecovery.inspect.mockReturnValue({ type: "present", meta: locator, capture: locator });
+      guestRecovery.loadSession.mockResolvedValue(session);
+      const priorSeq = holdPreference();
+      useMultiplayerStore.getState().setActivePlayerId(1);
+      useMultiplayerDraftStore.setState({ matchPairing: launch, seatIndex: 1, phase: "pairing" });
+      wasmMatchAdapterMock.adapter.getSnapshot.mockImplementationOnce((async () => {
+        duringRejoin?.();
+        return matchBoard(priorSeq + 1, {
+          priority_passing_modes: { 1: "AutoPass" },
+          priority_passing_returns: { 1: "FullControl" },
+        });
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        expect(await useMultiplayerDraftStore.getState().startMatchAttempt(
+          new AbortController().signal, { seat: session, source: "retainedGuest" },
+        )).toEqual({ status: "started", gameId });
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe(expected);
+
+        act(() => {
+          useGameStore.getState().commitEngineSnapshot(matchBoard(priorSeq + 2, {
+            priority_passing_modes: { 1: "FullControl" },
+          }), {});
+        });
+        await waitFor(() => expect(view.result.current).toBe(expected));
+        await waitFor(() => expect(modeSends()).toEqual([expected]));
+      } finally {
+        guestRecovery.inspect.mockReturnValue({ type: "absent" });
+        guestRecovery.loadSession.mockResolvedValue(null);
+        await releasePreference(priorSeq, async () => {
+          await clearP2PSession(tokenKey);
+          await clearGame(gameId);
+        });
+      }
+    });
+
+    it("leaves the preference alone when the host starts a fresh pregame", async () => {
+      const launch = frozenRoom("fresh-start-pod");
+      const priorSeq = holdPreference();
+      hostResume.restored = false;
+      useMultiplayerStore.getState().setActivePlayerId(0);
+      wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
+        priority_passing_modes: { 0: "AutoPass" },
+        priority_passing_returns: { 0: "FullControl" },
+      }) as never);
+      const view = renderPreferenceHooks();
+      try {
+        await enterPodRole("host", launch.binding.podId);
+        deliverRoleView("host", mockView("MatchInProgress"));
+        capturedHostEventHandler!({ type: "matchStart", launch });
+
+        expect(await useMultiplayerDraftStore.getState().startMatch()).toBe(draftMatchGameId(launch));
+        // A fresh pregame is not a load: the saved return mode of a board it
+        // never had is not the player's preference.
+        await waitFor(() => expect(view.result.current).toBe("AutoPass"));
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+      } finally {
+        hostResume.restored = true;
+        await releasePreference(priorSeq, () => clearGame(draftMatchGameId(launch)));
       }
     });
   });

@@ -4701,7 +4701,7 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -4890,7 +4890,7 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -5188,7 +5188,7 @@ fn effect_contains_event_target(effect: &Effect) -> bool {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }

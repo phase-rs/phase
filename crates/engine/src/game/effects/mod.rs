@@ -2504,10 +2504,8 @@ fn publish_empty_return_result_for_active(
     state: &mut GameState,
     declaration: InstructionResultDeclaration,
 ) -> Result<(), EffectError> {
-    let occurrence_id = state
-        .active_return_result_occurrence
-        .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
     let result = match declaration {
+        InstructionResultDeclaration::Amount(_) => return Ok(()),
         InstructionResultDeclaration::ZoneChanges(_) => {
             crate::types::game_state::InstructionResult::ZoneChanges(Vec::new())
         }
@@ -2515,6 +2513,9 @@ fn publish_empty_return_result_for_active(
             crate::types::game_state::InstructionResult::Choice(Default::default())
         }
     };
+    let occurrence_id = state
+        .active_return_result_occurrence
+        .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
     publish_instruction_result(state, occurrence_id, declaration.id(), result)
 }
 
@@ -5854,7 +5855,9 @@ fn is_public_zone(zone: crate::types::zones::Zone) -> bool {
 /// wrong amount. Resolves via the single authoritative `resolve_quantity`
 /// cascade (`QuantityRef::EventContextAmount`) — never re-counts. `None` when
 /// the live count resolves to 0 (no event context), matching the prior
-/// behavior for reflexive abilities with no event-count bound.
+/// behavior for reflexive abilities with no event-count bound. A zone-change
+/// reflexive's frozen count is its head's matching population, installed by
+/// the reflexive scope (`reflexive_event_amount`).
 fn freeze_reflexive_event_count(
     state: &GameState,
     controller: PlayerId,
@@ -6128,7 +6131,9 @@ fn build_reflexive_pending_trigger(
 /// being created, never the enclosing trigger's own event (CR 603.12). Without
 /// this scope a paused enclosing trigger (whose event is restored on a
 /// `PendingContinuation` resume) would leak its own "that many" into the
-/// reflexive ability's target-slot count.
+/// reflexive ability's target-slot count. A zone-change reflexive's frozen
+/// count is its head's matching population, which the scope installs
+/// (`reflexive_event_amount`).
 #[cfg(test)]
 fn try_materialize_reflexive_trigger(
     state: &mut GameState,
@@ -6158,7 +6163,9 @@ fn try_materialize_reflexive_trigger_step(
     depth: u32,
 ) -> Result<Option<ResolutionProgress>, EffectError> {
     let missing_reason = state.last_parent_target_missing_reason;
-    let result = crate::game::quantity::with_reflexive_resolution_scope(|| {
+    // CR 603.12 + CR 608.2c: count against the ability the creation gate read.
+    let amount = reflexive_event_amount(state, reflexive, parent.unwrap_or(reflexive));
+    let result = crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
             reflexive,
@@ -6214,7 +6221,8 @@ fn settle_attach_reflexive(
         return continue_after_missed_attach_reflexive(state, reflexive, events, depth);
     }
     settle_entries_before_instruction(state, events, reflexive, None);
-    crate::game::quantity::with_reflexive_resolution_scope(|| {
+    let amount = reflexive_event_amount(state, reflexive, reflexive);
+    crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
             reflexive,
@@ -23960,7 +23968,10 @@ pub(crate) fn upfront_optional_gate(
     ability: &ResolvedAbility,
     feasibility: OptionalFeasibility<'_>,
 ) -> Option<UpfrontOptionalGate> {
-    if !ability.optional || ability.optional_for.is_some() {
+    if !ability.optional
+        || ability.optional_for.is_some()
+        || counters::removal_owns_optional_choice(ability)
+    {
         return None;
     }
     // CR 608.2c + CR 608.2d + CR 603.12a: the three shapes that SUPPRESS the single up-front
@@ -35382,13 +35393,17 @@ fn resolve_chain_body(
                         child_stack_start,
                     )
                     .expect("continuation must remain outside its producer's child stack");
-            } else if state.resolution_stack.capture_child_boundary() == child_stack_start
-                && state.active_ability_continuation().is_some()
-                && state.active_ability_continuation() == pending_continuation_before.as_ref()
+            } else if counters::removal_owns_optional_choice(ability)
+                && matches!(state.waiting_for, WaitingFor::RemoveCountersChoice { .. })
+                || state.resolution_stack.capture_child_boundary() == child_stack_start
+                    && state.active_ability_continuation().is_some()
+                    && state.active_ability_continuation() == pending_continuation_before.as_ref()
             {
                 // CR 608.2c: the unchanged continuation belongs to an enclosing
                 // instruction. Keep this direct choice's tail above that owner
                 // so a die/repeat parent can park outside the complete child.
+                // CR 118.12: an optional counter distribution also owns a separate
+                // tail so its answer stamps only the instructions it governs.
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
                 pending.pending_return_result_producer = pending_return_result_producer;
                 pending.x_announcement = x_announcement;
@@ -38140,6 +38155,114 @@ fn evaluate_target_matches_filter(
     }
 }
 
+/// CR 608.2c: the number of objects the preceding instruction moved that match
+/// a "… this way" head (`AbilityCondition::ZoneChangedThisWay`). The single
+/// authority for "does this moved object match the head": the condition is met
+/// when the count is positive, and a reflexive created from that head reads the
+/// count as its "that many" (`reflexive_event_amount`).
+fn zone_changed_this_way_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    destination: &Option<Zone>,
+    arrival_controller: &Option<ControllerRef>,
+) -> usize {
+    if let Some(controller) = arrival_controller {
+        if ability.context.pending_forwarded_zone_result.is_some() {
+            return 0;
+        }
+        // CR 110.2: use the event's controller at entry.
+        let expected = arrival_guard_controller(state, ability, controller);
+        return battlefield_arrivals(ability)
+            .iter()
+            .filter(|arrival| Some(arrival.controller) == expected)
+            .count();
+    }
+    // CR 603.10a + CR 608.2i: a cause-bound head ("sacrificed / destroyed /
+    // exiled / returned / countered this way", no destination) names the
+    // object the action was performed on, so it also answers as it last
+    // existed in the zone it left: the exit last-known information of the
+    // incarnation this very move ended. `zones.rs` records that only for a
+    // departure from the battlefield, a graveyard, exile or the stack, so a
+    // discard or a mill keeps the live reading. A "creature is
+    // put into exile" head reads it too (CR 400.7: a crewed Vehicle exiled
+    // stops being a creature). A destination-bound graveyard, hand or
+    // battlefield head names the arrival and keeps the live reading: a
+    // "creature card" put into a graveyard is a card in that zone (CR 109.2a).
+    let reads_departure = match destination {
+        None | Some(Zone::Exile) => true,
+        Some(
+            Zone::Graveyard
+            | Zone::Battlefield
+            | Zone::Hand
+            | Zone::Library
+            | Zone::Stack
+            | Zone::Command,
+        ) => false,
+    };
+    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    state
+        .last_zone_changed_ids
+        .iter()
+        .filter(|&&id| {
+            (crate::game::filter::matches_target_filter(state, id, filter, &ctx)
+                || (reads_departure
+                    && state.objects.get(&id).is_some_and(|obj| {
+                        // Every zone change bumps the incarnation, so the one
+                        // this move ended is directly before the current one;
+                        // an older departure at the same storage id is a
+                        // different move and is never consulted.
+                        obj.incarnation.checked_sub(1).is_some_and(|prior| {
+                            crate::game::filter::exit_lki_for_incarnation(state, id, prior)
+                                .is_some_and(|lki| {
+                                    crate::game::filter::matches_target_filter_on_lki_snapshot(
+                                        state, id, lki, filter, &ctx,
+                                    )
+                                })
+                        })
+                    })))
+                // CR 608.2c + CR 122.1h + CR 614.6: a destination-bound
+                // wording ("put into a graveyard / dies this way") needs the
+                // ARRIVAL, not just the move — a replacement that redirected
+                // the object elsewhere defeats it. Current zone IS the
+                // arrival zone here: nothing else runs between the parent
+                // instruction and this evaluation.
+                && destination.is_none_or(|zone| {
+                    state.objects.get(&id).is_some_and(|obj| obj.zone == zone)
+                })
+        })
+        .count()
+}
+
+/// CR 603.12 + CR 608.2c + CR 608.2i: the count of a reflexive's zone-change
+/// trigger event — the objects the creating instruction moved that match its
+/// "… this way" head — which the reflexive's "that many" names (Augusta, Order
+/// Returned: "When one or more nonland cards are exiled this way, put that many
+/// +1/+1 counters …"). `None` when the creation gate names no zone change.
+///
+/// The head comes from `reflexive`; the count is taken against `gate_ability`,
+/// the ability its creation gate was evaluated against (the parent instruction
+/// on the inline sub-chain route, the reflexive itself otherwise), so the gate
+/// and "that many" read one input.
+fn reflexive_event_amount(
+    state: &GameState,
+    reflexive: &ResolvedAbility,
+    gate_ability: &ResolvedAbility,
+) -> Option<i32> {
+    let AbilityCondition::ZoneChangedThisWay {
+        filter,
+        destination,
+        arrival_controller,
+    } = reflexive.condition.as_ref()?.zone_changed_this_way_head()?
+    else {
+        return None;
+    };
+    Some(crate::game::arithmetic::usize_to_i32_saturating(
+        zone_changed_this_way_count(state, gate_ability, filter, destination, arrival_controller),
+    ))
+}
+
 /// CR 608.2c: Evaluate a condition against the current game state and ability context.
 /// Returns whether the condition is met. Handles all `AbilityCondition` variants as
 /// pure boolean evaluators — callers are responsible for any terminal control flow
@@ -38989,49 +39112,7 @@ pub(crate) fn evaluate_condition(
             destination,
             arrival_controller,
         } => {
-            if let Some(controller) = arrival_controller {
-                // CR 110.2: use the event's controller at entry.
-                let expected = arrival_guard_controller(state, ability, controller);
-                return ability.context.pending_forwarded_zone_result.is_none()
-                    && battlefield_arrivals(ability)
-                        .iter()
-                        .any(|arrival| Some(arrival.controller) == expected);
-            }
-            // CR 107.3a + CR 601.2b: ability-context filter evaluation.
-            let ctx = crate::game::filter::FilterContext::from_ability(ability);
-            state.last_zone_changed_ids.iter().any(|&id| {
-                // CR 400.7 + CR 608.2c: "a creature is put into exile this way"
-                // (Mysterious Limousine) names the exiled permanent, which lost any
-                // temporary types (a crewed Vehicle, CR 702.122a) on leaving the
-                // battlefield, so for an exile arrival the exit last-known
-                // information of the incarnation this very move ended also answers
-                // the noun. Every zone change bumps the incarnation, so that is
-                // the one directly before the current one; an older departure at
-                // the same storage id is a different move and is never consulted.
-                // Every other rider keeps the live reading: a "creature card"
-                // put into a graveyard is a card in that zone (CR 109.2a).
-                (crate::game::filter::matches_target_filter(state, id, filter, &ctx)
-                    || (*destination == Some(Zone::Exile)
-                        && state.objects.get(&id).is_some_and(|obj| {
-                            obj.incarnation.checked_sub(1).is_some_and(|prior| {
-                                crate::game::filter::exit_lki_for_incarnation(state, id, prior)
-                                    .is_some_and(|lki| {
-                                        crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                            state, id, lki, filter, &ctx,
-                                        )
-                                    })
-                            })
-                        })))
-                    // CR 608.2c + CR 122.1h + CR 614.6: a destination-bound
-                    // wording ("put into a graveyard / dies this way") needs the
-                    // ARRIVAL, not just the move — a replacement that redirected
-                    // the object elsewhere defeats it. Current zone IS the
-                    // arrival zone here: nothing else runs between the parent
-                    // instruction and this evaluation.
-                    && destination.is_none_or(|zone| {
-                        state.objects.get(&id).is_some_and(|obj| obj.zone == zone)
-                    })
-            })
+            zone_changed_this_way_count(state, ability, filter, destination, arrival_controller) > 0
         }
         // CR 608.2k + CR 608.2h: the cost-paid object is a persistent untargeted
         // reference, so it reads CURRENT information while it is still in a
@@ -58060,7 +58141,7 @@ mod tests {
             counter_type: Some(CounterType::Generic("oil".to_string())),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let parent = |optional: bool, performed: bool| {
             let mut ability =
@@ -58100,7 +58181,7 @@ mod tests {
             counter_type: Some(CounterType::Generic("study".to_string())),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let parent = |optional: bool, performed: bool| {
             let mut ability =
@@ -75178,7 +75259,7 @@ mod tests {
                     counter_type: Some(CounterType::Plus1Plus1),
                     count: QuantityExpr::Fixed { value: 1 },
                     target: TargetFilter::ParentTarget,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             )
         };
@@ -79801,7 +79882,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -79829,7 +79910,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 2 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -79968,7 +80049,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
             source,
@@ -80078,7 +80159,7 @@ mod tests {
                     },
                 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -86008,7 +86089,7 @@ mod repeat_admission_tests {
 mod saturating_amount_tests {
     use super::{previous_effect_amount_from_events, previous_effect_excess_amount_from_events};
     use crate::types::ability::{
-        Effect, EffectKind, EffectScope, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+        Effect, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
     };
     use crate::types::counter::CounterType;
     use crate::types::events::{GameEvent, LifeTotalReading};
@@ -86033,7 +86114,7 @@ mod saturating_amount_tests {
                 counter_type: None,
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::Any,
-                scope: EffectScope::All,
+                scope: crate::types::ability::CounterRemovalScope::All,
             },
             vec![],
         )
@@ -86736,5 +86817,64 @@ mod paused_pick_host_ownership_tests {
                 ContinuationHostOwnership::Shared
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_result_tests {
+    use super::*;
+    use crate::types::ability::{QuantityRef, ReturnResultId};
+    use crate::types::game_state::PendingCounterRemovalQueue;
+
+    #[test]
+    fn counter_removal_amount_reads_nested_occurrences_independently() {
+        let mut state = GameState::new_two_player(1);
+        let producer = ReturnResultId(1);
+        let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0));
+        let amount = QuantityExpr::Ref {
+            qty: QuantityRef::InstructionResultAmount {
+                producer: Some(producer),
+            },
+        };
+
+        assert_eq!(begin_return_result_occurrence(&mut state).unwrap(), None);
+        let outer = state.active_return_result_occurrence.unwrap();
+        let settled = PendingCounterRemovalQueue {
+            remaining: Default::default(),
+            effect_kind: EffectKind::RemoveCounter,
+            source_ability_id: reader.source_id,
+            total: 3,
+            applied_total: 3,
+            in_flight: None,
+            result_producer: Some((outer, producer)),
+        };
+        let saved = serde_json::to_value(settled).unwrap();
+        state.push_counter_removals(serde_json::from_value(saved).unwrap());
+
+        assert_eq!(
+            begin_return_result_occurrence(&mut state).unwrap(),
+            Some(outer)
+        );
+        let inner = state.active_return_result_occurrence.unwrap();
+        assert_eq!(
+            crate::game::quantity::read_instruction_result_amount(&state, Some(producer)),
+            None
+        );
+        counters::publish_counter_removal_total(&mut state, 5, Some((inner, producer)));
+
+        // The queue is the only owner still retaining the outer occurrence.
+        retire_unreferenced_return_result_frames(&mut state);
+        assert!(state.return_result_frames.contains_key(&outer));
+        counters::drain_pending_counter_removals(&mut state, &mut Vec::new());
+        assert_eq!(
+            crate::game::quantity::resolve_quantity_with_targets(&state, &amount, &reader),
+            5
+        );
+
+        state.active_return_result_occurrence = Some(outer);
+        assert_eq!(
+            crate::game::quantity::resolve_quantity_with_targets(&state, &amount, &reader),
+            3
+        );
     }
 }

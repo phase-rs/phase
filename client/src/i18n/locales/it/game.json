@@ -239,6 +239,8 @@
     "priorityTooltip": "Passa la priorità. Se la pila è vuota, questo avanza attraverso la finestra di priorità corrente. Scorciatoia: Spazio.",
     "pass": "Passa turno",
     "stopPassing": "Interrompi passaggio",
+    "passHint": "Passa la priorità",
+    "spaceKey": "Spazio",
     "passToEndTooltip": "Passa automaticamente fino al passo finale a meno che una scelta, uno stop o il Controllo totale non interrompa. Scorciatoia: Invio.",
     "autoPassing": "Passaggio automatico fino al passo finale...",
     "resolvingStack": "Risoluzione della pila..."
@@ -2827,9 +2829,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Rimuovi segnalini",
+    "remaining": "Rimanenti: {{remaining}}",
+    "decline": "Rifiuta",
+    "removeLabel": "Rimuovi"
   },
   "coinFlip": {
     "keep": {
@@ -2929,6 +2932,7 @@
     "close": "Chiudi la finestra della decisione IA"
   },
   "status": {
+    "chooseAttackers": "Scegli attaccanti",
     "yourPriority": "La tua priorità",
     "yourPriorityReason": "La tua priorità — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3200,8 +3204,8 @@
     "description": {
       "FullControl": "Si ferma ogni volta che ricevi la priorità.",
       "Standard": "Si ferma quando puoi agire e alle soste che hai impostato.",
-      "SkipLowUseWindows": "Salta anche mantenimento, acquisizione e sottofase finale con la pila vuota, in ogni turno, anche con un istantaneo o un'abilità da usare. Le tue soste restano valide.",
-      "AutoPass": "Passa in ogni finestra di priorità, comprese le risposte a magie e abilità degli avversari. Si ferma solo per le decisioni che il gioco richiede a te, o finché non lo disattivi."
+      "SkipLowUseWindows": "Salta mantenimento, acquisizione e sottofase finale vuoti, anche se potresti agire. Le tue soste restano valide.",
+      "AutoPass": "Passa fino all’inizio del tuo prossimo turno, poi torna la modalità precedente."
     }
   },
   "playerBar": {
