@@ -806,6 +806,7 @@
     "fillHint": "（Shiftクリックで1つのマナ源からすべて追加）"
   },
   "hand": {
+    "reorderCard": "{{card}}をドラッグして並べ替え",
     "viewFullHand_one": "手札全体を表示（{{count}}枚）",
     "viewFullHand_other": "手札全体を表示（{{count}}枚）",
     "handLabel": "手札 {{count}}",
@@ -1597,6 +1598,8 @@
       "labelSkip": "スキップ"
     },
     "reorderHint": "ドラッグして並べ替え · 一番上のカードから引く",
+    "moveCardEarlier": "{{card}}を前に移動",
+    "moveCardLater": "{{card}}を後ろに移動",
     "scry": {
       "title": "占術",
       "subtitle_one": "あなたのライブラリーの一番上から{{count}}枚を見る",

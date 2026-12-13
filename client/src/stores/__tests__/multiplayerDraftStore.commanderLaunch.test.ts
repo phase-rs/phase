@@ -2213,7 +2213,7 @@ describe("multiplayerDraftStore Commander launch", () => {
       useMultiplayerDraftStore.setState({ commanderLaunch: commanderLaunchFor(2, "game-1") });
       useGameStore.setState({ gameId: null });
       let openTeardown!: () => void;
-      const teardown = new Promise<void>((resolve) => { openTeardown = resolve; });
+      const teardown = new Promise<"disposed">((resolve) => { openTeardown = () => resolve("disposed"); });
       const podTeardown = vi.spyOn(DraftPodGuestAdapter.prototype, "dispose").mockImplementationOnce(() => teardown);
       const route = new AbortController();
       mockHostAdapterQueue.push(freshHostAdapter());

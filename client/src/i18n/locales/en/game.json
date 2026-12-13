@@ -806,6 +806,7 @@
     "fillHint": "(shift-click to add all of one source)"
   },
   "hand": {
+    "reorderCard": "Drag {{card}} to reorder",
     "viewFullHand_one": "View full hand ({{count}} card)",
     "viewFullHand_other": "View full hand ({{count}} cards)",
     "handLabel": "Hand {{count}}",
@@ -1605,6 +1606,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Drag to reorder · the top card is drawn first",
+    "moveCardEarlier": "Move {{card}} earlier",
+    "moveCardLater": "Move {{card}} later",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Look at the top {{count}} card of your library",
