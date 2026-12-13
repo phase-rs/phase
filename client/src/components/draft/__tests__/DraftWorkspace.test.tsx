@@ -1264,6 +1264,12 @@ describe("draft workspace shell", () => {
     expect(targetColumn.querySelector("[data-board-row='0'] [data-drop-placeholder='deck-card']")).toBeInTheDocument();
     expect(targetColumn.querySelector("[data-board-row='1'] [data-drop-placeholder]")).not.toBeInTheDocument();
     expect(targetColumn.querySelector("[data-drop-placeholder] .draft-drop-placeholder")).toBeInTheDocument();
+    // It names the drag and the target it shows, which is a gap between rows here.
+    const placeholder = targetColumn.querySelector<HTMLElement>("[data-drop-placeholder]")!;
+    expect(placeholder).toHaveAttribute("data-drop-placeholder-token", "1");
+    expect(placeholder).toHaveAttribute("data-drop-placeholder-zone", "deck");
+    expect(placeholder).toHaveAttribute("data-drop-placeholder-column", "1");
+    expect(placeholder).toHaveAttribute("data-drop-placeholder-row", "");
     expect(dragController.registerDropPlaceholder).toHaveBeenCalledWith(targetColumn.querySelector("[data-drop-placeholder]"));
     expect(sourceColumn.querySelector("[data-card-count]")).toHaveTextContent("2");
     expect(targetColumn.querySelector("[data-card-count]")).toHaveTextContent("0");

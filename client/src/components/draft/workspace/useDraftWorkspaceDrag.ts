@@ -336,6 +336,19 @@ function followTransform(motion: LiftedMotion): string {
   return `translate3d(${motion.pointerX - motion.grabX}px, ${motion.pointerY - motion.grabY}px, 0px)`;
 }
 
+type LiftedDragRelease =
+  | { readonly phase: "dropping"; readonly target: TargetResolution }
+  | { readonly phase: "returning" };
+
+/** Whether a drop placeholder shows this drag's final target. */
+function placeholderShows(element: HTMLElement, token: number, target: TargetResolution): boolean {
+  const { dropPlaceholderToken, dropPlaceholderZone, dropPlaceholderColumn, dropPlaceholderRow } = element.dataset;
+  return dropPlaceholderToken === String(token)
+    && dropPlaceholderZone === target.zone
+    && dropPlaceholderColumn === String(target.column)
+    && dropPlaceholderRow === (target.row === null ? "" : String(target.row));
+}
+
 /** Places the grabbed card on a slot, scaled to the slot's width. */
 function slotTransform(motion: LiftedMotion, slot: DraftDragRect): string {
   const scale = motion.cardWidth > 0 ? slot.width / motion.cardWidth : 1;
@@ -458,20 +471,26 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     );
   }, [clearLiftedDrag, stopLiftedMotion]);
 
-  /** Ends the lifted card's drag: it flies to the drop slot or back to its origin. */
-  const releaseLiftedDrag = useCallback((
-    phase: Exclude<LiftedDragPhase, "dragging">,
-    landing: TargetResolution | null = null,
-  ) => {
+  /**
+   * Ends the lifted card's drag: it flies to the drop slot or back to its origin.
+   *
+   * A drop flies only to the placeholder of this drag's final target. React may
+   * not have committed the placeholder of the target the pointer was released
+   * on, so a placeholder showing another target is never the landing slot; the
+   * card then fades where it is, and a workspace drop is flown to its committed
+   * slot by `landLiftedDrag`.
+   */
+  const releaseLiftedDrag = useCallback((release: LiftedDragRelease) => {
     const motion = liftedMotionRef.current;
     if (motion === null || motion.settling) return;
     const token = motion.token;
-    setLiftedDrag((current) => current?.token === token ? { ...current, phase, landing } : current);
+    const landing = release.phase === "dropping" ? release.target : null;
+    setLiftedDrag((current) => current?.token === token ? { ...current, phase: release.phase, landing } : current);
     const placeholder = dropPlaceholderRef.current;
     settleLiftedMotion(
       motion,
-      phase === "dropping"
-        ? placeholder === null ? null : measuredRect(placeholder)
+      release.phase === "dropping"
+        ? placeholder !== null && placeholderShows(placeholder, token, release.target) ? measuredRect(placeholder) : null
         : measuredRect(motion.originElement) ?? motion.origin,
     );
   }, [settleLiftedMotion]);
@@ -511,8 +530,14 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     const session = sessionRef.current;
     if (session === null || session.phase === "retired") return;
     cancelPendingGeometryRefresh();
+    // A cancelled drag still owns its pointer sequence: the click that may trail
+    // its release (Escape, pointercancel, lost capture, a release outside every
+    // target) must not activate the card it was dragged from.
+    if (session.phase === "dragging" && suppressionRef.current.kind === "none") {
+      suppressionRef.current = pointerSequenceSuppression(session);
+    }
     session.phase = "retired";
-    releaseLiftedDrag("returning");
+    releaseLiftedDrag({ phase: "returning" });
     clearRetainedTarget();
     releaseCapture(session);
     publishTarget(null);
@@ -954,7 +979,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
         }));
       } finally {
         // A move lands in its new slot; a drop that moved nothing flies home.
-        releaseLiftedDrag(moved ? "dropping" : "returning", moved ? target : null);
+        releaseLiftedDrag(moved ? { phase: "dropping", target } : { phase: "returning" });
         clearRetainedTarget();
         releaseCapture(session);
         session.phase = "retired";
@@ -968,7 +993,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
     const pre = optionsRef.current.readPickInteraction();
     if (pre.pickInteractionLocked || pre.pendingPickIntent !== null || pre.interactionGeneration !== session.source.interactionGeneration) {
       session.phase = "retired";
-      releaseLiftedDrag("returning");
+      releaseLiftedDrag({ phase: "returning" });
       session.source.onSettled({ kind: "conflict" });
       releaseCapture(session);
       sessionRef.current = null;
@@ -976,7 +1001,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       return;
     }
     // The pick lands asynchronously, so the lifted card flies to the placeholder it was dropped on.
-    releaseLiftedDrag("dropping");
+    releaseLiftedDrag({ phase: "dropping", target });
     const intent = expectedIntent(session.source, target);
     let dispatch: DraftDropDispatch;
     try {

@@ -470,7 +470,7 @@ export function CompactSideboard({
             })}
             {dropPlaceholder !== undefined && (
               <WorkspaceDropPlaceholder
-                sourceInstanceId={dropPlaceholder.sourceInstanceId}
+                placeholder={dropPlaceholder}
                 stackIndex={projectionStackIndex}
                 placementStyle={responsiveProjectionStyle}
                 registerElement={dragController?.registerDropPlaceholder}
@@ -506,7 +506,7 @@ export function CompactSideboard({
         >
           {dropPlaceholder !== undefined && (
             <WorkspaceDropPlaceholder
-              sourceInstanceId={dropPlaceholder.sourceInstanceId}
+              placeholder={dropPlaceholder}
               stackIndex={0}
               registerElement={dragController?.registerDropPlaceholder}
               placementStyle={responsiveLayout === "phone-portrait" || responsiveLayout === "tablet-portrait"

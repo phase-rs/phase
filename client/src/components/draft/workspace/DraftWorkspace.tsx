@@ -84,13 +84,15 @@ function dropPlaceholderFor(
     if (canonical.zone === target.zone && canonical.column === target.column && canonical.row === row) {
       return undefined;
     }
-    return { sourceInstanceId, zone: target.zone, column: target.column, row };
+    return { sourceInstanceId, zone: target.zone, column: target.column, row, token: lifted.token, target };
   }
   return {
     sourceInstanceId: source.sourceInstanceId,
     zone: target.zone,
     column: target.column,
     row: target.row ?? (preferences[target.zone].rows === "one" ? 0 : null),
+    token: lifted.token,
+    target,
   };
 }
 

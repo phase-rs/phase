@@ -192,7 +192,17 @@ function Harness({ interaction, onDrop, onAdmission = vi.fn(), onSettled, expand
       {liftedElement && drag.liftedDrag !== null && (
         <div key={drag.liftedDrag.token} data-testid="lifted" ref={drag.registerLiftedElement} />
       )}
-      {placeholder && <div data-testid="placeholder" ref={drag.registerDropPlaceholder} />}
+      {placeholder && (
+        // Like the workspace, it shows the last target React committed for the drag.
+        <div
+          data-testid="placeholder"
+          ref={drag.registerDropPlaceholder}
+          data-drop-placeholder-token={drag.liftedDrag?.token}
+          data-drop-placeholder-zone={drag.activeTarget?.zone}
+          data-drop-placeholder-column={drag.activeTarget?.column}
+          data-drop-placeholder-row={drag.activeTarget?.row ?? ""}
+        />
+      )}
       <output data-testid="clicks">{clicks}:{doubleClicks}</output>
       <output data-testid="announcement">{drag.announcement}</output>
       <output data-testid="deck-drop-state">{JSON.stringify(drag.dropState("deck"))}</output>
@@ -376,6 +386,122 @@ describe("useDraftWorkspaceDrag", () => {
     act(() => vi.advanceTimersByTime(1));
     expect(liftedPhase()).toBeUndefined();
   });
+
+  it.each(["workspace", "pack"] as const)("never_flies_a_%s_drop_released_between_rows_to_the_stale_row_placeholder", (kind) => {
+    installGeometryHarness();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let controller!: ReturnType<typeof useDraftWorkspaceDrag>;
+    const onWorkspaceDrop = vi.fn(() => true);
+    const onDrop = vi.fn((request: DraftDropRequest): DraftDropDispatch => ({
+      requestToken: request.requestToken,
+      interactionGeneration: 1,
+      outcome: new Promise(() => undefined),
+    }));
+    render(
+      <Harness
+        interaction={createInteraction()}
+        onDrop={onDrop}
+        onSettled={vi.fn()}
+        {...(kind === "workspace" ? { workspaceSourceOverride: createWorkspaceSource(onWorkspaceDrop) } : {})}
+        expanded
+        liftedElement
+        placeholder
+        onController={(next) => { controller = next; }}
+      />,
+    );
+    screen.getByTestId("deck-board").getBoundingClientRect = () => rect(0, 0, 200, 200);
+    screen.getByTestId("deck-column-0").getBoundingClientRect = () => rect(0, 0, 100, 200);
+    screen.getByTestId("deck-column-0-row-0").getBoundingClientRect = () => rect(0, 0, 100, 96);
+    screen.getByTestId("deck-column-0-row-1").getBoundingClientRect = () => rect(0, 104, 100, 200);
+    const placeholder = screen.getByTestId("placeholder");
+    placeholder.getBoundingClientRect = () => rect(10, 20, 83, 122);
+    const source = screen.getByTestId("source");
+    source.setPointerCapture = vi.fn();
+    source.releasePointerCapture = vi.fn();
+    source.getBoundingClientRect = () => rect(300, 300, 446, 504);
+
+    fireEvent.pointerDown(source, { button: 0, clientX: 330, clientY: 350, isPrimary: true, pointerId: 15, pointerType: "mouse" });
+    fireEvent.pointerMove(source, { clientX: 50, clientY: 50, pointerId: 15, pointerType: "mouse" });
+    expect(placeholder).toHaveAttribute("data-drop-placeholder-row", "0");
+    const lifted = screen.getByTestId("lifted");
+    const held = lifted.style.transform;
+    // Released in the gap between the rows before the placeholder could follow.
+    fireEvent.pointerUp(source, { clientX: 50, clientY: 100, pointerId: 15, pointerType: "mouse" });
+
+    if (kind === "workspace") {
+      expect(onWorkspaceDrop).toHaveBeenCalledWith({ zone: "deck", column: 0 });
+    } else {
+      expect(onDrop).toHaveBeenCalledWith(expect.objectContaining({ destination: "deck", placementHint: { column: 0 } }));
+    }
+    expect(liftedPhase()).toBe("dropping");
+    expect(lifted.style.transform).toBe(held);
+    expect(lifted.style.opacity).toBe("0");
+    if (kind === "workspace") {
+      // The committed card slot still receives the flight.
+      act(() => controller.landLiftedDrag(controller.liftedDrag!.token, { left: 600, top: 320, width: 146, height: 204 }));
+      expect(lifted.style.transform).toBe("translate3d(600px, 320px, 0px) scale(1)");
+      expect(lifted.style.opacity).toBe("");
+    }
+    act(() => vi.advanceTimersByTime(200));
+    expect(liftedPhase()).toBeUndefined();
+  });
+
+  it("flies_a_drop_to_the_placeholder_only_when_it_shows_the_released_row", () => {
+    installGeometryHarness();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const onDrop = vi.fn((request: DraftDropRequest): DraftDropDispatch => ({
+      requestToken: request.requestToken,
+      interactionGeneration: 1,
+      outcome: new Promise(() => undefined),
+    }));
+    render(<Harness interaction={createInteraction()} onDrop={onDrop} onSettled={vi.fn()} expanded liftedElement placeholder />);
+    screen.getByTestId("deck-board").getBoundingClientRect = () => rect(0, 0, 200, 200);
+    screen.getByTestId("deck-column-0").getBoundingClientRect = () => rect(0, 0, 100, 200);
+    screen.getByTestId("deck-column-0-row-0").getBoundingClientRect = () => rect(0, 0, 100, 96);
+    screen.getByTestId("deck-column-0-row-1").getBoundingClientRect = () => rect(0, 104, 100, 200);
+    screen.getByTestId("placeholder").getBoundingClientRect = () => rect(10, 20, 83, 122);
+    const source = screen.getByTestId("source");
+    source.setPointerCapture = vi.fn();
+    source.releasePointerCapture = vi.fn();
+    source.getBoundingClientRect = () => rect(300, 300, 446, 504);
+
+    fireEvent.pointerDown(source, { button: 0, clientX: 330, clientY: 350, isPrimary: true, pointerId: 16, pointerType: "mouse" });
+    fireEvent.pointerMove(source, { clientX: 50, clientY: 50, pointerId: 16, pointerType: "mouse" });
+    fireEvent.pointerUp(source, { clientX: 55, clientY: 60, pointerId: 16, pointerType: "mouse" });
+
+    expect(onDrop).toHaveBeenCalledWith(expect.objectContaining({ placementHint: { column: 0, row: 0 } }));
+    expect(screen.getByTestId("lifted").style.transform).toBe("translate3d(10px, 20px, 0px) scale(0.5)");
+  });
+
+  it.each(["Escape", "pointercancel", "lost capture", "release outside every target"] as const)(
+    "keeps_the_click_trailing_a_pack_drag_cancelled_by_%s_from_activating_the_card",
+    (ending) => {
+      render(<Harness interaction={createInteraction()} onDrop={vi.fn() as never} onSettled={vi.fn()} />);
+      const source = screen.getByTestId("source");
+      source.setPointerCapture = vi.fn();
+      source.releasePointerCapture = vi.fn();
+      screen.getByTestId("target").getBoundingClientRect = () => rect(0, 0, 100, 100);
+
+      fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+      fireEvent.pointerMove(source, { clientX: 40, clientY: 40, pointerId: 1, pointerType: "mouse" });
+      expect(liftedPhase()).toBe("dragging");
+      if (ending === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+      else if (ending === "pointercancel") fireEvent.pointerCancel(source, { pointerId: 1, pointerType: "mouse" });
+      else if (ending === "lost capture") fireEvent.lostPointerCapture(source, { pointerId: 1, pointerType: "mouse" });
+      fireEvent.pointerUp(source, { clientX: ending === "release outside every target" ? 900 : 40, clientY: 40, pointerId: 1, pointerType: "mouse" });
+      expect(screen.getByTestId("announcement")).toHaveTextContent("Pick cancelled.");
+      firePointerActivation(source, "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+      expect(screen.getByTestId("clicks")).toHaveTextContent("0:0");
+
+      // A fresh press, and keyboard activation, still activate the card.
+      fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+      fireEvent.pointerUp(source, { clientX: 10, clientY: 10, pointerId: 1, pointerType: "mouse" });
+      firePointerActivation(source, "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+      expect(screen.getByTestId("clicks")).toHaveTextContent("1:0");
+      fireEvent.click(source, { detail: 0 });
+      expect(screen.getByTestId("clicks")).toHaveTextContent("2:0");
+    },
+  );
 
   it.each(["invalid drop", "release outside every target", "pointercancel", "lost capture", "Escape"] as const)(
     "flies_the_lifted_card_back_to_its_origin_after_%s",

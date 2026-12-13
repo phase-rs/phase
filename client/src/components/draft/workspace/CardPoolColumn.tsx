@@ -282,7 +282,7 @@ export function CardPoolColumn({
               ))}
               {placeholderRow === row.row && dropPlaceholder !== undefined && (
                 <WorkspaceDropPlaceholder
-                  sourceInstanceId={dropPlaceholder.sourceInstanceId}
+                  placeholder={dropPlaceholder}
                   stackIndex={row.cards.length}
                   registerElement={dragController?.registerDropPlaceholder}
                 />

@@ -13,6 +13,7 @@ import { useDraftCardFace } from "../DraftCardFace.tsx";
 import type { WorkspaceCardEntryModel } from "./workspacePlacement";
 import type {
   DraftWorkspaceDragController,
+  TargetResolution,
   WorkspaceDragSource,
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
@@ -69,11 +70,19 @@ export interface WorkspaceDropPlaceholderTarget {
   readonly sourceInstanceId: string;
   readonly column: number;
   readonly row: number | null;
+  /** The lifted drag this placeholder belongs to. */
+  readonly token: number;
+  /** The drop target this placeholder shows, as the drag controller resolved it. */
+  readonly target: TargetResolution;
 }
 
-/** The outlined gap a dragged card leaves where it will land, stacked like a card. */
-export function WorkspaceDropPlaceholder({ sourceInstanceId, stackIndex, placementStyle, registerElement }: {
-  sourceInstanceId: string;
+/**
+ * The outlined gap a dragged card leaves where it will land, stacked like a card.
+ * It names its drag and target, so a drop flies only to the placeholder of the
+ * target it was released on.
+ */
+export function WorkspaceDropPlaceholder({ placeholder, stackIndex, placementStyle, registerElement }: {
+  placeholder: WorkspaceDropPlaceholderTarget;
   stackIndex: number;
   placementStyle?: CSSProperties;
   registerElement?: RefCallback<HTMLElement>;
@@ -82,7 +91,11 @@ export function WorkspaceDropPlaceholder({ sourceInstanceId, stackIndex, placeme
     <div
       ref={registerElement}
       aria-hidden="true"
-      data-drop-placeholder={sourceInstanceId}
+      data-drop-placeholder={placeholder.sourceInstanceId}
+      data-drop-placeholder-token={placeholder.token}
+      data-drop-placeholder-zone={placeholder.target.zone}
+      data-drop-placeholder-column={placeholder.target.column}
+      data-drop-placeholder-row={placeholder.target.row ?? ""}
       className="pointer-events-none relative min-w-0"
       style={placementStyle ?? { marginTop: stackIndex === 0 ? undefined : "-123.3442622951%" }}
     >
