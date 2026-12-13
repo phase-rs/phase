@@ -13,7 +13,7 @@ use std::str::FromStr;
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
-use nom::character::complete::{alphanumeric1, digit1, space0, space1};
+use nom::character::complete::{digit1, space0, space1};
 use nom::combinator::{
     all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
 };
@@ -293,15 +293,12 @@ pub fn parse_creature_subtype_list(input: &str) -> OracleResult<'_, Vec<String>>
 }
 
 /// CR 702.139a + CR 702.139b: Read a starting-deck creature subtype restriction.
-/// Once the lead matches, failure in the list or its tail commits the error.
+/// Once the lead matches, failure in the article, list, or tail commits the error.
 pub fn parse_companion_creature_restriction(input: &str) -> OracleResult<'_, Vec<String>> {
     preceded(
-        terminated(
-            tag_no_case("each creature card in your starting deck is a"),
-            not(alphanumeric1),
-        ),
+        tag_no_case("each creature card in your starting deck is "),
         cut(all_consuming(preceded(
-            space1,
+            (alt((tag_no_case("an"), tag_no_case("a"))), space1),
             terminated(
                 parse_creature_subtype_list,
                 (tag_no_case(" card"), opt(tag(".")), space0),

@@ -5047,14 +5047,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn companion_creature_restriction_colon_form_accepts_an() {
+        let keyword = "Companion:Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            Keyword::from_str(keyword).unwrap(),
+            Keyword::Companion(CompanionCondition::CreatureTypeRestriction(vec![
+                "Elf".to_owned()
+            ]))
+        );
+    }
+
+    #[test]
     fn companion_creature_restriction_colon_form_rejects_malformed_conditions() {
         for tail in [
-            " Cat or Aura card.",
-            " Cat card while you control a land.",
-            " Cat card and all nonland cards share a card type.",
-            "",
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
         ] {
-            let keyword = format!("Companion:Each creature card in your starting deck is a{tail}");
+            let keyword = format!("Companion:Each creature card in your starting deck is {tail}");
             assert_eq!(
                 keyword.parse::<Keyword>().unwrap(),
                 Keyword::Unknown(keyword)

@@ -3491,14 +3491,26 @@ mod tests {
     }
 
     #[test]
+    fn companion_creature_restriction_router_accepts_an() {
+        let line = "Companion — Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            parse_router_keyword_list(line, &["companion".to_owned()]),
+            Some(vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(vec!["Elf".to_owned()])
+            )])
+        );
+    }
+
+    #[test]
     fn companion_creature_restriction_router_rejects_malformed_declarations() {
         for tail in [
-            " Cat or Aura card.",
-            " Cat card while you control a land.",
-            " Cat card and all nonland cards share a card type.",
-            "",
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
         ] {
-            let line = format!("Companion — Each creature card in your starting deck is a{tail}");
+            let line = format!("Companion — Each creature card in your starting deck is {tail}");
             assert_eq!(
                 parse_router_keyword_list(&line, &["companion".to_owned()]),
                 None,
