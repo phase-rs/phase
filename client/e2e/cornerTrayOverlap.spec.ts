@@ -256,6 +256,22 @@ for (const [width, height] of [
         await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
         await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
       }
+      // Something in the rail restyling itself every frame costs no re-measurement of the rows.
+      await page.waitForTimeout(1500);
+      expect(await page.evaluate(async () => {
+        const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] [data-rail-yield]"));
+        let measured = 0;
+        for (const row of rows) {
+          const read = row.getBoundingClientRect.bind(row);
+          row.getBoundingClientRect = () => (measured += 1, read());
+        }
+        const button = document.querySelector<HTMLElement>("[data-mobile-action-right] button")!;
+        for (let step = 0; step < 30; step += 1) {
+          button.style.opacity = String(1 - step / 100);
+          await new Promise(requestAnimationFrame);
+        }
+        return { rows: rows.length > 0, measured };
+      })).toEqual({ rows: true, measured: 0 });
     });
   });
 }

@@ -54,7 +54,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       });
     };
     const resized = new ResizeObserver(schedule);
-    // Enlarging or moving the rail writes its style; its contents come and go.
+    // Enlarging or moving the rail writes the rail's own style, and its parts mount and leave.
+    // Nothing inside is watched for restyling: an animating control would re-measure every frame.
     const changed = new MutationObserver(schedule);
     const reserve = () => {
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
@@ -63,9 +64,13 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         rail = current;
         if (rail) {
           resized.observe(rail);
-          changed.observe(rail, { attributes: true, attributeFilter: ["style", "class"], childList: true, subtree: true });
+          changed.observe(rail, { attributes: true, attributeFilter: ["style", "class"] });
+          const column = rail.querySelector("[data-mobile-action-right]");
+          if (column) changed.observe(column, { childList: true, subtree: true });
         }
       }
+      // A part can change width inside a column that keeps its own (the status line's words).
+      for (const part of rail?.querySelectorAll(RAIL_PARTS) ?? []) resized.observe(part);
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
       for (const row of rows()) {
         resized.observe(row);
