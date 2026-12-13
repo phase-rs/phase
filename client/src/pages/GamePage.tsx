@@ -2228,8 +2228,8 @@ function GamePageContent({
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            {/* With nothing to summarize the row takes no gap either. */}
-            <div data-tap-through className="flex items-center gap-1.5 empty:hidden">
+            {/* With nothing to summarize the row takes no gap on a phone either. */}
+            <div data-tap-through className="flex items-center gap-1.5 touch-phone:empty:hidden">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>

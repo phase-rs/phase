@@ -91,8 +91,9 @@ async function stolenTaps(page: Page): Promise<string[]> {
       let points = 0, taken = 0;
       for (let y = face.top + 1; y <= face.bottom - 1; y += 2) {
         for (let x = face.left + 1; x <= face.right - 1; x += 2) {
-          points += 1;
-          const other = document.elementFromPoint(x, y)?.closest<HTMLElement>(controls);
+          const landing = document.elementFromPoint(x, y);
+          if (card && landing && control.contains(landing)) points += 1;
+          const other = landing?.closest<HTMLElement>(controls);
           if (!other || other === control || other.contains(control) || control.contains(other)) continue;
           const own = other.getBoundingClientRect();
           if (x >= own.left - 1 && x <= own.right + 1 && y >= own.top - 1 && y <= own.bottom + 1) continue;
@@ -101,7 +102,8 @@ async function stolenTaps(page: Page): Promise<string[]> {
           const without = document.elementFromPoint(x, y);
           other.style.pointerEvents = before;
           if (!without || !control.contains(without)) continue;
-          if (card) taken += 1;
+          // Of a card only what a finger could otherwise reach counts: what is on it now, and what an added area took.
+          if (card) { points += 1; taken += 1; }
           else stolen.add(`${name(other)} takes taps from ${name(control)}`);
         }
       }
@@ -343,7 +345,14 @@ for (const { width, height } of PHONES) {
       await expectReach44(page.getByRole("button", { name: "Move dialog out of the way", exact: true }));
       // And the tab that brings the dialog back.
       await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
-      await expectReach44(page.getByRole("button", { name: "Restore dialog", exact: true }));
+      const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
+      await expectReach44(restore);
+      // Docked on the right (640px and wider) its added area grows toward the screen edge only: the collapsed stack's
+      // tab is on the other side.
+      if (width >= 640) expect(await restore.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        return document.elementFromPoint(box.left - 2, box.top + box.height / 2) === button;
+      })).toBe(false);
     });
 
     if (height > width) {
@@ -355,7 +364,7 @@ for (const { width, height } of PHONES) {
     }
 
     for (const scene of ["board", "stack", "target", "attackers", "scry", "mode", "cost", "bottom"] as const) {
-      test(`no added tap area takes a neighbour's taps on the ${scene} screen`, async ({ page }) => {
+      test(`added tap areas leave controls all their taps and cards most of theirs on the ${scene} screen`, async ({ page }) => {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
         await expect.poll(() => stolenTaps(page)).toEqual([]);
