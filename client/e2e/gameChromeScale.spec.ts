@@ -1780,21 +1780,28 @@ async function railHintCountsOverFrames(page: Page, frames = 60) {
   }), frames);
 }
 
+async function railClearance(page: Page) {
+  return page.locator('[data-flex-zone="actionRail"]').evaluate((rail) => {
+    const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+    const box = rail.getBoundingClientRect();
+    return Math.max(box.left - board.right, board.left - box.right, box.top - board.bottom, board.top - box.bottom);
+  });
+}
+
 async function expectRailOutsideBoard(page: Page) {
-  const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
-  const rail = (await page.locator('[data-flex-zone="actionRail"]').boundingBox())!;
-  expect(Math.max(rail.x - board.x - board.width, rail.y - board.y - board.height)).toBeGreaterThanOrEqual(-0.5);
+  await expect.poll(() => railClearance(page)).toBeGreaterThanOrEqual(-0.5);
 }
 
 async function dragIntoBattlefield(page: Page) {
+  await expectRailOutsideBoard(page);
   const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
   const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
   await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height - 12);
   await page.mouse.down();
   await page.mouse.move(board.x + board.width / 2, board.y + board.height / 2, { steps: 12 });
-  await expectRailOutsideBoard(page);
+  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
   await page.mouse.up();
-  await expectRailOutsideBoard(page);
+  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
 }
 
 for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }]) {
@@ -1840,26 +1847,19 @@ test("short landscape with the log open keeps a scrollable stack body and a reac
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
 });
 
-test("a held rail loses its vertical runway on rotation, before pointer-up", async ({ page }) => {
+test("automatic rail clears the board on load and resize; a deliberate drop can overlap it", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
-  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale: 2 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", logPanelLastChoice: "closed" });
+  await expectRailOutsideBoard(page);
+  for (const [width, height] of [[375, 812], [812, 375], [1600, 1200]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.locator("[data-board-grid]").evaluate((grid) => grid.clientWidth)).toBe(width);
+    await expectRailOutsideBoard(page);
+  }
   await openCustomizeLayout(page);
-  const rail = page.locator('[data-flex-zone="actionRail"]');
-  const box = (await rail.boundingBox())!;
-  const dy = () => rail.evaluate((node) => {
-    const transform = getComputedStyle(node).transform;
-    return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).f;
-  });
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 24);
-  await page.mouse.down();
-  await page.mouse.move(550, 640, { steps: 12 });
-  await expect.poll(dy).toBeLessThan(-80);
-  await page.setViewportSize({ width: 375, height: 812 });
-  await expect.poll(dy).toBe(0);
-  await page.mouse.move(170, 240, { steps: 6 });
-  await expect.poll(dy).toBe(0);
-  await page.mouse.up();
-  await expect.poll(dy).toBe(0);
+  await dragIntoBattlefield(page);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect.poll(() => railClearance(page)).toBeLessThan(-40);
 });
 
 const railHintCases = [
@@ -1869,7 +1869,7 @@ const railHintCases = [
   { hint: "report", railScale: 1, dismissedHints: ["flow", "sandbox"], viewport: { width: 1600, height: 1200 } },
 ] as const;
 for (const { hint: hintName, railScale, dismissedHints, viewport } of railHintCases) {
-  test(`${railScale}x rail, ${hintName} hint: dragging cannot enter the opponent rows`, async ({ page }) => {
+  test(`${railScale}x rail, ${hintName} hint: a deliberate drag can cross the board`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale, dismissedHints });
     await expect(page.locator(`[data-rail-nudge="${hintName}"]`)).toBeVisible();
@@ -1946,25 +1946,23 @@ async function stopHintFrames(page: Page) {
   });
 }
 
-// The entire battlefield is protected, including veiled cards, summary grips,
-// command buttons and decorations. Their opacity no longer changes legality.
+// The automatic dock must leave opponent surfaces reachable. A player can
+// deliberately cover them in Customize Layout.
 for (const { scene, surface, options } of [
   { scene: "tapped", surface: '[data-permanent-card="113"]', options: {} },
   { scene: "tapped", surface: '[data-permanent-card="104"]', options: {} },
-  { scene: "pair", surface: '[data-grouped-ids~="104"]', options: {} },
+  { scene: "pair", surface: 'button[aria-label="Expand Grizzly Bears group"]', options: {} },
   { scene: "tapped", surface: "[data-zone-summary] button", options: { collapsedZone: "lands" } },
   { scene: "planeswalker", surface: '[data-permanent-card="104"]', options: { display: "art_crop" } },
   { scene: "commanders", surface: '[data-command-dock="opponent"] [data-object-id="163"]', options: { commandZoneDisplay: "inline" } },
   { scene: "commanders", surface: '[data-command-dock="opponent"] > button', options: { commandZoneDisplay: "compact" } },
 ] as const) {
-  test(`split: dragging the rail leaves ${scene} ${surface} reachable`, async ({ page }) => {
+  test(`split: the automatic rail leaves ${scene} ${surface} reachable`, async ({ page }) => {
     await page.setViewportSize({ width: 1600, height: 1200 });
     await loadBoard(page, { seats: 4, scene, layout: "split", ...options });
     const target = page.getByTestId("player-area-3").locator(surface).first();
     await expect(target).toBeVisible();
-    await openCustomizeLayout(page);
-    await dragIntoBattlefield(page);
-    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await expectRailOutsideBoard(page);
     await expect.poll(() => cardTakesTapAtCentre(target)).toBe(true);
     await expect(page.locator("[data-rail-nudge]")).toBeVisible();
   });

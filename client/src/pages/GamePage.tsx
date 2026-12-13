@@ -2021,7 +2021,6 @@ function GamePageContent({
         flexZone="actionRail"
         scaleKey="actionRail"
         maxScale={railMaxScale}
-        offsetBounds={{ left: 0, right: 0, top: -plan.railRunway, bottom: 0 }}
         resizeCorner="bl"
         className="pointer-events-none relative flex shrink-0 flex-col items-end gap-1.5 max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2 [&_button:enabled]:[pointer-events:var(--tap-through-events,auto)] [&_.group]:[pointer-events:var(--tap-through-events,auto)]"
         style={{

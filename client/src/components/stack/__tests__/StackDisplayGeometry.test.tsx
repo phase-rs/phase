@@ -360,48 +360,8 @@ it("preserves screen position across both anchor axes, moves from the original g
   expect(position()).toEqual({ x: 200, y: 250 });
 });
 
-it("reprojects a held rail on rotation, including later samples using the old constraints", () => {
-  useUiStore.setState({ flexEditMode: true });
-  const saved = { dx: 0, dy: -60 };
-  usePreferencesStore.getState().setFlexWidgetOffset("actionRail", saved);
-  const { result, rerender } = renderHook(
-    (top: number) => useDraggableWidget({ kind: "widget", key: "actionRail" }, { left: 0, right: 0, top, bottom: 0 }),
-    { initialProps: -240 },
-  );
-  act(() => {
-    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
-    result.current.y.set(-200);
-  });
-  expect(result.current.y.get()).toBe(-200);
-  rerender(-100);
-  expect(result.current.y.get()).toBe(-100);
-  rerender(0);
-  expect(result.current.y.get()).toBe(0);
-  act(() => result.current.y.set(-181));
-  expect(result.current.y.get()).toBe(0);
-  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual(saved);
-  act(() => result.current.onDragEnd());
-  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: 0, dy: 0 });
-});
-
-it("projects the rail into the reserved runway before drag and persists only legal drops", () => {
-  useUiStore.setState({ flexEditMode: true });
-  usePreferencesStore.getState().setFlexWidgetOffset("actionRail", { dx: -230, dy: -400 });
-  const bounds = { left: 0, right: 0, top: -120, bottom: 0 };
-  const { result } = renderHook(() => useDraggableWidget({ kind: "widget", key: "actionRail" }, bounds));
-  expect(result.current.dragConstraints).toEqual(bounds);
-  expect([result.current.x.get(), result.current.y.get()]).toEqual([0, -120]);
-  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: -230, dy: -400 });
-  act(() => {
-    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
-    result.current.x.set(-200);
-    result.current.y.set(-65);
-    result.current.onDragEnd();
-  });
-  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: 0, dy: -65 });
-});
-
 it.each([
+  { kind: "widget", key: "actionRail" },
   { kind: "opponentHud", tableSize: "multiplayer" },
   { kind: "opponentHud", tableSize: "oneVsOne" },
   { kind: "widget", key: "playerHud" },

@@ -218,12 +218,11 @@ for (const { width, height, input } of SCREENS.filter((screen) => screen.seats =
   });
 }
 
-test("the compact rail's resize hitbox stays inside its dock during a drag", async ({ page }) => {
+test("the compact rail's resize hitbox stays inside the widget during a drag", async ({ page }) => {
   await page.setViewportSize({ width: 812, height: 375 });
   await editLayout(page, 2);
   const widget = page.locator('[data-flex-zone="actionRail"]');
   const grip = widget.getByRole("slider", { name: "Resize", exact: true });
-  const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
   const before = (await widget.boundingBox())!;
   await page.mouse.move(before.x + before.width / 2, before.y + before.height - 15);
   await page.mouse.down();
@@ -232,7 +231,7 @@ test("the compact rail's resize hitbox stays inside its dock during a drag", asy
   const held = (await widget.boundingBox())!;
   const hit = (await grip.boundingBox())!;
   expect(hit.x).toBeGreaterThanOrEqual(held.x);
-  expect(hit.x).toBeGreaterThanOrEqual(board.x + board.width);
+  expect(hit.x + hit.width).toBeLessThanOrEqual(held.x + held.width);
   expect(hit.y + hit.height).toBeLessThanOrEqual(held.y + held.height);
   await page.mouse.up();
 });

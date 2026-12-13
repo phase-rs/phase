@@ -40,7 +40,6 @@ export interface DraggableWidgetProps {
   drag: boolean;
   dragMomentum: false;
   dragElastic: 0;
-  dragConstraints?: WidgetOffsetBounds;
   onDragStart: (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => void;
   onDrag?: (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => void;
   onDragEnd: () => void;
@@ -106,13 +105,8 @@ export function useDraggableWidget(
     originX: number; originY: number;
     screenX: number; screenY: number;
   } | null>(null);
-  // The rail has no free-floating placement. Give Framer the legal region
-  // before its first pointer sample, not a correction after it paints. Unlike
-  // the stack it must never compensate a moving anchor into the battlefield.
-  const rail = target.kind === "widget" && target.key === "actionRail";
-  const constraints = rail ? offsetBounds ?? { left: 0, right: 0, top: 0, bottom: 0 } : undefined;
-  const { left, right, top, bottom } = constraints ?? offsetBounds ?? {};
-  const bounded = !rail && offsetBounds !== undefined;
+  const { left, right, top, bottom } = offsetBounds ?? {};
+  const bounded = offsetBounds !== undefined;
   const measureAnchor = useCallback(() => {
     const el = ref.current;
     if (!el) return { x: 0, y: 0 };
@@ -123,24 +117,6 @@ export function useDraggableWidget(
     // may already have advanced. The remainder includes dock/board/scale shifts.
     return { x: rect.left - matrix.e, y: rect.top - matrix.f };
   }, []);
-
-  // Framer caches object constraints at pointer-down and renders a sample
-  // before calling onDrag. Project both a stationary hold on a new layout
-  // and subsequent writes made with the obsolete gesture-start bounds.
-  useLayoutEffect(() => {
-    if (!rail || left === undefined || right === undefined || top === undefined || bottom === undefined) return;
-    const projectX = (value: number) => {
-      if (value < left || value > right) x.set(Math.max(left, Math.min(right, value)));
-    };
-    const projectY = (value: number) => {
-      if (value < top || value > bottom) y.set(Math.max(top, Math.min(bottom, value)));
-    };
-    projectX(x.get());
-    projectY(y.get());
-    const stopX = x.on("change", projectX);
-    const stopY = y.on("change", projectY);
-    return () => { stopX(); stopY(); };
-  }, [rail, left, right, top, bottom, x, y]);
 
   // CSS anchors can change even when the four translation limits do not.
   // Compensate every layout commit before paint without refitting the hold.
@@ -270,7 +246,6 @@ export function useDraggableWidget(
     dragMomentum: false,
     dragElastic: 0,
     onDragStart,
-    dragConstraints: constraints,
     onDrag: bounded ? onDrag : undefined,
     onDragEnd,
     onClickCapture: flexEditMode ? onClickCapture : undefined,

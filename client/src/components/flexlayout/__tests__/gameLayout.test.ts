@@ -22,7 +22,7 @@ function intersects(a: LayoutRect, b: LayoutRect) {
 
 describe("game column reservations", () => {
   it.each([[375, 812], [812, 375], [1024, 1366], [1366, 1024], [1024, 768], [3840, 2160]])(
-    "keeps the board and the entire legal rail path disjoint at %i × %i", (width, height) => {
+    "keeps the automatic rail dock clear of the board at %i × %i", (width, height) => {
       for (const split of [true, false]) for (const stackSide of ["left", "right"] as const) {
         for (const stackWidth of [0, 240, 800]) for (const railHeight of [126, 376]) {
           const plan = resolveGameLayout({ ...inputs(width, height), split, stackWidth, stackSide, railHeight });
