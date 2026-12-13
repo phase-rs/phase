@@ -66,12 +66,12 @@ use crate::types::ability::{
     DamageRedirectTarget, DamageTargetFilter, DamageTargetPlayerScope, DieRollIgnoreRule,
     DrawReplacementScope, Duration, Effect, EffectScope, FilterProp, LibraryInstructionActor,
     LibraryPosition, ManaModification, ManaReplacementScope, ManaSpendPermission,
-    PermissionGrantee, PlayerFilter, PreventionAmount, PreventionFormula, PreventionScope,
-    QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
-    ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    ReplacementPlayerScope, RoundingMode, SourceExclusion, StaticCondition, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetFilter, TokenAttackDestination, TriggerConstraint,
-    TriggerDefinition, TypeFilter, TypedFilter,
+    PermissionGrantee, PlayerFilter, PreventionAmount, PreventionApplicationScope,
+    PreventionFormula, PreventionScope, QuantityExpr, QuantityModification, QuantityRef,
+    RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ReplacementPlayerScope, RoundingMode, SourceExclusion, StaticCondition,
+    StaticDefinition, SubAbilityLink, TapStateChange, TargetFilter, TokenAttackDestination,
+    TriggerConstraint, TriggerDefinition, TypeFilter, TypedFilter,
 };
 use crate::types::ability::{CardPlayMode, CastingPermission, PlayerScope};
 use crate::types::ability_visit::{visit_ability_def_scoped, ResolutionScope};
@@ -16668,6 +16668,19 @@ fn parse_damage_prevention_replacement_with_provenance(
         }
     };
 
+    // CR 700.1: read the source-led form from the event clause, even when
+    // its subject is unrestricted ("a source"). A source named after
+    // "would be dealt" only restricts eligibility.
+    let source_led = map_parser(
+        take_till(|c| matches!(c, ',' | '.')),
+        preceded(
+            tag::<_, _, OracleError<'_>>("if "),
+            terminated(take_until(" would deal "), tag(" would deal ")),
+        ),
+    )
+    .parse(working_lower)
+    .is_ok();
+
     // --- 5. Build the replacement definition ---
     let mut def = ReplacementDefinition::new(ReplacementEvent::DamageDone)
         .description(original_text.to_string());
@@ -16890,6 +16903,9 @@ fn parse_damage_prevention_replacement_with_provenance(
                 followup_def.condition.take(),
                 condition,
             ));
+        }
+        if source_led {
+            def.prevention_application_scope = PreventionApplicationScope::PerSource;
         }
         def = def.execute(followup_def);
     }
@@ -20709,6 +20725,66 @@ mod tests {
             def.damage_target_filter.is_none(),
             "must not use broad CreatureOnly damage_target_filter: {text}"
         );
+    }
+
+    #[test]
+    fn prevention_rider_application_scope_follows_the_printed_subject() {
+        let cases = [
+            (
+                "Nine Lives",
+                "If a source would deal damage to you, prevent that damage and put an incarnation counter on this enchantment.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "Ironscale Hydra",
+                "If a creature would deal combat damage to this creature, prevent that damage and put a +1/+1 counter on this creature.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "Swans of Bryn Argoll",
+                "If a source would deal damage to this creature, prevent that damage. The source's controller draws cards equal to the damage prevented this way.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "The Mindskinner",
+                "If a source you control would deal damage to an opponent, prevent that damage and each opponent mills that many cards.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "Weeping Angel",
+                "If this creature would deal combat damage to a creature, prevent that damage and that creature's owner shuffles it into their library.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "Hostility",
+                "If a spell you control would deal damage to an opponent, prevent that damage. Create a 3/1 red Elemental Shaman creature token with haste for each 1 damage prevented this way.",
+                PreventionApplicationScope::PerSource,
+            ),
+            (
+                "Undergrowth Champion",
+                "If damage would be dealt to this creature while it has a +1/+1 counter on it, prevent that damage and remove a +1/+1 counter from this creature.",
+                PreventionApplicationScope::PerRecipient,
+            ),
+            (
+                "Unbreathing Horde",
+                "If this creature would be dealt damage, prevent that damage and remove a +1/+1 counter from it.",
+                PreventionApplicationScope::PerRecipient,
+            ),
+            (
+                "Vigor",
+                "If damage would be dealt to another creature you control, prevent that damage. Put a +1/+1 counter on that creature for each 1 damage prevented this way.",
+                PreventionApplicationScope::PerRecipient,
+            ),
+        ];
+        for (name, text, expected) in cases {
+            let def = parse_replacement_line(text, name)
+                .unwrap_or_else(|| panic!("{name}: prevention replacement should parse"));
+            assert!(
+                def.execute.is_some(),
+                "{name}: expected an additional effect"
+            );
+            assert_eq!(def.prevention_application_scope, expected, "{name}");
+        }
     }
 
     /// CR 615.1a + CR 615.5: Ironscale Hydra (verbatim Oracle text) — the

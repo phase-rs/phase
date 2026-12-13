@@ -663,6 +663,45 @@ fn gloom_surgeon_exiles_for_unpreventable_malignus_damage() {
     );
 }
 
+/// CR 510.2 + CR 700.1: Nine Lives applies separately to each attacking source.
+#[test]
+fn nine_lives_adds_one_counter_per_simultaneous_damage_source() {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = rider_board();
+    let enchantment = scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db);
+    let first = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let second = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    let incarnation = CounterType::Generic("incarnation".to_owned());
+
+    assert_eq!(
+        runner.state().objects[&enchantment]
+            .counters
+            .get(&incarnation),
+        None
+    );
+    let combat = fight(&mut runner, &[first, second], &[], None);
+    assert_batch_settled(&runner);
+    let prevented_to_player = combat
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } => Some(amount),
+            _ => None,
+        })
+        .sum::<u32>();
+    assert_eq!(prevented_to_player, 2);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(
+        runner.state().objects[&enchantment].counters[&incarnation],
+        2
+    );
+}
+
 /// CR 510.2 + CR 615.5: one shield covers both preventable hits.
 #[test]
 fn undergrowth_champion_loses_one_counter_for_simultaneous_preventable_damage() {

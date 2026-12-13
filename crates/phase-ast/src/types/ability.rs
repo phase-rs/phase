@@ -47823,6 +47823,22 @@ pub enum ReplacementPurpose {
     CastGrantedGraveyardRedirect,
 }
 
+/// CR 700.1 + CR 615.5: the event that a prevention rider applies to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PreventionApplicationScope {
+    /// Damage dealt to the same recipient in one event.
+    #[default]
+    PerRecipient,
+    /// Each source's damage to the recipient in that event.
+    PerSource,
+}
+
+impl PreventionApplicationScope {
+    fn is_per_recipient(&self) -> bool {
+        *self == Self::PerRecipient
+    }
+}
+
 /// Replacement effect definition with typed fields. Zero params HashMap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReplacementDefinition {
@@ -47903,6 +47919,13 @@ pub struct ReplacementDefinition {
     /// None = any source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
+    /// CR 700.1: how often the prevention's additional effect applies within
+    /// a damage event. The source filter independently determines eligibility.
+    #[serde(
+        default,
+        skip_serializing_if = "PreventionApplicationScope::is_per_recipient"
+    )]
+    pub prevention_application_scope: PreventionApplicationScope,
     /// CR 614.1a: Restricts which damage target this replacement matches.
     /// Dedicated enum because TargetRef can be Player (not handled by matches_target_filter).
     /// None = any target.
@@ -48271,6 +48294,7 @@ impl ReplacementDefinition {
             active_zones: vec![],
             damage_modification: None,
             damage_source_filter: None,
+            prevention_application_scope: PreventionApplicationScope::default(),
             damage_target_filter: None,
             target_recipient_incarnation: None,
             combat_scope: None,

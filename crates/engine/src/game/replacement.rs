@@ -13,10 +13,11 @@ use crate::types::ability::{
     DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
     DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
     EntryAttackDestination, LibraryPosition, ManaSpendPermission, PermissionGrantee, PlayerFilter,
-    PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
-    QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
-    ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
+    PostReplacementContinuation, PreventionAmount, PreventionApplicationScope, PreventionFormula,
+    QuantityExpr, QuantityModification, QuantityRef, RedirectionLifetime,
+    ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition, ReplacementMode,
+    ResolvedAbility, RoundingMode, ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter,
+    TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -1174,7 +1175,7 @@ fn hold_damage_rider(
             timing,
             drain,
             host_incarnation: None,
-            recipient_prevention: None,
+            prevention_application: None,
         });
     }
     None
@@ -8989,7 +8990,7 @@ fn hold_unpreventable_counter_removal(
             replaced,
         ),
         host_incarnation: Some(host.incarnation),
-        recipient_prevention: None,
+        prevention_application: None,
     };
     let ledger = state
         .damage_batch_ledger
@@ -9059,9 +9060,14 @@ fn queue_unpreventable_prevention_rider(
     else {
         unreachable!("a damage prevention rider requires damage");
     };
-    let recipient_prevention = stored_replacement_definition(state, rid)
-        .filter(|def| is_recipient_scoped_prevention_rider(state, def))
-        .map(|_| AppliedReplacementKey::for_event(event, rid));
+    let application = stored_replacement_definition(state, rid)
+        .filter(|def| is_coalescible_prevention_rider(state, def))
+        .map(|def| {
+            (
+                AppliedReplacementKey::for_event(event, rid),
+                def.prevention_application_scope,
+            )
+        });
     let drain = mandatory_post_drain(
         continuation,
         rid.source,
@@ -9081,22 +9087,21 @@ fn queue_unpreventable_prevention_rider(
             .as_mut()
             .or(ledger.held_riders.as_mut())
     }) {
-        queue_batch_prevention_rider(riders, authority, drain, recipient_prevention);
+        queue_batch_prevention_rider(riders, authority, drain, application);
     } else {
         stash_ready_damage_rider(state, drain);
     }
 }
 
-// CR 510.2 + CR 615.5: an all-damage template rider can bind to the
-// recipient across sources if neither the shield nor the rider names a source.
-fn is_recipient_scoped_prevention_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+// CR 510.2 + CR 615.5: full prevention can share a template rider across
+// portions. Source-dependent continuations currently drain with their leg.
+fn is_coalescible_prevention_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
     matches!(
         def.shield_kind,
         ShieldKind::Prevention {
             amount: PreventionAmount::All
         }
-    ) && def.damage_source_filter.is_none()
-        && state.replacement_rider(def).is_none()
+    ) && state.replacement_rider(def).is_none()
         && !def
             .execute
             .as_deref()
@@ -9109,12 +9114,22 @@ fn queue_batch_prevention_rider(
     riders: &mut Vec<HeldBatchRider>,
     authority: PlayerId,
     mut drain: PostReplacementDrain,
-    recipient_prevention: Option<AppliedReplacementKey>,
+    application: Option<(AppliedReplacementKey, PreventionApplicationScope)>,
 ) {
-    if let Some(prior) = recipient_prevention.and_then(|key| {
+    // CR 700.1: use the source already carried by the drain as part of the
+    // key only when the printed application is source-led.
+    let prevention_application = application.map(|(key, scope)| {
+        match scope {
+            PreventionApplicationScope::PerRecipient => drain.event_source = None,
+            PreventionApplicationScope::PerSource => {}
+        }
+        key
+    });
+    if let Some(prior) = prevention_application.and_then(|key| {
         riders.iter_mut().find(|rider| {
-            rider.recipient_prevention == Some(key)
+            rider.prevention_application == Some(key)
                 && rider.drain.event_target == drain.event_target
+                && rider.drain.event_source == drain.event_source
         })
     }) {
         prior.drain.damage_offered = prior
@@ -9129,15 +9144,12 @@ fn queue_batch_prevention_rider(
             .map(|(previous, portion)| previous.saturating_add(portion));
         return;
     }
-    if recipient_prevention.is_some() {
-        drain.event_source = None;
-    }
     riders.push(HeldBatchRider {
         authority,
         timing: RiderTiming::AfterEvent,
         drain,
         host_incarnation: None,
-        recipient_prevention,
+        prevention_application,
     });
 }
 
@@ -15226,21 +15238,25 @@ fn apply_single_replacement(
     // CR 510.2 + CR 615.5: successful prevention and its unpreventable
     // counterpart share the combat batch's rider queue. Proportional
     // self-removal carries its own per-portion amount and incarnation.
-    let combat_recipient_prevention = damage_batch_application
+    let combat_prevention_application = damage_batch_application
         .filter(|_| {
             state
                 .damage_batch_ledger
                 .as_ref()
                 .is_some_and(|ledger| ledger.combat_may_coalesce_prevention_riders)
         })
-        .filter(|_| {
-            stored_replacement_definition(state, rid).is_some_and(|def| {
-                matches!(def.mode, ReplacementMode::Mandatory)
-                    && is_recipient_scoped_prevention_rider(state, def)
-                    && proportional_counter_removal(def).is_none()
+        .and_then(|(key, _, _)| {
+            let def = stored_replacement_definition(state, rid)?;
+            (matches!(def.mode, ReplacementMode::Mandatory)
+                && is_coalescible_prevention_rider(state, def)
+                && proportional_counter_removal(def).is_none())
+            .then(|| {
+                (
+                    (key, def.prevention_application_scope),
+                    proposed.affected_player(state),
+                )
             })
-        })
-        .map(|(key, _, _)| (key, proposed.affected_player(state)));
+        });
     // CR 614.5 + CR 609.7b: a one-shot replacement is consumed when it
     // *successfully applies*. The single exception is a `PreventionOneShot`
     // damage shield whose applier returns the event UNMODIFIED — the
@@ -15702,16 +15718,16 @@ fn apply_single_replacement(
                         },
                     );
                     let combat_rider_queue =
-                        combat_recipient_prevention.and_then(|(key, authority)| {
+                        combat_prevention_application.and_then(|(application, authority)| {
                             let riders = state
                                 .damage_batch_ledger
                                 .as_mut()?
                                 .unpreventable_combat_riders
                                 .as_mut()?;
-                            Some((riders, key, authority))
+                            Some((riders, application, authority))
                         });
-                    if let Some((riders, key, authority)) = combat_rider_queue {
-                        queue_batch_prevention_rider(riders, authority, drain, Some(key));
+                    if let Some((riders, application, authority)) = combat_rider_queue {
+                        queue_batch_prevention_rider(riders, authority, drain, Some(application));
                         return Err(ApplyResult::Prevented);
                     }
                     let drain = if is_damage_event {
@@ -22102,6 +22118,58 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn source_scoped_prevention_riders_merge_only_the_same_source_and_recipient() {
+        let shield = ObjectId(30);
+        let player = PlayerId(0);
+        let other = PlayerId(1);
+        let first = ObjectId(10);
+        let second = ObjectId(20);
+        let application = Some((
+            AppliedReplacementKey::object(shield, 0),
+            PreventionApplicationScope::PerSource,
+        ));
+        let mut riders = Vec::new();
+        for (source, recipient, offered, prevented) in [
+            (first, player, 2, 2),
+            (second, player, 1, 1),
+            (first, other, 2, 2),
+            (first, player, 3, 0),
+        ] {
+            let drain = mandatory_post_drain(
+                PostReplacementContinuation::Template(Box::new(AbilityDefinition::new(
+                    crate::types::ability::AbilityKind::Spell,
+                    Effect::PutCounter {
+                        counter_type: CounterType::Plus1Plus1,
+                        count: QuantityExpr::Fixed { value: 1 },
+                        target: TargetFilter::SelfRef,
+                    },
+                ))),
+                shield,
+                Some(player),
+                HashSet::new(),
+                ReplacedEventContext {
+                    source: Some(source),
+                    target: Some(TargetRef::Player(recipient)),
+                    amount: Some(prevented),
+                    damage_offered: Some(offered),
+                },
+            );
+            queue_batch_prevention_rider(&mut riders, recipient, drain, application);
+        }
+        let [merged, different_source, different_recipient] = riders.as_slice() else {
+            panic!("expected one rider per source and recipient, got {riders:?}");
+        };
+        assert_eq!(merged.drain.event_source, Some(first));
+        assert_eq!(merged.drain.damage_offered, Some(5));
+        assert_eq!(merged.drain.event_amount, Some(2));
+        assert_eq!(different_source.drain.event_source, Some(second));
+        assert_eq!(
+            different_recipient.drain.event_target,
+            Some(TargetRef::Player(other))
+        );
+    }
 
     /// CR 614.1 + CR 616.1: an optional replacement's accept and
     /// decline both name its candidate. With an executable candidate (a

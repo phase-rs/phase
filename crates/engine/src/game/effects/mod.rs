@@ -13903,6 +13903,7 @@ fn replacement_matchers_read_filter_population(
         active_zones: _,
         damage_modification,
         damage_source_filter,
+        prevention_application_scope: _,
         damage_target_filter: _,
         target_recipient_incarnation: _,
         combat_scope: _,

@@ -9613,6 +9613,7 @@ fn replacement_definition_axes<'a>(
         destination_zone: _,
         active_zones: _,
         damage_target_filter: _,
+        prevention_application_scope: _,
         target_recipient_incarnation: _,
         combat_scope: _,
         draw_scope: _,

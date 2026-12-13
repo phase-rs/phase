@@ -33872,10 +33872,14 @@ pub struct HeldBatchRider {
     /// incarnation of the host named by `drain.source`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host_incarnation: Option<u64>,
-    /// CR 510.2 + CR 615.12a: recipient-scoped applications coalesce by this key
-    /// and the recipient already carried by the drain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub recipient_prevention: Option<AppliedReplacementKey>,
+    /// CR 700.1 + CR 615.5: coalesce by this shield key and the recipient
+    /// carried by the drain. Source-led applications also retain the source.
+    #[serde(
+        default,
+        rename = "recipient_prevention",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub prevention_application: Option<AppliedReplacementKey>,
 }
 
 // A pre-entry board keeps its objects and their derived indexes together. Every
