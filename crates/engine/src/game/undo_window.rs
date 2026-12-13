@@ -19,10 +19,7 @@
 use crate::types::actions::GameAction;
 use crate::types::game_state::{GameState, LocalCheckpointBoundary, PendingCastOwner};
 use crate::types::identifiers::ObjectId;
-use crate::types::resolved_commands::{
-    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
-    ResolvedRulesCommand,
-};
+use crate::types::resolved_commands::{ResolvedInformationEdit, ResolvedRulesCommand};
 use crate::types::zones::Zone;
 
 /// Why an applied action closed the Undo window.
@@ -222,25 +219,12 @@ pub(crate) fn is_reversal_barrier(
         }
         ResolvedRulesCommand::Information(info) => {
             info.edit == ResolvedInformationEdit::Reveal
-                && (info.occurrences.iter().any(|occurrence| {
+                && info.occurrences.iter().any(|occurrence| {
                     state
                         .objects
                         .get(&occurrence.object_id)
                         .is_some_and(|object| scope.covers(object.zone))
                 })
-                // CR 708.9: A face-down permanent leaving the battlefield is
-                // revealed to all players as it moves, so by the time this
-                // scan runs the object sits in its destination zone. A
-                // journaled public Reveal is by construction a *new*
-                // disclosure (`resolve_and_apply_information` journals only
-                // inactive-to-active transitions), so for local Undo it is a
-                // barrier regardless of destination. It is NOT a library
-                // barrier: CR 733.1's cast-reversal exception covers only
-                // cards from a library, and a battlefield/stack departure
-                // must not block cancelling the cast it paid for.
-                || (scope == HiddenZoneScope::HiddenZones
-                    && info.audience == ResolvedInformationAudience::Public
-                    && info.lifetime == ResolvedInformationLifetime::UntilZoneChange))
         }
         // CR 701.20e: looking follows the rules for revealing, shown to one
         // player. Every private look closes local Undo (a prompt answered after
@@ -255,6 +239,14 @@ pub(crate) fn is_reversal_barrier(
                     .is_some_and(|object| object.zone == Zone::Library)
             }),
         },
+        // CR 708.9 + CR 702.37e + CR 702.168d + CR 701.40b + CR 701.58b + CR 702.106c:
+        // a face-down object revealed on turn-up or departure closes local Undo
+        // without creating a persistent reveal marker. It is NOT a library
+        // barrier: CR 733.1's cast-reversal exception covers only library acts
+        // (and a move into a library is already caught by `ZoneChange`).
+        ResolvedRulesCommand::FaceDownDisclosure(_) => {
+            matches!(scope, HiddenZoneScope::HiddenZones)
+        }
         ResolvedRulesCommand::ManaInsert(_)
         | ResolvedRulesCommand::ManaSpend(_)
         | ResolvedRulesCommand::PlayerEdit(_)
@@ -389,7 +381,8 @@ mod tests {
     use crate::types::format::FormatConfig;
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
     use crate::types::resolved_commands::{
-        ResolvedInformationCommand, ResolvedPrivateLookCommand, ResolvedRulesJournal,
+        ResolvedFaceDownDisclosureCommand, ResolvedInformationAudience, ResolvedInformationCommand,
+        ResolvedInformationLifetime, ResolvedPrivateLookCommand, ResolvedRulesJournal,
     };
 
     /// A hand arrangement made after the stepped-back action survives the
@@ -567,13 +560,11 @@ mod tests {
                 GameObject::new(id, CardId(1), state.players[0].id, "Mountain".into(), zone);
             state.objects.insert(id, object);
         }
-        let departure = ResolvedRulesCommand::Information(ResolvedInformationCommand {
-            occurrences: vec![ObjectIncarnationRef::of(ObjectId(9), 0)],
-            audience: ResolvedInformationAudience::Public,
-            lifetime: ResolvedInformationLifetime::UntilZoneChange,
-            edit: ResolvedInformationEdit::Reveal,
-            cause,
-        });
+        let departure =
+            ResolvedRulesCommand::FaceDownDisclosure(ResolvedFaceDownDisclosureCommand {
+                object_id: ObjectId(9),
+                cause,
+            });
         assert!(is_reversal_barrier(
             &state,
             &departure,

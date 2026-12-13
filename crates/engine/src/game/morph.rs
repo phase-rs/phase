@@ -1275,15 +1275,10 @@ pub fn turn_face_up(
     });
 
     // CR 702.37e / CR 702.168d / CR 701.40b / CR 701.58b: Turning a face-down
-    // permanent face up shows it to all players. Record this as a public reveal so it closes the local
-    // Undo window (HiddenZones scope) and prevents stepping back across the
-    // disclosure.
-    let _ = state.resolve_and_apply_information(
-        &[object_id],
-        crate::types::resolved_commands::ResolvedInformationAudience::Public,
-        crate::types::resolved_commands::ResolvedInformationLifetime::UntilZoneChange,
-        crate::types::resolved_commands::ResolvedInformationEdit::Reveal,
-    );
+    // permanent face up shows it to all players. Record a transient disclosure
+    // for local Undo without installing a persistent reveal marker that would
+    // leak the card's identity if it later returns to a hidden hand (CR 402.3).
+    state.record_face_down_disclosure(object_id);
 
     Ok(())
 }

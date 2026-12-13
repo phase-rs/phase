@@ -15404,6 +15404,24 @@ impl GameState {
     /// look, which closes the local Undo's window (`game::undo_window`) and bars a
     /// CR 733.1 cast reversal while the cards are still in a library. It never
     /// touches the public reveal sets, which every viewer reads.
+    /// CR 708.9 + CR 702.37e + CR 702.168d + CR 701.40b + CR 701.58b + CR 702.106c:
+    /// Records a transient public disclosure of a face-down object (turned face up,
+    /// or revealed as it leaves the battlefield/stack) so local Undo cannot step
+    /// back past the disclosure. Never writes to `public_revealed_cards` or
+    /// `revealed_cards`, so a card entering or later returning to a hidden hand
+    /// remains redacted for opponents and spectators under CR 402.3.
+    pub(crate) fn record_face_down_disclosure(&mut self, object_id: ObjectId) {
+        let cause = self.current_or_begin_rules_execution_node();
+        self.resolved_rules_journal
+            .record_face_down_disclosure(
+                crate::types::resolved_commands::ResolvedFaceDownDisclosureCommand {
+                    object_id,
+                    cause,
+                },
+            )
+            .expect("a face-down disclosure must have a live journal cause");
+    }
+
     pub(crate) fn record_private_look(&mut self, player: PlayerId, cards: &[ObjectId]) {
         self.record_private_look_with_audience(player, cards, None);
     }

@@ -402,5 +402,8 @@ pub fn turn_hidden_agenda_face_up(
         });
     }
     crate::game::layers::mark_layers_full(state);
+    // CR 702.106c: Turning a face-down conspiracy face up in the command zone
+    // reveals it and its chosen name to all players.
+    state.record_face_down_disclosure(id);
     true
 }

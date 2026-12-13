@@ -16,7 +16,6 @@ use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ResolvedControllerOverrideCommand, ResolvedControllerOverrideReplayInvariantError,
     ResolvedEntryProvenanceCommand, ResolvedEntryProvenanceReplayInvariantError,
-    ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
     ResolvedObjectCeaseCommand, ResolvedObjectCeaseReplayInvariantError, ResolvedZoneChangeCommand,
     ResolvedZoneChangeReplayInvariantError, RetainedStickerTimestamp,
 };
@@ -519,8 +518,6 @@ pub(crate) fn apply_zone_exit_cleanup(
         face_down_reveal = obj_mut.face_down
             && (from == Zone::Battlefield || (from == Zone::Stack && to != Zone::Battlefield));
         if face_down_reveal {
-            // Journal the public reveal before clearing face_down, so Undo cannot
-            // step back past the disclosure.
             obj_mut.face_down = false;
             if let Some(back_face) = obj_mut.back_face.take() {
                 apply_back_face_to_object(obj_mut, back_face);
@@ -887,15 +884,12 @@ pub(crate) fn apply_zone_exit_cleanup(
             .remove(&object_id);
     }
 
-    // CR 708.9: Journal the public reveal of a face-down permanent leaving the battlefield,
-    // so Undo cannot step back past the disclosure.
+    // CR 708.9: Record the transient public disclosure of a face-down permanent
+    // leaving the battlefield (or face-down spell leaving the stack for a
+    // non-battlefield zone) so local Undo cannot step back past it, without
+    // installing a persistent reveal marker on a hidden destination (CR 402.3).
     if face_down_reveal {
-        let _ = state.resolve_and_apply_information(
-            &[object_id],
-            ResolvedInformationAudience::Public,
-            ResolvedInformationLifetime::UntilZoneChange,
-            ResolvedInformationEdit::Reveal,
-        );
+        state.record_face_down_disclosure(object_id);
     }
 }
 
