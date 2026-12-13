@@ -13390,6 +13390,7 @@ mod tests {
                 total: 0,
                 applied_total: 0,
                 in_flight: None,
+                result_producer: None,
             },
         ));
         assert!(counter_removals.active_counter_removals().is_none());

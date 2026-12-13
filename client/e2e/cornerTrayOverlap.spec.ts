@@ -31,7 +31,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number) {
+function boardState(seats: number, oneRow = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -45,8 +45,10 @@ function boardState(seats: number) {
     add(bears, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
-    if (seat === 0) add(sorin, seat, "Battlefield");
-    add(commander, seat, "Command");
+    if (!oneRow) {
+      if (seat === 0) add(sorin, seat, "Battlefield");
+      add(commander, seat, "Command");
+    }
     return {
       ...defaults.players[0], id: seat, life: 40,
       library: Array.from({ length: 10 }, () => add(forest, seat, "Library")),
@@ -64,11 +66,12 @@ function boardState(seats: number) {
   };
 }
 
-async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop") {
+async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
+  { oneRow = false, railScale = 1 } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display }) => {
+  await page.addInitScript(({ layout, display, railScale }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -78,25 +81,36 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+        ...(railScale === 1 ? {} : { flexLayout: {
+          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale },
+        } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
 const traySelector = "[data-combat-phase-indicator]";
-const geometry = (page: Page) => page.evaluate((tray) => {
+// The two actions are picked by accessible name: the primary's text also carries its aria-hidden hint.
+async function markPrimaryActions(page: Page) {
+  for (const name of ["Begin Combat", "Pass turn"]) {
+    await page.locator("[data-mobile-action-right]").getByRole("button", { name, exact: true })
+      .evaluateAll((buttons, action) => buttons.forEach((button) => button.setAttribute("data-probe-action", action)), name);
+  }
+}
+
+const geometry = async (page: Page) => (await markPrimaryActions(page), page.evaluate((tray) => {
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
   const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
     const { x, y, width, height, right, bottom } = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     if (!width || !height || style.visibility === "hidden" || Number(style.opacity) === 0) return [];
     return [{
-      name: element.getAttribute("data-object-id") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
+      name: element.getAttribute("data-object-id") ?? element.getAttribute("data-probe-action") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -136,7 +150,7 @@ const geometry = (page: Page) => page.evaluate((tray) => {
     trayHandOverlaps: overlaps(trays, hand),
     actionHandOverlaps: overlaps(controls, hand),
   };
-}, traySelector);
+}, traySelector));
 
 interface ErrorCaptureWindow extends Window {
   resizeObserverErrors: string[];
@@ -244,14 +258,16 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.mouse.down();
   await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
   await page.mouse.up();
-  // Beside the slim bar the rail stops growing where the bar would no longer
-  // hold its controls (the board here is 704px wide), so the grip's 2x lands
-  // between 1x and 2x.
+  // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
+  await expect.poll(() => page.evaluate(() =>
+    JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
+  // On the narrow rail the enlargement stops below the battlefield, and at this size the
+  // two-row panel leaves almost no room above it, so the grip's 2x barely grows the rail.
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // Grown past 1x, yet held under the uncapped 2x the grip asked for.
-    return [a > 1.05 && a < 1.5, e, f];
+    // Never shrunk, and held well under the 2x the grip asked for.
+    return [a >= 1 && a < 1.05, e, f];
   })).toEqual([true, 0, 0]);
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
@@ -285,6 +301,69 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await expect.poll(translation).toEqual([0, 0]);
   await page.keyboard.press("Escape");
   await checkScaledDock();
+
+  // Below the desktop layout the narrow rail's limit no longer applies: the saved enlargement comes back.
+  await page.setViewportSize({ width: 900, height: 768 });
+  await expect.poll(() => rail.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
+  })).toBeGreaterThan(1.5);
+});
+
+test("1366x1024 with the log open: the enlarged rail follows a row the layout editor moves", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 2, "art_crop", { oneRow: true, railScale: 2 });
+  await openLog(page);
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  await expect(rail).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+L");
+  const ownArea = page.getByTestId("player-area-0");
+  const painted = () => rail.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { scale: a, moved: [e, f] };
+  });
+  // The support cell comes last in the row. Only its alignment class changes: nothing resizes or mounts.
+  // A bare click event: the enlarged rail can sit over the cell's control, and no pointer
+  // movement should give the rail any other reason to look again.
+  const alignSupport = (side: "left" | "right") =>
+    ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().dispatchEvent("click");
+  for (const [side, low, high] of [["left", 1.3, 2], ["right", 1, 1.15], ["left", 1.3, 2]] as const) {
+    // Let the page's own delayed second look (500ms) pass, so only the alignment can cause one.
+    await page.waitForTimeout(1500);
+    await alignSupport(side);
+    await expect.poll(async () => {
+      const { scale, moved } = await painted();
+      return { follows: scale >= low && scale <= high, moved };
+    }, `support ${side}`).toEqual({ follows: true, moved: [0, 0] });
+    await expect.poll(async () => (await geometry(page)).controlOverlaps, `support ${side}`).toEqual([]);
+  }
+
+  // Decoration that restyles itself every frame holds no card, so it costs no measurement. Each
+  // measurement writes the column width to the board, which is what is counted here.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const decoration = document.createElement("div");
+    decoration.id = "probe-decoration";
+    document.querySelector("[data-game-board-column]")!.append(decoration);
+  });
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(async () => {
+    const { style } = document.querySelector<HTMLElement>("[data-game-board-column]")!;
+    const write = style.setProperty.bind(style);
+    let measured = 0;
+    style.setProperty = (name, value, priority) => {
+      if (name === "--corner-column-width") measured += 1;
+      write(name, value, priority);
+    };
+    const decoration = document.getElementById("probe-decoration")!;
+    for (let step = 0; step < 30; step += 1) {
+      decoration.style.left = `${step}px`;
+      await new Promise(requestAnimationFrame);
+    }
+    style.setProperty = write;
+    return measured;
+  })).toBe(0);
 });
 
 test.describe("action rail tooltips", () => {

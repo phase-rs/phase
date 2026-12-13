@@ -3822,7 +3822,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             channel: _,
             aggregate: _,
         } => Axes::NONE,
-        QuantityRef::PreviousEffectCount => Axes::NONE,
+        QuantityRef::InstructionResultAmount { producer: _ } | QuantityRef::PreviousEffectCount => {
+            Axes::NONE
+        }
         // `window` is bound and ignored on purpose: both windows read the same
         // per-player journal class (the this-turn counter or its turn-boundary
         // snapshot), so neither changes an axis. A new field forces a decision.
@@ -9712,6 +9714,7 @@ fn return_result_read_axes(
     } = match spec {
         InstructionResultRead::ZoneChanges(spec) => spec,
         InstructionResultRead::Choice { side: _ } => return Axes::CONSERVATIVE,
+        InstructionResultRead::Amount => return Axes::NONE,
     };
     Axes::CONSERVATIVE
         .or(scan_target_filter(
@@ -9916,9 +9919,9 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // (`target_filter()`==None; `counters::counter_removal_targets` enumerates the
         // phased-in battlefield through `resolved_battlefield_population_ids`) ⇒ census,
         // the removal twin of PutCounterAll. scope:Single is a single announced or
-        // anaphoric target, relaxed in the single-object group below. Exhaustive over
-        // EffectScope = {Single, All}.
-        | Effect::RemoveCounter { scope: EffectScope::All, .. }
+        // anaphoric target, relaxed in the single-object group below. Among
+        // reads the same battlefield population as All.
+        | Effect::RemoveCounter { scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
         // all phased-in/-out permanents) and applies the effect to EVERY matching
@@ -10021,7 +10024,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::Counter { .. }
         | Effect::Token { .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             ..
         }
         | Effect::PutChosenCounter { .. }
@@ -10373,7 +10376,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         // phased-in battlefield population; parity with the effect_target_ctx
         // LiveBoardCensus member. scope:Single relaxes below.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among,
             ..
         } => CensusRole::Census,
 
@@ -10467,7 +10470,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::Counter { .. }
         | Effect::Token { .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             ..
         }
         | Effect::PutChosenCounter { .. }
@@ -13612,8 +13615,14 @@ mod tests {
             target: f(),
             scope,
         };
-        census(&removal(EffectScope::All), true);
-        census(&removal(EffectScope::Single), false);
+        census(
+            &removal(crate::types::ability::CounterRemovalScope::All),
+            true,
+        );
+        census(
+            &removal(crate::types::ability::CounterRemovalScope::Single),
+            false,
+        );
         assert_eq!(
             effect_census_role(&Effect::Transform {
                 target: f(),

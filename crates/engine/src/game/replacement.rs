@@ -8826,7 +8826,7 @@ fn proportional_counter_removal(def: &ReplacementDefinition) -> Option<&AbilityD
                     }
             },
             target: TargetFilter::SelfRef,
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         }
     )
     .then_some(action)

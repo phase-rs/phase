@@ -5829,7 +5829,12 @@ fn redact_waiting_for_payment(
         WaitingFor::ExploreChoice { pending_effect, .. }
         | WaitingFor::ReturnAsAuraTarget { pending_effect, .. }
         | WaitingFor::MoveCountersDistribution { pending_effect, .. }
-        | WaitingFor::RemoveCountersChoice { pending_effect, .. } => {
+        => {
+            redact_ability_payment(pending_effect, hidden_ids);
+        }
+        WaitingFor::RemoveCountersChoice { available, pending_effect, result_producer, .. } => {
+            available.retain(|row| !hidden_ids.contains(&row.object_id));
+            *result_producer = None;
             redact_ability_payment(pending_effect, hidden_ids);
         }
         WaitingFor::MultiTargetSelection {
@@ -9205,10 +9210,10 @@ mod tests {
                 2,
                 prompt(WaitingFor::RemoveCountersChoice {
                     player: owner,
-                    source_id: paid,
-                    counter_type: None,
                     available: Vec::new(),
                     max_total: None,
+                    optionality: Default::default(),
+                    result_producer: None,
                     pending_effect: effect(),
                 }),
             ),

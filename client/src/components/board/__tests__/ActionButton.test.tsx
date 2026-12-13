@@ -130,6 +130,7 @@ describe("ActionButton", () => {
 
     expect(screen.getByRole("button", { name: "Block with None" })).toBeInTheDocument();
     expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("keeps attacker controls available while pass-until-end-of-turn is armed", () => {
@@ -148,6 +149,7 @@ describe("ActionButton", () => {
     expect(screen.getByRole("button", { name: "Attack with All" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Attack with None" })).toBeInTheDocument();
     expect(screen.queryByText("Auto-Passing to End Step...")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Stop passing" })).not.toBeInTheDocument();
   });
 
   it("shows resolve when turn decision controller differs from priority player (issue #1218)", () => {
@@ -187,7 +189,7 @@ describe("ActionButton", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
     expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({ type: "PassPriority" });
-    expect(screen.getByRole("button", { name: "Auto-Passing to End Step..." })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Stop passing" })).toBeInTheDocument();
   });
 
   it("does not block Resolve All behind client-side drain state", () => {
@@ -516,6 +518,46 @@ describe("ActionButton", () => {
       type: "DeclareAttackers",
       data: { attacks: [[100, target]] },
     });
+  });
+
+  it("keeps Confirm Attackers away from the spot Attack with All was in, so a double click cannot submit", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    vi.mocked(dispatchAction).mockClear();
+    render(<ActionButton />);
+    const all = screen.getByRole("button", { name: "Attack with All" });
+    // Attack with All is a secondary control; Attack with None keeps the primary place.
+    expect(all.closest(".corner-action-secondary")).not.toBeNull();
+    expect(screen.getByRole("button", { name: "Attack with None" }).closest(".corner-action-secondary")).toBeNull();
+    fireEvent.click(all, { detail: 1 });
+    // The same spot now holds Clear Attackers; a second click there cannot declare.
+    const clear = screen.getByRole("button", { name: "Clear Attackers" });
+    expect(clear.closest(".corner-action-secondary")).not.toBeNull();
+    fireEvent.click(clear, { detail: 2 });
+    expect(vi.mocked(dispatchAction)).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /^Confirm Attackers/ })).toBeNull();
+  });
+
+  it("puts the primary control first in tab order, then every secondary one, whatever the layout draws", () => {
+    const wf = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(wf), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor: wf,
+      legalActions: [],
+    });
+    useUiStore.setState({ selectedAttackers: [], blockerAssignments: new Map() });
+    render(<ActionButton />);
+    // The panel draws the primary left of (or below) the secondary lane with flex direction,
+    // so the DOM order is what keyboard and screen-reader users get: primary first, as on main.
+    const names = () => screen.getAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent?.trim());
+    expect(names()).toEqual(["Attack with None", "Attack with All"]);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }), { detail: 1 });
+    expect(names()).toEqual([expect.stringMatching(/^Confirm Attackers/), "Clear Attackers"]);
   });
 
   it("Cancel returns focus to a Confirm Attackers opener its activation never focused", () => {
