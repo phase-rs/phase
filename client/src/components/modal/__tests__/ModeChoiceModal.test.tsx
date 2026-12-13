@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitForElementToBeRemoved } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ModalChoice, WaitingFor } from "../../../adapter/types.ts";
@@ -98,4 +98,28 @@ describe("ModeChoiceModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({ type: "CancelCast" });
   });
 
+  it("keeps the dialog mounted through its exit animation when the prompt closes", async () => {
+    setWaitingFor({
+      type: "ModeChoice",
+      data: {
+        player: 0,
+        modal: singleChoiceModal(),
+        pending_cast: buildPendingCast({ object_id: 50 }),
+      },
+    });
+
+    render(<ModeChoiceModal />);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    act(() => {
+      useGameStore.setState({
+        waitingFor: null,
+        gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: undefined }),
+      });
+    });
+
+    expect(screen.queryByRole("dialog")).toBe(dialog);
+    await waitForElementToBeRemoved(dialog);
+  });
 });

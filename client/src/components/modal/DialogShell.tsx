@@ -1,4 +1,4 @@
-import { AnimatePresence, motion, useDragControls, useReducedMotion } from "framer-motion";
+import { motion, useDragControls, useReducedMotion } from "framer-motion";
 import {
   useEffect,
   useId,
@@ -197,75 +197,73 @@ export function DialogShell({
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
   ) => (
-    <AnimatePresence>
+    <motion.div
+      ref={constraintsRef}
+      className={OVERLAY_CLASS}
+      data-card-preview-dock="side"
+      initial={entranceDuration > 0 ? { opacity: 0 } : false}
+      animate={{ opacity: 1, transition: { duration: entranceDuration } }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      onKeyDown={onKeyDown}
+    >
+      <div
+        className="absolute inset-0 bg-black/60"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+
       <motion.div
-        ref={constraintsRef}
-        className={OVERLAY_CLASS}
-        data-card-preview-dock="side"
-        initial={entranceDuration > 0 ? { opacity: 0 } : false}
-        animate={{ opacity: 1, transition: { duration: entranceDuration } }}
-        exit={{ opacity: 0 }}
-        transition={{ duration: 0.2 }}
-        onKeyDown={onKeyDown}
+        ref={dialogRef}
+        className={wrapperClass}
+        role="dialog"
+        // Marks the focus-trapped chooser for the keyboard hook, which must
+        // tell it from any other dialog (Preferences) on the page.
+        data-trapped-dialog={trapFocus ? "" : undefined}
+        aria-labelledby={titleId}
+        initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
+        animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
+        exit={{ scale: 0.95, opacity: 0, y: 10 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+        drag
+        dragListener={false}
+        dragControls={dragControls}
+        dragMomentum={false}
+        dragElastic={0.05}
+        dragConstraints={constraintsRef}
       >
         <div
-          className="absolute inset-0 bg-black/60"
-          onClick={onClose}
-          aria-hidden="true"
-        />
-
-        <motion.div
-          ref={dialogRef}
-          className={wrapperClass}
-          role="dialog"
-          // Marks the focus-trapped chooser for the keyboard hook, which must
-          // tell it from any other dialog (Preferences) on the page.
-          data-trapped-dialog={trapFocus ? "" : undefined}
-          aria-labelledby={titleId}
-          initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
-          animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
-          exit={{ scale: 0.95, opacity: 0, y: 10 }}
-          transition={{ duration: 0.2, ease: "easeOut" }}
-          drag
-          dragListener={false}
-          dragControls={dragControls}
-          dragMomentum={false}
-          dragElastic={0.05}
-          dragConstraints={constraintsRef}
+          {...cardHoverProps}
+          className={CARD_CLASS}
+          // Slid off-screen, the card's controls are unseen: `inert` removes
+          // them from the tab order and from activation. The PeekTab is a
+          // sibling of the card, so it stays reachable.
+          inert={trapFocus && peek?.peeked === true}
         >
-          <div
-            {...cardHoverProps}
-            className={CARD_CLASS}
-            // Slid off-screen, the card's controls are unseen: `inert` removes
-            // them from the tab order and from activation. The PeekTab is a
-            // sibling of the card, so it stays reachable.
-            inert={trapFocus && peek?.peeked === true}
-          >
-            <DialogHeader
-              eyebrow={resolvedEyebrow}
-              eyebrowClassName={eyebrowClassName}
-              title={title}
-              titleId={titleId}
-              subtitle={subtitle}
-              onHandlePointerDown={startHeaderDrag}
-            />
-            {onClose ? <CloseButton onClose={onClose} /> : null}
-            <div className={BODY_CLASS}>{children}</div>
-            {footer ? (
-              <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
-                {footer}
-              </div>
-            ) : null}
-          </div>
-          {peek ? (
-            <PeekTab
-              onClick={peek.togglePeek}
-              direction={isNarrow ? "bottom" : "right"}
-            />
+          <DialogHeader
+            eyebrow={resolvedEyebrow}
+            eyebrowClassName={eyebrowClassName}
+            title={title}
+            titleId={titleId}
+            subtitle={subtitle}
+            onHandlePointerDown={startHeaderDrag}
+          />
+          {onClose ? <CloseButton onClose={onClose} /> : null}
+          <div className={BODY_CLASS}>{children}</div>
+          {footer ? (
+            <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
+              {footer}
+            </div>
           ) : null}
-        </motion.div>
+        </div>
+        {peek ? (
+          <PeekTab
+            onClick={peek.togglePeek}
+            direction={isNarrow ? "bottom" : "right"}
+          />
+        ) : null}
       </motion.div>
-    </AnimatePresence>
+    </motion.div>
   );
 
   // Containment is opt-in: every other dialog keeps the exact tree it had

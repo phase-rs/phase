@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitForElementToBeRemoved, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -226,14 +226,6 @@ vi.mock("../../components/draft/HostControls", () => ({
 vi.mock("../../components/draft/SeatStatusRing", () => ({ SeatStatusRing: () => <div data-testid="seat-status-ring" /> }));
 vi.mock("../../components/draft/PickTimer", () => ({ PickTimer: () => null }));
 vi.mock("../../components/draft/DraftProgress", () => ({ DraftProgress: () => null }));
-vi.mock("../../components/modal/DialogShell", () => ({
-  DialogShell: ({ title, children, onClose }: { title: ReactNode; children: ReactNode; onClose(): void }) => (
-    <div role="dialog" aria-label={String(title)}>
-      {children}
-      <button type="button" onClick={onClose}>Close pod status</button>
-    </div>
-  ),
-}));
 vi.mock("../../components/card/HoverCardPreview", () => ({
   HoverCardPreview: (props: { mode?: string; hoverDelayMs?: number }) => {
     captured.previews.push(props);
@@ -651,10 +643,26 @@ describe("DraftPodPage workspace", () => {
     expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
   });
 
+  it("keeps the pod status dialog mounted through its exit animation after closing", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 430 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 932 });
+
+    render(<MemoryRouter><DraftPodPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    act(() => captured.phoneAction?.onClick());
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(dialog).toBeInTheDocument();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+
+    expect(screen.queryByRole("dialog", { name: "Pod Draft in Progress" })).toBe(dialog);
+    await waitForElementToBeRemoved(dialog);
+  });
+
   it.each([
     ["phone-portrait", 430, 932, "h-[calc(100dvh_-_11rem)]"],
     ["phone-landscape", 924, 412, "h-[calc(100dvh_-_4rem)]"],
-  ] as const)("uses_quick_draft_phone_contracts_on_%s", (responsiveLayout, width, height, heightClass) => {
+  ] as const)("uses_quick_draft_phone_contracts_on_%s", async (responsiveLayout, width, height, heightClass) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
 
@@ -683,10 +691,10 @@ describe("DraftPodPage workspace", () => {
     expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
 
     act(() => captured.phoneAction?.onClick());
-    expect(screen.getByRole("dialog", { name: "Pod Draft in Progress" })).toBeInTheDocument();
-    expect(screen.getByTestId("seat-status-ring")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close pod status" }));
-    expect(screen.queryByRole("dialog", { name: "Pod Draft in Progress" })).not.toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(within(dialog).getByTestId("seat-status-ring")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitForElementToBeRemoved(dialog);
 
     act(() => captured.workspace?.onMobileWorkspaceOpenChange?.(true));
     expect(captured.phoneToolbarPinned).toBe(false);
@@ -708,7 +716,7 @@ describe("DraftPodPage workspace", () => {
   it.each([
     ["tablet-portrait", 768, 1024, true],
     ["tablet-landscape", 1024, 768, true],
-  ] as const)("uses_the_correct_host_controls_presentation_on_%s", (responsiveLayout, width, height, useCompactHostControls) => {
+  ] as const)("uses_the_correct_host_controls_presentation_on_%s", async (responsiveLayout, width, height, useCompactHostControls) => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: width });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: height });
 
@@ -737,9 +745,10 @@ describe("DraftPodPage workspace", () => {
     }
 
     act(() => captured.phoneAction?.onClick());
-    expect(screen.getByRole("dialog", { name: "Pod Draft in Progress" })).toBeInTheDocument();
-    expect(screen.getByTestId("seat-status-ring")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Close pod status" }));
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(within(dialog).getByTestId("seat-status-ring")).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitForElementToBeRemoved(dialog);
 
     act(() => { store.state.role = "guest"; });
     rendered.rerender(<MemoryRouter><DraftPodPage /></MemoryRouter>);
