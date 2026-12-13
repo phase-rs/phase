@@ -33,6 +33,8 @@ use engine::types::zones::Zone;
 struct Drive {
     /// Zone of the watched object at each target prompt, in order.
     target_prompts: Vec<Zone>,
+    /// Number of target slots offered at each target prompt, in order.
+    target_slots: Vec<usize>,
     /// Cards offered at each `EffectZoneChoice`, in order.
     zone_choices: Vec<Vec<ObjectId>>,
     /// Distinct triggered abilities seen on top of the stack at a priority
@@ -101,9 +103,11 @@ fn drive(r: &mut GameRunner, mut plan: Plan) -> Drive {
         }
         let result =
             match r.state().waiting_for.clone() {
-                WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                WaitingFor::TargetSelection { target_slots, .. }
+                | WaitingFor::TriggerTargetSelection { target_slots, .. } => {
                     out.target_prompts
                         .push(r.state().objects[&plan.watched].zone);
+                    out.target_slots.push(target_slots.len());
                     let targets = plan.targets.pop_front().unwrap_or_default();
                     r.act(GameAction::SelectTargets { targets })
                 }
@@ -1217,6 +1221,79 @@ fn inline_reflexive_counts_the_head_against_the_ability_the_gate_read() {
         out.target_prompts,
         vec![Zone::Graveyard, Zone::Exile],
         "the reflexive offers one target, after the exile"
+    );
+    assert!(state.objects[&o1].tapped, "tapped up to that many (one)");
+    assert!(!state.objects[&o2].tapped, "no other creature is tapped");
+    assert_eq!(
+        state.players[0].hand.len(),
+        hand_before - 1 + 1,
+        "drew that many (one); the cast spell left the hand"
+    );
+}
+
+/// CR 603.12 + CR 608.2c: on the inline sub-chain route, "that many" is the
+/// number of moved objects that match the head, not every object the producer
+/// moved. The producer exiles two cards and only the creature card matches
+/// "creature cards", so "that many" is one where the producer's total is two.
+/// SYNTHETIC text: no printed card has a "one or more … this way" head
+/// narrower than its producer's move with a "that many" body on this route.
+/// The nearest printed card is Seasoned Cryomancer ("draw two cards, then
+/// discard two cards. When you discard one or more nonland cards this way, tap
+/// up to that many target creatures …"), whose reflexive fails closed on its
+/// unbound "each of them" (`reflexive_with_an_unbound_recipient_fails_closed`);
+/// the body is Nyssa of Traken's "that many" body.
+#[test]
+fn inline_reflexive_counts_only_the_moved_objects_matching_the_head() {
+    const TEXT: &str = "Exile all cards from target player's graveyard. When one or more creature cards are exiled this way, tap up to that many target creatures and draw that many cards.";
+    let def = spell_ability(TEXT, "Probe");
+    assert_supported_zone_change_reflexive(&def);
+    assert!(
+        def.sub_ability.as_deref().is_some_and(|reflexive| reflexive
+            .condition
+            .as_ref()
+            .and_then(AbilityCondition::zone_changed_this_way_head)
+            .is_some()),
+        "reach guard: the reflexive rides the exile as its sub: {def:?}"
+    );
+
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Probe", false, TEXT)
+        .id();
+    let dead = s.add_creature_to_graveyard(P1, "Dead Bear", 2, 2).id();
+    let old_land = s.add_land_to_graveyard(P1, "Old Land").id();
+    let o1 = s.add_creature(P1, "Opp One", 1, 1).id();
+    let o2 = s.add_creature(P1, "Opp Two", 1, 1).id();
+    s.with_library_top(P0, &["Draw One", "Draw Two", "Draw Three"]);
+    let mut r = s.build();
+    let hand_before = r.state().players[0].hand.len();
+    cast(&mut r, spell);
+    let out = drive(
+        &mut r,
+        Plan::new(dead)
+            .target(vec![TargetRef::Player(P1)])
+            .target(vec![TargetRef::Object(o1)]),
+    );
+    let state = r.state();
+    assert_eq!(
+        (state.objects[&dead].zone, state.objects[&old_land].zone),
+        (Zone::Exile, Zone::Exile),
+        "reach: the producer exiled both cards, one of them a creature card"
+    );
+    assert!(
+        matches!(state.waiting_for, WaitingFor::Priority { .. }) && state.stack.is_empty(),
+        "the resolution completed"
+    );
+    assert_eq!(
+        out.target_prompts,
+        vec![Zone::Graveyard, Zone::Exile],
+        "the spell's player target, then the reflexive's after the exile"
+    );
+    assert_eq!(
+        out.target_slots.last(),
+        Some(&1),
+        "up to that many (one) target creatures, not the two cards exiled"
     );
     assert!(state.objects[&o1].tapped, "tapped up to that many (one)");
     assert!(!state.objects[&o2].tapped, "no other creature is tapped");
