@@ -577,13 +577,15 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
       const deadline = performance.now() + 2000;
       const sample = () => {
         if (performance.now() > deadline) return;
-        const button = document.querySelector("[role=dialog] button");
-        if (button && document.querySelector("[data-card-carried]")) {
-          const r = button.getBoundingClientRect();
+        const buttons = document.querySelectorAll("[role=dialog] button");
+        if (buttons.length > 0 && document.querySelector("[data-card-carried]")) {
           seen.sampledWhileCarried = true;
-          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-          // The board is what must never sit over the chooser; the dialog's own entrance may.
-          if (hit?.closest("[data-game-board-column]")) seen.blocked = true;
+          // Every control of the chooser owns the hit at its own centre.
+          for (const button of buttons) {
+            const r = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+            if (!button.contains(hit)) seen.blocked = true;
+          }
         }
         requestAnimationFrame(sample);
       };
@@ -617,7 +619,10 @@ test("desktop: a zoom remounted in reduced motion leaves the fan card painted un
     Object.defineProperty(window, "innerHeight", { configurable: true, get: () => value });
     window.dispatchEvent(new Event("resize"));
   }, height);
+  const zoomFrame = page.locator("[data-hand-preview-frame]");
+  await expect(zoomFrame).toHaveCount(1);
   await setHeight(178);
+  await expect(zoomFrame).toHaveCount(0);
   await expect(face).toHaveCSS("opacity", "1");
   // Past the dismiss poll: the inspection is still open.
   await page.waitForTimeout(700);
@@ -640,6 +645,8 @@ test("desktop: a zoom remounted in reduced motion leaves the fan card painted un
   });
   await setHeight(900);
   await expect(face).toHaveCSS("opacity", "0");
+  await expect(zoomFrame).toHaveCount(1);
   await expect(preview).toHaveCSS("opacity", "1");
+  await expect.poll(async () => (await frames.jsonValue()).sourceHidden).toBe(true);
   expect(await frames.jsonValue()).toEqual({ sourceHidden: true, hiddenTooEarly: false });
 });
