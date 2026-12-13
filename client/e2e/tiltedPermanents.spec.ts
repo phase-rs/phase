@@ -98,7 +98,7 @@ type Setup = {
   creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
   /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
-  /** Which card the last creature of each seat is, instead of the list's next one. */ lastCreature?: Key;
+  /** A card of the list to stand last on each seat; the list's last one takes its place, so no card appears twice and stacks. */ lastCreature?: Key;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -149,7 +149,9 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
           card_types: thopterTypes, base_card_types: thopterTypes, keywords: ["Flying"], base_keywords: ["Flying"],
         }));
       } else {
-        const key = lastCreature && index === creatures - 1 ? lastCreature : creatureKeys[index % creatureKeys.length];
+        let key = creatureKeys[index % creatureKeys.length];
+        if (lastCreature && index === creatures - 1) key = lastCreature;
+        else if (lastCreature && key === lastCreature) key = creatureKeys[(creatures - 1) % creatureKeys.length];
         objects.push(boardObject(key, nextId++, seat, { tapped }));
       }
     }
@@ -1770,6 +1772,7 @@ test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and stay
     // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
   }, 40);
+  await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Serra An" }), "one Serra Angel, the attacker").toHaveCount(1);
   // Frame `index` (from 3 on) is taken (index + 1) * 40 + 80 ms after the pick.
   const after = frames.slice(3);
   const rest = settled(frames);
