@@ -630,6 +630,56 @@ fn turn_face_up_x_prompt_is_withdrawn_when_a_departure_takes_the_black_mana() {
     assert!(runner.state().objects[&bane].face_down);
 }
 
+/// CR 107.3d: publishing the range and issuing the AI's decision read the
+/// prompt's bounds; neither applies the turn-up once per payable amount.
+#[test]
+fn turn_face_up_x_prompt_lists_a_wide_range_without_simulating_each_amount() {
+    use engine::game::perf_counters;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    // CR 702.37e: "Morph {X}{B}{B}", so thirty-two black mana pays up to X = 30.
+    add_mana(&mut runner, ManaType::Black, 32);
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("open the morph X prompt");
+    assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 30)));
+    let amounts: Vec<GameAction> = (0..=30)
+        .map(|amount| GameAction::SubmitPayAmount { amount })
+        .collect();
+
+    perf_counters::reset();
+    let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P0);
+    let contract = engine::ai_support::AiDecisionContract::issue(runner.state(), P0);
+    let simulated = perf_counters::snapshot().state_clone_for_legality;
+
+    assert!(amounts.iter().all(|action| flat.contains(action)));
+    assert!(!flat.contains(&GameAction::SubmitPayAmount { amount: 31 }));
+    assert!(amounts
+        .iter()
+        .all(|action| contract.permits(runner.state(), P0, action)));
+    assert_eq!(simulated, 0);
+    assert!(
+        runner
+            .act(GameAction::SubmitPayAmount { amount: 31 })
+            .is_err(),
+        "the reducer still refuses an unpayable amount"
+    );
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 30 })
+        .expect("the published maximum is payable");
+    assert!(!runner.state().objects[&bane].face_down);
+    assert_eq!(pool_total(&runner), 0);
+}
+
 /// CR 708.5: the non-controller's interaction view must not advertise a
 /// private turn-face-up announcement, even when given an unfiltered state.
 #[test]

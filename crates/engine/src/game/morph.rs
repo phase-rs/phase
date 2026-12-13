@@ -608,25 +608,21 @@ pub(super) fn begin_turn_face_up(
     // CR 106.6 + CR 118.3: `max_x_value` is an arithmetic ceiling that counts mana a special
     // action may not spend, so the published maximum is the largest X the turn-up payment
     // itself accepts. Payability only falls as X rises.
-    let mut max = 0;
-    let mut ceiling = super::casting_costs::max_x_value(state, player, &base_cost, None);
-    while max < ceiling {
-        let probe_x = max + (ceiling - max).div_ceil(2);
-        let mut cost = base_cost.clone();
-        cost.concretize_x(probe_x);
-        if super::casting::can_pay_special_action_mana_cost_after_auto_tap(
-            state,
-            player,
-            Some(object_id),
-            &cost,
-            crate::types::mana::SpecialAction::TurnFaceUp,
-            super::casting::PausedManaPayment::Resumable,
-        ) {
-            max = probe_x;
-        } else {
-            ceiling = probe_x - 1;
-        }
-    }
+    let max = super::casting_costs::largest_x_satisfying_at_most(
+        super::casting_costs::max_x_value(state, player, &base_cost, None),
+        |x| {
+            let mut cost = base_cost.clone();
+            cost.concretize_x(x);
+            super::casting::can_pay_special_action_mana_cost_after_auto_tap(
+                state,
+                player,
+                Some(object_id),
+                &cost,
+                crate::types::mana::SpecialAction::TurnFaceUp,
+                super::casting::PausedManaPayment::Resumable,
+            )
+        },
+    );
     Ok(WaitingFor::PayAmountChoice {
         player,
         min: 0,

@@ -189,9 +189,6 @@ pub(crate) fn target_selection_requires_reducer_validation(state: &GameState) ->
 /// CR 732.2b: a shortcut responder may shorten only at a place the reducer admits.
 fn decision_contract_requires_reducer_validation(state: &GameState) -> bool {
     target_selection_requires_reducer_validation(state)
-        // CR 118.3: the arithmetic X cap can include mana that cannot
-        // be spent on a special action. Issue only payable answers.
-        || state.waiting_for.is_turn_face_up_announcement()
         || matches!(
             &state.waiting_for,
             WaitingFor::ManaPayment { .. }
