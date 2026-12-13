@@ -1613,12 +1613,14 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
  * clock. `pick` names which creature: one with nothing in front of it, one with a card of the next line over it, or the last one in
  * the row. `during` acts on the board while it winds up. Each frame says how far the leading edge has come toward the line (`reach`,
  * from the card's own transform, so a reflow does not count as motion), how far the box passes the seat's edge (`seat`) and how far
- * it reaches into a card in front (`obstacle`, -Infinity when none is). */
-async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>) {
+ * it reaches into a card in front (`obstacle`, -Infinity when none is). `headroom` pads the viewer's area from the line first: a front
+ * row sits a few pixels from it, too few for a lunge that has to shorten mid-run to be told from one that does not. */
+async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0) {
   await page.clock.install();
   await page.clock.resume();
   await loadBoard(page, { ...setup, declare: true });
   await expect(page.getByTestId("player-area-0")).toBeVisible();
+  if (headroom) await page.addStyleTag({ content: `[data-testid="player-area-0"] { padding-top: ${headroom}px !important; }` });
   await page.waitForTimeout(3500);
   await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 2000));
   const id = await page.evaluate((pick) => {
@@ -1718,11 +1720,11 @@ test("375x812: a rear-line attacker's lunge stops at the card in front of it and
   expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });
 
-// The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room. Quarter-turn taps give
-// the row the room for a strike long enough to tell.
+// The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room.
 test("1920x1080: a card appearing in front mid wind-up holds the running lunge, which stays inside their own seat", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  const frames = await followLunge(page, { ...lungeBoard, tapRotation: "classic", creatures: 6 }, "front", (_id, slot) => intrude(page, slot, 12));
+  // 60 px of clearance for a full strike, of which the card that appears leaves 30.
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (_id, slot) => intrude(page, slot, 30), 60);
   const after = frames.slice(3);
   expect(after.every((frame) => Number.isFinite(frame.obstacle)), "the new card is in front").toBe(true);
   expectStrike(frames);
@@ -1737,7 +1739,7 @@ test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps stays behind the
     await page.setViewportSize({ width: 375, height: 812 });
     // The board measures its rows and the card its room over the next frames; the lunge is still winding up.
     await page.clock.runFor(80);
-  });
+  }, 40);
   const after = frames.slice(3);
   expect(after.every((frame) => Number.isFinite(frame.obstacle)), "a card is in front after the wrap").toBe(true);
   expect(worst(after, "obstacle"), "the live lunge never paints over the card now in front").toBeLessThanOrEqual(0.5);
