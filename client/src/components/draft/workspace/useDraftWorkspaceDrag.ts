@@ -1086,6 +1086,9 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
   const consumeCompatibilityActivation = useCallback((activation: PackCompatibilityActivation) => {
     const suppression = suppressionRef.current;
     if (suppression.kind === "none") return false;
+    // Keyboard activation (`detail === 0`) is never a drag's trailing click: it
+    // activates, and the drag's pointer click is still awaited and consumed.
+    if (activation.detail === 0) return false;
     if (
       suppression.phase === "awaiting-double-click"
       && activation.kind === "double-click"
@@ -1098,8 +1101,7 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       return true;
     }
     if (
-      activation.detail === 0
-      || activation.pointerId === null
+      activation.pointerId === null
       || activation.pointerId !== suppression.pointerId
       || activation.pointerType !== suppression.pointerType
       || activation.surface !== suppression.surface

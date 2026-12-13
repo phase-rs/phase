@@ -952,6 +952,31 @@ describe("PackDisplay local workspace controller", () => {
     expect(onSelectionChange).toHaveBeenCalledOnce();
   });
 
+  it("activates_once_from_the_keyboard_between_an_escaped_pack_drag_and_its_release", () => {
+    const onSelectionChange = vi.fn();
+    const rendered = render(<RealDragPackHarness onDrop={vi.fn() as never} onSelectionChange={onSelectionChange} />);
+    const cardElement = () => rendered.container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
+    const activation = () => within(cardElement()).getByRole("button", { name: "Same" });
+    cardElement().setPointerCapture = vi.fn();
+    cardElement().releasePointerCapture = vi.fn();
+    fireEvent.pointerDown(activation(), { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(cardElement(), { clientX: 10, clientY: 10, pointerId: 1, pointerType: "mouse" });
+    firePointerActivation(activation(), "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+    expect(cardElement()).toHaveAttribute("data-visual-state", "selected");
+    onSelectionChange.mockClear();
+
+    fireEvent.pointerDown(activation(), { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(cardElement(), { clientX: 40, clientY: 30, pointerId: 1, pointerType: "mouse" });
+    fireEvent.keyDown(window, { key: "Escape" });
+    // Space on the focused card while the mouse button is still held.
+    fireEvent.click(activation(), { detail: 0 });
+    expect(onSelectionChange).toHaveBeenCalledOnce();
+    fireEvent.pointerUp(cardElement(), { clientX: 40, clientY: 30, pointerId: 1, pointerType: "mouse" });
+    firePointerActivation(activation(), "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+
+    expect(onSelectionChange).toHaveBeenCalledOnce();
+  });
+
   it("preserves_selected_desktop_card_click_toggling_after_pointer_down_selection", () => {
     const rendered = render(
       <RealDragPackHarness

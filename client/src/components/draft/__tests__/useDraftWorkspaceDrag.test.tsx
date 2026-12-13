@@ -473,6 +473,56 @@ describe("useDraftWorkspaceDrag", () => {
     expect(screen.getByTestId("lifted").style.transform).toBe("translate3d(10px, 20px, 0px) scale(0.5)");
   });
 
+  it.each([
+    { source: "pack", ending: "Escape" },
+    { source: "pack", ending: "valid drop" },
+    { source: "workspace", ending: "Escape" },
+    { source: "workspace", ending: "valid drop" },
+  ] as const)("lets_keyboard_activation_between_a_$source drag $ending and_its_release_through_without_unfencing_the_trailing_click", async ({ source: kind, ending }) => {
+    const onDrop = vi.fn((request: DraftDropRequest): DraftDropDispatch => ({
+      requestToken: request.requestToken,
+      interactionGeneration: 1,
+      outcome: Promise.resolve({ status: "ignored", reason: "busy" }),
+    }));
+    render(
+      <Harness
+        interaction={createInteraction()}
+        onDrop={onDrop}
+        onSettled={vi.fn()}
+        {...(kind === "workspace" ? { workspaceSourceOverride: createWorkspaceSource(() => false) } : {})}
+      />,
+    );
+    const source = screen.getByTestId("source");
+    source.setPointerCapture = vi.fn();
+    source.releasePointerCapture = vi.fn();
+    screen.getByTestId("target").getBoundingClientRect = () => rect(0, 0, 100, 100);
+
+    fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerMove(source, { clientX: 40, clientY: 40, pointerId: 1, pointerType: "mouse" });
+    if (ending === "Escape") {
+      fireEvent.keyDown(window, { key: "Escape" });
+      // Space on the focused card while the mouse button is still held.
+      fireEvent.click(source, { detail: 0 });
+      expect(screen.getByTestId("clicks")).toHaveTextContent("1:0");
+      fireEvent.pointerUp(source, { clientX: 40, clientY: 40, pointerId: 1, pointerType: "mouse" });
+    } else {
+      fireEvent.pointerUp(source, { clientX: 40, clientY: 40, pointerId: 1, pointerType: "mouse" });
+      fireEvent.click(source, { detail: 0 });
+      expect(screen.getByTestId("clicks")).toHaveTextContent("1:0");
+    }
+    firePointerActivation(source, "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+    expect(screen.getByTestId("clicks")).toHaveTextContent("1:0");
+
+    fireEvent.click(source, { detail: 0 });
+    expect(screen.getByTestId("clicks")).toHaveTextContent("2:0");
+    // A fresh press once the drop has settled.
+    await act(async () => Promise.resolve());
+    fireEvent.pointerDown(source, { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+    fireEvent.pointerUp(source, { clientX: 10, clientY: 10, pointerId: 1, pointerType: "mouse" });
+    firePointerActivation(source, "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+    expect(screen.getByTestId("clicks")).toHaveTextContent("3:0");
+  });
+
   it.each(["Escape", "pointercancel", "lost capture", "release outside every target"] as const)(
     "keeps_the_click_trailing_a_pack_drag_cancelled_by_%s_from_activating_the_card",
     (ending) => {
@@ -1390,7 +1440,7 @@ describe("useDraftWorkspaceDrag", () => {
     expect(screen.getByTestId("clicks")).toHaveTextContent("2:0");
   });
 
-  it("retires_compatibility_tokens_for_keyboard_missing_and_mismatched_pointer_identity", async () => {
+  it("passes_keyboard_activation_and_retires_tokens_for_missing_and_mismatched_pointer_identity", async () => {
     const interaction = createInteraction();
     const onDrop = vi.fn((request: DraftDropRequest): DraftDropDispatch => ({
       requestToken: request.requestToken,
