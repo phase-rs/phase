@@ -157,8 +157,8 @@ export function CommanderCastAffordance({ active, armed, allowed, look, cost, ta
                   style={{ borderColor: palette.solid, animationDuration: `${pace}s`, animationDelay: `${i * 0.12 * pace}s`, filter: `drop-shadow(0 0 4px ${palette.solid})` }}
                 />
               ))}
-            </div>
-          ) : !calm && allowed && Array.from({ length: 9 }, (_, i) => (
+            </motion.div>
+          ) : !calm && allowed &&Array.from({ length: 9 }, (_, i) => (
             <i
               key={i}
               data-testid="commander-cast-mote"
