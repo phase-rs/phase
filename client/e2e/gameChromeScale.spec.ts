@@ -3852,8 +3852,9 @@ test("opponent command dock keeps its full gutter beside a zoomed Battle row", a
   await expect(raisedDock).toBeVisible();
   const dock = (await measureDock(page)).dock!;
   await expect.poll(async () => {
-    const [port, fitted] = await Promise.all([scroller.boundingBox(), row.boundingBox()]);
-    return port!.x + port!.width - fitted!.x - fitted!.width;
+    // From the board's edge: while the rows overflow, their viewport itself ends at the dock.
+    const [board, fitted] = await Promise.all([scroller.locator("xpath=..").boundingBox(), row.boundingBox()]);
+    return board!.x + board!.width - fitted!.x - fitted!.width;
   }, { message: "the viewport-pixel gutter keeps the dock's whole width plus 8px clear" }).toBeGreaterThanOrEqual(dock.w + 8);
 
   const battle = row.locator('[data-permanent-card="131"]');
