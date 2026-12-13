@@ -5,7 +5,6 @@
 //! chosen creature and the matching population are two portions of one damage
 //! instruction, dealt simultaneously.
 
-use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -22,6 +21,8 @@ const IZZET_STATICASTER_ORACLE: &str =
     "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.";
 const AWE_STRIKE_ORACLE: &str =
     "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
+const REFLECT_DAMAGE_ORACLE: &str =
+    "The next time a source of your choice would deal damage this turn, that damage is dealt to that source's controller instead.";
 const GISELA_ORACLE: &str =
     "Flying, first strike\nIf a source would deal damage to an opponent or a permanent an opponent controls, that source deals double that damage to that player or permanent instead.\nIf a source would deal damage to you or a permanent you control, prevent half that damage, rounded up.";
 const BASILISK_COLLAR_ORACLE: &str =
@@ -121,12 +122,37 @@ fn oracle_text_joined_damage_aggregates_lifelink_before_cleric_class() {
         .id();
     let collar = scenario
         .add_artifact_from_oracle(P0, "Basilisk Collar", BASILISK_COLLAR_ORACLE)
+        .with_subtypes(vec!["Equipment"])
         .id();
     scenario.add_enchantment_from_oracle(P0, "Cleric Class", CLERIC_CLASS_ORACLE);
     let (target, same_name, _, _) = target_board(&mut scenario);
+    scenario.with_mana_pool(P0, red_mana(2));
 
     let mut runner = scenario.build();
-    attach_to(runner.state_mut(), collar, source);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: collar,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("the printed Equip {2} ability must be activatable");
+    runner.resolve_top();
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::SelectTargets {
+                targets: vec![engine::types::ability::TargetRef::Object(source)],
+            })
+            .expect("Equip must accept its target through the public action API");
+        runner.resolve_top();
+    }
+    assert_eq!(
+        runner.state().objects[&collar].attached_to,
+        Some(engine::game::game_object::AttachTarget::Object(source)),
+        "the public Equip action must attach Basilisk Collar to Staticaster"
+    );
     let outcome = runner.activate(source, 0).target_object(target).resolve();
 
     let life_changes: Vec<_> = outcome
@@ -193,6 +219,84 @@ fn oracle_text_joined_damage_shares_one_shot_prevention_across_fanout() {
     assert_eq!(second.damage_marked(target), 1);
     assert_eq!(second.damage_marked(same_name), 1);
     assert_eq!(runner.life(P0), life_before + 2);
+}
+
+/// CR 608.2f + CR 614.5 + CR 614.9: a one-opportunity redirection chosen for
+/// the source covers the whole simultaneous Staticaster instruction, so both
+/// portions are redirected before the shield is consumed. A later instruction
+/// gets a fresh, unredirected result.
+#[test]
+fn oracle_text_joined_damage_shares_reflect_damage_across_fanout() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3, IZZET_STATICASTER_ORACLE)
+        .id();
+    let reflect = scenario
+        .add_spell_to_hand_from_oracle(P1, "Reflect Damage", true, REFLECT_DAMAGE_ORACLE)
+        .id();
+    let (target, same_name, _, _) = target_board(&mut scenario);
+    scenario.with_mana_pool(P1, red_mana(2));
+
+    let mut runner = scenario.build();
+    let p0_before = runner.life(P0);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: source,
+            ability_index: 0,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("Staticaster activation must be legal");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![engine::types::ability::TargetRef::Object(target)],
+        })
+        .expect("Staticaster must accept its target through the public action API");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the activating player must be able to pass priority to P1");
+
+    let cast = runner.cast(reflect).resolve();
+    let WaitingFor::DamageSourceChoice { options, .. } = cast.final_waiting_for() else {
+        panic!(
+            "Reflect Damage must stop at its source choice, got {:?}",
+            cast.final_waiting_for()
+        );
+    };
+    assert!(options.contains(&source));
+    runner
+        .act(GameAction::ChooseDamageSource { source })
+        .expect("the selected Staticaster must bind Reflect Damage");
+
+    let stack_len = runner.state().stack.len();
+    for _ in 0..24 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { .. } if runner.state().stack.len() < stack_len => break,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("priority must advance while Reflect Damage resolves");
+            }
+            ref other => panic!("unexpected wait state resolving Reflect Damage: {other:?}"),
+        }
+    }
+
+    for _ in 0..24 {
+        if runner.state().stack.is_empty() {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("priority must advance while Staticaster resolves");
+    }
+    assert_eq!(runner.life(P0), p0_before - 2);
+    assert_eq!(runner.state().objects[&target].damage_marked, 0);
+    assert_eq!(runner.state().objects[&same_name].damage_marked, 0);
+
+    runner.state_mut().objects.get_mut(&source).unwrap().tapped = false;
+    let later = runner.activate(source, 0).target_object(target).resolve();
+    assert_eq!(later.damage_marked(target), 1);
+    assert_eq!(later.damage_marked(same_name), 1);
 }
 
 #[test]

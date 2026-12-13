@@ -8806,23 +8806,42 @@ pub(crate) fn damage_may_have_unpreventable_rider(state: &GameState, source: Obj
     })
 }
 
-/// CR 615.3 + CR 615.8: a targeted one-shot prevention shield can cover every
-/// portion of one joined noncombat damage instruction. Keep the admission
-/// conservative at the instruction level; the replacement pipeline still
-/// performs the exact source/recipient applicability check for each portion.
-pub(crate) fn damage_may_have_one_shot_source_prevention(
+/// CR 614.5 + CR 615.3 + CR 615.8: a source-scoped, one-opportunity damage
+/// replacement can cover every portion of one joined noncombat damage
+/// instruction. Keep admission conservative at the instruction level; the
+/// replacement pipeline still performs exact source/recipient applicability
+/// checks for each portion.
+pub(crate) fn damage_may_have_one_shot_source_replacement(
     state: &GameState,
     _source: ObjectId,
 ) -> bool {
-    use crate::types::ability::ShieldKind;
     use crate::types::replacements::ReplacementEvent;
+
+    let one_shot = |definition: &ReplacementDefinition| {
+        !definition.is_consumed
+            && (definition.consume_on_apply
+                || matches!(
+                    definition.shield_kind,
+                    ShieldKind::Prevention {
+                        amount: PreventionAmount::Next(_)
+                    } | ShieldKind::PreventionOneShot
+                        | ShieldKind::DamageReplacementOneShot
+                        | ShieldKind::Redirection {
+                            amount: PreventionAmount::Next(_),
+                            ..
+                        }
+                        | ShieldKind::Redirection {
+                            lifetime: RedirectionLifetime::OneOpportunity,
+                            ..
+                        }
+                ))
+    };
 
     let pending = state.pending_damage_replacements.iter().any(|definition| {
         matches!(
             definition.event,
             ReplacementEvent::DamageDone | ReplacementEvent::DealtDamage
-        ) && definition.shield_kind == ShieldKind::PreventionOneShot
-            && !definition.is_consumed
+        ) && one_shot(definition)
     });
     pending
         || super::functioning_abilities::active_replacements(state).any(|(_, host, definition)| {
@@ -8831,8 +8850,7 @@ pub(crate) fn damage_may_have_one_shot_source_prevention(
                     definition.event,
                     ReplacementEvent::DamageDone | ReplacementEvent::DealtDamage
                 )
-                && definition.shield_kind == ShieldKind::PreventionOneShot
-                && !definition.is_consumed
+                && one_shot(definition)
                 && super::functioning_abilities::replacement_functions_in_zone(host, definition)
         })
 }

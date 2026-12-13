@@ -2031,12 +2031,12 @@ pub struct NamedDamageSource {
 }
 
 /// CR 400.7 + CR 614.5 + CR 615.8: provenance for one parser-produced joined
-/// damage instruction. The owner distinguishes this prepared instruction from
-/// another instruction using the same source; the source incarnation prevents
-/// a zone-changed object from inheriting the instruction's consumed shields.
+/// damage instruction. Delivery ownership is authoritative in the surrounding
+/// `SpellContext` and pending/parked batch records; the source incarnation
+/// prevents a zone-changed object from inheriting the instruction's consumed
+/// shields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JoinedDamageRunIdentity {
-    pub owner: DamageDeliveryOwnerId,
     pub source: ObjectIncarnationRef,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub applications: Vec<(AppliedReplacementKey, ObjectId)>,

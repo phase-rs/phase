@@ -5054,7 +5054,7 @@ pub(super) fn prepare_joined_damage_run(
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
     if !source.has_lifelink
         && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
-        && !replacement::damage_may_have_one_shot_source_prevention(state, source.source_id)
+        && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
     {
         return None;
     }
@@ -5128,14 +5128,10 @@ pub(super) fn prepare_joined_damage_run(
     let source_incarnation = source.source_incarnation?;
     let mut first_portions = collect_joined_damage_portions(state, ability, source.clone())?;
     first_portions.append(&mut portions);
-    let owner = current_damage_delivery_owner()
-        .or(ability.context.damage_delivery_owner)
-        .unwrap_or_else(|| state.allocate_damage_delivery_owner());
     Some(JoinedDamageRun {
         tail_anchor,
         portions: first_portions,
         identity: JoinedDamageRunIdentity {
-            owner,
             source: ObjectIncarnationRef {
                 object_id: source.source_id,
                 incarnation: source_incarnation,
