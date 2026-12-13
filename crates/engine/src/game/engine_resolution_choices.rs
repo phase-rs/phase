@@ -10434,11 +10434,14 @@ pub(super) fn handle_resolution_choice(
             WaitingFor::NamedChoice {
                 choice_type: ChoiceType::Player { .. },
                 source: None,
+                persist_player: None,
+                player,
                 options,
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if effects::scoped_discard::awaits_team_order(state)
+        ) if effects::choose::awaits_table_quality_team_order(state)
+            || effects::scoped_discard::awaits_team_order(state)
             || effects::scoped_library_search::awaits_team_order(state)
             || state
                 .pending_cleanup_discards
@@ -10456,6 +10459,16 @@ pub(super) fn handle_resolution_choice(
                         "Choose a player with an outstanding decision".into(),
                     )
                 })?;
+            if effects::choose::awaits_table_quality_team_order(state) {
+                effects::choose::choose_table_quality_team_order(state, seat).ok_or_else(|| {
+                    EngineError::InvalidAction("No quality decision for that player".into())
+                })?;
+                set_priority(state, player);
+                resume_with_error_propagation(state, events)?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(
+                    state.waiting_for.clone(),
+                ));
+            }
             if effects::scoped_discard::awaits_team_order(state) {
                 effects::scoped_discard::choose_team_order(state, seat)
                     .map_err(|error| EngineError::InvalidAction(error.to_string()))?;

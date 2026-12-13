@@ -355,7 +355,7 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
 
   const answerSeat = "persist_player" in data ? data.persist_player : undefined;
   const subtitle = "substituted_quality" in data && data.substituted_quality
-    ? t("namedChoice.substituteSubtitle")
+    ? t("zoneOpponentChooser.substituteSubtitle")
     : answerSeat != null && answerSeat !== data.player
       ? t("namedChoice.delegatedSubtitle", {
           player: getPlayerDisplayName(answerSeat, undefined, "seat"),

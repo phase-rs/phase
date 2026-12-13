@@ -7019,7 +7019,10 @@ fn bind_parent_chain_context(
     // CR 101.4b: only the scoped producer legs publish seat answers. A later
     // ordinary choice cannot inherit that authority from the parent.
     let child_table_quality_choice_seat = child.context.table_quality_choice_seat;
+    let child_table_quality_choice_team =
+        std::mem::take(&mut child.context.table_quality_choice_team);
     child.context = parent.context.clone();
+    child.context.table_quality_choice_team = child_table_quality_choice_team;
     child.context.table_quality_choice_seat = child_table_quality_choice_seat;
     child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
@@ -30669,6 +30672,14 @@ fn resolve_chain_body(
         return Ok(ResolutionProgress::Complete);
     }
 
+    if let Some(prompt) =
+        choose::table_quality_team_order_prompt(state, &ability.context.table_quality_choice_team)
+    {
+        append_to_pending_continuation(state, Some(Box::new(ability.clone())));
+        super::public_state::sync_waiting_for(state, &prompt);
+        return Ok(ResolutionProgress::Waiting);
+    }
+
     // CR 608.2c + CR 616.1: a node parked behind a damage instruction that paused
     // before dealing its damage reads that instruction's result now, before its
     // conditions and quantities do.
@@ -31095,15 +31106,30 @@ fn resolve_chain_body(
         let controller = ability.controller;
         // CR 101.4 + CR 800.4: Join Forces overrides the APNAP anchor with
         // "Starting with you"; otherwise this remains standard APNAP order.
-        let apnap = crate::game::players::apnap_order_from(
-            state,
-            ability.starting_with.clone(),
-            controller,
-        );
-        let matching_players = player_scope_members(state, scope, ability, apnap);
         let table_quality_choice = (*scope == PlayerFilter::All)
             .then(|| choose::per_player_quality_choice(ability))
             .flatten();
+        let quality_groups = if table_quality_choice.is_some()
+            && state.format_config.topology().has_shared_team_turns()
+        {
+            let anchor = crate::game::players::explicit_apnap_anchor(
+                state,
+                ability.starting_with.clone(),
+                controller,
+            );
+            crate::game::topology::apnap_choice_groups_from(
+                state,
+                anchor.map_or(state.active_player, |anchor| anchor.start_seat()),
+            )
+        } else {
+            Vec::new()
+        };
+        let apnap = if quality_groups.is_empty() {
+            crate::game::players::apnap_order_from(state, ability.starting_with.clone(), controller)
+        } else {
+            quality_groups.iter().flatten().copied().collect()
+        };
+        let matching_players = player_scope_members(state, scope, ability, apnap);
         if let Some(choice_type) = table_quality_choice {
             choose::clear_player_quality_choices(state, Some(choice_type));
         }
@@ -31452,6 +31478,13 @@ fn resolve_chain_body(
         let bind_seat = |seat| {
             let mut leg = bind_scoped_seat(&scoped_template, controller, seat);
             leg.context.table_quality_choice_seat = table_quality_choice.map(|_| seat);
+            // CR 805.6: each group's first leg opens the team-order prompt
+            // before any teammate receives a quality prompt.
+            leg.context.table_quality_choice_team = quality_groups
+                .iter()
+                .find(|group| group.len() > 1 && group.first() == Some(&seat))
+                .cloned()
+                .unwrap_or_default();
             leg
         };
         for (i, pid) in seats.iter().enumerate() {

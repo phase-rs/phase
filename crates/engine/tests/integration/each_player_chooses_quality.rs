@@ -5,6 +5,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{ChosenAttribute, Effect};
 use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -13,6 +14,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 fn setup(count: u8) -> GameScenario {
     let mut scenario = GameScenario::new_n_player(count, 42);
@@ -298,6 +300,57 @@ fn harsh_mercy_spares_the_union_and_bypasses_regeneration() {
     settled(&runner, spell);
     zone(&runner, skeleton, Zone::Graveyard);
     for id in [elf, goblin, changeling] {
+        zone(&runner, id, Zone::Battlefield);
+    }
+}
+
+#[test]
+fn harsh_mercy_two_headed_giant_lets_each_team_choose_its_second_seat_first() {
+    let fixture = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 3],
+    );
+    let spell = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, fixture);
+    let elf = scenario.add_real_card(P1, "Llanowar Elves", Zone::Battlefield, fixture);
+    let goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Battlefield, fixture);
+    let zombie = scenario.add_real_card(P3, "Gravecrawler", Zone::Battlefield, fixture);
+    let human = scenario.add_real_card(P2, "Elite Vanguard", Zone::Battlefield, fixture);
+    let skeleton = scenario.add_real_card(P2, "Drudge Skeletons", Zone::Battlefield, fixture);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    assert_eq!(runner.state().active_player, P0);
+
+    // CR 805.6: each team can choose its second seat before its representative.
+    for (team, second, options, first_answer, next_answer) in [
+        (P0, P1, ["0", "1"], "Elf", "Goblin"),
+        (P2, P3, ["2", "3"], "Zombie", "Human"),
+    ] {
+        assert!(
+            matches!(&runner.state().waiting_for,
+                WaitingFor::NamedChoice { player, options: offered, source: None, .. }
+                    if *player == team && offered == &options),
+            "expected team order for {team:?}, got {:?}",
+            runner.state().waiting_for,
+        );
+        choose(&mut runner, team, options[1]);
+        choose(&mut runner, second, first_answer);
+        // CR 101.4b: the next teammate sees the answer just given.
+        let view = filter_state_for_viewer(runner.state(), team);
+        assert!(matches!(view.waiting_for,
+            WaitingFor::NamedChoice { player, prior_quality_choices, .. }
+                if player == team
+                    && prior_quality_choices.contains(&(second, first_answer.to_string()))));
+        // CR 608.2c: destruction waits for every answer.
+        zone(&runner, skeleton, Zone::Battlefield);
+        choose(&mut runner, team, next_answer);
+    }
+
+    settled(&runner, spell);
+    zone(&runner, skeleton, Zone::Graveyard);
+    for id in [elf, goblin, zombie, human] {
         zone(&runner, id, Zone::Battlefield);
     }
 }

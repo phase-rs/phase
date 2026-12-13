@@ -4190,6 +4190,26 @@ pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
     use crate::types::ability::ChoiceType;
     use crate::types::game_state::SubstitutedQualityChoice;
 
+    if matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice {
+            choice_type: ChoiceType::Player { .. },
+            source: None,
+            persist_player: None,
+            ..
+        }
+    ) {
+        if let Some(prompt) = state.active_ability_continuation().and_then(|pending| {
+            super::effects::choose::table_quality_team_order_prompt(
+                state,
+                &pending.chain.context.table_quality_choice_team,
+            )
+        }) {
+            super::public_state::sync_waiting_for(state, &prompt);
+            return;
+        }
+    }
+
     let Some(entry) = state.resolving_stack_entry.as_ref() else {
         return;
     };

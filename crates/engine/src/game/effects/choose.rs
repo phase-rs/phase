@@ -781,6 +781,55 @@ pub(crate) fn record_player_chosen_number(
     }
 }
 
+/// CR 805.6: order the outstanding quality decisions within one APNAP team.
+pub(crate) fn table_quality_team_order_prompt(
+    state: &GameState,
+    team: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = team.first().filter(|_| team.len() > 1)?;
+    let mut prompt = crate::game::turns::team_order_prompt(state, first, team.iter().copied());
+    if let WaitingFor::NamedChoice { player, .. } = &mut prompt {
+        if !crate::game::players::is_alive(state, *player) {
+            // CR 800.4g + CR 800.4h: the team's obligations survive departure.
+            let entry = state.resolving_stack_entry.as_ref()?;
+            *player = crate::game::players::substitute_chooser_election(state, entry).elector;
+        }
+    }
+    Some(prompt)
+}
+
+pub(crate) fn awaits_table_quality_team_order(state: &GameState) -> bool {
+    state
+        .active_ability_continuation()
+        .is_some_and(|pending| pending.chain.context.table_quality_choice_team.len() > 1)
+}
+
+/// CR 805.6: move the elected teammate's leg to the front, keeping the
+/// remaining quality decisions and the following instruction in the queue.
+pub(crate) fn choose_table_quality_team_order(state: &mut GameState, seat: PlayerId) -> Option<()> {
+    let head = &mut state.active_ability_continuation_frame_mut()?.pending.chain;
+    let team = &head.context.table_quality_choice_team;
+    let index = team.iter().position(|&member| member == seat)?;
+    if index == 0 {
+        let next = head.sub_ability.as_mut()?;
+        let mut remaining = std::mem::take(&mut head.context.table_quality_choice_team);
+        remaining.remove(0);
+        next.context.table_quality_choice_team = remaining;
+    } else {
+        let mut link = &mut head.sub_ability;
+        for _ in 1..index {
+            link = &mut link.as_mut()?.sub_ability;
+        }
+        let mut selected = link.take()?;
+        *link = selected.sub_ability.take();
+        head.context.table_quality_choice_team.remove(index);
+        std::mem::swap(&mut selected.sub_link, &mut head.sub_link);
+        std::mem::swap(head, &mut selected);
+        head.sub_ability = Some(selected);
+    }
+    Some(())
+}
+
 pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&ChoiceType> {
     use crate::types::ability::{ChosenColorBy, ChosenCreatureTypeBy, FilterProp};
 
