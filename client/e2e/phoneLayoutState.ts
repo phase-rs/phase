@@ -138,7 +138,8 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
     case "mulligan":
       return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }], free_first_mulligan: seats > 2 }, { turn_number: 1, phase: "Untap" });
     case "bottom":
-      return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: 1, phase: { type: "BottomCards", count: 1, then: { type: "Keep" } } }], free_first_mulligan: seats > 2 }, { turn_number: 1, phase: "Untap" });
+      // One card is owed: with more than two players the first mulligan is free, so that takes two.
+      return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: seats > 2 ? 2 : 1, phase: { type: "BottomCards", count: 1, then: { type: "Keep" } } }], free_first_mulligan: seats > 2 }, { turn_number: 1, phase: "Untap" });
     case "gameover":
       return waiting(state, "GameOver", { winner: 0 });
     case "mode":

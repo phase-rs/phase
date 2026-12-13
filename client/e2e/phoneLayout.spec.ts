@@ -254,13 +254,18 @@ for (const { width, height } of PHONES) {
       else expect(Math.abs(cardHeight - mainHeight)).toBeLessThanOrEqual(1);
     });
 
-    for (const seats of SEATS) test(`${seats} seats: the bottom-cards prompt keeps its confirm button on screen`, async ({ page }) => {
+    for (const seats of SEATS) test(`${seats} seats: the bottom-cards prompt keeps its confirm button on screen, and a card can be bottomed`, async ({ page }) => {
       await openScene(page, "bottom", seats);
       await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const confirm = page.getByRole("button", { name: "Confirm Selection", exact: true });
       await expectOnScreen(page, confirm, "Confirm Selection");
       // At 812x375 main's cards already leave room, and keep their size.
       if (width === 812) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
+      // By touch: pick a card, then confirm.
+      await page.locator(".mulligan-card-bottom").first().tap();
+      await expect(confirm).toBeEnabled();
+      await confirm.tap();
+      await expect(confirm).toBeHidden();
     });
 
     test("the game-over screen keeps its title and all three buttons on screen", async ({ page }) => {
@@ -458,15 +463,16 @@ test.describe("phone on its side, with and without a right safe-area inset", () 
         return box && Math.round(box.x + box.width);
       }).toBe(812 - inset);
       await expectReach44(restore);
-      // 2px past the Restore tab's face on the stack tab's side (right with no inset, left with one).
-      const stackBox = (await tab.boundingBox())!;
-      expect(await restore.evaluate((button, stackCentre) => {
-        const box = button.getBoundingClientRect();
-        const x = stackCentre > box.left + box.width / 2 ? box.right + 2 : box.left - 2;
-        return document.elementFromPoint(x, box.top + box.height / 2) === button;
-      }, stackBox.x + stackBox.width / 2), `at a ${inset}px inset`).toBe(false);
-      // Both tabs work by touch: the stack's opens the stack, this one brings the dialog back.
-      await tab.tap();
+      // Here the action rail caps the stack's tab just above the Restore tab. Level the two, as they are when the rail
+      // is elsewhere, and tap 2px past the Restore tab's face on the stack's side (right with no inset, left with one):
+      // the stack's tab takes it. This tap opens the stack, the next brings the dialog back.
+      const [stackBox, restoreBox] = [(await tab.boundingBox())!, (await restore.boundingBox())!];
+      const level = restoreBox.y + restoreBox.height / 2;
+      await tab.evaluate((element, by) => { element.style.marginTop = `${by}px`; }, level - (stackBox.y + stackBox.height / 2));
+      const x = stackBox.x > restoreBox.x ? restoreBox.x + restoreBox.width + 2 : restoreBox.x - 2;
+      expect(await tab.evaluate((element, point) => element.contains(document.elementFromPoint(point.x, point.y)), { x, y: level }),
+        `at a ${inset}px inset`).toBe(true);
+      await page.touchscreen.tap(x, level);
       await collapse.tap();
       await restore.tap();
       await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
