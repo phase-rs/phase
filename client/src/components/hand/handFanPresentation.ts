@@ -195,13 +195,17 @@ export function handHoldPatchGeometry(
   const cardLeft = card?.offsetLeft ?? 0;
   const x = point.x - layerRect.left;
   const top = point.y - HOLD_PATCH_ABOVE_PX;
-  const height = bar.top - top;
+  // A selected card stands clear of the bar, and under it the neighbours show
+  // their own strips: the patch ends where the card does.
+  const cardBottom = card?.getBoundingClientRect().bottom ?? 0;
+  const floor = cardBottom > point.y ? Math.min(bar.top, cardBottom) : bar.top;
+  const height = floor - top;
   if (!(height > 0)) return undefined;
   // A tilted card's painted edges are not its upright box. The hovered card has
   // not lifted yet, so ask the page what it paints at the pointer and at the bar;
   // the edges are straight, so the shape between them is exactly the card's own.
   const painted = card && typeof document.elementFromPoint === "function"
-    ? paintedShape(card, layerRect.left, x, point.y, bar.top - 2, cardWidth)
+    ? paintedShape(card, layerRect.left, x, point.y, floor - 2, cardWidth)
     : null;
   if (painted) {
     const edgeAt = (y: number, side: 0 | 1) => {
@@ -209,7 +213,7 @@ export function handHoldPatchGeometry(
       const share = lowerY > upperY ? (y - upperY) / (lowerY - upperY) : 0;
       return upper[side] + (lower[side] - upper[side]) * share;
     };
-    const corners = [edgeAt(top, 0), edgeAt(top, 1), edgeAt(bar.top, 1), edgeAt(bar.top, 0)];
+    const corners = [edgeAt(top, 0), edgeAt(top, 1), edgeAt(floor, 1), edgeAt(floor, 0)];
     const left = Math.min(...corners);
     const [a, b, c, d] = corners.map((corner) => corner - left);
     return {

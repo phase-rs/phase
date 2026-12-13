@@ -649,9 +649,12 @@ function CardPreviewInner({
   const displayName = showOtherFace ? backFaceName! : cardName;
   const showInfoPanel = obj?.zone === "Battlefield";
   const handPreview = handOrigin != null && !position && !dockSide;
-  const touchHoldCard = touchHoldPreview
-    ? touchHoldCardSize(viewport.width, viewport.height, activeRotated)
-    : null;
+  // Kept by value: the positioning effect reads it, and a new object on every
+  // render would restart the entrance.
+  const touchHoldCard = useMemo(
+    () => (touchHoldPreview ? touchHoldCardSize(viewport.width, viewport.height, activeRotated) : null),
+    [touchHoldPreview, viewport.width, viewport.height, activeRotated],
+  );
   // The face's art lookup settled with no art: the one answer every surface
   // below reads. `isLoading` is load-bearing, not decoration: `useCardImage`
   // assigns `src` in a post-render effect, so `src` is null on EVERY first

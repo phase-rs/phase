@@ -5,6 +5,7 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { handHoldPatchGeometry } from "../handFanPresentation.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -189,5 +190,23 @@ describe("PlayerHand slim hold patch", () => {
     fireEvent.pointerMove(card, { pointerType: "mouse", buttons: 0, clientX: 971, clientY: 650 });
     act(() => vi.advanceTimersByTime(1000));
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[14]);
+  });
+});
+
+describe("handHoldPatchGeometry", () => {
+  it.each([
+    { name: "a resting card, which the bar cuts off", cardBottom: 900, floor: BAR_TOP },
+    { name: "a raised card, over its neighbours' strips", cardBottom: 660, floor: 660 },
+  ])("ends the patch at the card or the bar: $name", ({ cardBottom, floor }) => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, cardBottom - 190, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+
+    const patch = handHoldPatchGeometry(layer, { x: 120, y: 600 }, card)!;
+
+    expect(300 + (patch.top as number) + (patch.height as number)).toBe(floor);
   });
 });
