@@ -480,8 +480,8 @@ mod tests {
         });
         checkpoint.un_actions.set_enabled(p0, true);
         checkpoint.may_trigger_auto_choices.push(auto_choice(1));
-        checkpoint.auto_pass.insert(p0, until_empty.clone());
-        checkpoint.auto_pass.insert(p1, until_empty.clone());
+        checkpoint.auto_pass.insert(p0, until_empty);
+        checkpoint.auto_pass.insert(p1, until_empty);
         let mut installed = checkpoint.clone();
         installed.clear_priority_yields(p0);
         installed.un_actions.set_enabled(p0, false);
