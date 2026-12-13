@@ -1,4 +1,4 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -38,10 +38,23 @@ describe("useDockRoom", () => {
   it("bounds a dock taller than the room left above the bound, and leaves one that fits alone", () => {
     const rooms: (DockRoom | null)[] = [];
     render(<Probe seat={1} dock={500} onRoom={(room) => rooms.push(room)} />);
-    expect(rooms.at(-1)).toEqual({ height: 200, scrollbar: 0 });
+    expect(rooms.at(-1)).toEqual({ height: 200, scrollbar: 0, more: false });
     cleanup();
     render(<Probe seat={1} dock={150} onRoom={(room) => rooms.push(room)} />);
     expect(rooms.at(-1)).toBeNull();
+  });
+
+  it("says whether there is more below, and follows the scroll", () => {
+    const rooms: (DockRoom | null)[] = [];
+    const { container } = render(<Probe seat={1} dock={500} onRoom={(room) => rooms.push(room)} />);
+    const host = container.querySelector<HTMLElement>("[data-top]")!;
+    Object.defineProperty(host, "clientHeight", { configurable: true, value: 200 });
+    Object.defineProperty(host, "scrollHeight", { configurable: true, value: 500 });
+    act(() => { host.dispatchEvent(new Event("scroll")); });
+    expect(rooms.at(-1)?.more).toBe(true);
+    host.scrollTop = 300;
+    act(() => { host.dispatchEvent(new Event("scroll")); });
+    expect(rooms.at(-1)?.more).toBe(false);
   });
 
   it("opens another seat's dock at its top", () => {

@@ -3953,6 +3953,14 @@ for (const { width, height, touch } of [
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
       expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
+      // The seat tabs give up the dock's width, so the badges are no wider than the card needs
+      // (4.75rem, 76px here, when the card is narrower than that).
+      const widths = await dock.evaluate((node) => ({
+        dock: node.getBoundingClientRect().width,
+        card: node.querySelector("[data-object-id]")!.getBoundingClientRect().width,
+      }));
+      expect(widths.dock, "the damage column is as narrow as the commander card allows").toBeLessThanOrEqual(Math.max(widths.card, 76) + 2);
+      await expect(host, "the bottom edge fades while there is more below").toHaveCSS("mask-image", /gradient/);
       expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
       const box = (await host.boundingBox())!;
       if (touch) {
@@ -3982,6 +3990,7 @@ for (const { width, height, touch } of [
         await page.mouse.wheel(0, 4000);
       }
       await expect.poll(reached, { message: "scrolling the dock brings its last entry into view" }).toBe(true);
+      await expect(host, "nothing fades once the end is in view").toHaveCSS("mask-image", "none");
       expect(await host.evaluate((node) => node.getBoundingClientRect().right
         - node.closest("[data-game-board-column]")!.getBoundingClientRect().right), "the scrollbar is inside the board").toBeLessThanOrEqual(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);

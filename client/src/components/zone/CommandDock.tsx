@@ -106,13 +106,13 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, large
   // never both, so the interactive commander card is never duplicated. The
   // popover always renders at full fidelity (it's the expanded, readable view),
   // so only the inline body inherits the split-pane compaction.
-  const fullContent = (split: boolean) => (
+  const fullContent = (split: boolean, fitCard = false) => (
     <div className={split ? "flex flex-col items-end gap-0.5" : "flex flex-col items-end gap-1"}>
       <CommanderCardZone playerId={playerId} splitOverview={split} />
       <ConspiracyCardZone playerId={playerId} splitOverview={split} />
       <BossCardZone playerId={playerId} splitOverview={split} />
       <CommandZone playerId={playerId} />
-      <CommanderDamage playerId={playerId} compact={split} />
+      <CommanderDamage playerId={playerId} compact={split} fitCard={fitCard} />
     </div>
   );
 
@@ -124,7 +124,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, large
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
-        {fullContent(splitOverview)}
+        {fullContent(splitOverview, large)}
       </div>
     );
   }

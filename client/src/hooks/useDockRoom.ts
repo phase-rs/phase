@@ -5,12 +5,14 @@ export interface DockRoom {
   height: number;
   /** The width the host's scrollbar takes beside its content (0 for an overlay scrollbar). */
   scrollbar: number;
+  /** Whether some of the content is still below what the host shows. */
+  more: boolean;
 }
 
 /**
  * The room left for `host`'s first child above the bottom of the element
  * `boundSelector` finds on the same board column, or null while the child fits
- * (or either is missing). The answer depends only on where the host starts, how
+ * (or either is missing). Whether it is bounded depends only on where the host starts, how
  * tall the child is and where the bound ends, none of which the caller's scroll
  * styling changes, so applying it cannot flip it back.
  *
@@ -46,17 +48,22 @@ export function useDockRoom(host: HTMLElement | null, boundSelector: string, key
         : 0;
       const bounded = child != null && height > 0 && child.getBoundingClientRect().height > height;
       const scrollbar = bounded ? host.offsetWidth - host.clientWidth : 0;
+      const more = bounded && host.scrollTop + host.clientHeight < host.scrollHeight - 1;
       setRoom((prev) => {
         if (!bounded) return null;
-        return prev && prev.height === height && prev.scrollbar === scrollbar ? prev : { height, scrollbar };
+        return prev && prev.height === height && prev.scrollbar === scrollbar && prev.more === more
+          ? prev
+          : { height, scrollbar, more };
       });
     };
+    host.addEventListener("scroll", read, { passive: true });
     if (typeof ResizeObserver !== "undefined") resize = new ResizeObserver(read);
     read();
     if (resize) for (const target of watched) if (target) resize.observe(target);
     const swap = new MutationObserver(read);
     swap.observe(host, { childList: true });
     return () => {
+      host.removeEventListener("scroll", read);
       resize?.disconnect();
       swap.disconnect();
     };
