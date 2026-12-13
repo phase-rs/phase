@@ -1232,13 +1232,20 @@ pub(crate) fn settle_player_choice_after_departure(
         choice_type,
         options,
         source,
+        persist_player,
         free_entry: None,
         ..
     } = &state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    // CR 805.6 + CR 800.4g: the team orders outstanding decisions, including
+    // those answered on behalf of departed seats.
+    let table_quality_team_order = source.is_none()
+        && persist_player.is_none()
+        && effects::choose::awaits_table_quality_team_order(state);
     if !choice_type.chooses_player()
+        || table_quality_team_order
         || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry

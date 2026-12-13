@@ -355,6 +355,51 @@ fn harsh_mercy_two_headed_giant_lets_each_team_choose_its_second_seat_first() {
     }
 }
 
+#[test]
+fn harsh_mercy_reissues_team_order_when_the_heroes_representative_concedes() {
+    let fixture = shared_card_db().unwrap();
+    let mut scenario = GameScenario::new_with_format(FormatConfig::archenemy(), 4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 3],
+    );
+    let spell = scenario.add_real_card(P0, "Harsh Mercy", Zone::Hand, fixture);
+    let elf = scenario.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, fixture);
+    let goblin = scenario.add_real_card(P2, "Raging Goblin", Zone::Battlefield, fixture);
+    let zombie = scenario.add_real_card(P3, "Gravecrawler", Zone::Battlefield, fixture);
+    let human = scenario.add_real_card(P2, "Elite Vanguard", Zone::Battlefield, fixture);
+    let skeleton = scenario.add_real_card(P3, "Drudge Skeletons", Zone::Battlefield, fixture);
+    let mut runner = scenario.build();
+    runner.cast(spell).resolve();
+    choose(&mut runner, P0, "Elf");
+
+    // CR 805.6: the living representative orders the team's outstanding choices.
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P1, options, persist_player: None, .. }
+            if options == &["1", "2", "3"]));
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    choose(&mut runner, P2, "1");
+
+    // CR 800.4g: the spell's controller elects another opponent to answer for P1.
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, options, persist_player: Some(P1), .. }
+            if options == &["2", "3"]));
+    choose(&mut runner, P0, "2");
+    choose(&mut runner, P2, "Human");
+    choose(&mut runner, P2, "3");
+    choose(&mut runner, P3, "Zombie");
+
+    // CR 608.2c: destruction follows the last choice and honors all answers.
+    zone(&runner, skeleton, Zone::Battlefield);
+    choose(&mut runner, P2, "Goblin");
+    settled(&runner, spell);
+    zone(&runner, skeleton, Zone::Graveyard);
+    for id in [elf, goblin, zombie, human] {
+        zone(&runner, id, Zone::Battlefield);
+    }
+}
+
 // CR 110.2a: each returning card enters under its owner’s control.
 #[test]
 fn patriarchs_bidding_returns_types_absent_from_the_selecting_seats_graveyard() {

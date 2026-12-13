@@ -4350,6 +4350,14 @@ fn abandon_source_bound_resolution_prompt(
                 substituted_quality: Some(_),
                 ..
             } if state.resolving_stack_entry.is_some() => false,
+            // CR 805.6: preserve the queued team decisions so reconciliation can
+            // reissue the order prompt after the representative leaves.
+            WaitingFor::NamedChoice {
+                choice_type: crate::types::ability::ChoiceType::Player { .. },
+                source: None,
+                persist_player: None,
+                ..
+            } if super::effects::choose::awaits_table_quality_team_order(state) => false,
             WaitingFor::NamedChoice {
                 free_entry: None,
                 player: chooser,
