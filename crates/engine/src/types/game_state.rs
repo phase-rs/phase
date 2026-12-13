@@ -40083,11 +40083,14 @@ pub struct EndEffectPermission {
 /// its duration.  They travel in the same journaled install command as the rest
 /// of the effect, rather than being attached after installation, so replay
 /// cannot observe a partial TCE.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TransientContinuousEffectBindings {
     pub affected_recipient: Option<ObjectIncarnationRef>,
     pub duration_subject: Option<ObjectIncarnationRef>,
     pub granting_object: Option<ObjectIncarnationRef>,
+    /// CR 611.2c: For broadcast effects, the affected set fixed at resolution
+    /// time. Stored as `ObjectIncarnationRef` to respect CR 400.7.
+    pub fixed_affected_set: Option<Vec<ObjectIncarnationRef>>,
 }
 
 /// A runtime-generated continuous effect stored at state level.
@@ -40109,6 +40112,12 @@ pub struct TransientContinuousEffect {
     /// preserves the dynamic affected-set semantics required by general TCEs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_recipient: Option<ObjectIncarnationRef>,
+    /// CR 611.2c: For broadcast effects (e.g., "creatures you control gain..."),
+    /// the affected set is fixed at resolution time. This stores the incarnation
+    /// refs of the affected objects so the set doesn't change if new objects
+    /// enter the battlefield. `None` for non-broadcast or targeted effects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_affected_set: Option<Vec<ObjectIncarnationRef>>,
     pub modifications: Vec<ContinuousModification>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<StaticCondition>,
@@ -47784,7 +47793,7 @@ impl GameState {
             &duration,
             &affected,
             &modifications,
-            bindings,
+            bindings.clone(),
             creating_ability,
         )
         .then(|| {
@@ -47823,7 +47832,7 @@ impl GameState {
                 &duration,
                 affected,
                 modifications,
-                bindings,
+                bindings.clone(),
                 None,
             )
         });
@@ -47837,7 +47846,7 @@ impl GameState {
                     modifications,
                     None,
                     None,
-                    bindings,
+                    bindings.clone(),
                     None,
                     None,
                 );
@@ -47997,6 +48006,7 @@ impl GameState {
                 duration,
                 affected,
                 affected_recipient: bindings.affected_recipient,
+                fixed_affected_set: bindings.fixed_affected_set,
                 modifications,
                 condition,
                 duration_subject: bindings.duration_subject,
@@ -58094,6 +58104,7 @@ mod tests {
             duration: Duration::Permanent,
             affected: TargetFilter::SelfRef,
             affected_recipient: None,
+            fixed_affected_set: None,
             modifications: Vec::new(),
             condition: None,
             duration_subject: Some(ObjectIncarnationRef::of(ObjectId(9), 3)),
@@ -79109,6 +79120,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     affected_recipient: Some(recipient),
                     duration_subject: Some(copy_source),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");
@@ -79206,6 +79218,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     affected_recipient: Some(recipient_ref),
                     duration_subject: Some(source_ref),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");

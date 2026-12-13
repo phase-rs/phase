@@ -4288,6 +4288,7 @@ mod tests {
                     affected_recipient: Some(affected_ref),
                     duration_subject: Some(subject),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins")

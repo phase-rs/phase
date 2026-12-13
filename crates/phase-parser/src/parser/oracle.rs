@@ -48,7 +48,8 @@ use super::oracle_nom::condition::{parse_graveyard_keyword_grant_sentence, parse
 use super::oracle_nom::prevention::has_each_time_event_relative_prevention;
 use super::oracle_nom::primitives::{
     parse_number as nom_parse_number, parse_object_recipient_pronoun, parse_period_sentences,
-    scan_at_word_boundaries, scan_contains, scan_preceded,
+    scan_at_word_boundaries, scan_contains, scan_last_at_word_boundaries_with_offset,
+    scan_preceded,
 };
 
 use super::oracle_attraction::parse_attraction_visit_triggers;
@@ -831,39 +832,63 @@ fn emit_enters_with_clause_gap(
     true
 }
 
-fn try_parse_opening_hand_reveal_delayed_trigger(
-    line: &str,
-    lower: &str,
-) -> Option<crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition>> {
-    let (condition, rest) = nom_on_lower(line, lower, |input| {
-        let (input, _) =
-            tag("you may reveal this card from your opening hand. if you do, ").parse(input)?;
-        let (input, condition) = alt((
-            value(
-                DelayedTriggerCondition::AtNextPhaseForPlayer {
-                    phase: Phase::Upkeep,
-                    player: PlayerId(0),
-                    gate: crate::types::ability::TurnGate::None,
-                    binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-                },
-                tag("at the beginning of your first upkeep, "),
+fn opening_hand_delay_phrase(input: &str) -> OracleResult<'_, DelayedTriggerCondition> {
+    preceded(
+        tag("at the beginning of "),
+        alt((
+            preceded(
+                tag("your first "),
+                map(
+                    alt((
+                        value(Phase::Upkeep, tag("upkeep")),
+                        // CR 505.1a: The first main phase of the turn is precombat.
+                        value(Phase::PreCombatMain, tag("main phase of the game")),
+                    )),
+                    |phase| DelayedTriggerCondition::AtNextPhaseForPlayer {
+                        phase,
+                        player: PlayerId(0),
+                        gate: crate::types::ability::TurnGate::None,
+                        binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
+                    },
+                ),
             ),
             value(
                 DelayedTriggerCondition::AtNextPhase {
                     phase: Phase::Upkeep,
                 },
-                tag("at the beginning of the first upkeep, "),
+                tag("the first upkeep"),
             ),
-        ))
-        .parse(input)?;
-        Ok((input, condition))
+        )),
+    )
+    .parse(input)
+}
+
+fn try_parse_opening_hand_reveal_delayed_trigger(
+    line: &str,
+    lower: &str,
+) -> Option<crate::parser::oracle_ir::history_provenance::Lowered<AbilityDefinition>> {
+    let (clause, _) = tag::<_, _, OracleError<'_>>(
+        "you may reveal this card from your opening hand. if you do, ",
+    )
+    .parse(lower)
+    .ok()?;
+    let original_clause = &line[lower.len() - clause.len()..];
+    let (condition, body) = nom_on_lower(original_clause, clause, |input| {
+        terminated(opening_hand_delay_phrase, tag(", ")).parse(input)
+    })
+    .or_else(|| {
+        let (offset, condition, _) = scan_last_at_word_boundaries_with_offset(clause, |input| {
+            all_consuming(terminated(opening_hand_delay_phrase, opt(tag(".")))).parse(input)
+        })?;
+        let body = original_clause[..offset].trim_end();
+        (!body.is_empty()).then_some((condition, body))
     })?;
 
     // CR 603.7 + CR 608.2k: delayed body, no announced parent target. Keep the
     // Standalone lowering mode this builder already used.
     let mut lowered = crate::parser::oracle_effect::lower_ability_ir_with_provenance(
         &crate::parser::oracle_effect::parse_ability_ir_standalone_with_spell_anaphor(
-            rest,
+            body,
             AbilityKind::Spell,
             SpellAnaphorBinding::EventSource,
         ),
