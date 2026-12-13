@@ -89,14 +89,22 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
 }
 
 const traySelector = "[data-combat-phase-indicator]";
-const geometry = (page: Page) => page.evaluate((tray) => {
+// The two actions are picked by accessible name: the primary's text also carries its aria-hidden hint.
+async function markPrimaryActions(page: Page) {
+  for (const name of ["Begin Combat", "Pass turn"]) {
+    await page.locator("[data-mobile-action-right]").getByRole("button", { name, exact: true })
+      .evaluateAll((buttons, action) => buttons.forEach((button) => button.setAttribute("data-probe-action", action)), name);
+  }
+}
+
+const geometry = async (page: Page) => (await markPrimaryActions(page), page.evaluate((tray) => {
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
   const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
     const { x, y, width, height, right, bottom } = element.getBoundingClientRect();
     const style = getComputedStyle(element);
     if (!width || !height || style.visibility === "hidden" || Number(style.opacity) === 0) return [];
     return [{
-      name: element.getAttribute("data-object-id") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
+      name: element.getAttribute("data-object-id") ?? element.getAttribute("data-probe-action") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -136,7 +144,7 @@ const geometry = (page: Page) => page.evaluate((tray) => {
     trayHandOverlaps: overlaps(trays, hand),
     actionHandOverlaps: overlaps(controls, hand),
   };
-}, traySelector);
+}, traySelector));
 
 interface ErrorCaptureWindow extends Window {
   resizeObserverErrors: string[];

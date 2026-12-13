@@ -2437,19 +2437,19 @@ const cornerViews: CornerView[] = [
   { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
   { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
-  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
-  { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
+  { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
   { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
-  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
-  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
+  { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
   // iPad Pro 12.9", both ways up: 1024px wide is not below the 64rem portrait query, so it keeps the side rail.
   { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [270, 106.5], primary: 44, secondary: 44, offer: 44, gap: 4.5, offerRows: 6, deep: true },
-  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6, deep: true },
-  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6, deep: true },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
   { name: "768x1024", width: 768, height: 1024, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, portrait: true },
   { name: "820x1180", width: 820, height: 1180, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, deep: true, portrait: true },
 ];
@@ -2588,22 +2588,26 @@ for (const view of cornerViews) {
         const shownRows = m.rows[0].buttons.filter((b) => b.box!.y + b.box!.h <= offersBox.y + offersBox.h + 0.5 && b.box!.y >= offersBox.y - 0.5);
         expect(shownRows, "whole rows only: none is half cut").toHaveLength(view.offerRows);
         expectCleanPanel(m, { touch: view.touch });
+        if (view.offerRows < 6) {
+          // A wheel over the list, as a player would use it, brings the clipped last offer under the pointer. This runs
+          // before offersReachable(), which scrolls the list itself.
+          const list = page.locator(".corner-action-offers");
+          const last = list.locator("button").last();
+          const lastOwnsItsCentre = () => last.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+          });
+          expect(await list.evaluate((el) => el.scrollTop)).toBe(0);
+          expect(await lastOwnsItsCentre(), "the last offer starts clipped").toBe(false);
+          const listBox = (await list.boundingBox())!;
+          await page.mouse.move(listBox.x + listBox.width / 2, listBox.y + listBox.height / 2);
+          await page.mouse.wheel(0, 2000);
+          await expect.poll(lastOwnsItsCentre).toBe(true);
+        }
         const reach = (await offersReachable(page))!;
         // Six rows show whole where the screen is tall enough; on the short ones the list scrolls.
         expect(reach.scrollable).toBe(view.offerRows < 6);
         expect(reach.reachable).toEqual([true, true, true, true, true, true]);
-        if (view.offerRows < 6) {
-          // A wheel over the list, as a player would use it, brings the last offer under the pointer.
-          const list = page.locator(".corner-action-offers");
-          const listBox = (await list.boundingBox())!;
-          await page.mouse.move(listBox.x + listBox.width / 2, listBox.y + listBox.height / 2);
-          await page.mouse.wheel(0, 2000);
-          await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-          const last = page.locator(".corner-action-offers button").last();
-          const lastBox = (await last.boundingBox())!;
-          const hit = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.textContent?.trim() ?? null, [lastBox.x + lastBox.width / 2, lastBox.y + lastBox.height / 2]);
-          expect(hit).toBe((await last.textContent())?.trim());
-        }
       });
 
       test("German labels: the companion offer and the spell window", async ({ page }) => {

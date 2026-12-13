@@ -67,6 +67,8 @@
   }
   /* The 200px tight rail gives its buttons 48px, as main does. */
   @variant tight-rail {
+    /* Tighter padding, so the two 48px rows leave the hand badge clear of the battlefield at 1024x768. */
+    --corner-pad: 4px;
     --corner-primary-height: 48px;
     --corner-secondary-height: 48px;
     --corner-offer-height: 48px;
