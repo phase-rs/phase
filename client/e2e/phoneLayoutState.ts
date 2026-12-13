@@ -108,7 +108,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -122,6 +122,9 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
     case "board":
       // Seat 1 is the monarch: its tab carries a badge with a tap of its own.
       return { ...state, monarch: 1 };
+    case "yields":
+      // Seat 0 passes on every copy of one trigger, so the rail shows its summary chip.
+      return { ...state, priority_yields: [{ player: 0, target: { AllCopies: { card_id: 1, trigger_description: null } } }] };
     case "library": {
       // Seat 0's Courser of Kruphix plays with the top card of its library revealed, so the engine shows that card and
       // the pile opens the library viewer. Seat 0 has no lands: on a phone held upright they can lie over the piles.

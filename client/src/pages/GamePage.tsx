@@ -2217,7 +2217,8 @@ function GamePageContent({
           <div
             data-mobile-action-left
             data-tap-through
-            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
+            // On a phone the hand chip's tap area reaches below it: the summaries keep clear.
+            className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0 touch-phone:gap-3"
           >
             <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1 touch-phone:gap-3">
               <div data-tap-through className="flex items-center gap-1.5">
@@ -2227,7 +2228,8 @@ function GamePageContent({
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            <div data-tap-through className="flex items-center gap-1.5">
+            {/* With nothing to summarize the row takes no gap either. */}
+            <div data-tap-through className="flex items-center gap-1.5 empty:hidden">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>

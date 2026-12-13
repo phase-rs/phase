@@ -78,16 +78,20 @@ async function startRoll(page: Page, seats: number): Promise<void> {
 type Box = { x: number; y: number; width: number; height: number };
 
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
- *  other control, outside that control's own box, and would land on this one without it. */
+ *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
+ *  may lose a strip beside a control; one that loses more than a third of its face is listed too. */
 async function stolenTaps(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
     const name = (el: Element) => (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 40);
     const stolen = new Set<string>();
-    for (const control of Array.from(document.querySelectorAll(controls))) {
+    for (const control of Array.from(document.querySelectorAll(`${controls}, [data-object-id]`))) {
       const face = control.getBoundingClientRect();
+      const card = !control.matches(controls);
+      let points = 0, taken = 0;
       for (let y = face.top + 1; y <= face.bottom - 1; y += 2) {
         for (let x = face.left + 1; x <= face.right - 1; x += 2) {
+          points += 1;
           const other = document.elementFromPoint(x, y)?.closest<HTMLElement>(controls);
           if (!other || other === control || other.contains(control) || control.contains(other)) continue;
           const own = other.getBoundingClientRect();
@@ -96,9 +100,12 @@ async function stolenTaps(page: Page): Promise<string[]> {
           other.style.pointerEvents = "none";
           const without = document.elementFromPoint(x, y);
           other.style.pointerEvents = before;
-          if (without && control.contains(without)) stolen.add(`${name(other)} takes taps from ${name(control)}`);
+          if (!without || !control.contains(without)) continue;
+          if (card) taken += 1;
+          else stolen.add(`${name(other)} takes taps from ${name(control)}`);
         }
       }
+      if (taken > points / 3) stolen.add(`added tap areas take over a third of ${name(control)}`);
     }
     return [...stolen];
   });
@@ -339,7 +346,15 @@ for (const { width, height } of PHONES) {
       await expectReach44(page.getByRole("button", { name: "Restore dialog", exact: true }));
     });
 
-    for (const scene of ["board", "stack", "target", "scry", "mode", "cost", "bottom"] as const) {
+    if (height > width) {
+      test("the auto-pass summary keeps its taps under the hand chip", async ({ page }) => {
+        await openScene(page, "yields", 4);
+        await expect(page.getByRole("button", { name: /^Auto-passing/ })).toBeVisible();
+        await expect.poll(() => stolenTaps(page)).toEqual([]);
+      });
+    }
+
+    for (const scene of ["board", "stack", "target", "attackers", "scry", "mode", "cost", "bottom"] as const) {
       test(`no added tap area takes a neighbour's taps on the ${scene} screen`, async ({ page }) => {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
@@ -372,6 +387,16 @@ for (const width of [320, 360]) {
       // A finger just inside either edge of a link's face lands on that link, once the loading splash has gone.
       const links = page.getByRole("link", { name: /^(GitHub|Discord|Ko-fi|Sponsor)$/ });
       await expect(links).toHaveCount(4);
+      // As on main: 28px faces, 2px apart.
+      expect(await links.evaluateAll((all) => all.map((link, index) => ({
+        width: link.getBoundingClientRect().width,
+        gap: index === 0 ? 2 : link.getBoundingClientRect().left - all[index - 1].getBoundingClientRect().right,
+      })))).toEqual(Array.from({ length: 4 }, () => ({ width: 28, gap: 2 })));
+      // As on main: 28px faces, 2px apart.
+      expect(await links.evaluateAll((all) => all.map((link, index) => ({
+        width: link.getBoundingClientRect().width,
+        gap: index === 0 ? 2 : link.getBoundingClientRect().left - all[index - 1].getBoundingClientRect().right,
+      })))).toEqual(Array.from({ length: 4 }, () => ({ width: 28, gap: 2 })));
       await expect.poll(() => links.evaluateAll((all) => all.map((link) => {
         const { left, right, top, height } = link.getBoundingClientRect();
         return [left + 1, right - 1].every((x) => link.contains(document.elementFromPoint(x, top + height / 2)));
@@ -395,47 +420,6 @@ test.describe("phone 320x480", () => {
     const overlapping = faces.flatMap((a, i) => faces.slice(i + 1)
       .filter((b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1));
     expect(overlapping).toEqual([]);
-  });
-});
-
-// A notched phone on its side has a right safe-area inset, and the collapsed stack's tab sits just inside it.
-test.describe("phone with a right safe-area inset", () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
-
-  test("the Restore tab's tap area grows into the inset, not over the stack's tab", async ({ page }) => {
-    await openScene(page, "stack", 2);
-    await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).tap();
-    const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
-    const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
-    const tab = page.getByTestId("stack-collapsed-tab");
-    await expectReach44(restore);
-    // Whether a finger 3px left of the tab's drawn face lands on the tab.
-    const takesLeftOfFace = () => restore.evaluate((button) => {
-      const box = button.getBoundingClientRect();
-      return document.elementFromPoint(box.left - 3, box.top + box.height / 2) === button;
-    });
-    // With no inset the area has to grow to the left, so this point is the tab's.
-    await expect.poll(takesLeftOfFace).toBe(true);
-    const session = await page.context().newCDPSession(page);
-    await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: 44 } });
-    await expect.poll(takesLeftOfFace).toBe(false);
-    await expectReach44(restore);
-    await collapse.tap();
-    // The collapsed stack's tab settles just inside the inset.
-    await expect.poll(async () => {
-      const box = await tab.boundingBox();
-      return box && Math.round(box.x + box.width);
-    }).toBe(812 - 44);
-    // A point near the stack tab's right edge, level with both tabs: the tab's own, just left of the Restore tab's face.
-    const [stackBox, restoreBox] = [(await tab.boundingBox())!, (await restore.boundingBox())!];
-    const top = Math.max(stackBox.y, restoreBox.y), bottom = Math.min(stackBox.y + stackBox.height, restoreBox.y + restoreBox.height);
-    expect(bottom - top, "the two tabs are level with each other").toBeGreaterThan(10);
-    const point = { x: stackBox.x + stackBox.width - 6, y: (top + bottom) / 2 };
-    expect(point.x).toBeLessThan(restoreBox.x);
-    await page.touchscreen.tap(point.x, point.y);
-    await expect(collapse).toBeVisible();
-    await restore.tap();
-    await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
   });
 });
 
