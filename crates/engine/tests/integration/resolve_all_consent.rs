@@ -2868,12 +2868,10 @@ fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
         state.priority_player = P1;
         state.waiting_for = WaitingFor::Priority { player: P1 };
         bind_interaction_authority(state, InteractionSessionId("lone-mana-resync".into())).unwrap();
-        apply(
+        engine::game::engine::select_priority_passing_mode(
             state,
             P0,
-            GameAction::SetPriorityPassingMode {
-                mode: PriorityPassingMode::AutoPass,
-            },
+            PriorityPassingMode::AutoPass,
         )
         .unwrap();
     }
@@ -2906,12 +2904,10 @@ fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
         .unwrap();
     for board in [&mut state, &mut restored] {
         // An unchanged startup sync must not acknowledge the opponent's spell.
-        apply(
+        engine::game::engine::select_priority_passing_mode(
             board,
             P0,
-            GameAction::SetPriorityPassingMode {
-                mode: PriorityPassingMode::AutoPass,
-            },
+            PriorityPassingMode::AutoPass,
         )
         .unwrap();
         let (actions, _, _) = legal_actions_full(board);
@@ -2925,6 +2921,7 @@ fn standard_resync_after_restore_releases_an_interrupted_lone_mana_window() {
             P0,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .unwrap();
@@ -2979,6 +2976,7 @@ fn an_auto_pass_seat_is_recommended_over_an_ai_recheck_after_checked_restore() {
         P1,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();
@@ -2987,12 +2985,10 @@ fn an_auto_pass_seat_is_recommended_over_an_ai_recheck_after_checked_restore() {
         P1,
         &actions
     ));
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         &mut state,
         P1,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .unwrap();
     let saved = serde_json::to_vec(&PersistedGameState::capture(state.clone())).unwrap();
@@ -3078,12 +3074,8 @@ fn a_committed_resolve_all_passes_only_the_seats_on_standing_auto_pass() {
             ),
         )
         .unwrap();
-        apply(
-            runner.state_mut(),
-            P1,
-            GameAction::SetPriorityPassingMode { mode: p1_mode },
-        )
-        .expect("P1 sets its own mode");
+        engine::game::engine::select_priority_passing_mode(runner.state_mut(), P1, p1_mode)
+            .expect("P1 sets its own mode");
         let _ = runner.cast(bolt).target_player(P1).commit();
         apply(
             runner.state_mut(),

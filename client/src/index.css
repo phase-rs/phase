@@ -122,6 +122,23 @@
   --measure-tight: 48ch;
 }
 
+/* Live board cues in the game page's body portal: the portal spans the window,
+   but the board is the column left of a docked game log. GamePage publishes the
+   column's edges as insets from the window's (`usePublishBoardInsets`); both
+   fall back to the whole window where nothing is published. `game-board-x` is
+   for a `fixed` band that spans the board; `game-board-center-x` is for a
+   `fixed` chip that sits on its middle and keeps `-translate-x-1/2`. A chip can
+   shrink to the space available to the right of the anchor; the half-width
+   translation keeps its box centered. Unbreakable content can overflow. */
+@utility game-board-x {
+  left: var(--game-board-left, 0px);
+  right: var(--game-board-right, 0px);
+}
+
+@utility game-board-center-x {
+  left: calc(50% + (var(--game-board-left, 0px) - var(--game-board-right, 0px)) / 2);
+}
+
 /* Raised top-lit glass card surface (the gradient companion to bg-surface-*). */
 @utility surface-card {
   background: var(--surface-card);
@@ -597,6 +614,15 @@ select.select-dark option {
   }
 }
 
+/* The board column owns the one computed corner-control scale. It is also the
+   portal host for the attack-target overlay, and GamePage writes its layout cap
+   (`--corner-grow-cap`) here, so the corner controls, the overlay, its restore
+   tab and the dialog's height cap all read the same number. Declaring it on
+   :root would miss the per-layout cap. */
+[data-corner-column] {
+  --corner-zoom: min(var(--corner-scale, 1), var(--corner-grow-cap, 99));
+}
+
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a
    battlefield, or the rail widget: their dimensions already follow the viewport. */
 .game-scaled-chrome {
@@ -614,7 +640,7 @@ select.select-dark option {
 /* The corner column grows only into the room the hand's fan leaves beside it
    (--corner-grow-cap, set by GamePage), so the hand keeps its size. */
 .game-scaled-chrome[data-corner-controls] {
-  zoom: min(var(--corner-scale), var(--corner-grow-cap, 99));
+  zoom: var(--corner-zoom);
 }
 
 /* Split pile faces stop growing in dense lanes; their badges follow the same

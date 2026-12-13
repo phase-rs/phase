@@ -536,7 +536,7 @@ fn immediate_printed_arrival<'a>(
     })
 }
 
-fn last_known_copiable_values(
+pub(crate) fn last_known_copiable_values(
     state: &GameState,
     incarnation: ObjectIncarnationRef,
 ) -> Option<&CopiableValues> {
@@ -3636,6 +3636,9 @@ pub(crate) fn apply_immediate_copy_token_modifications_to_object(
                 if !token.base_keywords.contains(keyword) {
                     token.base_keywords.push(keyword.clone());
                 }
+                // CR 702.73a + CR 604.3a: Changeling acquired through a copy
+                // effect is the characteristic-defining ability.
+                super::token::ensure_changeling_cda(token);
             }
             _ => {}
         }

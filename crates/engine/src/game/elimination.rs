@@ -7504,7 +7504,8 @@ mod tests {
             "Found card".into(),
             Zone::Library,
         );
-        state.pending_search_found_batch = Some(pending_search_found_batch(PlayerId(0), found));
+        state.pending_search_found_batch =
+            Some(Box::new(pending_search_found_batch(PlayerId(0), found)));
         state.pending_replacement = Some(PendingReplacement {
             damage_delivery_owner: None,
             settled_damage_guards: Vec::new(),
@@ -7603,8 +7604,10 @@ mod tests {
             remember_identity: None,
         };
         let parked_found = ObjectId(77);
-        state.pending_search_found_batch =
-            Some(pending_search_found_batch(PlayerId(0), parked_found));
+        state.pending_search_found_batch = Some(Box::new(pending_search_found_batch(
+            PlayerId(0),
+            parked_found,
+        )));
         state.push_batch_delivery(pending_search_found_zone_delivery(parked_found));
 
         let mut events = Vec::new();

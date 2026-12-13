@@ -2415,6 +2415,7 @@ fn full_control_teammate_resolve_all_publishes_no_run_pause() {
         P1,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P1 may choose Full Control");
@@ -2479,6 +2480,7 @@ fn full_control_representative_run_publishes_the_pause_to_its_seat_only() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 may choose Full Control");
@@ -2588,6 +2590,7 @@ fn full_control_representative_run_parked_at_a_full_control_teammate_publishes_n
             seat,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .expect("a seat may choose Full Control");
@@ -2654,6 +2657,7 @@ fn full_control_representative_run_stays_paused_after_a_standing_teammate_passes
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 chooses Full Control");
@@ -2697,6 +2701,7 @@ fn full_control_representative_run_pause_survives_a_standing_teammates_phase_sto
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 chooses Full Control");
@@ -3316,6 +3321,7 @@ fn committed_warden_pass_cycle(full_control_p1: bool) -> (GameRunner, ObjectId) 
             P1,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .expect("P1 enables Full Control");
@@ -3919,12 +3925,10 @@ fn rotated_window_evaluates_phase_stops_and_low_use_on_team_turn() {
 // ===========================================================================
 
 fn select_auto_pass_mode(runner: &mut GameRunner, seat: PlayerId) {
-    game_engine::apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         seat,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("a seat may always set its own mode");
 }
@@ -4158,6 +4162,7 @@ fn a_stopped_request_behind_a_full_control_holder_is_recommended_like_an_unarmed
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 selects Full control");
@@ -4212,6 +4217,7 @@ fn a_teammates_own_auto_pass_is_driven_while_full_control_keeps_the_window() {
         P0,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P0 selects Full control");
@@ -4292,6 +4298,7 @@ fn a_teammates_preference_never_changes_this_seats_pass_recommendation() {
             P0,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .expect("P0 selects Full control");
@@ -4337,7 +4344,7 @@ fn a_teammates_preference_never_changes_this_seats_pass_recommendation() {
             ] {
                 let row = format!("{stack:?}, P0 {mode:?}, stops {stops:?}");
                 let mut state = runner.state().clone();
-                game_engine::apply(&mut state, P0, GameAction::SetPriorityPassingMode { mode })
+                engine::game::engine::select_priority_passing_mode(&mut state, P0, mode)
                     .expect("P0 sets its own mode");
                 game_engine::apply(&mut state, P0, GameAction::SetPhaseStops { stops })
                     .expect("P0 sets its own stops");

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::AttackRelationReading;
+use crate::types::ability::PlayWindow;
 use crate::types::ability::TurnWindow;
 pub(crate) use crate::types::ability::{
     effect_owns_resolution_zone_choice, effect_refs_parent_target,
@@ -5853,7 +5854,9 @@ fn is_public_zone(zone: crate::types::zones::Zone) -> bool {
 /// wrong amount. Resolves via the single authoritative `resolve_quantity`
 /// cascade (`QuantityRef::EventContextAmount`) — never re-counts. `None` when
 /// the live count resolves to 0 (no event context), matching the prior
-/// behavior for reflexive abilities with no event-count bound.
+/// behavior for reflexive abilities with no event-count bound. A zone-change
+/// reflexive's frozen count is its head's matching population, installed by
+/// the reflexive scope (`reflexive_event_amount`).
 fn freeze_reflexive_event_count(
     state: &GameState,
     controller: PlayerId,
@@ -6127,7 +6130,9 @@ fn build_reflexive_pending_trigger(
 /// being created, never the enclosing trigger's own event (CR 603.12). Without
 /// this scope a paused enclosing trigger (whose event is restored on a
 /// `PendingContinuation` resume) would leak its own "that many" into the
-/// reflexive ability's target-slot count.
+/// reflexive ability's target-slot count. A zone-change reflexive's frozen
+/// count is its head's matching population, which the scope installs
+/// (`reflexive_event_amount`).
 #[cfg(test)]
 fn try_materialize_reflexive_trigger(
     state: &mut GameState,
@@ -6157,7 +6162,9 @@ fn try_materialize_reflexive_trigger_step(
     depth: u32,
 ) -> Result<Option<ResolutionProgress>, EffectError> {
     let missing_reason = state.last_parent_target_missing_reason;
-    let result = crate::game::quantity::with_reflexive_resolution_scope(|| {
+    // CR 603.12 + CR 608.2c: count against the ability the creation gate read.
+    let amount = reflexive_event_amount(state, reflexive, parent.unwrap_or(reflexive));
+    let result = crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
             reflexive,
@@ -6213,7 +6220,8 @@ fn settle_attach_reflexive(
         return continue_after_missed_attach_reflexive(state, reflexive, events, depth);
     }
     settle_entries_before_instruction(state, events, reflexive, None);
-    crate::game::quantity::with_reflexive_resolution_scope(|| {
+    let amount = reflexive_event_amount(state, reflexive, reflexive);
+    crate::game::quantity::with_reflexive_resolution_scope(amount, || {
         try_materialize_reflexive_trigger_inner(
             state,
             reflexive,
@@ -12915,11 +12923,23 @@ fn effect_fields_read_filter_population(
                         without_paying_mana_cost: _,
                         land_enter_tapped: _,
                         invalidation: _,
+                        play_window,
                         provenance: _,
                     } => {
                         card_filter.as_ref().is_some_and(has_filter)
                             || has_duration(duration)
                             || alt_ability_cost.as_ref().is_some_and(has_cost)
+                            // CR 601.3: the window's condition is read at play
+                            // time. The incarnation is scalar provenance and
+                            // carries no filter.
+                            || play_window.as_ref().is_some_and(
+                                |PlayWindow {
+                                     condition,
+                                     source_incarnation: _,
+                                 }| {
+                                    static_condition_reads_filter_population(condition, leaf)
+                                },
+                            )
                     }
                     CastingPermission::ExileWithAltCost {
                         cost: _,
@@ -38117,6 +38137,114 @@ fn evaluate_target_matches_filter(
     }
 }
 
+/// CR 608.2c: the number of objects the preceding instruction moved that match
+/// a "… this way" head (`AbilityCondition::ZoneChangedThisWay`). The single
+/// authority for "does this moved object match the head": the condition is met
+/// when the count is positive, and a reflexive created from that head reads the
+/// count as its "that many" (`reflexive_event_amount`).
+fn zone_changed_this_way_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    filter: &TargetFilter,
+    destination: &Option<Zone>,
+    arrival_controller: &Option<ControllerRef>,
+) -> usize {
+    if let Some(controller) = arrival_controller {
+        if ability.context.pending_forwarded_zone_result.is_some() {
+            return 0;
+        }
+        // CR 110.2: use the event's controller at entry.
+        let expected = arrival_guard_controller(state, ability, controller);
+        return battlefield_arrivals(ability)
+            .iter()
+            .filter(|arrival| Some(arrival.controller) == expected)
+            .count();
+    }
+    // CR 603.10a + CR 608.2i: a cause-bound head ("sacrificed / destroyed /
+    // exiled / returned / countered this way", no destination) names the
+    // object the action was performed on, so it also answers as it last
+    // existed in the zone it left: the exit last-known information of the
+    // incarnation this very move ended. `zones.rs` records that only for a
+    // departure from the battlefield, a graveyard, exile or the stack, so a
+    // discard or a mill keeps the live reading. A "creature is
+    // put into exile" head reads it too (CR 400.7: a crewed Vehicle exiled
+    // stops being a creature). A destination-bound graveyard, hand or
+    // battlefield head names the arrival and keeps the live reading: a
+    // "creature card" put into a graveyard is a card in that zone (CR 109.2a).
+    let reads_departure = match destination {
+        None | Some(Zone::Exile) => true,
+        Some(
+            Zone::Graveyard
+            | Zone::Battlefield
+            | Zone::Hand
+            | Zone::Library
+            | Zone::Stack
+            | Zone::Command,
+        ) => false,
+    };
+    // CR 107.3a + CR 601.2b: ability-context filter evaluation.
+    let ctx = crate::game::filter::FilterContext::from_ability(ability);
+    state
+        .last_zone_changed_ids
+        .iter()
+        .filter(|&&id| {
+            (crate::game::filter::matches_target_filter(state, id, filter, &ctx)
+                || (reads_departure
+                    && state.objects.get(&id).is_some_and(|obj| {
+                        // Every zone change bumps the incarnation, so the one
+                        // this move ended is directly before the current one;
+                        // an older departure at the same storage id is a
+                        // different move and is never consulted.
+                        obj.incarnation.checked_sub(1).is_some_and(|prior| {
+                            crate::game::filter::exit_lki_for_incarnation(state, id, prior)
+                                .is_some_and(|lki| {
+                                    crate::game::filter::matches_target_filter_on_lki_snapshot(
+                                        state, id, lki, filter, &ctx,
+                                    )
+                                })
+                        })
+                    })))
+                // CR 608.2c + CR 122.1h + CR 614.6: a destination-bound
+                // wording ("put into a graveyard / dies this way") needs the
+                // ARRIVAL, not just the move — a replacement that redirected
+                // the object elsewhere defeats it. Current zone IS the
+                // arrival zone here: nothing else runs between the parent
+                // instruction and this evaluation.
+                && destination.is_none_or(|zone| {
+                    state.objects.get(&id).is_some_and(|obj| obj.zone == zone)
+                })
+        })
+        .count()
+}
+
+/// CR 603.12 + CR 608.2c + CR 608.2i: the count of a reflexive's zone-change
+/// trigger event — the objects the creating instruction moved that match its
+/// "… this way" head — which the reflexive's "that many" names (Augusta, Order
+/// Returned: "When one or more nonland cards are exiled this way, put that many
+/// +1/+1 counters …"). `None` when the creation gate names no zone change.
+///
+/// The head comes from `reflexive`; the count is taken against `gate_ability`,
+/// the ability its creation gate was evaluated against (the parent instruction
+/// on the inline sub-chain route, the reflexive itself otherwise), so the gate
+/// and "that many" read one input.
+fn reflexive_event_amount(
+    state: &GameState,
+    reflexive: &ResolvedAbility,
+    gate_ability: &ResolvedAbility,
+) -> Option<i32> {
+    let AbilityCondition::ZoneChangedThisWay {
+        filter,
+        destination,
+        arrival_controller,
+    } = reflexive.condition.as_ref()?.zone_changed_this_way_head()?
+    else {
+        return None;
+    };
+    Some(crate::game::arithmetic::usize_to_i32_saturating(
+        zone_changed_this_way_count(state, gate_ability, filter, destination, arrival_controller),
+    ))
+}
+
 /// CR 608.2c: Evaluate a condition against the current game state and ability context.
 /// Returns whether the condition is met. Handles all `AbilityCondition` variants as
 /// pure boolean evaluators — callers are responsible for any terminal control flow
@@ -38966,49 +39094,7 @@ pub(crate) fn evaluate_condition(
             destination,
             arrival_controller,
         } => {
-            if let Some(controller) = arrival_controller {
-                // CR 110.2: use the event's controller at entry.
-                let expected = arrival_guard_controller(state, ability, controller);
-                return ability.context.pending_forwarded_zone_result.is_none()
-                    && battlefield_arrivals(ability)
-                        .iter()
-                        .any(|arrival| Some(arrival.controller) == expected);
-            }
-            // CR 107.3a + CR 601.2b: ability-context filter evaluation.
-            let ctx = crate::game::filter::FilterContext::from_ability(ability);
-            state.last_zone_changed_ids.iter().any(|&id| {
-                // CR 400.7 + CR 608.2c: "a creature is put into exile this way"
-                // (Mysterious Limousine) names the exiled permanent, which lost any
-                // temporary types (a crewed Vehicle, CR 702.122a) on leaving the
-                // battlefield, so for an exile arrival the exit last-known
-                // information of the incarnation this very move ended also answers
-                // the noun. Every zone change bumps the incarnation, so that is
-                // the one directly before the current one; an older departure at
-                // the same storage id is a different move and is never consulted.
-                // Every other rider keeps the live reading: a "creature card"
-                // put into a graveyard is a card in that zone (CR 109.2a).
-                (crate::game::filter::matches_target_filter(state, id, filter, &ctx)
-                    || (*destination == Some(Zone::Exile)
-                        && state.objects.get(&id).is_some_and(|obj| {
-                            obj.incarnation.checked_sub(1).is_some_and(|prior| {
-                                crate::game::filter::exit_lki_for_incarnation(state, id, prior)
-                                    .is_some_and(|lki| {
-                                        crate::game::filter::matches_target_filter_on_lki_snapshot(
-                                            state, id, lki, filter, &ctx,
-                                        )
-                                    })
-                            })
-                        })))
-                    // CR 608.2c + CR 122.1h + CR 614.6: a destination-bound
-                    // wording ("put into a graveyard / dies this way") needs the
-                    // ARRIVAL, not just the move — a replacement that redirected
-                    // the object elsewhere defeats it. Current zone IS the
-                    // arrival zone here: nothing else runs between the parent
-                    // instruction and this evaluation.
-                    && destination.is_none_or(|zone| {
-                        state.objects.get(&id).is_some_and(|obj| obj.zone == zone)
-                    })
-            })
+            zone_changed_this_way_count(state, ability, filter, destination, arrival_controller) > 0
         }
         // CR 608.2k + CR 608.2h: the cost-paid object is a persistent untargeted
         // reference, so it reads CURRENT information while it is still in a
@@ -39235,6 +39321,7 @@ pub(crate) fn evaluate_condition(
                 spell: None,
                 event_amount: None,
                 granting_object: None,
+                source_incarnation: None,
             };
             let (Some(attacker_id), Some(defender_id)) = (
                 crate::game::quantity::resolve_single_player_scope(
@@ -62977,6 +63064,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),
@@ -72055,6 +72143,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
                 target: TargetFilter::TrackedSet {
                     id: TrackedSetId(0),

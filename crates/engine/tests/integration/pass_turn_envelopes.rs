@@ -614,12 +614,10 @@ fn pass_turn_the_kept_window_survives_what_the_player_does_at_it() {
         "the trigger is still P1's own window"
     );
 
-    apply(
+    engine::game::engine::select_priority_passing_mode(
         runner.state_mut(),
         P1,
-        GameAction::SetPriorityPassingMode {
-            mode: PriorityPassingMode::AutoPass,
-        },
+        PriorityPassingMode::AutoPass,
     )
     .expect("P1 chooses Auto-pass");
     assert!(runner.state().pass_turn_shortcuts.is_empty());
