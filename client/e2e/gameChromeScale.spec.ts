@@ -4038,6 +4038,14 @@ test.describe("opponent command dock over overflowing rows 1024x520", () => {
       return rows.x + rows.width - tile.x;
     }, { message: "the scroll viewport ends where the dock starts" }).toBeLessThanOrEqual(0);
     expect(await scroller.evaluate((node) => getComputedStyle(node).overflowX), "nothing scrolls sideways").toBe("hidden");
+    // The piles widget around the dock is wider than it: a pointer on the scrollbar's place beside the
+    // dock must reach the viewport, not the widget's empty room.
+    expect(await scroller.evaluate((node) => {
+      const rows = node.getBoundingClientRect();
+      const tile = document.querySelector('[data-command-dock="opponent"]')!.getBoundingClientRect();
+      const y = (Math.max(rows.top, tile.top) + Math.min(rows.bottom, tile.bottom)) / 2;
+      return node.contains(document.elementFromPoint(rows.right - 3, y));
+    }), "the scrollbar's place takes the pointer").toBe(true);
   });
 });
 

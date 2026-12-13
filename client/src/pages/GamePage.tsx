@@ -2034,7 +2034,9 @@ function GamePageContent({
               <DraggableWidget
                 target={{ kind: "widget", key: "opponentPiles" }}
                 flexZone="opponentPiles"
-                className={`${opponentDockDrawn ? "relative z-[31] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
+                // Raised over the board, the widget takes taps only where it draws: the dock is narrower than
+                // the pile row above it, and the room beside it belongs to the battlefield.
+                className={`${opponentDockDrawn ? "pointer-events-none relative z-[31] *:pointer-events-auto " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
                 style={playerZoneRailStyle}
               >
                 {activeOpponentId != null ? (
