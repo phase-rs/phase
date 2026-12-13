@@ -4625,6 +4625,7 @@ impl AdvanceOperands for TransientContinuousEffect {
             duration: _,
             affected: _,
             affected_recipient,
+            fixed_affected_set,
             modifications: _,
             condition: _,
             duration_subject,
@@ -4638,6 +4639,7 @@ impl AdvanceOperands for TransientContinuousEffect {
         source_id.operands(f);
         f(Operand::Id(Allocator::Timestamp, timestamp));
         affected_recipient.operands(f);
+        fixed_affected_set.operands(f);
         duration_subject.operands(f);
         duration_event_source.operands(f);
         if let Some(permission) = end_permission {

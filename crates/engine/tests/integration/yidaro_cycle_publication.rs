@@ -1165,6 +1165,7 @@ fn phase2_v6_action_replay_seeks_across_cycle_placements() {
     let mut main_deck = vec!["Street Wraith".to_owned(); 4];
     main_deck.extend(vec!["Island".to_owned(); 5]);
     let header = ReplayHeader {
+        accepted_registrations: None,
         format_config: FormatConfig::freeform(),
         match_config: Default::default(),
         player_count: 2,

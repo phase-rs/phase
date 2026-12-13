@@ -196,7 +196,8 @@ export class StepLandings {
   /** The hits a named gain's release actually waits on: its source's hits in this
    * step, else (none of them here, as for a gain the report order moved onto a
    * flurry its source is not in) every hit of the step. `presentLife` releases on
-   * exactly this list and `pool` groups announcements by it, so the two never differ. */
+   * this list. `pool` uses it for grouping after mapping paired hits to the same
+   * exchange representative. */
   private releaseHitsOf(event: AnimationEvent): StepEffect[] {
     const own = this.sourceHitsOf(event);
     return own.length > 0 ? own : [...this.hits.keys()];
@@ -229,7 +230,10 @@ export class StepLandings {
         runs.set(effect, [effect]);
         return;
       }
-      const hits = this.releaseHitsOf(event);
+      // Both halves of a paired exchange land at one impact (the follower reports
+      // from the lead's landing), so each half stands for its exchange's first-reported
+      // hit; only the grouping needs one stand-in, not which half leads.
+      const hits = this.releaseHitsOf(event).map((hit) => this.pairs.get(hit)?.[0] ?? hit);
       const continues = run.length > 0 && runSeat === event.data.player_id
         && hits.length === runHits.length && hits.every((hit, i) => hit === runHits[i]);
       if (!continues) {
@@ -246,13 +250,13 @@ export class StepLandings {
   }
 
   /** CR 702.15e: the lifelink gains of one seat that the engine reports as separate
-   * events but that one impact releases (same source hits, adjacent in the pool's
-   * report order). Each still publishes its own total; a reader is shown their sum
-   * once, so the number beside the HUD matches the life the seat gained. Gains are
-   * adjacent when they wait on the same hits (`releaseHitsOf`), so a gain with no hit
-   * of its own in the step, which waits on every hit, joins its neighbours that wait
-   * on that same flurry. The run ends at the first reading of another kind or seat,
-   * or of other hits, so gains that release at distinct impacts stay separate.
+   * events but that one impact releases (matching impacts, adjacent in the pool's
+   * report order). Each still publishes its own total. The HUD shows the sum once.
+   * Gains join the same run when their release lists match with paired hits
+   * mapped to the same exchange representative. A gain with no hit of its own
+   * waits on every hit of the step, so it can join gains that wait on the same
+   * flurry. The run ends at the first reading of another kind or seat, or with a
+   * different mapped list.
    * `effect` alone when it has no run. */
   gainRun(effect: StepEffect, members: readonly number[]): readonly StepEffect[] {
     return this.pool(members).runs.get(effect) ?? [effect];

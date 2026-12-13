@@ -3030,9 +3030,16 @@ fn synthesize_mode_label(spec: &crate::parser::oracle_ir::ast::AnimationSpec) ->
             Err(()) => label.push_str(&format!(" {type_name}")),
         }
     }
-    // Keywords (`AddKeyword` in mode_mods).
-    for keyword in &spec.keywords {
-        label.push_str(&format!(" {keyword}"));
+    // Grant list members (`AddKeyword` / `AddAllCreatureTypes` in mode_mods).
+    for grant in &spec.grants {
+        match grant {
+            crate::parser::oracle_ir::ast::AnimationGrant::Keyword(keyword) => {
+                label.push_str(&format!(" {keyword}"));
+            }
+            crate::parser::oracle_ir::ast::AnimationGrant::AllCreatureTypes => {
+                label.push_str(" all creature types");
+            }
+        }
     }
     label
 }

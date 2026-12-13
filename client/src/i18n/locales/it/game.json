@@ -758,6 +758,7 @@
     "fillHint": "(maiusc+clic per aggiungere tutti di una fonte)"
   },
   "hand": {
+    "reorderCard": "Trascina {{card}} per cambiare l’ordine",
     "viewFullHand_one": "Vedi la mano completa ({{count}} carta)",
     "viewFullHand_other": "Vedi la mano completa ({{count}} carte)",
     "handLabel": "Mano {{count}}",
@@ -1544,6 +1545,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Trascina per riordinare · la prima carta è pescata per prima",
+    "moveCardEarlier": "Sposta {{card}} prima",
+    "moveCardLater": "Sposta {{card}} dopo",
     "scry": {
       "title": "Profetizzare",
       "subtitle_one": "Guarda la prima {{count}} carta del tuo grimorio",

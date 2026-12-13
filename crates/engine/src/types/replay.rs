@@ -4,7 +4,7 @@ use super::actions::GameAction;
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
 use super::player::PlayerId;
-use crate::game::deck_loading::DeckList;
+use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 
 /// Version 3 adds atomic Resolve All boundaries and verified AI pass markers.
 /// Version 2 recordings remain readable because they contain neither feature.
@@ -28,7 +28,8 @@ use crate::game::deck_loading::DeckList;
 /// Version 9 records the seat named by an interaction or ordinary AI priority
 /// pass. Older untyped passes are rejected when they could replay with different
 /// attribution. Verified AI passes already carried their owner.
-pub const REPLAY_FORMAT_VERSION: u32 = 9;
+/// Version 10 preserves the exact seat registrations used to load Limited decks.
+pub const REPLAY_FORMAT_VERSION: u32 = 10;
 
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
@@ -67,6 +68,8 @@ pub struct ReplayHeader {
     /// `None` when the game was started with empty libraries (no deck data
     /// supplied), mirroring `initialize_game`'s `deck_data: null` path.
     pub deck_data: Option<DeckList>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
 }
 
 /// One submitted-and-accepted action, in submission order.
@@ -207,6 +210,7 @@ mod tests {
 
     fn header() -> ReplayHeader {
         ReplayHeader {
+            accepted_registrations: None,
             format_config: FormatConfig::standard(),
             match_config: MatchConfig::default(),
             player_count: 2,
