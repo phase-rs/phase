@@ -8849,6 +8849,7 @@ mod combat_prompt_restore_tests {
         let mut runner = scenario.build();
         runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
         let WaitingFor::DeclareAttackers {
+            player,
             valid_attack_targets,
             valid_attack_targets_by_attacker,
             ..
@@ -8856,6 +8857,9 @@ mod combat_prompt_restore_tests {
         else {
             panic!("scenario must enter DeclareAttackers");
         };
+        // A saved owner that disagrees with the active player: the rebuilt
+        // prompt names the active player, and the submitter has to follow it.
+        *player = P1;
         valid_attack_targets.clear();
         *valid_attack_targets_by_attacker = Some(std::collections::HashMap::from([
             (pyrogoyf, Vec::new()),
@@ -8864,8 +8868,10 @@ mod combat_prompt_restore_tests {
 
         let json = serde_json::to_string(runner.state())
             .expect("stale externally exported prompt serializes");
-        restore_game_state(&json).expect("external restore succeeds");
+        restore_game_state_inner(&json).expect("external restore succeeds");
 
+        with_state(|state| assert_eq!(state.priority_player, P0))
+            .expect("restored state remains available");
         with_state(|state| match &state.waiting_for {
             WaitingFor::DeclareAttackers {
                 valid_attack_targets,
@@ -9062,7 +9068,7 @@ mod combat_prompt_restore_tests {
         assert!(runner.state().objects[&flyer].has_keyword(&Keyword::Flying));
 
         let json = serde_json::to_string(runner.state()).expect("blocker prompt serializes");
-        restore_game_state(&json).expect("external restore succeeds");
+        restore_game_state_inner(&json).expect("external restore succeeds");
 
         with_state(|state| match &state.waiting_for {
             WaitingFor::DeclareBlockers {

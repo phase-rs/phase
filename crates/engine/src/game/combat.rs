@@ -8823,8 +8823,11 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             let rebuilt = build_declare_blockers_waiting_for(state, player);
             state.waiting_for = rebuilt;
         }
-        _ => {}
+        _ => return,
     }
+    // The rebuilt declaration can name another seat than a saved one did; the
+    // authorized submitter follows the prompt that is actually published.
+    super::public_state::sync_priority_player_from_waiting_for(state);
 }
 
 /// CR 702.14c: A creature with landwalk can't be blocked as long as the defending
