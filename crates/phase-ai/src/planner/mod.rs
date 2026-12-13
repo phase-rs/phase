@@ -2114,8 +2114,8 @@ impl<'a> PlannerServices<'a> {
 }
 
 /// How the planner legality gate (`PlannerServices::candidate_is_valid`)
-/// validates a prompt answer, a named-choice answer, a library search selection,
-/// a loop-shortcut answer or an announced turn-face-up X, that
+/// validates a prompt answer, a named-choice answer, a library search selection
+/// or a loop-shortcut answer, that
 /// `engine::ai_support::structurally_valid_prompt_answer` admits. Every other
 /// candidate is validated the same way under both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

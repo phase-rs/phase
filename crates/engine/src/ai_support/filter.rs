@@ -149,6 +149,9 @@ impl CandidateFilter for SimulationFilter {
         if structurally_valid_pass_priority(state, candidate) {
             return true;
         }
+        if structurally_valid_turn_up_x(state, candidate) {
+            return true;
+        }
         if super::structurally_valid_prompt_answer(state, &candidate.action) {
             return true;
         }
@@ -173,6 +176,9 @@ impl CandidateFilter for SimulationFilter {
         if structurally_valid_pass_priority(state, candidate) {
             return true;
         }
+        if structurally_valid_turn_up_x(state, candidate) {
+            return true;
+        }
         if super::structurally_valid_prompt_answer(state, &candidate.action) {
             return true;
         }
@@ -187,6 +193,19 @@ impl CandidateFilter for SimulationFilter {
         }
         self.fallback_simulation(state, candidate)
     }
+}
+
+/// CR 107.3d + CR 118.3: the turn-face-up prompt publishes as `max` the largest X the special
+/// action's own payment accepts (`morph::begin_turn_face_up`, re-derived after a departure), and
+/// payability only falls as X rises, so membership in the published range is the whole answer.
+fn structurally_valid_turn_up_x(state: &GameState, candidate: &CandidateAction) -> bool {
+    matches!(
+        (&state.waiting_for, &candidate.action),
+        (
+            WaitingFor::PayAmountChoice { min, max, .. },
+            GameAction::SubmitPayAmount { amount },
+        ) if state.waiting_for.is_turn_face_up_announcement() && (*min..=*max).contains(amount)
+    )
 }
 
 impl SimulationFilter {

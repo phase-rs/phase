@@ -680,6 +680,40 @@ fn turn_face_up_x_prompt_lists_a_wide_range_without_simulating_each_amount() {
     assert_eq!(pool_total(&runner), 0);
 }
 
+/// CR 609.4b + CR 116.2b: Vizier of the Menagerie lets its controller spend any
+/// mana to cast creature spells. Turning a morph face up casts nothing, so blue
+/// mana does not pay Bane's {B}{B} and no X turn-up is offered.
+#[test]
+fn a_creature_spell_spend_permission_does_not_offer_an_unpayable_turn_up() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    scenario
+        .add_creature(P0, "Vizier of the Menagerie", 3, 4)
+        .from_oracle_text(
+            "You may look at the top card of your library any time.\n\
+             You may cast creature spells from the top of your library.\n\
+             You can spend mana of any type to cast creature spells.",
+        );
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    let turn_up = GameAction::TurnFaceUp {
+        object_id: bane,
+        x: None,
+    };
+    add_mana(&mut runner, ManaType::Blue, 3);
+
+    assert!(!engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+    assert!(runner.act(turn_up.clone()).is_err());
+
+    // Reach: the same board offers the turn-up once the black pips are payable.
+    add_mana(&mut runner, ManaType::Black, 2);
+    assert!(engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+}
+
 /// CR 708.5: the non-controller's interaction view must not advertise a
 /// private turn-face-up announcement, even when given an unfiltered state.
 #[test]
