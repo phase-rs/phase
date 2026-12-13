@@ -264,7 +264,7 @@ test.describe("desktop card return while the pointer stays at the drop point", (
 
 test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
   await loadHand(page, 2);
-  await page.setViewportSize({ width: 3440, height: 166 });
+  await page.setViewportSize({ width: 3440, height: 178 });
   const [, forest] = await shownHand(page);
   const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
   const face = card.locator("[data-hand-card-face]");
@@ -273,8 +273,10 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
-  // Only the card's top edge shows in a window this short.
-  const at = await pointOn(page, forest, 0.02);
+  // Only the card's top edge shows in a window this short. Aim after the hand has settled:
+  // a point taken while it is still moving is not on the card a moment later.
+  await restingBox(page, forest);
+  const at = await pointOn(page, forest, 0.005);
   await page.mouse.move(at.x, at.y);
   await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");
