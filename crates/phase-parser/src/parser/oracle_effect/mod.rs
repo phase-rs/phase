@@ -28396,8 +28396,8 @@ fn try_parse_targeted_damage_fanout_inner(
     })?;
 
     // The fan-out noun must match the primary target's one type constraint.
-    // This rejects "target creature and each other permanent" instead of
-    // widening the secondary effect. CR 205.2b.
+    // This parser constraint rejects "target creature and each other permanent"
+    // instead of widening the secondary effect.
     if target_typed.type_filters.len() != 1
         || target_typed.type_filters.first() != Some(&fanout_type)
     {

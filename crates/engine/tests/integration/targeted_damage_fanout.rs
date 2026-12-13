@@ -1,9 +1,9 @@
 //! Runtime coverage for fixed-amount targeted fan-out damage.
 //!
 //! CR 115.1a + CR 115.10a: only the first creature is a declared target;
-//! "each other" is a resolution-time population. CR 120.1 + CR 120.3: the
-//! chosen creature receives the primary damage event once, while the matching
-//! `DamageAll` population receives the secondary event.
+//! "each other" is a resolution-time population. CR 608.2f + CR 120.3: the
+//! chosen creature and the matching population are two portions of one damage
+//! instruction, dealt simultaneously.
 
 use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameScenario, P0, P1};
