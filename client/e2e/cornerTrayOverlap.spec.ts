@@ -34,7 +34,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -49,6 +49,11 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
     for (const name of CREATURE_NAMES.slice(0, creatures - 1)) add({ ...bears, name, base_name: name } as SavedCard, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
+    // Piles like a mid-game board: eight lands and four copies of the artifact.
+    if (piles) {
+      for (let i = 0; i < 7; i++) add(forest, seat, "Battlefield");
+      for (let i = 0; i < 3; i++) add(needle, seat, "Battlefield");
+    }
     // Distinct names, so they stay separate cards instead of one group.
     for (let extra = 0; extra < crowded; extra++) add({ ...needle, name: `${needle.name} ${extra}`, base_name: `${needle.name} ${extra}` } as SavedCard, seat, "Battlefield");
     if (!oneRow) {
@@ -73,7 +78,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -96,7 +101,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -350,19 +355,21 @@ test("a rail dragged off its dock is cleared where it is, and a card beside it k
   }
 });
 
-test("the moved plate clears the cards in a zoomed seat", async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 480 });
-  await loadBoard(page, 2, "art_crop");
-  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
-  await openLog(page);
-  await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
-  // The zoom a fitted split seat is given (useFitSeatZoom).
-  await page.evaluate(() => {
-    document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom = "0.75";
+// A split seat fitted to a small screen is zoomed (useFitSeatZoom): what the plate is moved by is in its pixels.
+for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
+  test(`the moved plate clears the cards in a fitted split seat at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
+    await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+    // Premise: the seat is zoomed, and the plate has been moved.
+    await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
+    await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
+    // Nothing the plate draws leaves the screen.
+    expect(await page.evaluate(() => Array.from(document.querySelectorAll("[data-rail-yield] [data-player-hud-anchor] :is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect())
+      .filter((box) => box.width && (box.left < 0 || box.right > innerWidth || box.bottom > innerHeight)).length)).toBe(0);
   });
-  await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
-  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
-});
+}
 
 test("1024x768 with the log open: 2× rail fits, detaches and returns without shrinking cards", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
