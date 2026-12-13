@@ -45,6 +45,7 @@ import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
 import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
 import { createGameLoopController } from "../game/controllers/gameLoopController";
@@ -53,6 +54,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
@@ -1745,6 +1747,9 @@ export function GameProvider({
           }
         });
 
+        // A reload rejoins through `tryReconnect`, which loads this game with no
+        // store action: its first board is the load.
+        let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
@@ -1773,6 +1778,10 @@ export function GameProvider({
             const needAdapter = !useGameStore.getState().adapter && wsAdapter;
             if (needAdapter) {
               useGameStore.setState({ adapter: wsAdapter });
+            }
+            if (rejoinedOn !== undefined) {
+              adoptLoadedReturnMode(event.snapshot.state, getPlayerId(), rejoinedOn);
+              rejoinedOn = undefined;
             }
             processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets).catch((err) => {
               debugLog(`remote update failed: ${err instanceof Error ? err.message : String(err)}`);

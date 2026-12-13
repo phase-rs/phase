@@ -4191,6 +4191,7 @@ mod recorded_niv_table {
                 P2,
                 GameAction::SetPriorityPassingMode {
                     mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                    boundary: None,
                 },
             ),
             (P0, clear_may_choices()),

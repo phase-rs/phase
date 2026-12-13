@@ -25568,6 +25568,7 @@ mod state_transport_derived_tests {
                     token,
                     GameAction::SetPriorityPassingMode {
                         mode: PriorityPassingMode::FullControl,
+                        boundary: None,
                     },
                 )
                 .unwrap();

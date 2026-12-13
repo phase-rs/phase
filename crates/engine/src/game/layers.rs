@@ -1595,6 +1595,10 @@ pub(crate) struct ConditionContext {
     /// deliberately differs from the live pass, whose `IsPresent` reads the
     /// source's current controller through `FilterContext::from_source`.
     pub ability_holder: Option<PlayerId>,
+    /// CR 400.7: the incarnation of `source_id` an effect latched when it was
+    /// created (a turn-window play grant's granting source). Forwarded to
+    /// `QuantityContext.source_incarnation`. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl ConditionContext {
@@ -1603,6 +1607,7 @@ impl ConditionContext {
         recipient: None,
         declared_attack: None,
         ability_holder: None,
+        source_incarnation: None,
     };
 
     /// CR 611.3a recipient anchor only.
@@ -1611,6 +1616,7 @@ impl ConditionContext {
             recipient: Some(id),
             declared_attack: None,
             ability_holder: None,
+            source_incarnation: None,
         }
     }
 
@@ -1620,12 +1626,19 @@ impl ConditionContext {
             recipient: None,
             declared_attack: None,
             ability_holder: Some(player),
+            source_incarnation: None,
         }
     }
 
     /// Add the declaration-time attack target (CR 508.1a-c).
     pub(crate) const fn with_declared_attack(mut self, target: Option<AttackTarget>) -> Self {
         self.declared_attack = target;
+        self
+    }
+
+    /// CR 400.7: add the source incarnation an effect latched at creation.
+    pub(crate) const fn with_source_incarnation(mut self, incarnation: Option<u64>) -> Self {
+        self.source_incarnation = incarnation;
         self
     }
 
@@ -2924,6 +2937,7 @@ fn evaluate_condition_inner(
                     controller,
                     QuantityContext {
                         recipient: context.recipient,
+                        source_incarnation: context.source_incarnation,
                         ..QuantityContext::new(source_id)
                     },
                 )
@@ -2938,6 +2952,7 @@ fn evaluate_condition_inner(
                 controller,
                 QuantityContext {
                     recipient: context.recipient,
+                    source_incarnation: context.source_incarnation,
                     ..QuantityContext::new(source_id)
                 },
             );
@@ -14079,6 +14094,7 @@ fn apply_continuous_effect_filtered(
     // `base_trigger_definitions`. Reads here (immutable) before we take the
     // per-object mutable borrow inside the loop. Cloning out the trigger keeps
     // the dispatch arm's mutation site free of nested borrows.
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_trigger = if let ContinuousModification::RetainPrintedTriggerFromSource {
         source_trigger_index,
     } = &effect.modification
@@ -14101,6 +14117,7 @@ fn apply_continuous_effect_filtered(
     // CR 707.9a: Pre-read the printed activated ability to retain from the
     // source object's `base_abilities`. Cloned before the per-object mutable
     // borrow inside the loop (mirrors the trigger retain pre-read above).
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_ability = if let ContinuousModification::RetainPrintedAbilityFromSource {
         source_ability_index,
     } = &effect.modification
@@ -14808,6 +14825,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed trigger back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same trigger structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource { .. } => {
                 if let Some((trigger, source_base_set, source_printed_index)) =
                     retained_printed_trigger.clone()
@@ -14828,6 +14846,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed ability back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same ability structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource { .. } => {
                 if let Some(ability) = retained_printed_ability.clone() {
                     if !obj.abilities.iter().any(|a| a == &ability) {
@@ -15307,6 +15326,7 @@ fn compute_copiable_values_where(
             // index, mirroring the write-side application in
             // `apply_continuous_effect`. Idempotent under stacking: a
             // structurally-equal trigger already present is not duplicated.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource {
                 source_trigger_index,
             } => {
@@ -15333,6 +15353,7 @@ fn compute_copiable_values_where(
             // that ability part of the copiable values of the copy. Read the
             // printed ability from the effect's source object by index,
             // mirroring the trigger retain path above.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource {
                 source_ability_index,
             } => {
@@ -29096,6 +29117,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_end_of_turn_casting_permissions(&mut state);
@@ -29459,6 +29481,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         };
 
         let permissions = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
@@ -29534,6 +29557,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::PlayFromExile {
             graveyard_replacement: None,
@@ -29554,6 +29578,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::AdventureCreature);
 
@@ -29613,6 +29638,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         };
         let armed = |state: &GameState, exiled| {
@@ -29673,6 +29699,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
@@ -29882,6 +29909,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Neither the grantee's untap step nor an OPPONENT's upkeep reaches it.
@@ -30063,6 +30091,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
         state
             .objects
@@ -30090,6 +30119,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Active player is P0 — only P0's permission should expire.
@@ -30150,6 +30180,7 @@ mod tests {
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
                         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        play_window: None,
                     });
             }
             (state, exiled)
@@ -30214,6 +30245,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
@@ -40080,6 +40112,7 @@ mod object_sweep_sharing_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 
