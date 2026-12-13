@@ -23049,20 +23049,27 @@ fn process_collected_triggers_with_delayed_events_scoped(
 
     // The combined batch was stable-sorted exactly once by the shared collection
     // authority above; do not re-sort it here.
-    match begin_trigger_ordering(state, pending) {
+    // CR 603.3 + CR 603.3b + CR 603.3d: capture any trigger-construction prompt
+    // returned by `dispatch_deferred_triggers_in_order` (e.g. target selection)
+    // without mutating `state.waiting_for`, so callers such as
+    // `process_triggers_observing` and combat-damage dispatch keep their
+    // caller-owned `waiting_for` invariant while still receiving the prompt.
+    let dispatched_prompt = match begin_trigger_ordering(state, pending) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
             state.waiting_for = *wf;
+            None
         }
         TriggerOrderingDisposition::NoChoiceNeeded(pending) => {
-            dispatch_deferred_triggers_in_order(state, pending, events_out);
+            let prompt = dispatch_deferred_triggers_in_order(state, pending, events_out);
             // CR 603.3b (Gap-B hardening): as in the delayed path — a persistent
             // template's ephemeral marker registered while auto-ordering this fresh
             // batch is dropped once the batch dispatches fully (empty ⇒ no parked tail).
             if state.deferred_triggers.is_empty() {
                 state.clear_ephemeral_trigger_order_templates();
             }
+            prompt
         }
-    }
+    };
 
     if normal_was_non_empty {
         clear_post_collection_transients(state);
@@ -23070,7 +23077,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state
         .consumed_before_priority_trigger_events
         .extend(consumed_events.iter().cloned());
-    let prompt = current_trigger_prompt(state, &waiting_before);
+    let prompt = dispatched_prompt.or_else(|| current_trigger_prompt(state, &waiting_before));
     let fired = state.stack.len() > stack_before
         || state.pending_trigger.is_some()
         || !state.deferred_triggers.is_empty()

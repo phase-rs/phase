@@ -1072,38 +1072,47 @@ pub(crate) fn build_search_face_keys(
     keyed.into_iter().map(|(_, _, key)| key.clone()).collect()
 }
 
-/// CR 205.2b + CR 205.3m + CR 308.1: subtype categories are disjoint — a
+/// CR 205.2b + CR 205.3g + CR 205.3h + CR 205.3i + CR 205.3j + CR 205.3k +
+/// CR 205.3m + CR 205.3q + CR 308.1: subtype categories are disjoint — a
 /// creature type (shared by Creature and Kindred, legacy Tribal, faces) never
-/// appears on a non-creature face, while land/artifact/enchantment subtypes
-/// always have pure non-creature representatives in the corpus. MTGJSON
+/// appears on a non-creature face, while land/artifact/enchantment/spell/
+/// planeswalker/battle subtypes belong to their own fixed CR lists. MTGJSON
 /// flattens every face's subtypes into a single array, so a multi-type creature
-/// face ("Land Creature — Forest Dryad", "Artifact Creature — Equipment
-/// Construct", "Enchantment Creature — Shrine") carries non-creature subtypes
-/// (Forest, Equipment, Shrine) alongside the genuine creature type. Collect
-/// candidate subtypes from creature/kindred/tribal faces, then subtract every
-/// subtype that also appears on any non-creature face — those are
-/// land/artifact/enchantment/spell types, never creature types. Returns the
-/// sorted, deduped creature-type vocabulary.
+/// or kindred face ("Land Creature — Forest Dryad", "Artifact Creature —
+/// Equipment Construct", "Kindred Artifact — Wizard Vehicle") carries
+/// non-creature subtypes alongside the genuine creature type. Collect candidate
+/// subtypes from creature/kindred/tribal faces, then subtract both the
+/// canonical non-creature subtype tables and every subtype observed on a
+/// non-creature face (case-insensitively), preserving canonical casing. Returns
+/// the sorted, deduped creature-type vocabulary.
 pub(crate) fn collect_creature_type_vocabulary<'a>(
     card_types: impl Iterator<Item = &'a CardType>,
 ) -> Vec<String> {
     let mut creature_candidates: HashSet<&str> = HashSet::new();
-    let mut non_creature_subtypes: HashSet<&str> = HashSet::new();
+    let mut non_creature_subtypes_lower: HashSet<String> =
+        crate::types::card_type::fixed_noncreature_subtypes()
+            .map(str::to_ascii_lowercase)
+            .collect();
     for card_type in card_types {
         let core_types = &card_type.core_types;
         let is_creature_face = core_types.contains(&CoreType::Creature)
             || core_types.contains(&CoreType::Kindred)
             || core_types.contains(&CoreType::Tribal);
-        let bucket = if is_creature_face {
-            &mut creature_candidates
+        if is_creature_face {
+            creature_candidates.extend(card_type.subtypes.iter().map(String::as_str));
         } else {
-            &mut non_creature_subtypes
-        };
-        bucket.extend(card_type.subtypes.iter().map(String::as_str));
+            non_creature_subtypes_lower.extend(
+                card_type
+                    .subtypes
+                    .iter()
+                    .map(|subtype| subtype.to_ascii_lowercase()),
+            );
+        }
     }
     let mut sorted: Vec<String> = creature_candidates
-        .difference(&non_creature_subtypes)
-        .map(|s| s.to_string())
+        .into_iter()
+        .filter(|subtype| !non_creature_subtypes_lower.contains(&subtype.to_ascii_lowercase()))
+        .map(str::to_string)
         .collect();
     sorted.sort();
     sorted
@@ -3288,5 +3297,44 @@ mod tests {
         let axes = sig.axes();
         assert!(axes.contains(&BracketAxis::EfficientTutors));
         assert!(axes.contains(&BracketAxis::GameChangers));
+    }
+
+    #[test]
+    fn collect_creature_type_vocabulary_excludes_canonical_noncreature_subtypes() {
+        let wizardly_barge = CardType {
+            supertypes: vec![crate::types::card_type::Supertype::Legendary],
+            core_types: vec![CoreType::Kindred, CoreType::Artifact],
+            subtypes: vec!["Wizard".to_string(), "Vehicle".to_string()],
+        };
+        let dryad_arbor = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Land, CoreType::Creature],
+            subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
+        };
+        let lowercase_vehicle_kindred = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Kindred, CoreType::Artifact],
+            subtypes: vec!["vehicle".to_string(), "Pilot".to_string()],
+        };
+        let observed_noncreature = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Artifact],
+            subtypes: vec!["CustomGadget".to_string()],
+        };
+        let mixed_observed = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Artifact, CoreType::Creature],
+            subtypes: vec!["customgadget".to_string(), "Rat".to_string()],
+        };
+
+        let types = [
+            wizardly_barge,
+            dryad_arbor,
+            lowercase_vehicle_kindred,
+            observed_noncreature,
+            mixed_observed,
+        ];
+        let vocab = collect_creature_type_vocabulary(types.iter());
+        assert_eq!(vocab, vec!["Dryad", "Pilot", "Rat", "Wizard"]);
     }
 }

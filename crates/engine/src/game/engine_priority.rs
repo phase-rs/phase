@@ -730,6 +730,14 @@ fn run_post_action_pipeline_core(
             || final_part_ran
             || payment_owned
             || completed_resolution_batch
+            // CR 603.3 + CR 603.3d: while trigger construction or APNAP
+            // ordering is live (e.g. a step-entry trigger paused for
+            // `TriggerTargetSelection`), park unclaimed ordinary triggers into
+            // `deferred_triggers` instead of re-entering
+            // `process_triggers_observing` mid-construction.
+            || triggers::is_pending_trigger_construction_active(state)
+            || state.pending_trigger.is_some()
+            || state.pending_trigger_order.is_some()
         {
             triggers::collect_triggers_into_deferred_observing(
                 state,
@@ -1083,9 +1091,17 @@ fn run_post_action_pipeline_core(
             || state.waiting_for.is_mana_ability_continuation()
             || super::engine_resolution_choices::handles(&state.waiting_for)
             || state.pending_replacement.is_some()
-            || (state.resolving_stack_entry.is_some()
-                && state.pending_trigger_order.is_none()
-                && !triggers::is_pending_trigger_construction_active(state));
+            || state.resolving_stack_entry.is_some()
+            // CR 603.2c + CR 603.3 + CR 603.3b + CR 603.3d + CR 603.7 + CR 603.7a:
+            // when a step-entry trigger or `place_priority_batch` pauses on trigger
+            // construction or ordering, collect delayed triggers watching unclaimed
+            // action events (such as step-entry TBA events or pre-pause batch
+            // events) into `deferred_triggers` before the action buffer drops.
+            // `delayed_scan_start` and `unclaimed_delayed_trigger_input` prevent
+            // double-scanning events already scanned before `place_priority_batch`.
+            || triggers::is_pending_trigger_construction_active(state)
+            || state.pending_trigger.is_some()
+            || state.pending_trigger_order.is_some();
         if paused_exit_owns_delayed
             && state.game_end.is_none()
             && !matches!(state.waiting_for, WaitingFor::GameOver { .. })
@@ -2330,6 +2346,475 @@ mod tests {
         assert!(state.resolving_stack_entry.is_none());
         assert!(state.resolving_stack_outcome.is_none());
         assert!(state.pending_resolution_completion.is_none());
+    }
+
+    #[test]
+    fn seam_1a_trigger_construction_pause_parks_ordinary_triggers_without_pushing_above_pending_entry(
+    ) {
+        let setup_watcher = |seed: u64| {
+            let mut state = GameState::new_two_player(seed);
+            let watcher = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Draw Watcher".to_string(),
+                Zone::Battlefield,
+            );
+            {
+                let obj = state.objects.get_mut(&watcher).unwrap();
+                obj.card_types.core_types.push(CoreType::Enchantment);
+                obj.base_card_types = obj.card_types.clone();
+                let mut trig = TriggerDefinition::new(TriggerMode::Drawn);
+                trig.execute = Some(Box::new(crate::types::ability::AbilityDefinition::new(
+                    crate::types::ability::AbilityKind::Spell,
+                    Effect::GainLife {
+                        amount: QuantityExpr::Fixed { value: 1 },
+                        player: TargetFilter::Controller,
+                    },
+                )));
+                obj.trigger_definitions.push(trig);
+            }
+            crate::game::trigger_index::reindex_object_triggers(&mut state, watcher);
+            let drawn = create_object(
+                &mut state,
+                CardId(2),
+                PlayerId(0),
+                "Drawn Card".to_string(),
+                Zone::Hand,
+            );
+            let draw_event = GameEvent::CardDrawn {
+                player_id: PlayerId(0),
+                object_id: drawn,
+                nth_in_turn: 1,
+                nth_in_step: 1,
+            };
+            (state, watcher, draw_event)
+        };
+
+        // Positive reach-guard: without an active trigger construction pause,
+        // the same watcher + CardDrawn event puts the trigger onto the stack.
+        let (mut guard_state, guard_watcher, guard_event) = setup_watcher(91341);
+        guard_state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let mut guard_events = vec![guard_event];
+        run_post_action_pipeline(
+            &mut guard_state,
+            &mut guard_events,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            false,
+            false,
+        )
+        .expect("reach-guard pipeline succeeds");
+        assert_eq!(
+            guard_state.stack.len(),
+            1,
+            "reach-guard: Draw Watcher must trigger onto the stack when Priority is open"
+        );
+        assert_eq!(guard_state.stack[0].source_id, guard_watcher);
+
+        // Seam 1A under test: while trigger construction (`pending_trigger_entry` +
+        // `pending_trigger` + `TriggerTargetSelection`) is live, unclaimed ordinary
+        // triggers must park into `deferred_triggers` instead of pushing above the
+        // in-construction stack entry.
+        let (mut state, watcher, draw_event) = setup_watcher(91342);
+        let pending_source = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Pending Trigger Source".to_string(),
+            Zone::Battlefield,
+        );
+        let entry_id = ObjectId(state.next_object_id);
+        state.next_object_id += 1;
+        state.stack.push_back(StackEntry {
+            id: entry_id,
+            source_id: pending_source,
+            controller: PlayerId(0),
+            kind: StackEntryKind::TriggeredAbility {
+                source_id: pending_source,
+                ability: Box::new(dummy_delayed_ability(pending_source, PlayerId(0))),
+                condition: None,
+                trigger_event: None,
+                description: None,
+                source_name: String::new(),
+                subject_match_count: None,
+                damage_total: None,
+                die_result: None,
+                provenance: None,
+            },
+        });
+        state.pending_trigger_entry = Some(entry_id);
+        state.pending_trigger = Some(Box::new(triggers::PendingTrigger::ordinary(
+            pending_source,
+            PlayerId(0),
+            None,
+            Box::new(dummy_delayed_ability(pending_source, PlayerId(0))),
+            1,
+        )));
+        let target_prompt = WaitingFor::TriggerTargetSelection {
+            player: PlayerId(0),
+            trigger_controller: Some(PlayerId(0)),
+            trigger_event: None,
+            trigger_events: Vec::new(),
+            target_slots: vec![crate::types::game_state::TargetSelectionSlot {
+                legal_targets: vec![
+                    crate::types::ability::TargetRef::Object(watcher),
+                    crate::types::ability::TargetRef::Object(pending_source),
+                ],
+                optional: false,
+                chooser: None,
+                effect_kind: crate::types::ability::EffectKind::NoOp,
+                effect_detail: crate::types::game_state::TargetEffectDetail::None,
+            }],
+            mode_labels: Vec::new(),
+            target_constraints: Vec::new(),
+            selection: crate::types::game_state::TargetSelectionProgress::default(),
+            source_id: Some(pending_source),
+            description: None,
+        };
+        state.waiting_for = target_prompt.clone();
+
+        let mut events = vec![draw_event];
+        let wf = run_post_action_pipeline(
+            &mut state,
+            &mut events,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            false,
+            false,
+        )
+        .expect("pipeline succeeds while trigger construction is paused");
+
+        assert_eq!(wf, target_prompt);
+        assert_eq!(
+            state.stack.len(),
+            1,
+            "Seam 1A: ordinary trigger must NOT push onto the stack above pending_trigger_entry"
+        );
+        assert_eq!(state.stack[0].id, entry_id);
+        assert_eq!(
+            state.deferred_triggers.len(),
+            1,
+            "Seam 1A: ordinary trigger must park into deferred_triggers"
+        );
+        assert_eq!(state.deferred_triggers[0].pending.source_id, watcher);
+    }
+
+    #[test]
+    fn seam_1b_place_priority_batch_pause_collects_post_scan_delayed_triggers_without_double_collect(
+    ) {
+        let make_creature = |state: &mut GameState, id_seed: u64, owner: PlayerId, name: &str| {
+            let obj_id = create_object(
+                state,
+                CardId(id_seed),
+                owner,
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&obj_id).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.base_card_types = obj.card_types.clone();
+            obj.power = Some(2);
+            obj.toughness = Some(2);
+            obj.base_power = Some(2);
+            obj.base_toughness = Some(2);
+            obj_id
+        };
+
+        // Positive case: `place_priority_batch` dispatches Trigger #1 (P0 auto-targets sole
+        // P0 creature, emitting `BecomesTarget` AFTER `delayed_scan_start`) and then pauses on
+        // Trigger #2 (P1 targets one of P1's two creatures -> `TriggerTargetSelection`).
+        // Meanwhile, a pre-batch `CardDrawn` event was ALREADY scanned before
+        // `place_priority_batch`. Seam 1B must collect the post-scan `BecomesTarget` delayed
+        // trigger into `deferred_triggers` exactly once and NOT double-collect the pre-batch
+        // `CardDrawn` delayed trigger.
+        let mut state = GameState::new_two_player(91343);
+        let p0_creature = make_creature(&mut state, 1, PlayerId(0), "P0 Solo Creature");
+        let p1_creature_a = make_creature(&mut state, 2, PlayerId(1), "P1 Creature A");
+        let p1_creature_b = make_creature(&mut state, 3, PlayerId(1), "P1 Creature B");
+        let drawn_card = create_object(
+            &mut state,
+            CardId(4),
+            PlayerId(0),
+            "Drawn Card".to_string(),
+            Zone::Hand,
+        );
+
+        let post_scan_delayed_src = p1_creature_a;
+        // Post-scan delayed trigger (watches BecomesTarget emitted by Trigger #1 inside place_priority_batch).
+        let mut becomes_target_def = TriggerDefinition::new(TriggerMode::BecomesTarget);
+        becomes_target_def.valid_card = Some(TargetFilter::Any);
+        let mut post_scan_ability = dummy_delayed_ability(post_scan_delayed_src, PlayerId(0));
+        post_scan_ability.trigger_source = Some(triggers::trigger_source_context_for_latch(
+            &state,
+            state.objects.get(&post_scan_delayed_src).unwrap(),
+        ));
+        state.delayed_triggers.push(DelayedTrigger::new(
+            DelayedTriggerCondition::WheneverEvent {
+                trigger: Box::new(becomes_target_def),
+                expiry: WheneverEventExpiry::EndOfTurn,
+            },
+            Box::new(post_scan_ability),
+            PlayerId(0),
+            post_scan_delayed_src,
+            false,
+        ));
+
+        // Trigger #1 (P0): targets a creature P0 controls (sole legal target: p0_creature -> auto-locks, emits BecomesTarget).
+        let mut trig1_ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::creature()
+                        .controller(crate::types::ability::ControllerRef::You),
+                ),
+            },
+            Vec::new(),
+            p0_creature,
+            PlayerId(0),
+        );
+        trig1_ability.targets = Vec::new();
+        let trig1 = triggers::PendingTriggerContext::single(triggers::PendingTrigger::ordinary(
+            p0_creature,
+            PlayerId(0),
+            None,
+            Box::new(trig1_ability),
+            1,
+        ));
+
+        // Trigger #2 (P1): targets a creature P1 controls (2 legal targets: p1_creature_a, p1_creature_b -> pauses on TriggerTargetSelection).
+        let trig2_ability = ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Typed(
+                    crate::types::ability::TypedFilter::creature()
+                        .controller(crate::types::ability::ControllerRef::You),
+                ),
+            },
+            Vec::new(),
+            p1_creature_a,
+            PlayerId(1),
+        );
+        let trig2 = triggers::PendingTriggerContext::single(triggers::PendingTrigger::ordinary(
+            p1_creature_a,
+            PlayerId(1),
+            None,
+            Box::new(trig2_ability),
+            2,
+        ));
+
+        // Put Trigger #1 (P0) and Trigger #2 (P1) into deferred_triggers so each player has
+        // exactly 1 trigger in the batch (no OrderTriggers prompt): Trigger #1 auto-targets and
+        // emits BecomesTarget, then Trigger #2 pauses on TriggerTargetSelection for P1.
+        state.deferred_triggers.push(trig1);
+        state.deferred_triggers.push(trig2);
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+
+        let mut events = vec![GameEvent::CardDrawn {
+            player_id: PlayerId(0),
+            object_id: drawn_card,
+            nth_in_turn: 1,
+            nth_in_step: 1,
+        }];
+        let wf = run_post_action_pipeline(
+            &mut state,
+            &mut events,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            false,
+            false,
+        )
+        .expect("pipeline succeeds and pauses on Trigger #2 target selection");
+
+        assert!(
+            matches!(
+                wf,
+                WaitingFor::TriggerTargetSelection { player: PlayerId(1), ref target_slots, .. }
+                    if target_slots.len() == 1
+                        && target_slots[0].legal_targets.contains(&crate::types::ability::TargetRef::Object(p1_creature_a))
+                        && target_slots[0].legal_targets.contains(&crate::types::ability::TargetRef::Object(p1_creature_b))
+            ),
+            "Trigger #2 must pause on TriggerTargetSelection for P1, got {wf:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, GameEvent::BecomesTarget { .. })),
+            "reach-guard: Trigger #1 auto-targeting must have emitted BecomesTarget into events"
+        );
+        assert_eq!(
+            state.deferred_triggers.len(),
+            1,
+            "Seam 1B must collect the post-scan BecomesTarget delayed trigger into deferred_triggers"
+        );
+        assert_eq!(
+            state.deferred_triggers[0].pending.source_id,
+            post_scan_delayed_src
+        );
+
+        // Non-double-collection check: a pre-batch CardDrawn delayed trigger already scanned
+        // before `place_priority_batch` (triggering `OrderTriggers` for P0's 2 triggers) must NOT
+        // be collected a second time by Seam 1B at the `OrderTriggers` pause.
+        let mut dedup_state = GameState::new_two_player(91344);
+        let dedup_src = make_creature(&mut dedup_state, 10, PlayerId(0), "Dedup Source");
+        let dedup_drawn = create_object(
+            &mut dedup_state,
+            CardId(11),
+            PlayerId(0),
+            "Dedup Drawn".to_string(),
+            Zone::Hand,
+        );
+        let mut dedup_ability = dummy_delayed_ability(dedup_src, PlayerId(0));
+        dedup_ability.trigger_source = Some(triggers::trigger_source_context_for_latch(
+            &dedup_state,
+            dedup_state.objects.get(&dedup_src).unwrap(),
+        ));
+        dedup_state.delayed_triggers.push(DelayedTrigger::new(
+            DelayedTriggerCondition::WheneverEvent {
+                trigger: Box::new(TriggerDefinition::new(TriggerMode::Drawn)),
+                expiry: WheneverEventExpiry::EndOfTurn,
+            },
+            Box::new(dedup_ability),
+            PlayerId(0),
+            dedup_src,
+            false,
+        ));
+        // Existing deferred trigger for P0 + the pre-batch CardDrawn delayed trigger = 2 P0
+        // triggers -> `place_priority_batch` pauses on `OrderTriggers` (`pending_trigger_order.is_some()`).
+        dedup_state
+            .deferred_triggers
+            .push(triggers::PendingTriggerContext::single(
+                triggers::PendingTrigger::ordinary(
+                    dedup_src,
+                    PlayerId(0),
+                    None,
+                    Box::new(dummy_delayed_ability(dedup_src, PlayerId(0))),
+                    1,
+                ),
+            ));
+        dedup_state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        let mut dedup_events = vec![GameEvent::CardDrawn {
+            player_id: PlayerId(0),
+            object_id: dedup_drawn,
+            nth_in_turn: 1,
+            nth_in_step: 1,
+        }];
+        let dedup_wf = run_post_action_pipeline(
+            &mut dedup_state,
+            &mut dedup_events,
+            &WaitingFor::Priority {
+                player: PlayerId(0),
+            },
+            false,
+            false,
+        )
+        .expect("pipeline pauses on OrderTriggers");
+        assert!(
+            matches!(dedup_wf, WaitingFor::OrderTriggers { .. }),
+            "reach-guard: 2 P0 triggers must open OrderTriggers, got {dedup_wf:?}"
+        );
+        assert!(
+            dedup_state.deferred_triggers.is_empty(),
+            "Seam 1B must NOT double-collect the pre-batch CardDrawn delayed trigger already scanned before place_priority_batch"
+        );
+
+        // Hostile guards on Seam 1B: `game_end.is_some()` and `combat_damage_batch_parked()`
+        // must still suppress paused-exit delayed collection even while trigger construction is live.
+        let make_paused_construction_state = |seed: u64| {
+            let mut s = GameState::new_two_player(seed);
+            let src = make_creature(&mut s, 20, PlayerId(0), "Guard Src");
+            let drawn = create_object(
+                &mut s,
+                CardId(21),
+                PlayerId(0),
+                "Guard Drawn".to_string(),
+                Zone::Hand,
+            );
+            let mut guard_ability = dummy_delayed_ability(src, PlayerId(0));
+            guard_ability.trigger_source = Some(triggers::trigger_source_context_for_latch(
+                &s,
+                s.objects.get(&src).unwrap(),
+            ));
+            s.delayed_triggers.push(DelayedTrigger::new(
+                DelayedTriggerCondition::WhenNextEvent {
+                    trigger: Box::new(TriggerDefinition::new(TriggerMode::Drawn)),
+                    or_trigger: None,
+                    lifetime: DelayedTriggerLifetime::ThisTurn,
+                },
+                Box::new(guard_ability),
+                PlayerId(0),
+                src,
+                true,
+            ));
+            s.pending_trigger = Some(Box::new(triggers::PendingTrigger::ordinary(
+                src,
+                PlayerId(0),
+                None,
+                Box::new(dummy_delayed_ability(src, PlayerId(0))),
+                1,
+            )));
+            s.waiting_for = WaitingFor::TriggerTargetSelection {
+                player: PlayerId(0),
+                trigger_controller: Some(PlayerId(0)),
+                trigger_event: None,
+                trigger_events: Vec::new(),
+                target_slots: Vec::new(),
+                mode_labels: Vec::new(),
+                target_constraints: Vec::new(),
+                selection: crate::types::game_state::TargetSelectionProgress::default(),
+                source_id: Some(src),
+                description: None,
+            };
+            let ev = vec![GameEvent::CardDrawn {
+                player_id: PlayerId(0),
+                object_id: drawn,
+                nth_in_turn: 1,
+                nth_in_step: 1,
+            }];
+            (s, ev)
+        };
+
+        // Guard 1: game_end suppresses collection.
+        let (mut ended, mut ended_ev) = make_paused_construction_state(91345);
+        ended.game_end = Some(GameEnd {
+            winner: Some(PlayerId(0)),
+        });
+        let ended_wf = ended.waiting_for.clone();
+        run_post_action_pipeline(&mut ended, &mut ended_ev, &ended_wf, false, false)
+            .expect("ended game pipeline succeeds");
+        assert!(
+            ended.deferred_triggers.is_empty(),
+            "Hostile guard: game_end must suppress Seam 1B delayed collection"
+        );
+
+        // Guard 2: combat_damage_batch_parked suppresses collection.
+        let (mut combat_parked, mut combat_ev) = make_paused_construction_state(91346);
+        combat_parked.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            remaining: VecDeque::new(),
+            staged_gains: Vec::new(),
+            awaiting_staged_gain: false,
+            batch_events: Vec::new(),
+            damage_to_players: Vec::new(),
+            prevention_tally: Vec::new(),
+            sub_step: CombatDamageSubStep::Regular,
+            replacement: None,
+            unpreventable_counter_riders: Vec::new(),
+            phase_c_remnant: None,
+        }));
+        let combat_wf = combat_parked.waiting_for.clone();
+        run_post_action_pipeline(&mut combat_parked, &mut combat_ev, &combat_wf, false, false)
+            .expect("combat-parked pipeline succeeds");
+        assert!(
+            combat_parked.deferred_triggers.is_empty(),
+            "Hostile guard: combat_damage_batch_parked() must suppress Seam 1B delayed collection"
+        );
     }
 }
 

@@ -5506,6 +5506,16 @@ fn process_phase_triggers(
             super::triggers::drain_deferred_trigger_queue,
         ),
     };
+    // CR 500.6 + CR 117.5 + CR 603.3 + CR 603.3d: step-entry triggers that
+    // pause for construction choices (e.g. target selection) return their
+    // prompt without mutating `state.waiting_for`; sync it here so both direct
+    // `turns::auto_advance` callers and post-action pipeline exits observe the
+    // prompt and matching `priority_player`.
+    if let Some(ref wf) = prompt {
+        if !matches!(wf, WaitingFor::Priority { .. }) {
+            super::public_state::sync_waiting_for(state, wf);
+        }
+    }
     (outcome.fired, prompt)
 }
 
