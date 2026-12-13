@@ -68,6 +68,7 @@ const database = {
     "When this creature enters, you may search your library for an Equipment card, reveal it, put it into your hand, then shuffle.\n{1}{W}, {T}: You may put an Equipment card from your hand onto the battlefield."),
   "noble hierarch": creature("Noble Hierarch", 0, ["Green"], ["Human", "Druid"], 0, 1, "Exalted\n{T}: Add {G}, {W}, or {U}."),
   "wall of blossoms": creature("Wall of Blossoms", 1, ["Green"], ["Plant", "Wall"], 0, 4, "Defender\nWhen this creature enters, draw a card."),
+  "yargle": creature("Yargle, Glutton of Urborg", 4, ["Black"], ["Frog", "Spirit"], 9, 3, null, ["Legendary"]),
   "sol ring": {
     name: "Sol Ring", mana_cost: { type: "Cost", generic: 1, shards: [] },
     card_type: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
@@ -1770,12 +1771,12 @@ test("1920x1080: a card appearing in front mid wind-up holds the running lunge, 
 // the card that appears above is what holds a running lunge to its new room frame by frame.
 test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps still strikes, and rests behind the card now in front", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "serra angel" }, "last", async () => {
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "yargle" }, "last", async () => {
     await page.setViewportSize({ width: 375, height: 812 });
     // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
   }, 40, 20);
-  await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Serra An" }), "one Serra Angel, the attacker").toHaveCount(1);
+  await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Yargle" }), "the attacker is on the board").toHaveCount(1);
   // Frame `index` is taken (index + 1) * 20 ms after the pick, and 80 ms later still from the resize (index 7) on.
   const index = (ms: number) => (ms - 80) / 20 - 1;
   const reach = (from: number, to: number) => frames.slice(index(from), index(to) + 1).map((frame) => frame.reach);
