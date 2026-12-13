@@ -1178,9 +1178,10 @@ const HandCard = memo(function HandCard({
   // today's sticky preview untouched.
   const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
-      if (pointerType !== "mouse") beginTouchHold(objectId);
       // A deliberate request: it waits out a refusal instead of being dropped.
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+      // After the request, so the hold's mark covers it.
+      if (pointerType !== "mouse") beginTouchHold(objectId);
     },
     {
       onRelease: (pointerType) => {
@@ -1565,9 +1566,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
   const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
-      if (pointerType !== "mouse") beginTouchHold(objectId);
       // A deliberate request: it waits out a refusal instead of being dropped.
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
+      // After the request, so the hold's mark covers it.
+      if (pointerType !== "mouse") beginTouchHold(objectId);
     },
     {
       onRelease: (pointerType) => {

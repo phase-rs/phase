@@ -260,6 +260,28 @@ describe("PlayerHand slim hold patch", () => {
     expect(useUiStore.getState().deliberateInspection).toBeNull();
   });
 
+  it.each([
+    { name: "still showing", replaced: false },
+    { name: "behind a hover", replaced: true },
+  ])("keeps a newer request for the held card, $name, when the finger lifts", ({ replaced }) => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    const { container } = render(<PlayerHand />);
+    const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[3]}"]`)!;
+    const finger = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1, clientX: 100, clientY: 400 };
+
+    fireEvent.pointerDown(card, finger);
+    act(() => vi.advanceTimersByTime(1000));
+    // Asked for again by hand while the finger is down (a log link, say).
+    act(() => useUiStore.getState().inspectObjectSticky(HAND_IDS[3]));
+    if (replaced) act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
+    fireEvent.pointerUp(card, finger);
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND_IDS[3]);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[replaced ? 9 : 3]);
+  });
+
   it("hovers again on the first mouse move where the mouseenter beat it", () => {
     vi.useFakeTimers();
     setFifteenCardHand();

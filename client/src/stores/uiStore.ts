@@ -423,6 +423,8 @@ interface UiStoreState {
    *  that card centred and viewport-sized at every breakpoint, whatever the
    *  preview-mode preference; a mouse hover never sets it. Released on lift. */
   touchHoldObjectId: ObjectId | null;
+  /** `previewRequestMark` when the hold began: a later request is not the hold's own. */
+  touchHoldMark: number;
   /** Ephemeral hide-filter for the player's own hand (display-only). Lives here
    *  rather than in `preferencesStore` so it resets each game (cleared by
    *  `clearPromptOverlayState`) — a per-game focus aid, not a durable
@@ -703,6 +705,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   mobileHandOpen: false,
   mobileHandGesture: null,
   touchHoldObjectId: null,
+  touchHoldMark: 0,
   handFilter: "none",
   debugPanelOpen: false,
   debugPanelTab: "console",
@@ -1225,11 +1228,16 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setAttachmentFanHost: (id) => set({ attachmentFanHostId: id }),
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
   setMobileHandGesture: (gesture) => set({ mobileHandGesture: gesture }),
-  beginTouchHold: (id) => set({ touchHoldObjectId: id }),
+  beginTouchHold: (id) => set({ touchHoldObjectId: id, touchHoldMark: previewRequestCount }),
 
   endTouchHold: (id) => {
-    const { touchHoldObjectId, inspectedObjectId, deliberateInspection } = get();
+    const { touchHoldObjectId, touchHoldMark, inspectedObjectId, deliberateInspection } = get();
     if (touchHoldObjectId !== id) return;
+    // A request made since the hold began is the player's own: it outlives the lift.
+    if (deliberateInspection && deliberateInspection.mark > touchHoldMark) {
+      set({ touchHoldObjectId: null });
+      return;
+    }
     // Dismissal clears the hold atomically, so the exit never re-renders as a
     // docked/cursor preview for a frame.
     if (inspectedObjectId == null || inspectedObjectId === id) get().dismissPreview();
