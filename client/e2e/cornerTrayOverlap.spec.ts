@@ -50,7 +50,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     // Distinct names, so they stay separate cards instead of one group.
-    for (let extra = 0; extra < crowded; extra++) add({ ...needle, name: `${needle.name} ${extra}` }, seat, "Battlefield");
+    for (let extra = 0; extra < crowded; extra++) add({ ...needle, name: `${needle.name} ${extra}`, base_name: `${needle.name} ${extra}` } as SavedCard, seat, "Battlefield");
     if (!oneRow) {
       if (seat === 0) add(sorin, seat, "Battlefield");
       add(commander, seat, "Command");
@@ -73,26 +73,26 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1 } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
         boardBackground: "none", battlefieldCardDisplay: display, cardSize: "medium",
-        commandZoneDisplay: "inline", multiplayerBoardLayout: layout,
+        commandZoneDisplay: "inline", collapseSupport, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
-        ...(railScale === 1 ? {} : { flexLayout: {
-          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale },
+        ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
+          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
@@ -303,28 +303,66 @@ for (const [width, height] of [[568, 320], [844, 390]] as const) {
     await loadBoard(page, 2, "art_crop", { creatures: 6 });
     await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+    // All four corners of a 44px square on each card reach that card: none is hidden, scrolled away
+    // or sharing its target with a neighbour.
     await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
       "[data-testid='player-area-0'] [data-battlefield-row='creatures'] [data-permanent-card]")).filter((card) => {
       const box = card.getBoundingClientRect();
-      return card.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      return [[-21, -21], [21, -21], [-21, 21], [21, 21]].every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
     }).length)).toBe(6);
   });
 }
 
 for (const [name, width, height, options] of [
   ["a saved 2× rail on a short landscape screen", 844, 390, { railScale: 2 }],
-  ["a crowded support row", 1024, 768, { crowded: 10 }],
+  ["a crowded support row", 1024, 768, { crowded: 10, collapseSupport: "off" }],
 ] as const) {
   test(`${name}: nothing in the action rail covers the player's cards`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 2, "art_crop", options);
     await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
     await expect.poll(async () => (await geometry(page)).cards.length).toBeGreaterThan(3);
+    // Premise: with collapsing off, the support cards are on the board one by one.
+    if ("crowded" in options) await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(12);
     await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   });
 }
 
 test.use({ hasTouch: true });
+
+test("a rail dragged off its dock is cleared where it is, and a card beside it keeps its place", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await openLog(page);
+  const drag = async (dx: number, dy: number) => {
+    await page.keyboard.press("Control+Shift+L");
+    const box = (await page.locator("[data-mobile-action-right] .corner-action-panel").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + dx, box.y + 12 + dy, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+  };
+  for (const [dx, dy] of [[-120, -110], [-60, -220]] as const) {
+    await drag(dx, dy);
+    await expect.poll(async () => (await geometry(page)).railOverlaps, `${dx},${dy}`).toEqual([]);
+  }
+});
+
+test("the moved plate clears the cards in a zoomed seat", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 480 });
+  await loadBoard(page, 2, "art_crop");
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await openLog(page);
+  await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
+  // The zoom a fitted split seat is given (useFitSeatZoom).
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom = "0.75";
+  });
+  await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+});
 
 test("1024x768 with the log open: 2× rail fits, detaches and returns without shrinking cards", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -467,4 +505,25 @@ test.describe("action rail tooltips", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
     await expect(page.getByRole("tooltip")).toBeVisible();
   });
+});
+
+test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { supportLeft: true });
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+L");
+  const splitter = page.locator("[data-flex-splitter='lands-support']");
+  const drag = async (x: number) => {
+    const box = (await splitter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
+  for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
+    await drag(x);
+    await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
+    await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
+  }
 });

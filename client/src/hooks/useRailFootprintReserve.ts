@@ -13,7 +13,7 @@ const PLATE_MIN_SCALE = 0.9;
 /** Long enough for a card that is sliding into place to arrive. */
 const SETTLE_MS = 450;
 
-interface Footprint { left: number; top: number; bottom: number }
+interface Footprint { left: number; right: number; top: number; bottom: number }
 
 /** A card as painted, with the badges that hang outside its own box. */
 function painted(card: Element): { left: number; right: number; top: number; bottom: number } {
@@ -26,8 +26,8 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 }
 
 /**
- * The rail's parts on the board's right-hand side, each where the player has put the rail but at
- * its unscaled size where the narrow rail limits enlargement.
+ * The rail's parts on the board's right-hand side, each where the player has put the rail. Docked
+ * on the narrow rail they count at their unscaled size.
  */
 function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   const box = rail.getBoundingClientRect();
@@ -36,7 +36,12 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   // On the narrow rail the saved enlargement is limited by the cards' positions (GamePage), so
   // reserving the enlarged box would push them away and let it grow again.
   const column = rail.querySelector("[data-corner-controls]");
-  const limited = column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
+  // A rail the player has dragged away counts as painted: its limit is measured from the dock
+  // (GamePage), which says nothing about where it now is.
+  const { transform } = getComputedStyle(rail);
+  const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+  const limited = e === 0 && f === 0 &&
+    column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
   const unscale = limited ? 1 / scale : 1;
   const x = (at: number) => box.right - (box.right - at) * unscale;
   const y = (at: number) => box.bottom - (box.bottom - at) * unscale;
@@ -44,8 +49,8 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
     const rect = part.getBoundingClientRect();
     // A first-run hint is transient: the board does not make room for it.
     if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];
-    const footprint = { left: x(rect.left), top: y(rect.top), bottom: y(rect.bottom) };
-    const centre = (footprint.left + x(rect.right)) / 2;
+    const footprint = { left: x(rect.left), right: x(rect.right), top: y(rect.top), bottom: y(rect.bottom) };
+    const centre = (footprint.left + footprint.right) / 2;
     return centre > area.left + area.width / 2 && footprint.left > area.left ? [footprint] : [];
   });
 }
@@ -101,7 +106,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         // padded row is decided again only when the rail, the row, its columns or its cards have changed.
         const question = [
           ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
-          ...Array.from(row.querySelectorAll("[data-flex-zone], [data-debug-label='Middle Row'] > *"), (column) => column.className),
+          ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
+            (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
         ].join();
         if (row.dataset.railPadded === question) continue;
@@ -110,7 +116,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
         const boxes = Array.from(cards, painted);
         const under = footprints.some((part) => boxes.some((card) =>
-          card.right > part.left - RAIL_GAP_PX && card.top < part.bottom && card.bottom > part.top));
+          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
         // Then make room for every part level with the row, wherever its cards move to.
         const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
         const reach = under ? Math.max(0, ...footprints
@@ -198,7 +204,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       return true;
     };
 
-    // A card arriving or leaving need not resize its row, nor a column the layout editor realigns.
+    // A card arriving or leaving need not resize its row, nor a column the layout editor realigns
+    // or resizes (its alignment is a class, its share of the row an inline style).
     let settle = 0;
     const arrived = new MutationObserver((records) => {
       // Flashes and effects mount and leave all game long: only cards and columns matter here.
@@ -211,7 +218,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
 
     resized.observe(area);
     reserve();

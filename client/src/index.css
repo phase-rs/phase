@@ -2248,3 +2248,21 @@ select.select-dark option {
 [data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
   min-width: fit-content;
 }
+
+/* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
+   (BattlefieldRow spaces them for it). */
+@media (pointer: coarse) {
+  [data-rail-targets] [data-permanent-card] {
+    z-index: 20;
+  }
+
+  [data-rail-targets] [data-permanent-card]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+    translate: -50% -50%;
+  }
+}
