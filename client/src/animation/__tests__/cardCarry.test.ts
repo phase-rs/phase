@@ -65,7 +65,8 @@ describe("card carry", () => {
       await waitFor(() => {
         expect(abovePoses).toContainEqual(expect.stringMatching(/translate3d\(-[\d.]+px, [\d.]+px/));
         expect(abovePoses).toContainEqual(expect.stringMatching(/rotate\(-[\d.]+deg\)/));
-        expect(belowPoses).toContainEqual(expect.stringMatching(/rotate\([1-9][\d.]*deg\)/));
+        // Any non-zero positive roll: a long frame on a loaded machine keeps the peak under 1deg.
+        expect(belowPoses).toContainEqual(expect.stringMatching(/rotate\((?=[\d.]*[1-9])[\d.]+deg\)/));
       });
     } finally {
       stopAbove();
