@@ -497,6 +497,7 @@ export const PermanentCard = memo(function PermanentCard({
   const isRemovalRowHighlighted = useUiStore((s) =>
     (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
   );
+  const isRemovalCandidate = useUiStore((s) => s.removalCandidateIds?.has(objectId) ?? false);
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -1611,12 +1612,12 @@ export const PermanentCard = memo(function PermanentCard({
         />
       )}
 
-      {isRemovalRowHighlighted && waitingFor?.type === "RemoveCountersChoice" && (
+      {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
         <div
-          data-removal-highlight
-          className={`pointer-events-none absolute inset-0 z-40 border-2 border-white ${highlightRadiusClass}`}
+          data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
+          className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
         >
-          {obj.face_down && (
+          {renderCardBack && isRemovalCandidate && (
             <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
               {t("priorZoneChoices.object", { id: objectId })}
             </span>

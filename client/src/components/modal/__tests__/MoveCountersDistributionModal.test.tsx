@@ -22,6 +22,7 @@ import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { BoardInteractionContext, useBoardInteractionState } from "../../board/BoardInteractionContext.tsx";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
+import { DialogHost } from "../DialogHost.tsx";
 
 const dispatchMock = vi.fn();
 const dispatchInteractionMock = vi.fn();
@@ -88,7 +89,7 @@ function renderRemoval(
           <PermanentCard objectId={second.id} />
         </>
       )}
-      <CardChoiceModal />
+      <DialogHost><CardChoiceModal /></DialogHost>
     </>,
   );
 }
@@ -277,11 +278,11 @@ describe("RemoveCountersModal", () => {
       const interaction = counterRemovalInteraction(false, true, firstTapped, attacking);
       const { container } = renderRemoval(2, interaction, 0, undefined, true, firstTapped, attacking);
 
-      const tapped = screen.getByText("Object #7");
-      const untapped = screen.getByText("Object #9");
+      const dialog = within(screen.getByRole("dialog", { name: "Remove counters" }));
+      const tapped = dialog.getByText("Object #7");
+      const untapped = dialog.getByText("Object #9");
       const tappedPermanent = container.querySelector('[data-permanent-card="7"]');
       const untappedPermanent = container.querySelector('[data-permanent-card="9"]');
-      const dialog = within(screen.getByRole("dialog", { name: "Remove counters" }));
       expect(dialog.queryAllByText("Tapped")).toHaveLength(attacking ? 2 : Number(firstTapped));
       expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(2);
       if (attacking) {
@@ -325,6 +326,73 @@ describe("RemoveCountersModal", () => {
     } finally {
       useUiStore.getState().dismissPreview();
       usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs });
+    }
+  });
+
+  it.each([
+    { input: "mouse", objectId: 7, choiceId: firstCounterChoice },
+    { input: "mouse", objectId: 9, choiceId: secondCounterChoice },
+    { input: "keyboard", objectId: 7, choiceId: firstCounterChoice },
+    { input: "keyboard", objectId: 9, choiceId: secondCounterChoice },
+  ])("keeps both attackers identifiable during narrow Peek with $input on Object #$objectId", async ({ input, objectId, choiceId }) => {
+    vi.stubGlobal("innerWidth", 480);
+    try {
+      const user = userEvent.setup();
+      const interaction = counterRemovalInteraction(false, true, true, true);
+      const { container } = renderRemoval(2, interaction, 0, undefined, true, true, true);
+      const dialog = screen.getByRole("dialog", { name: "Remove counters" });
+      const chooser = within(dialog);
+      const selectedRow = chooser.getByRole("button", { name: `+ Object #${objectId} +1/+1` });
+      const peek = chooser.getByRole("button", { name: "Move dialog out of the way" });
+      const host = dialog.parentElement!.parentElement!;
+      expect(dialog).toHaveClass("h-full", "lg:h-auto");
+      await waitFor(() => expect(selectedRow).toHaveAttribute("aria-disabled", "false"));
+
+      async function activate(button: HTMLElement) {
+        if (input === "mouse") {
+          await user.click(button);
+        } else {
+          for (let tabs = 0; document.activeElement !== button && tabs < 16; tabs++) {
+            await user.tab();
+          }
+          expect(button).toHaveFocus();
+          await user.keyboard("{Enter}");
+        }
+      }
+
+      await activate(selectedRow);
+      await chooser.findByText("Remaining: 1");
+      expect(container.querySelector(`[data-permanent-card="${objectId}"] [data-removal-highlight]`))
+        .toBeVisible();
+      await activate(peek);
+      const restore = screen.getByRole("button", { name: "Restore dialog" });
+      expect(restore).toHaveClass("left-3");
+      expect(host).toHaveStyle({ pointerEvents: "none" });
+      expect(container.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
+
+      for (const id of [7, 9]) {
+        const label = chooser.getByText(`Object #${id}`).textContent!;
+        const permanent = container.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+        expect(within(permanent).getByText(label)).toBeVisible();
+        expect(within(permanent).getByRole("img", { name: "Card back" })).toBeVisible();
+        expect(within(permanent).getAllByRole("img")).toHaveLength(1);
+        expect(permanent.querySelector(".ring-teal-300")).toBeVisible();
+      }
+
+      await activate(restore);
+      expect(restore).not.toBeInTheDocument();
+      expect(host).not.toHaveStyle({ pointerEvents: "none" });
+      await activate(chooser.getByRole("button", { name: "Remove" }));
+      expect(dispatchInteractionMock).toHaveBeenCalledExactlyOnceWith({
+        interactionId: counterRemovalInteractionId,
+        response: { type: "assignAmounts", data: { assignments: [{ choiceId, amount: 1 }] } },
+      });
+
+      act(() => useGameStore.setState({ waitingFor: null }));
+      expect(container.querySelector('[data-permanent-card="7"]')).not.toHaveTextContent("Object #7");
+      expect(container.querySelector('[data-permanent-card="9"]')).not.toHaveTextContent("Object #9");
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 

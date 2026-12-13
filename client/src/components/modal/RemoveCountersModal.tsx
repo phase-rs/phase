@@ -42,22 +42,23 @@ export function RemoveCountersModal({ data }: { data: RemovalData }) {
   const removalRows = useMemo(() => assignment?.rows.flatMap(
     ({ choiceId, max, object, counter }): RemovalRow[] => {
       if (!counter) return [];
+      const objectId = object && Number(object.reference);
       return [{
         key: choiceId,
-        objectId: object && Number(object.reference),
-        name: object?.name ?? undefined,
+        objectId,
+        name: objectId !== undefined && objects?.[objectId]?.face_down ? undefined : object?.name ?? undefined,
         tapped: object?.tapped ?? undefined,
         counterType: counter.counterType,
         max,
       }];
     },
-  ), [assignment]);
+  ), [assignment, objects]);
   const budgets = useMemo(() => data.available.flatMap(({ object_id, counters }) => {
     const object = objects?.[object_id];
     return counters.map(([counter_type, max]) => ({
       key: JSON.stringify([object_id, counter_type]),
       objectId: object_id,
-      name: object?.name === HIDDEN_CARD_NAME ? undefined : object?.name,
+      name: object?.face_down || object?.name === HIDDEN_CARD_NAME ? undefined : object?.name,
       tapped: object?.tapped,
       counterType: counter_type,
       max,
@@ -142,6 +143,15 @@ function RemovalStepper({
   const controls = projection?.rows === requestRows && projection.maxTotal === maxTotal
     ? projection.controls
     : undefined;
+
+  useEffect(() => {
+    const candidateIds = new Set<ObjectId>();
+    for (const { objectId } of rows) {
+      if (objectId !== undefined) candidateIds.add(objectId);
+    }
+    useUiStore.setState({ removalCandidateIds: candidateIds });
+    return () => useUiStore.setState({ removalCandidateIds: null });
+  }, [rows]);
 
   useEffect(() => () => useUiStore.setState({
     focusedRemovalObjectId: null,
