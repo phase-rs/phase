@@ -13,6 +13,7 @@ import { useGameDispatch } from "../../../hooks/useGameDispatch";
 import { useHorizontalScroll } from "../../../hooks/useHorizontalScroll.ts";
 import { useInspectHoverProps } from "../../../hooks/useInspectHoverProps";
 import { useIsCompactHeight } from "../../../hooks/useIsCompactHeight.ts";
+import { useMediaQuery } from "../../../hooks/useMediaQuery.ts";
 import { ChoiceHeaderConfirm, ChoiceOverlay, ConfirmButton, ScrollableCardStrip } from "../ChoiceOverlay";
 import { CHOICE_CARD_IMAGE_CLASS, useReorderCards } from "./shared";
 
@@ -156,7 +157,9 @@ export function ReorderableTopChoice({
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
   const hoverProps = useInspectHoverProps();
-  const isCompactHeight = useIsCompactHeight(375);
+  const compactHeight = useIsCompactHeight(375);
+  const coarsePointer = useMediaQuery("(pointer: coarse)");
+  const isCompactHeight = compactHeight && coarsePointer;
   const { order, setOrder, move, canMove } = useReorderCards(cards);
   const [restSet, setRestSet] = useState<Set<ObjectId>>(new Set());
   const scrollRef = useHorizontalScroll<HTMLDivElement>({ drag: false });
@@ -221,7 +224,7 @@ export function ReorderableTopChoice({
   const keepBadge = keepTone === "emerald" ? "bg-emerald-500/90" : "bg-blue-500/90";
   const keepOrder = order.filter((id) => !restSet.has(id));
 
-  // Under 375px tall the footer pushes the cards and their move buttons off
+  // On a touch screen under 375px tall the footer pushes the cards and their move buttons off
   // screen: one header line carries the instruction and the confirm, as the
   // other card choices do on a short screen. From 375px they fit as they are.
   const overlayChrome = isCompactHeight

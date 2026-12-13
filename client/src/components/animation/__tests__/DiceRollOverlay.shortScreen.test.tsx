@@ -41,7 +41,17 @@ async function showRoll(payload: DiceRollPayload): Promise<void> {
   await act(async () => { useUiStore.setState({ diceRoll: payload }); });
 }
 
+const realMatchMedia = window.matchMedia.bind(window);
+
+/** happy-dom has no touch screen: says whether the pointer is a finger. */
+function setPointer(coarse: boolean) {
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(pointer: coarse)"
+    ? { matches: coarse, media: query, addEventListener: () => {}, removeEventListener: () => {} } as unknown as MediaQueryList
+    : realMatchMedia(query));
+}
+
 beforeEach(() => {
+  setPointer(true);
   // Without WebGL the overlay shows static faces, which land at once, so the winner's caption shows.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 });
@@ -87,6 +97,17 @@ describe("DiceRollOverlay's starting-player roll on a short screen", () => {
     expect(screen.getByText(/won the roll/i).className).toContain("text-2xl");
     expect(screen.getByText(/won the roll/i).className).not.toContain("text-4xl");
     expect(screen.getByText(/won the roll/i).parentElement!.className).toContain("min-h-8");
+  });
+
+  it("leaves a short mouse window's roll as it was", async () => {
+    setPointer(false);
+    setViewport(1280, 480);
+    rowWidth(900);
+    render(<DiceRollOverlay />);
+    await showRoll(contest(2));
+    expect(screen.getByText("Rolling for first player").className).toContain("text-sm");
+    expect(screen.getByText(/won the roll/i).className).toContain("text-4xl");
+    expect(screen.getByText(/won the roll/i).parentElement!.className).toContain("min-h-10");
   });
 
   it("keeps the heading and caption at their usual size on a tall screen", async () => {

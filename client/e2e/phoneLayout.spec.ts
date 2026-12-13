@@ -471,6 +471,32 @@ test.describe("phone 320x480", () => {
   });
 });
 
+// The short roll and the one-line library header are a phone's: a mouse window as short keeps the usual ones.
+test.describe("not a phone: short mouse window, the roll", () => {
+  test.use({ viewport: { width: 1280, height: 480 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("the roll keeps its usual text sizes with a mouse", async ({ page }) => {
+    await startRoll(page, 2);
+    await expect(page.getByText(/won the roll/i)).toBeVisible({ timeout: 60_000 });
+    await expect(page.getByText(/won the roll/i)).toHaveClass(/text-4xl/);
+    await expect(page.getByText("Rolling for first player")).toHaveClass(/text-sm/);
+  });
+});
+
+test.describe("not a phone: short mouse window, the library order", () => {
+  test.use({ viewport: { width: 1280, height: 360 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  for (const [scene, title] of [["scry", /^Scry/], ["surveil", /^Surveil/]] as const) {
+    test(`the ${scene} Confirm stays under the cards`, async ({ page }) => {
+      await openScene(page, scene, 2);
+      const dialog = page.getByRole("dialog", { name: title });
+      const card = (await dialog.locator('[role="group"][aria-label]').first().boundingBox())!;
+      const confirm = (await dialog.getByRole("button", { name: /^Confirm/ }).boundingBox())!;
+      expect(confirm.y).toBeGreaterThan(card.y + card.height / 2);
+    });
+  }
+});
+
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
 const LARGER = [
   { name: "iPad landscape, touch", width: 1024, height: 768, touch: true },

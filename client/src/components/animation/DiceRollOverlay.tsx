@@ -489,7 +489,10 @@ function ContestDice({
         : t("diceRoll.playerWonRoll", { name: getOpponentDisplayName(winner) })
       : null;
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
-  const shortScreen = useIsCompactHeight();
+  // The short roll is a phone's: a mouse window this short keeps the usual one.
+  const compactHeight = useIsCompactHeight();
+  const touch = useMediaQuery("(pointer: coarse)");
+  const shortScreen = compactHeight && touch;
   const { rowRef, size, slot } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
   // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
   const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;
