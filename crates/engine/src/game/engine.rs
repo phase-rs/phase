@@ -14276,7 +14276,11 @@ fn apply_action(
         // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
         // captured before the departure mutates any carrier. A resolution-time
         // cast never owed it in the first place.
-        let departure_owed = casting::priority_announcement_in_flight_recipient(state);
+        let departure_owed = casting::priority_announcement_in_flight_recipient(state).or(state
+            .waiting_for
+            .is_turn_face_up_announcement()
+            .then(|| state.waiting_for.acting_player())
+            .flatten());
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
         // completed before the first prompt) is not re-executed under the

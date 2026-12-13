@@ -425,6 +425,8 @@ fn turn_face_up_x_prompt_returns_priority_when_the_permanent_leaves_with_its_own
         runner.state().waiting_for,
         WaitingFor::Priority { player: P1 }
     );
+    // CR 117.5 + CR 704.5m: the unattached Aura is gone before P1 has priority.
+    assert_eq!(runner.state().objects[&control_magic].zone, Zone::Graveyard);
     assert_eq!(runner.state().players[1].mana_pool.total(), 3);
 
     let card_id = runner.state().objects[&island].card_id;
@@ -438,6 +440,88 @@ fn turn_face_up_x_prompt_returns_priority_when_the_permanent_leaves_with_its_own
     )
     .expect("P1 can take a normal priority action after the prompt is dropped");
     assert_eq!(runner.state().objects[&island].zone, Zone::Battlefield);
+}
+
+/// CR 800.4a + CR 613.1b: a third player's concession ends the control effect
+/// that let the chooser turn the permanent up. The permanent itself stays, so
+/// the prompt is withdrawn and the non-active chooser keeps priority.
+#[test]
+fn turn_face_up_x_prompt_is_withdrawn_when_the_chooser_loses_control() {
+    use engine::game::engine::apply;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::player::PlayerId;
+
+    let p2 = PlayerId(2);
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PostCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    let control_magic = scenario.add_real_card(P1, "Control Magic", Zone::Hand, db);
+    let steal = scenario.add_real_card(p2, "Steal Enchantment", Zone::Hand, db);
+    for seat in [P0, P1, p2] {
+        scenario.with_library_top(seat, &["Library card", "Library card"]);
+    }
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    let float = |runner: &mut engine::game::scenario::GameRunner,
+                 seat: PlayerId,
+                 color: ManaType,
+                 count: usize| {
+        for _ in 0..count {
+            let unit = ManaUnit::new(color, ObjectId(0), false, vec![]);
+            runner.state_mut().players[usize::from(seat.0)]
+                .mana_pool
+                .add(unit);
+        }
+    };
+
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    float(&mut runner, P1, ManaType::Blue, 4);
+    runner.cast(control_magic).target_object(bane).resolve();
+    runner.advance_to_phase(Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, p2);
+    float(&mut runner, p2, ManaType::Blue, 2);
+    runner.cast(steal).target_object(control_magic).resolve();
+    assert_eq!(runner.state().objects[&bane].controller, p2);
+
+    runner.advance_to_phase(Phase::End);
+    runner.advance_to_phase(Phase::Upkeep);
+    assert_eq!(runner.state().active_player, P0);
+    for _ in 0..2 {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("pass to the Bane's controller");
+    }
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: p2 }
+    );
+    float(&mut runner, p2, ManaType::Black, 3);
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("the controller opens the morph X prompt");
+
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    )
+    .expect("the Aura's owner concedes");
+
+    assert_eq!(runner.state().objects[&bane].controller, P0);
+    assert!(runner.state().objects[&bane].face_down);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: p2 }
+    );
+    // CR 117.5 + CR 704.5m: Steal Enchantment enchants nothing now.
+    assert_eq!(runner.state().objects[&steal].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[2].mana_pool.total(), 3);
 }
 
 /// CR 708.5: the non-controller's interaction view must not advertise a
@@ -482,6 +566,14 @@ fn turn_face_up_x_prompt_looks_like_priority_to_the_non_chooser_from_raw_state()
     let other = derive_viewer_interaction(state, state, P1);
     assert!(!other.can_submit);
     assert_eq!(other.waiting_for_kind, priority_kind);
+
+    let delivered = |viewer| {
+        let filtered = engine::game::filter_state_for_viewer(state, viewer);
+        engine::game::derived_views::derive_filtered_views(state, &filtered, Some(viewer))
+            .priority_window_identity
+    };
+    assert_eq!(delivered(P1), Some(state.priority_windows_opened));
+    assert_eq!(delivered(P0), None);
 }
 
 /// CR 116.2b + CR 117.3c + CR 117.4: turning a permanent face up through the X

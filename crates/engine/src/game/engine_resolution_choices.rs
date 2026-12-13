@@ -5174,10 +5174,6 @@ pub(super) fn handle_resolution_choice(
                         "The face-down permanent has changed".to_string(),
                     ));
                 }
-                // CR 117.3c + CR 117.4: the special action is an action taken in this priority
-                // window, so the pass sequence starts over, as it does for a `TurnFaceUp` that
-                // carries its X.
-                super::priority::clear_priority_passes(state);
                 let waiting_for =
                     super::morph::handle_turn_face_up(state, player, source_id, amount, events)?;
                 return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));

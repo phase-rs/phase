@@ -1672,8 +1672,10 @@ pub(crate) fn eliminate_players(
         }
 
         super::merge::reconcile_mutate_choice(state, events);
-        // CR 800.4a + CR 400.7: a turn-up announcement whose permanent left with the departed
-        // player has nothing to turn up. Nothing was paid, so its chooser is back at priority.
+        // CR 800.4a + CR 400.7: the departure may have removed the permanent a turn-up
+        // announcement names, or ended the control effect that let its chooser turn it up.
+        // Nothing was paid, so the chooser is back at priority.
+        let mut retired_turn_up = DepartureResume::Settled;
         if let WaitingFor::PayAmountChoice {
             player,
             resource:
@@ -1684,9 +1686,19 @@ pub(crate) fn eliminate_players(
             ..
         } = &state.waiting_for
         {
-            if !source.is_current(state) {
+            let still_theirs = source.is_current(state)
+                && state
+                    .objects
+                    .get(&source.object_id)
+                    .is_some_and(|object| object.controller == *player);
+            if !still_theirs {
                 let player = *player;
                 state.waiting_for = WaitingFor::Priority { player };
+                // CR 117.5 + CR 704.3: a player receives priority again, so state-based
+                // actions and waiting triggers are owed first.
+                retired_turn_up = DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                };
             }
         }
 
@@ -1915,6 +1927,9 @@ pub(crate) fn eliminate_players(
         // instead (see `DepartureTriggers`).
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
             resume = resume.merge(announcement_resume);
+            if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                resume = resume.merge(retired_turn_up);
+            }
         }
 
         // CR 603.3b + CR 117.5: dispatch a non-convergence-owned queue once,
