@@ -10,6 +10,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
+import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, MINI_CARD_H, ROW_GAP_PX } from "./boardSizing.ts";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
@@ -62,17 +63,10 @@ const ROW_JUSTIFY: Record<string, string> = {
   other: "[justify-content:safe_flex-end]",
 };
 
-/** Aspect ratios: art crop is 4:3 (w:h), full card is 5:7 (w:h) */
-const ART_CROP_AR = 4 / 3;
-/** The split pane's mini-card height. */
-const MINI_CARD_H = 44;
 /** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
 const TIGHT_GAP_PX = 2;
 /** The gap an expanded pile keeps between its own cards (`gap-1`). */
 const PILE_GAP_PX = 4;
-/** The row's own gap (Tailwind gap-2). */
-const ROW_GAP_PX = 8;
-const FULL_CARD_AR = 5 / 7;
 
 /**
  * Smooth creature scaling fallback (used before ResizeObserver measures container).
@@ -422,7 +416,7 @@ export function BattlefieldRow({
         // up to MIN_CARD_H so the render never drops below the legibility
         // floor even under pathological creature counts.
         creatureWrap = true;
-        const rowGap = 12; // gap-y-3
+        const rowGap = CREATURE_ROW_GAP_PX;
         // Wrapped rows may not spill into the rows beside them, so they shrink past the readability floor when that is what fits
         // them (never past the split pane's mini-card height).
         const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);

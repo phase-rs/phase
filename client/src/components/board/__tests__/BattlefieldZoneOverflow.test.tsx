@@ -100,7 +100,7 @@ function renderOverflow(options: {
     ...groups.flatMap((group) => group.ids).map((id) => makeObject(id)),
   );
   useGameStore.setState({ gameState: makeState(objects) });
-  return render(
+  const view = (capacity?: number) => (
     <BoardInteractionContext.Provider
       value={{
         activatableObjectIds: options.activatableObjectIds ?? new Set(),
@@ -120,12 +120,14 @@ function renderOverflow(options: {
       <BattlefieldZoneOverflow
         groups={groups}
         zone={options.zone ?? "lands"}
-        capacity={options.capacity}
+        capacity={capacity}
         side="left"
       />
       {options.includePreview ? <GameCardPreview /> : null}
-    </BoardInteractionContext.Provider>,
+    </BoardInteractionContext.Provider>
   );
+  const rendered = render(view(options.capacity));
+  return { ...rendered, resize: (capacity: number) => rendered.rerender(view(capacity)) };
 }
 
 describe("BattlefieldZoneOverflow", () => {
@@ -190,6 +192,20 @@ describe("BattlefieldZoneOverflow", () => {
     fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
     expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
     expect(usePreferencesStore.getState().collapseLands).toBe("off");
+  });
+
+  it("keeps the open drawer dismissible when its row fits again under off", () => {
+    usePreferencesStore.setState({ collapseLands: "off" });
+    const original = document.body.style.overflow;
+    const { resize } = renderOverflow({ groups: makeGroups(2), capacity: 1 });
+    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
+    expect(document.body.style.overflow).toBe("hidden");
+    resize(2);
+    const dialog = screen.getByRole("dialog", { name: /lands/i });
+    fireEvent.click(within(dialog).getAllByRole("button", { name: "Close" })[0]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.body.style.overflow).toBe(original);
+    expect(screen.queryByRole("button", { name: /open lands drawer/i })).toBeNull();
   });
 
   it("collapses crowded zones into a summary tile with animation anchor ids", () => {

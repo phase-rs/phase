@@ -32,6 +32,7 @@ import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
 import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
+import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, inlineGroupCapacity, MINI_CARD_H, ROW_GAP_PX } from "./boardSizing.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -138,6 +139,7 @@ function MiddleRowCell({
       className={`${cell.className} relative cursor-grab rounded-lg ${cell.editClass} active:cursor-grabbing`}
       style={cell.style}
       data-debug-label={cell.debugLabel}
+      data-command-cell={cellKey === "command" ? "" : undefined}
       data-flex-zone={cell.flexZone}
     >
       <span
@@ -444,20 +446,52 @@ export function PlayerArea({
 
   // Many seats on a small screen: a split pane (or the viewer's area beside them) that does not fit is zoomed until it does.
   const seatContentRef = useRef<HTMLDivElement>(null);
-  // Observe only the seat allocated by the board, never a row that may
-  // switch to a summary. The seat is a zero-basis, min-h-0 flex item.
-  const [seat, setSeat] = useState<{ width: number; height: number }>();
+  const landProbe = useRef<HTMLSpanElement>(null);
+  const supportProbe = useRef<HTMLSpanElement>(null);
+  const creatureLane = useRef<HTMLDivElement>(null);
+  const [capacity, setCapacity] = useState({ lands: Infinity, support: Infinity, creatures: Infinity });
   const hasSeat = Boolean(gameState) && mode !== "compact";
+  const middleFraction = isCompactHeight ? 0.4 : 0.5;
   useLayoutEffect(() => {
     const area = seatContentRef.current?.parentElement;
-    if (!area || !hasSeat || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(([entry]) => {
-      const { width, height } = entry.contentRect;
-      setSeat({ width, height });
-    });
-    observer.observe(area);
+    const lands = landProbe.current;
+    const support = supportProbe.current;
+    const lane = creatureLane.current;
+    const middle = lands?.parentElement?.parentElement;
+    const command = middle?.querySelector<HTMLElement>("[data-command-cell]");
+    if (!hasSeat || !area || !lands || !support || !lane || !middle || !command) return;
+    const contentWidth = (el: HTMLElement) => {
+      const css = getComputedStyle(el);
+      return el.clientWidth - (parseFloat(css.paddingLeft) || 0) - (parseFloat(css.paddingRight) || 0);
+    };
+    const measure = () => {
+      if (!area.clientWidth || !area.clientHeight) return;
+      // The ordinary cells already exclude command and both flex gaps. In a
+      // split seat their min-content width changes on collapse, so budget from
+      // the independent track and command instead, never the summary's width.
+      const free = contentWidth(middle) - command.offsetWidth - 2 * (parseFloat(getComputedStyle(middle).columnGap) || 0);
+      const zoneCapacity = (probe: HTMLElement, share: number) => {
+        const width = splitOverview ? (stacksMiddleRow ? contentWidth(middle) : free * share)
+          : contentWidth(probe.parentElement!);
+        // A single group always has the existing fitted row / scroller; its
+        // summary with a selector would be taller than the single card.
+        return Math.max(1, inlineGroupCapacity(width, area.clientHeight * middleFraction,
+          probe.offsetWidth, probe.offsetHeight, ROW_GAP_PX));
+      };
+      const aspect = battlefieldCardDisplay === "art_crop" ? ART_CROP_AR : FULL_CARD_AR;
+      const next = {
+        lands: zoneCapacity(lands, landSupportRatio),
+        support: zoneCapacity(support, 1 - landSupportRatio),
+        creatures: inlineGroupCapacity(contentWidth(lane), lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX),
+      };
+      setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
     return () => observer.disconnect();
-  }, [hasSeat]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.
@@ -494,15 +528,8 @@ export function PlayerArea({
   // the resting pose. Resolve dimensions inside each row's own CSS context.
   const tapAngle = permanentTapAngle(isCompactHeight, tapRotation);
   const faceVar = battlefieldCardDisplay === "art_crop" ? "--art-crop" : "--card";
-  const opponentRowsHeightFraction = isCompactHeight ? 0.4 : 0.5;
-  // A middle cell can always show a single group through its fitted row /
-  // scroller. A summary with its own selector is taller than that single card.
-  const capacity = (fraction: number, share: number, minimumRows: number) => {
-    if (!seat) return Infinity;
-    const columns = Math.max(1, Math.floor((seat.width - 16) * share / 52));
-    return columns * Math.max(minimumRows, Math.floor(seat.height * fraction / 52));
-  };
-  const creatureCapacity = capacity(1 - opponentRowsHeightFraction, 1, 0);
+  const opponentRowsHeightFraction = middleFraction;
+  const probeStyle = { width: `var(${faceVar}-w)`, height: `var(${faceVar}-h)` };
   const tapPadding = (groups: GroupedPermanent[]): CSSProperties => {
     const scale = groups.reduce((largest, group) => Math.max(largest, groupCardScale(group)), 1);
     const starts = ["0px"];
@@ -604,11 +631,13 @@ export function PlayerArea({
       editClass: "ring-2 ring-emerald-400/70 bg-emerald-400/10",
       badgeClass: "bg-emerald-400",
       content: (
+        <>
+        <span ref={landProbe} aria-hidden className="pointer-events-none invisible absolute" style={probeStyle} />
         <BattlefieldZoneOverflow
           groups={partitioned?.lands ?? []}
           zone="lands"
           side="left"
-          capacity={capacity(opponentRowsHeightFraction, landSupportRatio, 1)}
+          capacity={capacity.lands}
           className="justify-start px-0"
           showCollapseControl={isOwnArea}
           splitOverview={splitOverview}
@@ -618,6 +647,7 @@ export function PlayerArea({
             </OpponentPaintRow>
           ) : undefined}
         />
+        </>
       ),
     },
     // Support cluster: artifacts/enchantments + planeswalkers in ONE wrapping row
@@ -632,11 +662,13 @@ export function PlayerArea({
       editClass: "ring-2 ring-violet-400/70 bg-violet-400/10",
       badgeClass: "bg-violet-400",
       content: (
+        <>
+        <span ref={supportProbe} aria-hidden className="pointer-events-none invisible absolute" style={probeStyle} />
         <BattlefieldZoneOverflow
           groups={supportGroups}
           zone="support"
           side="right"
-          capacity={capacity(opponentRowsHeightFraction, 1 - landSupportRatio, 1)}
+          capacity={capacity.support}
           dividerBeforeIndex={supportDividerIndex}
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
@@ -647,6 +679,7 @@ export function PlayerArea({
             </OpponentPaintRow>
           ) : undefined}
         />
+        </>
       ),
     },
     // Command zone (CR 408) — `shrink-0` so it claims only its content width.
@@ -731,6 +764,7 @@ export function PlayerArea({
               className={cell.className}
               style={cell.style}
               data-debug-label={cell.debugLabel}
+              data-command-cell={key === "command" ? "" : undefined}
               data-flex-zone={cell.flexZone}
               data-tap-through={mode === "full" ? "" : undefined}
             >
@@ -838,11 +872,12 @@ export function PlayerArea({
             <div
               className={`flex min-h-0 flex-1 ${mirroredCreatureAlign} px-2`}
               data-debug-label="Opp Creatures"
+              ref={creatureLane}
             >
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
-                capacity={creatureCapacity}
+                capacity={capacity.creatures}
                 side="left"
                 className="w-full"
                 splitOverview={splitOverview}
@@ -852,11 +887,11 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
+            <div ref={creatureLane} className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
-                capacity={creatureCapacity}
+                capacity={capacity.creatures}
                 side="left"
               />
             </div>

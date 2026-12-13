@@ -645,8 +645,17 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
   const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale, fanSections);
 
   const cardProbe = useRef<HTMLDivElement>(null);
-  const inspecting = useUiStore((s) => s.previewSource === "playerHand");
-  const lifted = slimBar && (selectedCardId !== null || inspecting);
+  // Preview ownership can change while a card is still physically lifted.
+  // Count the cards rendering that pose, including wings retained on exit.
+  const [liftCount, setLiftCount] = useState(0);
+  const registerLift = useCallback(() => {
+    setLiftCount((count) => count + 1);
+    return () => setLiftCount((count) => count - 1);
+  }, []);
+  // Framer owns whileHover without a React commit. Reserve its peak up front
+  // for non-slim cards and for the companion, which always uses whileHover.
+  const pose = slimBar && (liftCount > 0 || selectedCardId !== null) ? "lifted"
+    : companionCount || (!slimBar && (!isMobile || exileCount || graveyardCards.length)) ? "hover" : "resting";
   const organizerVisible = !isMobile && handCardIds.length > 0;
   const displayed = player && objects ? totalFanCards : 0;
   useLayoutEffect(() => {
@@ -660,7 +669,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
       onDemand({
         count: displayed,
         cardHeight: displayed ? height : 0,
-        reach: Math.ceil(handFanReach(displayed, width, height, isCompactHeight, expanded, lifted)),
+        reach: Math.ceil(handFanReach(displayed, width, height, isCompactHeight, expanded, pose)),
         organizer: organizerVisible,
       });
     };
@@ -669,7 +678,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
     const observer = new ResizeObserver(publish);
     observer.observe(probe);
     return () => observer.disconnect();
-  }, [displayed, expanded, lifted, isCompactHeight, organizerVisible, onDemand, fanSections]);
+  }, [displayed, expanded, pose, isCompactHeight, organizerVisible, onDemand, fanSections]);
 
   if (!player || !objects) return null;
 
@@ -795,6 +804,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
                 onDoubleClick={handleCardDoubleClick}
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
+                registerLift={onDemand ? registerLift : undefined}
               />
             );
           })}
@@ -844,6 +854,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
               onDragStop={handleDragStop}
               onMouseEnter={handleMouseEnter}
               onMouseLeave={handleMouseLeave}
+              registerLift={onDemand ? registerLift : undefined}
             />
           );
         })}
@@ -881,6 +892,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
                 onDoubleClick={handleCardDoubleClick}
                 onMouseEnter={handleMouseEnter}
                 onMouseLeave={handleMouseLeave}
+                registerLift={onDemand ? registerLift : undefined}
               />
             );
           })}
@@ -1021,6 +1033,7 @@ interface HandCardProps {
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
   onMouseLeave: (id: number) => void;
+  registerLift?: () => () => void;
 }
 
 const HandCard = memo(function HandCard({
@@ -1062,6 +1075,7 @@ const HandCard = memo(function HandCard({
   onDoubleClick,
   onMouseEnter,
   onMouseLeave,
+  registerLift,
 }: HandCardProps) {
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const setHandZoomSourceId = useUiStore((s) => s.setHandZoomSourceId);
@@ -1158,6 +1172,7 @@ const HandCard = memo(function HandCard({
     onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
+  useLayoutEffect(() => lifted ? registerLift?.() : undefined, [lifted, registerLift]);
 
   // One gesture, owned here: the release decision comes from the pointer, the
   // click that follows a moved drag is swallowed, and a refused or superseded
@@ -1389,6 +1404,7 @@ interface ZoneFanCardProps {
   onDoubleClick: (objectId: number) => void;
   onMouseEnter: (id: number) => void;
   onMouseLeave: (id: number) => void;
+  registerLift?: () => () => void;
 }
 
 // A castable graveyard/exile card sitting in the hand fan's wing. It mirrors
@@ -1427,6 +1443,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   onDoubleClick,
   onMouseEnter,
   onMouseLeave,
+  registerLift,
 }: ZoneFanCardProps) {
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
@@ -1459,6 +1476,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onMouseEnter(objectId);
   });
   const lifted = slimBar && hover.resting;
+  useLayoutEffect(() => lifted ? registerLift?.() : undefined, [lifted, registerLift]);
   // No reorder branch: a wing card can only be flung up to cast, and a short or
   // sideways drag springs home sending nothing.
   const { rose: refusalRose, nudge } = useUnplayableNudge();

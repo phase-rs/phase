@@ -92,7 +92,7 @@ export function handFanReach(
   height: number,
   compact: boolean,
   expanded: boolean,
-  lifted: boolean,
+  pose: "resting" | "hover" | "lifted",
 ): number {
   if (!count) return 0;
   const metrics = handFanVerticalMetrics(compact);
@@ -100,8 +100,8 @@ export function handFanReach(
   let reach = -Infinity;
   for (let index = 0; index < count; index++) {
     const arc = fan.arc(index);
-    const y = lifted ? -arc - 36 : metrics.restingY + arc;
-    const box = rotatedCardSize(width, height, fan.rotation(index), lifted ? 1.08 : 1);
+    const y = pose === "lifted" ? -arc - 36 : (pose === "hover" ? metrics.hoverY : metrics.restingY) + arc;
+    const box = rotatedCardSize(width, height, fan.rotation(index), pose === "resting" ? 1 : 1.08);
     reach = Math.max(reach, (box.height - height) / 2 - y);
   }
   return reach + (expanded ? 50 : 0);

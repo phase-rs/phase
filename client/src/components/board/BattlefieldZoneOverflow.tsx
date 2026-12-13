@@ -144,7 +144,9 @@ export function BattlefieldZoneOverflow({
     panelRef.current?.focus();
   }, [open]);
 
-  if (!collapsed) {
+  // A resize can restore the inline fit while the drawer is open. Keep its
+  // portal (and close button) alive for exactly as long as its body lock.
+  if (!collapsed && !open) {
     const row = (
       <BattlefieldRow
         groups={groups}

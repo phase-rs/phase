@@ -158,6 +158,19 @@ afterEach(() => {
   useUiStore.setState({ pendingAbilityChoice: null });
 });
 
+it("keeps the resting hover lift reserved independently of preview ownership", async () => {
+  setHand(2);
+  const demand = vi.fn();
+  const { container } = render(<PlayerHand slimBar onDemand={demand} />);
+  const source = container.querySelector('[data-hand-card][data-object-id="402"]')!;
+  fireEvent.pointerOver(source, { pointerType: "mouse", buttons: 0 });
+  await waitFor(() => expect(demand.mock.lastCall?.[0].reach).toBeGreaterThan(36));
+  act(() => useUiStore.getState().dismissPreview());
+  expect(demand.mock.lastCall?.[0].reach).toBeGreaterThan(36);
+  fireEvent.pointerOut(source, { pointerType: "mouse" });
+  expect(demand.mock.lastCall?.[0].reach).toBeLessThan(0);
+});
+
 // The hand fan stays visible around a hand zoom, but the one card the zoom grew
 // out of must not draw a second copy behind it.
 describe.each([2, 3, 4, 6])("PlayerHand zoom source, %i seats", (seats) => {

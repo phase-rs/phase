@@ -44,11 +44,12 @@ describe("player hand fan presentation", () => {
   });
 
   it("reserves the highest painted card, including a lifted edge and expanded row", () => {
-    expect(handFanReach(0, 100, 140, false, false, false)).toBe(0);
-    expect(handFanReach(1, 100, 140, true, false, false)).toBe(-24);
-    expect(handFanReach(7, 100, 140, false, false, false)).toBe(-48);
+    expect(handFanReach(0, 100, 140, false, false, "resting")).toBe(0);
+    expect(handFanReach(1, 100, 140, true, false, "resting")).toBe(-24);
+    expect(handFanReach(1, 100, 140, true, false, "hover")).toBeCloseTo(140 * 0.04 - 19);
+    expect(handFanReach(7, 100, 140, false, false, "resting")).toBe(-48);
     const edge = 1.08 * (140 * Math.cos(Math.PI / 15) + 100 * Math.sin(Math.PI / 15));
-    expect(handFanReach(8, 100, 140, false, true, true)).toBeCloseTo(50 + 36 + 32 + (edge - 140) / 2);
+    expect(handFanReach(8, 100, 140, false, true, "lifted")).toBeCloseTo(50 + 36 + 32 + (edge - 140) / 2);
   });
 
   it("budgets a whole card at the start of every run in the row", () => {
