@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useTranslation } from "react-i18next";
 
 import { LOG_CATEGORIES, type GameLogEntry, type LogCategory, type ObjectId } from "../../adapter/types.ts";
+import { GAME_Z } from "../../constants/ui.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -57,6 +58,9 @@ export function GameLogPanel() {
   const logPanelLastChoice = usePreferencesStore((s) => s.logPanelLastChoice);
   const isGameOver = useGameStore((s) => s.gameState?.waiting_for?.type === "GameOver");
   const isOpen = useUiStore((s) => s.logPanelOpen);
+  // A carried card passes over the log: the panel steps under the board instead of the board
+  // rising over dialogs.
+  const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   const setLogPanelOpen = useUiStore((s) => s.setLogPanelOpen);
   const setLogPanelOpenByUser = useUiStore((s) => s.setLogPanelOpenByUser);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
@@ -244,6 +248,7 @@ export function GameLogPanel() {
         <aside
           role="region"
           aria-label={t("log.panelLabel")}
+          style={cardCarried ? { zIndex: GAME_Z.handReturn - 1 } : undefined}
           className="relative z-40 flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
           <div className="flex items-center justify-between border-b border-gray-700 px-3 py-2">

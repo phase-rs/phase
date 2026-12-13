@@ -1055,9 +1055,7 @@ function GamePageContent({
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
-  const cardDragged = useUiStore((s) => s.isDragging);
-  const cardSettling = useUiStore((s) => s.cardCarrySettleOwners.size > 0);
-  const cardCarried = cardDragged || cardSettling;
+  const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
   const splitGridTemplateRows = useResolvedSplitGridRows();
@@ -1803,14 +1801,13 @@ function GamePageContent({
         tabIndex={-1}
         data-game-board-column=""
         // The class stays while a card is carried: the stack and the hand nudge find the board by it.
-        // Only the clipping is lifted, so the carried card can leave the column. A held card paints
-        // over the side panels; a released one stays below DialogHost, because a release can open
-        // a chooser while the card is still settling.
+        // Only the clipping is lifted, so the carried card can leave the column. The layer stays
+        // below DialogHost: a prompt can be up while a card is held or settling.
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
         data-card-carried={cardCarried || undefined}
         style={cardCarried
-          ? { ...gamePageStyle, zIndex: cardDragged ? GAME_Z.handDrag : GAME_Z.handReturn, overflow: "visible", contain: "layout" }
+          ? { ...gamePageStyle, zIndex: GAME_Z.handReturn, overflow: "visible", contain: "layout" }
           : gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
