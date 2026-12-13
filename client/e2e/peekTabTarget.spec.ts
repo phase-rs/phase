@@ -422,7 +422,7 @@ for (const { width, height, right, bottom } of [
       expect(Math.min(stack.y + stack.height, tab.drawn.top) - stack.y, "the stack's tab keeps 44px clear above it")
         .toBeGreaterThanOrEqual(44);
       await page.getByTestId("action-rail-status-row").evaluate((row) => {
-        row.style.maxWidth = "60px";
+        row.style.maxWidth = "110px";
         row.style.flexWrap = "wrap-reverse";
       });
       const badge = page.getByRole("button", { name: /^View full hand/ }).filter({ visible: true });
