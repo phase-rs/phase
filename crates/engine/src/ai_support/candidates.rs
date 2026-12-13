@@ -4192,9 +4192,8 @@ pub fn candidate_actions_broad_with_probe(
             ),
         ],
         // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
-        // Every issued breakpoint is a candidate here. The simulation filter drops a Shorten
-        // when the pre-cast reducer refuses it because the responder has no different
-        // game choice.
+        // Every issued breakpoint is a candidate here. The filter asks the live
+        // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
             player,
             epoch,

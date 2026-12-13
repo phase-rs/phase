@@ -1612,7 +1612,8 @@ fn apply_action_boundary_core(
     }
     // Taken once per action, so every field a replayed cycle grows must be a structurally shared
     // container.
-    let boundary_snapshot = std::sync::Arc::new(state.clone());
+    let boundary_snapshot =
+        std::sync::Arc::new(super::precast_copy_shortcut::clone_action_boundary(state));
     let cast_undo_boundary =
         super::engine_casting::CastUndoBoundaryGuard::enter(boundary_snapshot.clone());
     let mut journal_start = state.resolved_rules_journal.entries().len();
@@ -1772,7 +1773,13 @@ fn apply_action_boundary_core(
         } else {
             semantic_owner
         };
-        apply_action(state, reducer_actor, action, stack_resolution_limit)
+        apply_action(
+            state,
+            reducer_actor,
+            action,
+            stack_resolution_limit,
+            Some(boundary_snapshot.as_ref()),
+        )
     } {
         Ok(result) => result,
         // CR 601.2h + CR 733.1: a typed reversal, restored below like any other.
@@ -1860,7 +1867,7 @@ fn apply_action_boundary_core(
             return Err(EngineError::LifeChangeUnrepresentable { player });
         }
         let reversal = result.waiting_for.clone();
-        *state = boundary_snapshot.as_ref().clone();
+        *state = super::precast_copy_shortcut::clone_action_boundary(&boundary_snapshot);
         state.waiting_for = reversal;
         super::visibility::finish_foreign_library_look_boundary(state, &result);
         return Ok(RawActionApplication {
@@ -3131,7 +3138,7 @@ fn reject_or_publish_departure(
 > {
     lifecycle.discard();
     let Some(departure) = committed else {
-        *state = std::sync::Arc::unwrap_or_clone(snapshot);
+        *state = super::precast_copy_shortcut::restore_action_boundary(snapshot);
         return Err(error);
     };
     tracing::debug!(
@@ -8371,8 +8378,7 @@ pub(crate) fn drive_persistent_axis_collapse(
 /// turn) before each repetition.
 fn reseed_take(state: &mut GameState, controller: PlayerId) {
     priority::reset_priority(state);
-    state.priority_player = controller;
-    state.waiting_for = WaitingFor::Priority { player: controller };
+    sync_waiting_for(state, &WaitingFor::Priority { player: controller });
 }
 
 /// Appends `<thread name> delivered=<d> digest=<hex>` to the file `PHASE_TAKE_END_DIGEST_FILE`
@@ -11198,8 +11204,8 @@ pub(crate) fn no_living_player_has_meaningful_priority_action(state: &GameState)
     state.players.iter().filter(|p| !p.is_eliminated).all(|p| {
         let mut probe_state = state.clone();
         priority::clear_pass_automation_for_probe(&mut probe_state);
-        probe_state.priority_player = p.id;
-        probe_state.waiting_for = WaitingFor::Priority { player: p.id };
+        // CR 723.5: the polled player's controller submits without taking over their priority.
+        sync_waiting_for(&mut probe_state, &WaitingFor::Priority { player: p.id });
         super::layers::flush_layers(&mut probe_state);
         let probe = super::casting::PriorityCastProbe::from_flushed_state(probe_state, p.id);
         let actions =
@@ -14018,6 +14024,7 @@ fn apply_action(
     actor: PlayerId,
     action: GameAction,
     stack_resolution_limit: Option<u32>,
+    action_boundary: Option<&GameState>,
 ) -> Result<ActionResult, EngineError> {
     // Clear stale revealed_cards from the previous action, except while a
     // pending prompt still owns the reveal (`transient_reveal_outlives_action_boundary`:
@@ -16886,7 +16893,13 @@ fn apply_non_priority_pass_action(
             WaitingFor::PrecastCopyShortcutOffer { .. }
             | WaitingFor::RespondToPrecastCopyShortcut { .. },
             GameAction::PrecastCopyShortcut { epoch, response },
-        ) => super::precast_copy_shortcut::handle(state, epoch, response, &mut events)?,
+        ) => super::precast_copy_shortcut::handle(
+            state,
+            action_boundary,
+            epoch,
+            response,
+            &mut events,
+        )?,
         // CR 732.2b/c: an opponent answers the loop-shortcut offer.
         (
             WaitingFor::RespondToShortcut {
@@ -27852,6 +27865,7 @@ mod stage2_injector_tests {
                     count: IterationCount::Fixed(1),
                     template: Some(u4_may_template(src, owner, MayChoiceOption::Take)),
                 },
+                None,
                 None,
             )
             .expect("the declaration is dispatched either way — refusal is a HANDBACK");

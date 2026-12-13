@@ -100,6 +100,7 @@ pub(super) fn maybe_offer_after_cast_triggers(
 /// alone.
 pub(super) fn handle(
     state: &mut GameState,
+    action_boundary: Option<&GameState>,
     epoch: u64,
     response: PrecastCopyShortcutResponse,
     events: &mut Vec<GameEvent>,
@@ -159,8 +160,9 @@ pub(super) fn handle(
             // CR 732.2b: a responder may shorten only where they will make a different game
             // choice. Refusing keeps their answer open, because CR 732.2c would otherwise strand
             // them at a priority they may not pass (`blocks_pass`); `engine::respond_step` does the
-            // same for a loop. No state is written before this gate.
-            if !admits_shorten(state, &breakpoint)? {
+            // same for a loop. Read the untouched rollback position so a refused
+            // answer keeps the verdict, even when this submission computed it first.
+            if !admits_shorten(action_boundary.unwrap_or(state), &breakpoint)? {
                 return Err(EngineError::InvalidAction(format!(
                     "Pre-cast shortcut breakpoint {}: {}",
                     breakpoint.id,
@@ -694,11 +696,31 @@ impl std::fmt::Debug for ShortenAdmissionMemo {
     }
 }
 
-/// Whether a Shorten at `breakpoint` is admitted on `state`: the one entry the reducer's Shorten arm,
-/// [`admitted_shorten_breakpoints`] (the typed projection and the submit-time materialization) and
-/// nothing else ask. It reads the memo of the LIVE offer's breakpoint on `state` (not of the copy
-/// passed in, which starts empty), so every reader of one state at one revision shares one
-/// computation.
+/// Only an exact action rollback snapshot carries the live memo. Ordinary clones,
+/// including the route and candidate probes, continue to start cold.
+pub(super) fn clone_action_boundary(state: &GameState) -> GameState {
+    let snapshot = state.clone();
+    if let (Some(live), Some(saved)) = (
+        &state.precast_shortcut_runtime.offer,
+        &snapshot.precast_shortcut_runtime.offer,
+    ) {
+        let revision = state.state_revision;
+        for (live, saved) in live.breakpoints.iter().zip(&saved.breakpoints) {
+            if let Some(verdict) = live.admission.recall(revision) {
+                saved.admission.remember(revision, verdict);
+            }
+        }
+    }
+    snapshot
+}
+
+pub(super) fn restore_action_boundary(snapshot: std::sync::Arc<GameState>) -> GameState {
+    std::sync::Arc::try_unwrap(snapshot).unwrap_or_else(|snapshot| clone_action_boundary(&snapshot))
+}
+
+/// Whether a Shorten at `breakpoint` is admitted on `state`: the one gate shared
+/// by the reducer, typed projection, and candidate filter. It reads the memo
+/// on the supplied position's offer (not on the detached breakpoint).
 ///
 /// The verdict is a pure function of `state` and the immutable offer data, and every applied action
 /// boundary bumps `state_revision`, so a verdict remembered at the current revision is current. Accept
@@ -730,6 +752,21 @@ pub(crate) fn admits_shorten(
     Ok(verdict)
 }
 
+pub(crate) fn admits_issued_shorten(
+    state: &GameState,
+    player: PlayerId,
+    epoch: u64,
+    breakpoint_id: u64,
+) -> bool {
+    state
+        .precast_shortcut_runtime
+        .offer
+        .as_ref()
+        .filter(|offer| offer.epoch == epoch)
+        .and_then(|offer| issued_breakpoint(offer, player, breakpoint_id))
+        .is_some_and(|breakpoint| admits_shorten(state, breakpoint).unwrap_or(false))
+}
+
 /// The subset of `issued` breakpoint ids the reducer would accept a Shorten at for `player`, for the
 /// responder's exact-choice projection to offer. It asks `admits_shorten`, the same gate
 /// the reducer's Shorten arm asks, so the projection offers exactly what the reducer accepts. An id
@@ -746,21 +783,10 @@ pub(crate) fn admitted_shorten_breakpoints(
     epoch: u64,
     issued: &[u64],
 ) -> Vec<u64> {
-    let Some(offer) = state
-        .precast_shortcut_runtime
-        .offer
-        .as_ref()
-        .filter(|offer| offer.epoch == epoch)
-    else {
-        return Vec::new();
-    };
     issued
         .iter()
         .copied()
-        .filter(|&breakpoint_id| {
-            issued_breakpoint(offer, player, breakpoint_id)
-                .is_some_and(|breakpoint| admits_shorten(state, breakpoint).unwrap_or(false))
-        })
+        .filter(|&breakpoint_id| admits_issued_shorten(state, player, epoch, breakpoint_id))
         .collect()
 }
 

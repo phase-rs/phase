@@ -105,9 +105,8 @@ pub trait CandidateFilter {
 /// - CR 601.2: casting/activation announcement steps (mode count, phyrexian
 ///   shard choices, modal bounds, target-set bounds).
 /// - CR 508/509: combat declarations (attackers/blockers must be valid).
-/// - CR 732.2b: loop `Shorten` uses the measured `shorten_refusal`. Pre-cast
-///   `Shorten` stays on the [`SimulationFilter`] path, which runs the reducer
-///   and drops a refused action.
+/// - CR 732.2b: loop `Shorten` uses the measured `shorten_refusal`; the
+///   pre-cast `Shorten` asks the live admission gate in [`SimulationFilter`].
 ///
 /// This is the current workhorse. A future follow-up should decompose it into
 /// the four named sub-filters originally planned: `ManaAvailabilityFilter`,
@@ -192,6 +191,34 @@ impl CandidateFilter for SimulationFilter {
 
 impl SimulationFilter {
     fn fallback_simulation(&self, state: &GameState, candidate: &CandidateAction) -> bool {
+        if let GameAction::PrecastCopyShortcut {
+            epoch,
+            response: crate::types::actions::PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+        } = &candidate.action
+        {
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                player,
+                breakpoint_ids,
+                ..
+            } = &state.waiting_for
+            else {
+                return false;
+            };
+            let actor = candidate
+                .metadata
+                .actor
+                .unwrap_or_else(|| turn_control::authorized_submitter_for_player(state, *player));
+            return breakpoint_ids.contains(breakpoint_id)
+                && crate::game::engine::check_actor_authorization(state, actor, &candidate.action)
+                    .is_ok()
+                && crate::game::precast_copy_shortcut::admits_issued_shorten(
+                    state,
+                    *player,
+                    *epoch,
+                    *breakpoint_id,
+                );
+        }
+
         let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
             crate::game::perf_counters::LegalityClonePhase::RawValidation,
         );

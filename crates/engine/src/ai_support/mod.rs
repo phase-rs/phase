@@ -1753,10 +1753,13 @@ fn shortcut_probe(
 ) -> (casting::PriorityCastProbe, Vec<GameAction>) {
     let mut probe_state = state.clone();
     probe_state.auto_pass.clear();
-    probe_state.priority_player = polled_player;
-    probe_state.waiting_for = WaitingFor::Priority {
-        player: polled_player,
-    };
+    // CR 723.5: the polled player holds priority; their controller submits.
+    crate::game::public_state::sync_waiting_for(
+        &mut probe_state,
+        &WaitingFor::Priority {
+            player: polled_player,
+        },
+    );
     layers::flush_layers(&mut probe_state);
     let probe = casting::PriorityCastProbe::from_flushed_state(probe_state, polled_player);
     let actions = flat_priority_actions_with_probe(probe.state(), Some(&probe));
@@ -2630,6 +2633,9 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
                 Some(&priority_probe_storage),
             )
         }
+        // These candidates are protocol answers, not actions on the current
+        // board. The admission gate replays its own boundary and needs the live memo.
+        WaitingFor::RespondToPrecastCopyShortcut { .. } => (state, None),
         _ if state.layers_dirty.is_dirty() => {
             flushed_storage = {
                 let mut state = state.clone();

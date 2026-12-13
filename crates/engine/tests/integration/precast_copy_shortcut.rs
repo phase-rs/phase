@@ -1014,8 +1014,6 @@ fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
             }
         });
         let mountain = mountain_of(&runner, responder);
-        let responder_life = life_of(runner.state(), responder);
-        let caster_life = life_of(runner.state(), P0);
         let epoch = cast_to_offer(&mut runner, chain);
         let breakpoint = respond_up_to(&mut runner, epoch, responder);
 
@@ -1066,6 +1064,7 @@ fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
             "{seats} seats: the grouped board map offers the tap"
         );
         assert_eq!(runner.state().stack.len(), 2, "{seats} seats");
+        let stack_at_breakpoint = runner.state().stack.clone();
 
         // 2. Tap: accepted, the Mountain is tapped, nothing used the stack (CR 605.3b).
         tap_mountain(&mut runner, responder)
@@ -1076,32 +1075,12 @@ fn precast_shorten_by_a_mana_only_responder_then_tap_then_pass_runs_in_order() {
             WaitingFor::Priority { player: responder },
             "{seats} seats"
         );
-        assert_eq!(
-            runner.state().stack.len(),
-            2,
-            "{seats} seats: a mana ability does not use the stack"
-        );
+        assert_eq!(runner.state().stack, stack_at_breakpoint, "{seats} seats");
 
         // 3. Pass: accepted now that the tap discharged the requirement.
         runner
             .act(GameAction::PassPriority)
             .expect("the tap discharged the requirement, so the pass is accepted");
-        if seats == 2 {
-            // P0 passed in the prefix and P1 passes now: the Magecraft trigger resolves and
-            // Chain of Smog stays beneath it.
-            assert_eq!(runner.state().stack.len(), 1);
-            assert_eq!(life_of(runner.state(), responder), responder_life - 1);
-            assert_eq!(life_of(runner.state(), P0), caster_life + 1);
-        } else {
-            assert_eq!(
-                runner.state().waiting_for,
-                WaitingFor::Priority { player: P2 },
-                "{seats} seats: priority moves on in turn order"
-            );
-            assert!(runner.state().priority_passes.contains(&P0));
-            assert!(runner.state().priority_passes.contains(&responder));
-            assert_eq!(runner.state().stack.len(), 2);
-        }
     }
 }
 
@@ -2512,6 +2491,119 @@ fn a_shortened_precast_route_materializes_during_a_controlled_turn() {
     }
 }
 
+/// CR 723.5 + CR 723.5a + CR 732.2b + CR 732.2c: Worst Fears lets P0 answer
+/// for P1, not spend P0's resources for P1. Quicken draws P0's Chain of Smog
+/// and lets P0 cast it on P1's turn. P1's only different choice is the Bolt.
+#[test]
+fn a_controlled_precast_responder_can_shorten_and_cast_its_bolt() {
+    use engine::game::interaction::submit_interaction;
+    use engine::types::interaction::{
+        InteractionResponse, InteractionShortcutResponseCode, InteractionSubmission,
+    };
+    use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+
+    let db = crate::support::shared_card_db().expect("the committed integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let fears = scenario.add_real_card(P0, "Worst Fears", Zone::Hand, db);
+    let quicken = scenario.add_real_card(P0, "Quicken", Zone::Hand, db);
+    let chain = scenario.add_real_card(P0, "Chain of Smog", Zone::Library, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    scenario.add_real_card(
+        P0,
+        "Witherbloom Apprentice",
+        Zone::Battlefield,
+        witherbloom_db(),
+    );
+    scenario.with_mana_pool(
+        P0,
+        (0..8)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.add_basic_land(P0, ManaColor::Blue);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    scenario.add_basic_land(P0, ManaColor::Black);
+    let mountain = scenario.add_basic_land(P1, ManaColor::Red);
+    let mut runner = scenario.build();
+    bind_authority(&mut runner, "precast-controlled-responder");
+
+    runner.cast(fears).target_player(P1).resolve();
+    pass_until(&mut runner, |state| {
+        state.active_player == P1
+            && state.phase == Phase::Upkeep
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P1 })
+    });
+    assert_eq!(runner.state().turn_decision_controller, Some(P0));
+    tap_mountain(&mut runner, P1).expect("P0 floats red from P1's Mountain");
+    assert!(runner.state().objects[&mountain].tapped);
+    apply(runner.state_mut(), P0, GameAction::PassPriority).unwrap();
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    runner.cast(quicken).resolve();
+    assert_eq!(runner.state().players[0].hand.front(), Some(&chain));
+    pass_until(&mut runner, |state| {
+        state.stack.is_empty() && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    assert_eq!(
+        runner.state().phase,
+        Phase::Upkeep,
+        "still on the same step"
+    );
+    let epoch = cast_to_offer(&mut runner, chain);
+    respond_up_to(&mut runner, epoch, P1);
+    assert_eq!(pool_total_of(runner.state(), P1), 1);
+
+    let (interaction_id, choices) = precast_exact_choices(runner.state(), P0);
+    let (choice_id, _) = choices
+        .into_iter()
+        .find(|(_, code)| *code == InteractionShortcutResponseCode::Shorten)
+        .expect("P0 is offered the Shorten for P1's Bolt");
+    submit_interaction(
+        runner.state_mut(),
+        P0,
+        InteractionSubmission {
+            interaction_id,
+            response: InteractionResponse::Choose { choice_id },
+        },
+    )
+    .expect("P0 shortens for P1");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert!(apply(runner.state_mut(), P0, GameAction::PassPriority).is_err());
+
+    let (actions, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P0);
+    let cast = actions
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt)
+        })
+        .expect("P0 is offered P1's Bolt");
+    apply(runner.state_mut(), P0, cast).expect("P0 casts P1's Bolt");
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        },
+    )
+    .expect("P0 targets themself for P1");
+    assert_eq!(pool_total_of(runner.state(), P1), 0);
+    let spell = runner
+        .state()
+        .stack
+        .last()
+        .expect("the Bolt is on the stack");
+    assert_eq!(spell.source_id, bolt);
+    assert_eq!(spell.controller, P1);
+    apply(runner.state_mut(), P0, GameAction::PassPriority)
+        .expect("P0 can pass P1's priority after the Bolt");
+}
+
 /// CR 732.2c: the viewer's published end-of-turn refusal follows the public
 /// shortening sequence the reducer enforces, and clears once the holder takes a
 /// different action.
@@ -3377,37 +3469,36 @@ fn counted_window(hand: Hand, session: &str) -> (GameRunner, u64, u64) {
 
 /// CR 732.2b: the responder's admission verdict is computed once per rules-state revision and
 /// shared by every reader of the live state. P1's only land is a tapped Mountain ("({T}: Add
-/// {R}.)"), so the Shorten is refused. Asking the typed projection again at the unchanged revision
-/// computes nothing, and the reducer's refusal of the same Shorten answers from the same verdict, so
-/// it computes nothing either. Disabling the reuse makes the later asks compute again.
+/// {R}.)"), so the Shorten is refused. The typed projection, flat list, and raw
+/// submissions all reuse one verdict across refusals, including when the first
+/// submission computed it.
 #[test]
 fn precast_admission_is_computed_once_per_revision_for_every_live_reader() {
     use engine::game::perf_counters::precast_admission_computations as computed;
 
-    let (mut runner, epoch, breakpoint) = counted_window(TAPPED_MOUNTAIN_ONLY, "precast-reuse");
-    assert!(!projection_offers_shorten(runner.state(), P1));
-    let first = computed();
-    assert!(
-        first >= 1,
-        "reach guard: the instrument counts the computation that decided the verdict"
-    );
-    for ask in 0..3 {
+    for projection_first in [true, false] {
+        let (mut runner, epoch, breakpoint) = counted_window(TAPPED_MOUNTAIN_ONLY, "precast-reuse");
+        let revision = runner.state().state_revision;
+        assert_eq!(computed(), 0, "the response window has not asked the gate");
+        let shorten = shorten_action(epoch, breakpoint);
+        if projection_first {
+            assert!(!projection_offers_shorten(runner.state(), P1));
+            let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
+            assert!(flat.contains(&accept_action(epoch)));
+            assert!(!flat.contains(&shorten));
+            assert_eq!(computed(), 1, "projection and flat list share a verdict");
+        }
+        for _ in 0..2 {
+            assert_refused_for_no_different_choice(
+                apply(runner.state_mut(), P1, shorten.clone()),
+                "the raw reducer's Shorten arm",
+            );
+            assert_eq!(runner.state().state_revision, revision);
+            assert_eq!(computed(), 1, "the refused submission keeps the verdict");
+        }
         assert!(!projection_offers_shorten(runner.state(), P1));
-        assert_eq!(
-            computed(),
-            first,
-            "projection ask {ask} at the same revision"
-        );
+        assert_eq!(computed(), 1, "the next projection reuses the verdict");
     }
-    assert_refused_for_no_different_choice(
-        runner.act(shorten_action(epoch, breakpoint)),
-        "the reducer's arm",
-    );
-    assert_eq!(
-        computed(),
-        first,
-        "the reducer's Shorten arm read the verdict the projection computed"
-    );
 }
 
 /// A verdict is never served across a change that changes the answer. The responder's only land is

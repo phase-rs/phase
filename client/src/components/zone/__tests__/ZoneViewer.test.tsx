@@ -518,6 +518,75 @@ describe("ZoneViewer", () => {
     expect(dispatch).toHaveBeenCalledWith(unearth);
   });
 
+  it.each([
+    { wait: "Priority", waitingFor: buildPriorityWaitingFor() },
+    {
+      wait: "Delve",
+      waitingFor: buildManaPaymentWaitingFor({ data: { player: 0, convoke_mode: "Delve" } }),
+    },
+    { wait: "ordinary ManaPayment", waitingFor: buildManaPaymentWaitingFor() },
+  ])("uses the graveyard action surface appropriate for $wait", ({ wait, waitingFor }) => {
+    const object = buildGameObjectWithCoreTypes(["Artifact"], {
+      id: 7,
+      zone: "Graveyard",
+      name: "Jack-o'-Lantern",
+      abilities: [
+        {
+          kind: "Activated",
+          description: "{1}, {T}, Sacrifice this artifact: Exile up to one target card from a graveyard. Draw a card.",
+        },
+        {
+          kind: "Activated",
+          description: "{1}, Exile this card from your graveyard: Add one mana of any color.",
+          is_mana_ability: true,
+          activation_zone: "Graveyard",
+          effect: {
+            type: "Mana",
+            produced: {
+              type: "AnyOneColor",
+              count: { type: "Fixed", value: 1 },
+              color_options: ["White", "Blue", "Black", "Red", "Green"],
+            },
+          },
+        },
+      ],
+    });
+    const mana: GameAction = {
+      type: "ActivateAbility",
+      data: { source_id: object.id, ability_index: 1 },
+    };
+    const delve: GameAction = {
+      type: "TapForConvoke",
+      data: { object_id: object.id, mana_type: "Colorless" },
+    };
+    useGameStore.setState({
+      gameState: { ...makeState(object), waiting_for: waitingFor },
+      waitingFor,
+      legalActions: [],
+      legalActionsByObject: { [object.id]: [wait === "Delve" ? delve : mana] },
+    });
+    const onClose = vi.fn();
+    render(<ZoneViewer zone="graveyard" playerId={0} onClose={onClose} />);
+
+    const title = "Activate from Graveyard: Jack-o'-Lantern";
+    if (wait === "Priority") {
+      fireEvent.click(screen.getByTitle(title));
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(mana);
+      expect(targetDispatch).not.toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(screen.queryByTitle(title)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText("Jack-o'-Lantern"));
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    if (wait === "Delve") {
+      expect(targetDispatch).toHaveBeenCalledExactlyOnceWith(delve);
+    } else {
+      expect(targetDispatch).not.toHaveBeenCalled();
+    }
+  });
+
   it("shows the owner's own top under a continuous look (Future Sight) and keeps it castable", () => {
     // Future Sight / Bolas's Citadel / Oracle of Mul Daya grant
     // `can_look_at_top_of_library` — a continuous static that exposes the OWNER's
