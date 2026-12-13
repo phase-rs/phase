@@ -1,6 +1,7 @@
 import type { HTMLAttributes, ReactNode } from "react";
 
 import type { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress.ts";
 import { gameButtonClass } from "../ui/buttonStyles.ts";
 
 /** One extra button after the steppers, e.g. "assign the rest here". */
@@ -61,7 +62,12 @@ export function StepperRow({
   });
   function buttonProps(disabled: boolean, onClick: () => void) {
     if (disabledMode === "aria") {
-      return { "aria-disabled": disabled, onClick: disabled ? undefined : onClick };
+      return {
+        // A short tap on a removal stepper must reach the button through the row's long-press handlers.
+        [OWNS_TAP_ATTRIBUTE]: "",
+        "aria-disabled": disabled,
+        onClick: disabled ? undefined : onClick,
+      };
     }
     return { disabled, onClick };
   }

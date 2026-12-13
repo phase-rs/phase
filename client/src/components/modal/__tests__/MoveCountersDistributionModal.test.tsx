@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ViewerInteraction } from "../../../adapter/generated/interaction";
 import { HIDDEN_CARD_NAME, type AmountAssignmentControls, type WaitingFor } from "../../../adapter/types.ts";
+import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -325,6 +326,49 @@ describe("RemoveCountersModal", () => {
       useUiStore.getState().dismissPreview();
       usePreferencesStore.setState({ cardPreviewMode, cardPreviewHoverDelayMs });
     }
+  });
+
+  it.each([
+    { objectId: 7, otherId: 9, choiceId: firstCounterChoice },
+    { objectId: 9, otherId: 7, choiceId: secondCounterChoice },
+  ])("links a long press to masked Object #$objectId and submits its choice", async ({ objectId, otherId, choiceId }) => {
+    const interaction = counterRemovalInteraction(false, true, false);
+    const { container } = renderRemoval(2, interaction, 0, undefined, true, false);
+    const incrementButton = screen.getByRole("button", { name: `+ Object #${objectId} +1/+1` });
+    await waitFor(() => expect(incrementButton).toHaveAttribute("aria-disabled", "false"));
+
+    const pointer = { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 };
+    const inspectedBeforePress = useUiStore.getState().inspectedObjectId;
+    const requestsBeforePress = controlsMock.mock.calls.length;
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerEnter(incrementButton, pointer);
+      fireEvent.pointerDown(incrementButton, pointer);
+      expect(container.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+      fireEvent.pointerUp(incrementButton, pointer);
+      fireEvent.pointerLeave(incrementButton, pointer);
+      fireEvent.click(incrementButton);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(container.querySelector(`[data-permanent-card="${objectId}"] [data-removal-highlight]`))
+      .toHaveTextContent(`Object #${objectId}`);
+    expect(container.querySelector(`[data-permanent-card="${otherId}"] [data-removal-highlight]`))
+      .not.toBeInTheDocument();
+    expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(2);
+    expect(useUiStore.getState().inspectedObjectId).toBe(inspectedBeforePress);
+    expect(controlsMock).toHaveBeenCalledTimes(requestsBeforePress);
+
+    fireEvent.pointerDown(incrementButton, pointer);
+    fireEvent.pointerUp(incrementButton, pointer);
+    fireEvent.click(incrementButton);
+    await remove();
+    expect(dispatchInteractionMock).toHaveBeenCalledExactlyOnceWith({
+      interactionId: counterRemovalInteractionId,
+      response: { type: "assignAmounts", data: { assignments: [{ choiceId, amount: 1 }] } },
+    });
   });
 
   it("keeps keyboard focus and the board highlight during a controls refresh", async () => {

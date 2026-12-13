@@ -21,6 +21,10 @@ import { StepperRow } from "./StepperRow.tsx";
 
 type RemovalData = Extract<WaitingFor, { type: "RemoveCountersChoice" }>["data"];
 
+function highlightRemovalObject(objectId: ObjectId | null) {
+  useUiStore.setState({ hoveredRemovalObjectId: objectId });
+}
+
 interface RemovalRow {
   key: string;
   objectId?: ObjectId;
@@ -123,7 +127,7 @@ function RemovalStepper({
   onDecline?: () => Promise<unknown>;
 }) {
   const { t } = useTranslation(["game", "multiplayer"]);
-  const hoverProps = useInspectHoverProps();
+  const hoverProps = useInspectHoverProps(highlightRemovalObject);
   const [amounts, setAmounts] = useState<Record<string, number>>({});
   const requestRows = useMemo(
     () => rows.map(({ key, max }): [number, number] => [max, amounts[key] ?? 0]),
@@ -207,12 +211,13 @@ function RemovalStepper({
                 ...inspectProps,
                 onPointerEnter: (event) => {
                   if (event.pointerType !== "touch") {
-                    useUiStore.setState({ hoveredRemovalObjectId: objectId });
+                    highlightRemovalObject(objectId);
                   }
                   inspectProps.onPointerEnter(event);
                 },
                 onPointerLeave: (event) => {
-                  useUiStore.setState({ hoveredRemovalObjectId: null });
+                  // Releasing a touch also sends a leave, so keep the long-press highlight visible.
+                  if (event.pointerType !== "touch") highlightRemovalObject(null);
                   inspectProps.onPointerLeave(event);
                 },
               } : undefined}
