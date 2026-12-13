@@ -171,8 +171,8 @@ describe("slim hand drag band", () => {
     const { container } = render(<PlayerHand slimBar />);
     container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
 
-    // Level with the grab point: no play, wherever the band's top edge is.
-    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, 0));
+    // Rose 20px, short of a play: a reorder, wherever the band's top edge is.
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
 
     expect(dispatchAction).toHaveBeenCalledWith(
       { type: "ReorderHand", data: { order: [HAND[1], HAND[2], HAND[0]] } },
