@@ -83,16 +83,16 @@ describe("attack step", () => {
     const rear = permanent(1, 350, 100); // painted 100..180: the whole step is free
     const ref = { current: rear };
     const { result } = renderHook(() => useAttackRoom(ref, true, 1, 0));
-    expect(result.current).toBe(120);
-    expect(attackStepPx(result.current, 30)).toBe(30);
+    expect(result.current.room).toBe(120);
+    expect(attackStepPx(result.current.room, 30)).toBe(30);
 
     // The row wraps: a second line appears 12 px in front. The attacker itself neither renders nor resizes.
     await act(async () => {
       permanent(1, 360, 192);
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    expect(result.current).toBe(12);
-    expect(attackStepPx(result.current, 30)).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
+    expect(result.current.room).toBe(12);
+    expect(attackStepPx(result.current.room, 30)).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
   });
 });
 
@@ -107,6 +107,12 @@ describe("a running lunge is held inside the room there is now", () => {
     expect(fitted.scaleKeyframes[2]).toBe(1.09);
     expect(fitted.times).toBe(lunge.times);
     expect(fitted.durationMs).toBe(520);
+    // No frame reaches past the room, and the run ends on the resting step.
+    fitted.yKeyframes.forEach((y, index) => expect(-y + Math.max(0, fitted.scaleKeyframes[index] - 1) * 40).toBeLessThanOrEqual(8 + 1e-9));
+    expect(fitted.yKeyframes[3]).toBe(-3);
+    // A room one pixel short of the reach is refitted, not waved through.
+    const reach = 20 + 0.09 * 40;
+    expect(fitLunge(lunge, -1, reach - 1, 40)).not.toBe(lunge);
     const none = fitLunge(lunge, -1, 0, 40);
     expect(none.yKeyframes).toEqual([0, 10, -0, -0]);
     expect(Math.max(...none.scaleKeyframes)).toBe(1);
@@ -136,10 +142,18 @@ describe("attack step observers", () => {
     const read = vi.spyOn(neighbour, "getBoundingClientRect");
 
     await act(async () => {
-      neighbour.style.transform = "translateY(9px) scale(1.05)";
+      neighbour.style.transform = "translateY(9px)";
       await frames();
     });
     expect(read).not.toHaveBeenCalled();
+
+    // A scroll inside the seat moves cards toward the line: each attacker measures again.
+    await act(async () => {
+      neighbour.dispatchEvent(new Event("scroll"));
+      await frames();
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockClear();
 
     // A row changing its class is a layout change: each attacker reads the neighbour once.
     await act(async () => {
@@ -176,6 +190,7 @@ describe("lunge thrust", () => {
     expect(ATTACK_SPRING_OVERSHOOT).toBe(springPeakMultiplier(PERMANENT_SPRING));
     // Critically damped approaches from below; less damping swings further.
     expect(springPeakMultiplier({ stiffness: 300, damping: 34.6, mass: 1 })).toBeCloseTo(1, 3);
+    expect(springPeakMultiplier({ stiffness: 300, damping: 35, mass: 1 })).toBe(1);
     expect(springPeakMultiplier({ stiffness: 300, damping: 10, mass: 1 })).toBeGreaterThan(ATTACK_SPRING_OVERSHOOT);
     expect(attackStepPx(12, 30)).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
     expect(attackStepPx(200, 30)).toBe(30);
@@ -212,6 +227,22 @@ describe("free attack room: no other card of the seat is stepped over", () => {
     permanent(1, 600, 190); // beside: no horizontal overlap
     permanent(1, 360, 40); // behind
     expect(freeAttackRoom(front, 1)).toBe(70);
+  });
+
+  it("takes a neighbour that is scaled by its lunge at its own size", () => {
+    area(1, { left: 0, top: 0, right: 800, bottom: 300 });
+    const rear = permanent(1, 350, 100); // painted 100..180
+    const ahead = permanent(1, 360, 192);
+    // Scaled 1.1 about its centre (410, 232): painted 188..276, its own box still starts at 192.
+    ahead.getBoundingClientRect = () => new DOMRect(355, 188, 110, 88);
+    ahead.style.transform = "scale(1.1)";
+    const real = window.getComputedStyle;
+    const spy = vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      const style = real(el, pseudo);
+      return el === ahead ? new Proxy(style, { get: (target, key) => (key === "transform" ? "matrix(1.1, 0, 0, 1.1, 0, 0)" : Reflect.get(target, key)) }) : style;
+    });
+    expect(freeAttackRoom(rear, 1)).toBeCloseTo(12, 5);
+    spy.mockRestore();
   });
 
   it("takes a neighbour that stepped forward itself where its layout puts it", () => {

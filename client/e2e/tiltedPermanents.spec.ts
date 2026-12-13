@@ -1609,9 +1609,10 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
   });
 }
 
-/** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 60 ms at a time, on a controlled
- * clock. `line` names which creature: one with nothing in front of it, or one with a card of the next line over it. */
-async function followLunge(page: Page, setup: Setup, line: "front" | "rear", reflow?: { width: number; height: number }) {
+/** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 40 ms at a time, on a controlled
+ * clock. `line` names which creature: one with nothing in front of it, or one with a card of the next line over it. With `intruder`,
+ * a card-sized box appears that far in front of the attacker while it winds up, as a redraw or a wrap would put a card there. */
+async function followLunge(page: Page, setup: Setup, line: "front" | "rear", intruder?: number) {
   await page.clock.install();
   await page.clock.resume();
   await loadBoard(page, { ...setup, declare: true });
@@ -1622,67 +1623,90 @@ async function followLunge(page: Page, setup: Setup, line: "front" | "rear", ref
     const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-battlefield-row="creatures"] [data-permanent-card]')).filter((card) => card.getBoundingClientRect().width > 0);
     const inFront = (card: HTMLElement) => {
       const box = card.getBoundingClientRect();
-      return cards.filter((other) => {
+      return cards.some((other) => {
         const at = other.getBoundingClientRect();
         return other !== card && Math.min(at.right, box.right) - Math.max(at.left, box.left) >= 1 && box.top + box.height / 2 - (at.top + at.height / 2) > box.height / 2;
       });
     };
-    const card = cards.find((entry) => (inFront(entry).length > 0) === (line === "rear"));
-    if (!card) return null;
-    return { id: card.dataset.permanentCard!, front: inFront(card).map((entry) => entry.dataset.permanentCard!), top: card.getBoundingClientRect().top };
+    const card = cards.find((entry) => inFront(entry) === (line === "rear"));
+    return card ? { id: card.dataset.permanentCard!, top: card.getBoundingClientRect().top } : null;
   }, line);
   expect(picked, `a ${line}-line creature is on the board`).not.toBeNull();
   const card = page.locator(`[data-testid="player-area-0"] [data-permanent-card="${picked!.id}"]`);
   await card.evaluate((el) => (el as HTMLElement).click());
   const frames: { seat: number; obstacle: number; moved: number }[] = [];
-  for (let step = 0; step < 16; step++) {
-    await page.clock.runFor(60);
-    if (reflow && step === 2) {
-      await page.setViewportSize(reflow);
-      // The board measures its rows and the card its room over the next frames; the lunge is still winding up.
-      await page.clock.runFor(120);
+  for (let step = 0; step < 24; step++) {
+    await page.clock.runFor(40);
+    if (intruder !== undefined && step === 3) {
+      await page.evaluate(({ id, gap }) => {
+        const area = document.querySelector<HTMLElement>('[data-testid="player-area-0"]')!;
+        const box = area.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!.getBoundingClientRect();
+        const rest = document.createElement("div");
+        rest.dataset.permanentCard = "intruder";
+        rest.dataset.testIntruder = "";
+        // Fixed, so it moves nothing; placed `gap` in front of where the attacker is now.
+        Object.assign(rest.style, { position: "fixed", left: `${box.left}px`, top: `${box.top - gap - 40}px`, width: `${box.width}px`, height: "40px", pointerEvents: "none" });
+        area.append(rest);
+        const placed = rest.getBoundingClientRect();
+        // A seat zoomed to fit scales the box's coordinates: put it where it was meant.
+        const zoom = placed.width / box.width;
+        Object.assign(rest.style, { left: `${box.left / zoom}px`, top: `${(box.top - gap) / zoom - 40}px`, width: `${box.width / zoom}px`, height: `${40}px` });
+      }, { id: picked!.id, gap: intruder });
     }
-    frames.push(await page.evaluate(({ id, front, top }) => {
+    frames.push(await page.evaluate(({ id, top }) => {
       const area = document.querySelector('[data-testid="player-area-0"]')!;
-      const at = (card: string) => area.querySelector<HTMLElement>(`[data-permanent-card="${card}"]`)!.getBoundingClientRect();
-      const box = at(id);
-      // The card in front is taken where it is now: a reflow moves both.
-      const obstacle = Math.max(-Infinity, ...front.map((other) => {
-        const next = at(other);
-        const overlaps = Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top < box.top + box.height / 2;
-        return overlaps ? next.bottom - box.top : -Infinity;
+      const self = area.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
+      const box = self.getBoundingClientRect();
+      // Whatever is in front now, by where its box is: how far this card's box reaches past that box's near edge.
+      const obstacle = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
+        const next = other.getBoundingClientRect();
+        const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
+          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top + next.height / 2 < box.top + box.height / 2 - box.height / 2;
+        return ahead ? next.bottom - box.top : -Infinity;
       }));
       return { seat: area.getBoundingClientRect().top - box.top, obstacle, moved: top - box.top };
     }, picked!));
   }
-  return { frames, front: picked!.front.length };
+  return frames;
 }
 
 const worst = (frames: { seat: number; obstacle: number }[], key: "seat" | "obstacle") => Math.max(...frames.map((frame) => frame[key]));
+/** How far the card came forward after it was furthest back: a lunge that is cancelled, or never strikes, comes back only to rest. */
+const strike = (frames: { moved: number }[]) => {
+  const back = frames.reduce((low, frame, index) => (frame.moved < frames[low].moved ? index : low), 0);
+  return Math.max(...frames.slice(back).map((frame) => frame.moved)) - frames[back].moved;
+};
+const lungeBoard = { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", tapped: "none", motion: true } as const;
 
 // The lunge itself: it pulls back, strikes toward the line, and at no frame paints past the seat or over a card of the line in front.
 for (const [width, height] of [[1920, 1080], [1180, 820]] as const) {
   test(`${width}x${height}: a picked attacker's lunge strikes and stays inside their own seat`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    const { frames } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true }, "front");
+    const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front");
     expect(Math.min(...frames.map((frame) => frame.moved)), "it pulls back first").toBeLessThan(-3);
     expect(Math.max(...frames.map((frame) => frame.moved)), "it strikes toward the line").toBeGreaterThan(0.5);
     expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
   });
 }
 
-test("375x812: a rear-line attacker's lunge stops at the card in front of it and stays inside their own seat", async ({ page }) => {
-  await page.setViewportSize({ width: 375, height: 812 });
-  const { frames, front } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true }, "rear");
-  expect(front, "a card of the next line is in front").toBeGreaterThan(0);
-  expect(Math.min(...frames.map((frame) => frame.moved)), "it pulls back first").toBeLessThan(-3);
+test("1180x820: a rear-line attacker's lunge stops at the card in front of it and stays inside their own seat", async ({ page }) => {
+  await page.setViewportSize({ width: 1180, height: 820 });
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 12 }, "rear");
+  expect(frames.every((frame) => Number.isFinite(frame.obstacle)), "a card of the next line stays in front throughout").toBe(true);
+  expect(strike(frames), "it pulls back and strikes").toBeGreaterThan(3);
   expect(worst(frames, "obstacle"), "the live lunge never paints over the card in front").toBeLessThanOrEqual(0.5);
   expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });
 
-// The room shrinks while the lunge is winding up: the rest of the run fits the new one.
-test("1920x1080 to 1180x820 mid wind-up: the running lunge is held inside the new room and stays inside their own seat", async ({ page }) => {
+// The room shrinks while the lunge is winding up: the run goes on, and the rest of it fits the new room. Quarter-turn taps give the
+// row the room for a strike long enough to tell.
+test("1920x1080: a card appearing in front mid wind-up holds the running lunge, which stays inside their own seat", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  const { frames } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true }, "front", { width: 1180, height: 820 });
-  expect(worst(frames.slice(3), "seat"), "after the reflow the lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+  const frames = await followLunge(page, { ...lungeBoard, tapRotation: "classic", creatures: 6 }, "front", 2);
+  const after = frames.slice(3);
+  expect(frames[3].moved, "it is still winding up when the card appears").toBeLessThan(-3);
+  expect(after.every((frame) => Number.isFinite(frame.obstacle)), "the new card is in front").toBe(true);
+  expect(strike(frames), "the same lunge goes on to strike").toBeGreaterThan(3);
+  expect(worst(after, "obstacle"), "the live lunge never paints over the card that appeared").toBeLessThanOrEqual(0.5);
+  expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });

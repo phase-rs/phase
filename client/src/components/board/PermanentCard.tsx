@@ -942,7 +942,7 @@ export const PermanentCard = memo(function PermanentCard({
   // stops at the edge of that area, the line between the seats.
   const attackDirection = obj?.controller === perspectivePlayerId ? -1 : 1;
   const attackTurn = obj?.tapped || tapAngle <= 45 ? tapAngle : 0;
-  const attackRoom = useAttackRoom(
+  const { room: attackRoom, half: attackHalf } = useAttackRoom(
     cardRef,
     committedAttackerIds.has(objectId) || (combatMode === "attackers" && selectedAttackers.includes(objectId)),
     attackDirection,
@@ -955,12 +955,12 @@ export const PermanentCard = memo(function PermanentCard({
     if (!lunge) return;
     const record = lungeRecord(objectId, sessionGeneration);
     if (!record?.lunge) return;
-    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, turnedHalfHeight(cardRef.current, attackTurn));
+    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, attackHalf);
     if (fitted === record.lunge) return;
     const next = { ...record, lunge: fitted };
     recordLunge(objectId, next);
     setLunge(remainingLunge(next, performance.now()));
-  }, [lunge, attackRoom, attackDirection, attackTurn, objectId, sessionGeneration]);
+  }, [lunge, attackRoom, attackHalf, attackDirection, objectId, sessionGeneration]);
 
   if (!obj) return null;
 
