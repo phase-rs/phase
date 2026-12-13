@@ -377,6 +377,10 @@ impl ReplayPlayer {
                 .combat
                 .as_ref()
                 .is_some_and(|combat| combat.first_strike_done);
+            let begin_game_chooser_before = state
+                .resolving_begin_game_abilities
+                .then(|| state.waiting_for.acting_player())
+                .flatten();
             let applied = match recorded.kind {
                 RecordedActionKind::Submitted => {
                     apply(&mut state, recorded.actor, recorded.action.clone())
@@ -424,6 +428,12 @@ impl ReplayPlayer {
                 first_strike_done_before,
                 &state,
                 recorded.seq,
+            )?;
+            reject_pre_expiry_begin_game_concession(
+                self.log.format_version,
+                begin_game_chooser_before,
+                &state,
+                recorded,
             )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
@@ -491,6 +501,39 @@ fn reject_pre_window_combat_recording(
                 "recording predates replay format version \
                  {COMBAT_DAMAGE_WINDOW_FORMAT_VERSION}: it dealt both combat damage steps in \
                  one action, but the engine now gives priority between them (CR 510.3, CR 510.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 103.6 + CR 104.3a + CR 800.4a: a recording made before
+/// `AUTO_PASS_EXPIRY_FORMAT_VERSION` stalled the beginning-of-game queue when
+/// the player a prompt in it waited on conceded. The current engine resumes the
+/// queue, to the next seat's prompt or to the first turn (CR 103.8), so the
+/// replay would reconstruct a game the recording never reached. A concession by
+/// any other seat, or one that ends the game, replays as it was recorded.
+fn reject_pre_expiry_begin_game_concession(
+    format_version: Option<u32>,
+    begin_game_chooser_before: Option<PlayerId>,
+    state: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    let recorded_without_resume =
+        format_version.is_some_and(|version| version < AUTO_PASS_EXPIRY_FORMAT_VERSION);
+    if recorded_without_resume
+        && matches!(
+            recorded.action,
+            GameAction::Concede { player_id } if begin_game_chooser_before == Some(player_id)
+        )
+        && !matches!(state.waiting_for, WaitingFor::GameOver { .. })
+    {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: format!(
+                "recording predates replay format version {AUTO_PASS_EXPIRY_FORMAT_VERSION}: \
+                 the player a beginning-of-game prompt waited on conceded, which left the \
+                 pregame unfinished when it was recorded (CR 103.6, CR 103.8)"
             ),
         });
     }
@@ -633,7 +676,9 @@ mod tests {
         Effect, ResolvedAbility, TargetRef, TriggerBaseSetInstanceRef,
         TriggerDefinitionOccurrenceRef,
     };
-    use crate::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
+    use crate::types::actions::{
+        GameAction, MulliganChoice, ResolveAllConsentDecision, ResolveAllScope,
+    };
     use crate::types::events::GameEvent;
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
@@ -1397,6 +1442,11 @@ mod tests {
         Arc::new(CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names)).unwrap())
     }
 
+    fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
+        apply(live, actor, action.clone()).expect("the live action applies");
+        log.push_action(actor, action);
+    }
+
     /// A format 11 recording of a real game with an Auto-pass window: two players
     /// with sixty-Forest decks, started from a replayable header, both keep their
     /// hands, and P0 picks Full control and then Auto-pass. Every action is applied
@@ -1406,13 +1456,7 @@ mod tests {
     /// turn, and hand P0 its mode and the first window when its next turn begins.
     #[test]
     fn a_format_10_recording_replays_the_auto_pass_window_and_its_expiry() {
-        use crate::types::actions::MulliganChoice;
         use crate::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
-
-        fn record(live: &mut GameState, log: &mut ReplayLog, actor: PlayerId, action: GameAction) {
-            apply(live, actor, action.clone()).expect("the live action applies");
-            log.push_action(actor, action);
-        }
 
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         let db = forest_replay_db();
@@ -1614,6 +1658,240 @@ mod tests {
             replayed.priority_passing_mode(p0),
             AutoPass,
             "scrubbing back before the expiry must show the Auto-pass window again"
+        );
+    }
+
+    /// A real game recorded up to P1's Gemstone Caverns exile choice. With
+    /// `leyline`, P2's opening hand holds a Leyline of Sanctity ("If this card is
+    /// in your opening hand, you may begin the game with it on the battlefield."),
+    /// so a second beginning-of-game prompt is queued behind P1's.
+    fn record_until_caverns_exile_prompt(
+        db: &Arc<CardDatabase>,
+        combos: &ComboTable,
+        seats: u8,
+        leyline: bool,
+    ) -> (GameState, ReplayLog) {
+        let (p0, p1) = (PlayerId(0), PlayerId(1));
+        let forests = || PlayerDeckList {
+            main_deck: vec!["Forest".to_owned(); 60],
+            ..Default::default()
+        };
+        let mut opponent = forests();
+        opponent.main_deck[..4].fill("Gemstone Caverns".to_owned());
+        let mut third = forests();
+        if leyline {
+            third.main_deck[..4].fill("Leyline of Sanctity".to_owned());
+        }
+        let mut header = ReplayHeader {
+            format_config: FormatConfig::free_for_all(),
+            player_count: seats,
+            deck_data: Some(DeckList {
+                player: forests(),
+                opponent,
+                ai_decks: if seats > 2 { vec![third] } else { Vec::new() },
+                ..Default::default()
+            }),
+            ..two_player_header(0)
+        };
+        let holds = |live: &GameState, seat: usize, name: &str| {
+            live.players[seat]
+                .hand
+                .iter()
+                .filter(|id| live.objects[*id].name == name)
+                .count()
+        };
+        let (seed, mut live) = (0..256)
+            .find_map(|seed| {
+                header.seed = seed;
+                let live = reconstruct_initial_state(&header, Some(db), combos)
+                    .expect("the header starts a game");
+                (holds(&live, 1, "Gemstone Caverns") == 1
+                    && (!leyline || holds(&live, 2, "Leyline of Sanctity") == 1))
+                    .then_some((seed, live))
+            })
+            .expect("reach guard: the opening hands hold exactly one of each card");
+        header.seed = seed;
+        let mut log = ReplayLog::new(header);
+
+        let full_control =
+            GameAction::pick_priority_passing_mode(&live, p0, PriorityPassingMode::FullControl);
+        record(&mut live, &mut log, p0, full_control);
+        while let WaitingFor::MulliganDecision { pending, .. } = &live.waiting_for {
+            let seat = pending.first().expect("a pending decision").player;
+            record(
+                &mut live,
+                &mut log,
+                seat,
+                GameAction::MulliganDecision {
+                    choice: MulliganChoice::Keep,
+                },
+            );
+        }
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::OptionalEffectChoice { player, .. } if player == p1
+        ));
+        record(
+            &mut live,
+            &mut log,
+            p1,
+            GameAction::DecideOptionalEffect { accept: true },
+        );
+        assert!(live.resolving_begin_game_abilities);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::EffectZoneChoice { player, .. } if player == p1
+        ));
+        (live, log)
+    }
+
+    fn caverns_replay_db() -> Arc<CardDatabase> {
+        let names = ["Forest", "Gemstone Caverns", "Leyline of Sanctity"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        Arc::new(CardDatabase::from_json_str(&shared_card_db().export_subset_json(&names)).unwrap())
+    }
+
+    #[test]
+    fn only_format_11_replays_the_caverns_chooser_conceding() {
+        let db = caverns_replay_db();
+        let combos = ComboTable::default();
+        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, false);
+        let p1 = PlayerId(1);
+        let before_concession = log.actions.len() as u32;
+        record(
+            &mut live,
+            &mut log,
+            p1,
+            GameAction::Concede { player_id: p1 },
+        );
+        let concession_seq = log.actions.last().unwrap().seq;
+        let after_concession = log.actions.len() as u32;
+
+        for version in [10, AUTO_PASS_EXPIRY_FORMAT_VERSION] {
+            log.format_version = Some(version);
+            let decoded: ReplayLog =
+                serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+            let mut player = ReplayPlayer::load(decoded, Some(&db), &combos)
+                .expect("loading the replay need not cross the concession");
+            let before = player
+                .seek(before_concession)
+                .expect("seek to the exile prompt");
+            assert!(matches!(
+                before.waiting_for,
+                WaitingFor::EffectZoneChoice { player, .. } if player == p1
+            ));
+
+            let after = player.seek(after_concession);
+            if version == 10 {
+                assert!(matches!(
+                    after,
+                    Err(ReplayError::Desync { index, message })
+                        if index == concession_seq && message.contains("replay format version 11")
+                ));
+            } else {
+                let replayed = after.expect("format 11 replays the concession");
+                assert_eq!(replayed, &live);
+                assert_eq!(
+                    (
+                        replayed.turn_number,
+                        replayed.phase,
+                        priority_window_holder(replayed)
+                    ),
+                    (1, Phase::Upkeep, Some(PlayerId(0)))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn format_10_replays_a_bystander_conceding_during_the_caverns_prompt() {
+        let db = caverns_replay_db();
+        let combos = ComboTable::default();
+        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, false);
+        let p2 = PlayerId(2);
+        record(
+            &mut live,
+            &mut log,
+            p2,
+            GameAction::Concede { player_id: p2 },
+        );
+        assert!(live.resolving_begin_game_abilities);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::EffectZoneChoice { player, .. } if player == PlayerId(1)
+        ));
+
+        log.format_version = Some(10);
+        let decoded: ReplayLog =
+            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+        assert_eq!(
+            player.seek(player.len()).expect("the exile prompt remains"),
+            &live
+        );
+    }
+
+    /// The queue is still active after the concession, on the next seat's prompt,
+    /// yet the old engine never reached that prompt.
+    #[test]
+    fn a_format_10_concession_that_moves_on_to_a_second_prompt_is_rejected() {
+        let db = caverns_replay_db();
+        let combos = ComboTable::default();
+        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, true);
+        let p1 = PlayerId(1);
+        record(
+            &mut live,
+            &mut log,
+            p1,
+            GameAction::Concede { player_id: p1 },
+        );
+        let concession_seq = log.actions.last().unwrap().seq;
+        assert!(live.resolving_begin_game_abilities);
+        assert!(
+            matches!(
+                live.waiting_for,
+                WaitingFor::OptionalEffectChoice { player, .. } if player == PlayerId(2)
+            ),
+            "reach guard: P2's Leyline prompt is next, got {:?}",
+            live.waiting_for
+        );
+
+        log.format_version = Some(10);
+        let decoded: ReplayLog =
+            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+        assert!(matches!(
+            player.seek(player.len()),
+            Err(ReplayError::Desync { index, .. }) if index == concession_seq
+        ));
+    }
+
+    /// In a duel the same concession ends the game, as it did when recorded.
+    #[test]
+    fn a_format_10_concession_that_ends_the_game_still_replays() {
+        let db = caverns_replay_db();
+        let combos = ComboTable::default();
+        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 2, false);
+        let p1 = PlayerId(1);
+        record(
+            &mut live,
+            &mut log,
+            p1,
+            GameAction::Concede { player_id: p1 },
+        );
+        assert!(matches!(live.waiting_for, WaitingFor::GameOver { .. }));
+
+        log.format_version = Some(10);
+        let decoded: ReplayLog =
+            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+        assert_eq!(
+            player
+                .seek(player.len())
+                .expect("the finished game replays"),
+            &live
         );
     }
 
