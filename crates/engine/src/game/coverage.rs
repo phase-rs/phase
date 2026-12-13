@@ -37,13 +37,13 @@ use crate::types::ability::{
     EffectScope, FilterProp, ForEachCategoryAction, GameRestriction, LetterQuery, LibraryPosition,
     LibraryShuffleMode, ManaProduction, NameStickerSet, NumberQuality, ObjectProperty, ObjectScope,
     ObjectSelectionCardinality, ObjectSelectionEligibility, Parity, ParsedCondition,
-    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, ProhibitedActivity,
-    ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr, QuantityRef,
-    ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection, SharedQuality,
-    SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption, SpellCastingOptionKind,
-    SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition, StaticDefinition,
-    TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
-    ZoneRef,
+    PerpetualModification, PlayerFilter, PlayerRelation, PlayerScope, PreventionApplicationScope,
+    ProhibitedActivity, ProtectionSourceRead, PtStat, PtValue, PtValueScope, QuantityExpr,
+    QuantityRef, ReplacementCondition, ReplacementDefinition, ReplacementMode, SeatDirection,
+    SharedQuality, SharedQualityRelation, SourceExclusion, SpeedDelta, SpellCastingOption,
+    SpellCastingOptionKind, SpellStackToGraveyardReplacement, StackAbilityKind, StaticCondition,
+    StaticDefinition, TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition,
+    TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
@@ -6374,6 +6374,10 @@ fn replacement_details(repl: &ReplacementDefinition) -> Vec<(String, String)> {
     }
     if let Some(scope) = &repl.combat_scope {
         d.push(("combat".into(), format!("{scope:?}")));
+    }
+    let scope = repl.prevention_application_scope;
+    if scope != PreventionApplicationScope::default() {
+        d.push(("prevention application scope".into(), format!("{scope:?}")));
     }
     if let Some(dm) = &repl.damage_modification {
         d.push(("damage mod".into(), format!("{dm:?}")));
@@ -20834,6 +20838,30 @@ mod tests {
             !unscoped.iter().any(|(k, _)| k == "scope"),
             "an absent valid_card must not appear, so unqualified signatures stay stable",
         );
+    }
+
+    #[test]
+    fn replacement_signature_exposes_prevention_application_scope() {
+        let mut face = make_face();
+        face.replacements = vec![ReplacementDefinition::new(ReplacementEvent::DealtDamage)
+            .prevention_shield(PreventionAmount::All)];
+        let default = build_parse_details_for_face(&face);
+        face.replacements[0].prevention_application_scope = PreventionApplicationScope::PerSource;
+        let source_scoped = build_parse_details_for_face(&face);
+
+        let replacement = |items: Vec<ParsedItem>| {
+            items
+                .into_iter()
+                .find(|item| item.category == ParseCategory::Replacement)
+                .expect("replacement item must be projected")
+                .details
+        };
+        let mut expected = replacement(default);
+        assert!(!expected
+            .iter()
+            .any(|(key, _)| key == "prevention application scope"));
+        expected.push(("prevention application scope".into(), "PerSource".into()));
+        assert_eq!(replacement(source_scoped), expected);
     }
 
     #[test]

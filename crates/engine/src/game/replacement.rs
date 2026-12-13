@@ -9093,7 +9093,7 @@ fn queue_unpreventable_prevention_rider(
     }
 }
 
-// CR 510.2 + CR 615.5: full prevention can share a template rider across
+// CR 700.1 + CR 615.5: full prevention can share a template rider across
 // portions. Source-dependent continuations currently drain with their leg.
 fn is_coalescible_prevention_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
     matches!(
@@ -9108,7 +9108,7 @@ fn is_coalescible_prevention_rider(state: &GameState, def: &ReplacementDefinitio
             .is_some_and(prevention_rider_reads_damage_source)
 }
 
-// CR 510.2 + CR 615.5 + CR 615.12a: all portions of one shield application
+// CR 700.1 + CR 615.5 + CR 615.12a: all portions of one shield application
 // share a rider. Unpreventable portions add to the offered amount only.
 fn queue_batch_prevention_rider(
     riders: &mut Vec<HeldBatchRider>,
@@ -15235,15 +15235,14 @@ fn apply_single_replacement(
                 )),
                 _ => None,
             });
-    // CR 510.2 + CR 615.5: successful prevention and its unpreventable
-    // counterpart share the combat batch's rider queue. Proportional
-    // self-removal carries its own per-portion amount and incarnation.
-    let combat_prevention_application = damage_batch_application
+    // CR 608.2f + CR 510.2 + CR 700.1 + CR 615.5: simultaneous portions
+    // share a prevention rider according to its printed application scope.
+    // Proportional self-removal carries its own per-portion amount and incarnation.
+    let prevention_application = damage_batch_application
         .filter(|_| {
-            state
-                .damage_batch_ledger
-                .as_ref()
-                .is_some_and(|ledger| ledger.combat_may_coalesce_prevention_riders)
+            state.damage_batch_ledger.as_ref().is_some_and(|ledger| {
+                ledger.combat_may_coalesce_prevention_riders || ledger.held_riders.is_some()
+            })
         })
         .and_then(|(key, _, _)| {
             let def = stored_replacement_definition(state, rid)?;
@@ -15717,16 +15716,16 @@ fn apply_single_replacement(
                             ),
                         },
                     );
-                    let combat_rider_queue =
-                        combat_prevention_application.and_then(|(application, authority)| {
-                            let riders = state
-                                .damage_batch_ledger
-                                .as_mut()?
+                    let prevention_rider_queue =
+                        prevention_application.and_then(|(application, authority)| {
+                            let ledger = state.damage_batch_ledger.as_mut()?;
+                            let riders = ledger
                                 .unpreventable_combat_riders
-                                .as_mut()?;
+                                .as_mut()
+                                .or(ledger.held_riders.as_mut())?;
                             Some((riders, application, authority))
                         });
-                    if let Some((riders, application, authority)) = combat_rider_queue {
+                    if let Some((riders, application, authority)) = prevention_rider_queue {
                         queue_batch_prevention_rider(riders, authority, drain, Some(application));
                         return Err(ApplyResult::Prevented);
                     }

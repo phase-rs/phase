@@ -702,6 +702,96 @@ fn nine_lives_adds_one_counter_per_simultaneous_damage_source() {
     );
 }
 
+/// CR 608.2f + CR 700.1: redirection preserves the source of simultaneous damage.
+#[test]
+fn nine_lives_prevents_direct_and_redirected_earthquake_once() {
+    assert_nine_lives_prevents_split_earthquake(false);
+}
+
+#[test]
+fn nine_lives_prevention_scope_survives_replacement_order_resumes() {
+    assert_nine_lives_prevents_split_earthquake(true);
+}
+
+fn assert_nine_lives_prevents_split_earthquake(order_replacements: bool) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    let nine_lives = scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db);
+    let other_shield =
+        order_replacements.then(|| scenario.add_real_card(P1, "Nine Lives", Zone::Battlefield, db));
+    let earthquake = scenario.add_real_card(P0, "Earthquake", Zone::Hand, db);
+    let harms_way = scenario.add_real_card(P0, "Harm's Way", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        (0..3)
+            .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+    let mut committed = runner.cast(earthquake).x(2).commit();
+    let response = committed.cast(harms_way).target_player(P1).resolve();
+    let WaitingFor::DamageSourceChoice {
+        player, options, ..
+    } = response.final_waiting_for()
+    else {
+        panic!("Harm's Way must offer the stacked Earthquake");
+    };
+    assert_eq!(*player, P0);
+    assert!(options.contains(&earthquake));
+    let mut events = committed
+        .act(GameAction::ChooseDamageSource { source: earthquake })
+        .expect("choose Earthquake for Harm's Way")
+        .events;
+    assert_eq!(runner.state().objects[&harms_way].zone, Zone::Graveyard);
+    drive(&mut runner, &mut Vec::new(), &mut events);
+
+    let incarnation = CounterType::Generic("incarnation".to_owned());
+    if let Some(other_shield) = other_shield {
+        for _ in 0..2 {
+            assert_order_prompt(
+                &runner,
+                P1,
+                &[nine_lives, other_shield],
+                "Earthquake damage to P1",
+            );
+            assert_eq!(
+                runner.state().objects[&nine_lives]
+                    .counters
+                    .get(&incarnation),
+                None
+            );
+            answer_one(&mut runner, Pick::From(nine_lives), nine_lives, &mut events);
+        }
+        assert_eq!(
+            runner.state().objects[&other_shield]
+                .counters
+                .get(&incarnation),
+            None
+        );
+    }
+
+    let state = runner.state();
+    assert!(state.stack.is_empty());
+    assert!(state.resolution_stack.is_empty());
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+    let prevented = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented {
+                target: TargetRef::Player(P1),
+                amount,
+                ..
+            } => Some(amount),
+            _ => None,
+        })
+        .sum::<u32>();
+    assert_eq!(prevented, 4);
+    assert_eq!(life(&runner, P0), 20);
+    assert_eq!(life(&runner, P1), 20);
+    assert_eq!(state.objects[&nine_lives].counters[&incarnation], 1);
+}
+
 /// CR 510.2 + CR 615.5: one shield covers both preventable hits.
 #[test]
 fn undergrowth_champion_loses_one_counter_for_simultaneous_preventable_damage() {
