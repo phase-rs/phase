@@ -552,7 +552,7 @@ function ContestDice({
       : null;
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
   const shortScreen = useIsCompactHeight();
-  const { rowRef, size } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
+  const { rowRef, size, slot } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
 
   return (
     <div className={`relative flex w-full flex-col items-center select-none ${shortScreen ? "gap-2" : "gap-8"}`}>
@@ -569,7 +569,8 @@ function ContestDice({
       <div ref={rowRef} className="flex w-full justify-center">
       <div
         data-testid="dice-row"
-        className="flex flex-wrap items-center justify-center"
+        // A short screen has no height for a second row: each die keeps to its share of the width.
+        className={`flex items-center justify-center ${shortScreen ? "flex-nowrap" : "flex-wrap"}`}
         style={{ gap: shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP }}
       >
         {currentRolls.map((roll) => {
@@ -580,6 +581,7 @@ function ContestDice({
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
               className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
+              style={{ maxWidth: shortScreen ? slot : undefined }}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,
@@ -589,7 +591,7 @@ function ContestDice({
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
             >
               <span
-                className={`text-center text-balance font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"}`}
+                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "max-w-full truncate text-sm" : "text-balance text-base"}`}
                 style={{ color: revealed && isWinner ? `rgb(${GOLD})` : "#cbd5e1" }}
               >
                 {playerLabel(roll.playerId)}
@@ -750,10 +752,10 @@ function useFittedDieSize(count: number, gap: number, inset = 0) {
       window.removeEventListener("resize", measure);
     };
   }, []);
-  const fitted = width === null || count === 0
-    ? DIE_SIZE
+  const slot = width === null || count === 0
+    ? undefined
     : Math.floor((width - inset - gap * (count - 1)) / count);
-  return { rowRef, size: Math.max(MIN_FITTED_DIE_SIZE, Math.min(DIE_SIZE, fitted)) };
+  return { rowRef, size: Math.max(MIN_FITTED_DIE_SIZE, Math.min(DIE_SIZE, slot ?? DIE_SIZE)), slot };
 }
 
 /**

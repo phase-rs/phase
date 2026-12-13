@@ -70,22 +70,17 @@ for (const { width, height } of PHONES) {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
     for (const seats of SEATS) {
-      test(`${seats} seats: board controls are 44px to a finger and the library is reachable`, async ({ page }) => {
+      test(`${seats} seats: board controls are 44px to a finger`, async ({ page }) => {
         await openScene(page, "board", seats);
         const menu = page.getByRole("button", { name: "Game menu", exact: true });
         const phase = page.getByRole("button", { name: /^Current phase:/ });
         const hand = page.getByRole("button", { name: /^View full hand/ });
-        const library = page.locator("button[data-library-top-cast]");
-        await expect(library).toHaveCount(1);
         // The drawn menu button stays 28px: only the area around it is added.
         const drawn = (await menu.boundingBox())!;
         expect({ width: drawn.width, height: drawn.height }).toEqual({ width: 28, height: 28 });
         await expectReach44(menu);
         await expectTall44(phase);
         await expectReach44(hand);
-        // The engine projects the revealed top card, so the pile is enabled; its middle takes the tap, not a land under it.
-        await expect(library).toBeEnabled();
-        await expectReach44(library);
         if (seats > 2) {
           await expectReach44(page.getByRole("button", { name: /active opponent/ }));
           await expectReach44(page.locator("button:has([data-opponent-tab-name])"));
@@ -107,33 +102,46 @@ for (const { width, height } of PHONES) {
           const hit = document.elementFromPoint(x, y);
           return !!hit && hit.closest("[role=img]")?.getAttribute("aria-label") === "Monarch";
         }, centre)).toBe(true);
-        // A finger 2px past the library's drawn face, in the area only the phone rule adds, opens the library viewer.
-        const face = (await library.boundingBox())!;
-        expect(face.width).toBeLessThan(44);
-        await page.touchscreen.tap(face.x + face.width + 2, face.y + face.height / 2);
-        await expect(page.getByRole("dialog", { name: /^Library/ })).toBeVisible();
       });
     }
+
+    test("a revealed library is 44px to a finger, and a tap beside its face opens the viewer", async ({ page }) => {
+      await openScene(page, "library", 2);
+      const library = page.locator("button[data-library-top-cast]");
+      await expect(library).toHaveCount(1);
+      // The engine shows the revealed top card, so the pile is enabled.
+      await expect(library).toBeEnabled();
+      await expectReach44(library);
+      // A finger 2px past the drawn face lands in the area only the phone rule adds.
+      const face = (await library.boundingBox())!;
+      expect(face.width).toBeLessThan(44);
+      await page.touchscreen.tap(face.x + face.width + 2, face.y + face.height / 2);
+      await expect(page.getByRole("dialog", { name: /^Library/ })).toBeVisible();
+    });
 
     for (const seats of SEATS) test(`the ${seats}-seat starting-player roll fits the screen, with its heading, dice, winner and hint`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.route("**/card-data.json", (route) => route.fulfill({ json: MOMIR_BASICS }));
+      // The match seed comes from Math.random: a fixed sequence gives a roll with no tie, so every seat's die is shown.
       await page.addInitScript(() => {
+        let seed = 7;
+        Math.random = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+      });
+      // Momir is a two-seat format; four seats roll in a free-for-all, where every seat plays sixty basic lands.
+      await page.addInitScript((playerCount) => {
         localStorage.setItem("phase-preferences", JSON.stringify({
           version: 42,
-          state: { language: "en", nativeEngineEnabled: false, boardBackground: "none", logPanelLastChoice: "closed" },
+          state: {
+            language: "en", nativeEngineEnabled: false, boardBackground: "none", logPanelLastChoice: "closed",
+            lastFormat: "FreeForAll", lastPlayerCount: playerCount, lastMatchType: "Bo1",
+            aiSeats: Array.from({ length: playerCount - 1 }, () => ({ difficulty: "VeryEasy", deckId: "saved:Basics" })),
+          },
         }));
-        // Every seat of the four-seat game plays this deck: sixty basic lands.
         localStorage.setItem("phase-deck:Basics", JSON.stringify({ main: [{ count: 60, name: "Snow-Covered Mountain" }], sideboard: [] }));
         localStorage.setItem("phase-active-deck", "Basics");
-      });
-      // Momir is a two-seat format; four seats roll in a free-for-all.
-      if (seats === 2) {
-        await page.goto("/setup?format=Momir");
-        await page.getByRole("main").getByRole("button", { name: "Start Match", exact: true }).click();
-      } else {
-        await page.goto(`/game/${crypto.randomUUID()}?mode=ai&difficulty=VeryEasy&format=FreeForAll&players=4&match=bo1`);
-      }
+      }, seats);
+      await page.goto(seats === 2 ? "/setup?format=Momir" : "/setup");
+      await page.getByRole("main").getByRole("button", { name: /^Start Match/ }).click();
       // One snapshot of every part of the roll, taken together: the overlay goes away on its own after a while.
       const snapshot = await (await page.waitForFunction(() => {
         const leaf = (pattern: RegExp) => Array.from(document.querySelectorAll("body *"))
@@ -160,6 +168,18 @@ for (const { width, height } of PHONES) {
         expect({ what: part.what, left: part.left >= 0, top: part.top >= 0, right: part.right <= snapshot.width, bottom: part.bottom <= snapshot.height })
           .toEqual({ what: part.what, left: true, top: true, right: true, bottom: true });
       }
+      // Player names run to 20 characters. Give every die the widest one: all stay on screen, and on a short screen
+      // they stay on one row.
+      const dice = await page.getByTestId("dice-row").evaluate((row) => {
+        const items = Array.from(row.children);
+        for (const die of items) die.querySelector("span")!.textContent = "W".repeat(20);
+        return items.map((die) => {
+          const { left, right, top, bottom } = die.getBoundingClientRect();
+          return { inside: left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight, middle: (top + bottom) / 2 };
+        });
+      });
+      expect(dice.every((die) => die.inside)).toBe(true);
+      if (height < 500) for (const die of dice) expect(Math.abs(die.middle - dice[0].middle)).toBeLessThan(2);
     });
 
     test("the opening-hand prompt keeps its buttons on screen at 44px", async ({ page }) => {
@@ -263,7 +283,9 @@ for (const { width, height } of PHONES) {
       await page.goto("/");
       await expectReach44(page.getByRole("button", { name: "Settings", exact: true }));
       await expectReach44(page.getByRole("button", { name: /^Language/ }));
-      await expectReach44(page.getByRole("link", { name: /^(GitHub|Discord|Ko-fi|Sponsor)$/ }));
+      const links = page.getByRole("link", { name: /^(GitHub|Discord|Ko-fi|Sponsor)$/ });
+      await expect(links).toHaveCount(4);
+      await expectReach44(links);
     });
 
     test("the target prompt's Cancel and the dialog's move-out-of-the-way tab are 44px to a finger", async ({ page }) => {
@@ -284,6 +306,19 @@ for (const { width, height } of PHONES) {
     });
   });
 }
+
+// On a 320px-wide phone the four top-right buttons (with an account) start 136px in: the social links stay left of it.
+test.describe("phone 320px wide", () => {
+  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the social links keep their spacing, clear of the top-right buttons", async ({ page }) => {
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: {} }));
+    await page.goto("/");
+    const sponsor = page.getByRole("link", { name: "Sponsor", exact: true });
+    await expect(sponsor).toBeVisible();
+    await expect.poll(async () => { const box = (await sponsor.boundingBox())!; return box.x + box.width; }).toBeLessThanOrEqual(136);
+  });
+});
 
 // A notched phone on its side has a right safe-area inset, and the collapsed stack's tab sits just inside it.
 test.describe("phone with a right safe-area inset", () => {

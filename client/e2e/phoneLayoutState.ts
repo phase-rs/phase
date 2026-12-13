@@ -2,6 +2,7 @@
 // Game states for the phone-layout spec, built from the serialized adapter contracts and loaded through the
 // shipped "Load Game State" UI into the real WASM engine. Names, costs, types, stats and Oracle text are the
 // printed ones; the typed ability arrays are left empty because these states exist to be laid out, not played.
+// The one exception is Courser of Kruphix, taken whole from the engine's committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 
@@ -16,6 +17,14 @@ const nativeObjectDefaults = readJson("../../fixtures/adapter-contract/game_obje
 const nativePlayerDefaults = Object.fromEntries(Object.entries((nativeDefaults.players as object[])[0]));
 const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { waiting_for: { data: { pending_cast: object } } } };
 const pendingCast = targetSave.state.waiting_for.data.pending_cast;
+
+const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/c.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"courser of kruphix",'))!) as {
+  card: {
+    name: string; mana_cost: object; card_type: { core_types: string[] }; power: { type: string; value: number }; toughness: { type: string; value: number };
+    oracle_text: string; static_abilities: object[];
+  };
+}).card;
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
@@ -45,6 +54,7 @@ export const database = {
   counterspell: spell("Counterspell", "Instant", 0, ["Blue", "Blue"], "Counter target spell."),
   "cryptic command": spell("Cryptic Command", "Instant", 1, ["Blue", "Blue", "Blue"], "Choose two —\n• Counter target spell.\n• Return target permanent to its owner's hand.\n• Tap all creatures your opponents control.\n• Draw a card."),
   "sol ring": spell("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
+  "courser of kruphix": courser,
 };
 type Key = keyof typeof database;
 const BOARD_CREATURES: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise"];
@@ -98,7 +108,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+export type PhoneScene = "board" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -111,8 +121,17 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
   switch (scene) {
     case "board":
       // Seat 1 is the monarch: its tab carries a badge with a tap of its own.
-      // The top card of seat 0's library is revealed, so its pile opens the library viewer.
-      return { ...state, monarch: 1, revealed_cards: [libraryIds[0]] };
+      return { ...state, monarch: 1 };
+    case "library": {
+      // Seat 0's Courser of Kruphix plays with the top card of its library revealed, so the engine shows that card and
+      // the pile opens the library viewer. Seat 0 has no lands: on a phone held upright they can lie over the piles.
+      const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { card_types: { core_types: string[] } }>;
+      const revealer = { static_definitions: courser.static_abilities, base_static_definitions: courser.static_abilities };
+      objects[945] = objectFor("courser of kruphix", 945, 0, "Battlefield", revealer);
+      const battlefield = (state.battlefield as number[])
+        .filter((id) => !(objects[id].controller === 0 && objects[id].card_types.core_types.includes("Land")));
+      return { ...state, objects, battlefield: [...battlefield, 945] };
+    }
     case "mulligan":
       return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }], free_first_mulligan: seats > 2 }, { turn_number: 0, phase: "Untap" });
     case "bottom":

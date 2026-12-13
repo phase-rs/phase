@@ -7,7 +7,7 @@ import { SOCIAL_LINKS, social } from "./socialLinks";
  */
 export function SocialBar() {
   return (
-    <div className="flex items-center gap-0.5 touch-phone:gap-4 rounded-[10px] border border-white/[0.09] bg-[rgba(6,10,22,0.52)] px-1.5 py-1 shadow-[0_8px_22px_rgba(0,0,0,0.18)] backdrop-blur-xl">
+    <div className="flex items-center gap-0.5 min-[360px]:touch-phone:gap-4 rounded-[10px] border border-white/[0.09] bg-[rgba(6,10,22,0.52)] px-1.5 py-1 shadow-[0_8px_22px_rgba(0,0,0,0.18)] backdrop-blur-xl">
       {SOCIAL_LINKS.map(({ key, url, label, Glyph, hover }) => (
         <a
           key={key}
