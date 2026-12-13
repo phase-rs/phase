@@ -2113,7 +2113,7 @@ describe("CardVfxLayer board sweep", () => {
     expect(cracked(450)).toBeGreaterThan(0);
   });
 
-  it("V15-5: a wave sends each card home as it reaches it", async () => {
+  it.each([false, true])("V15-5: a wave sends each card home as it reaches it (surfaces move while loading: %s)", async (move) => {
     const { present } = await readyLayer();
     const TO_HAND: CardFlightRoute = { from: "Battlefield", to: "Hand", ownerId: 0 };
     anchor({ "data-player-hud": "0" }, 400, 700);
@@ -2127,6 +2127,13 @@ describe("CardVfxLayer board sweep", () => {
     // Each loads its face, and its art-crop tile to rest as while it waits.
     const sizes = vi.mocked(useCardImage).mock.calls.map(([name, options]) => [name, options?.size]);
     expect(sizes).toEqual(expect.arrayContaining([["Hill Giant", "normal"], ["Hill Giant", "art_crop"]]));
+    // A card resting as a tile leaves from where the tile is drawn.
+    if (move) {
+      for (const node of document.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+        const { left, top } = node.getBoundingClientRect();
+        node.getBoundingClientRect = () => new DOMRect(left + 1000, top, CARD_W, CARD_H);
+      }
+    }
     await loadFaces("Llanowar Elves", "Hill Giant");
     await frames(2);
     expect(fronts()).toHaveLength(1);
@@ -2141,6 +2148,7 @@ describe("CardVfxLayer board sweep", () => {
     await advance(300);
     expect(shown("card-flight-rest")).toEqual([upper]);
     expect(shown("card-flight")).toHaveLength(1);
+    expect(shown("card-flight")[0][0]).toBeLessThan(600);
   });
 
   it("V16-2: destructions one snapshot reports in two steps sweep a front over each", async () => {
