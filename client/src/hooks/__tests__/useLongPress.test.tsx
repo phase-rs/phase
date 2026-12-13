@@ -15,8 +15,9 @@ function PressSurface({
   onFire: (pointerType: string) => void;
   onRelease?: (pointerType: string) => void;
 }) {
-  const { handlers } = useLongPress(onFire, { onRelease });
-  return <div data-testid="surface" {...handlers} />;
+  const { handlers, firedRef } = useLongPress(onFire, { onRelease });
+  // Callers consume `firedRef` to swallow the click that follows a long press.
+  return <div data-testid="surface" {...handlers} onClick={() => { firedRef.current = false; }} />;
 }
 
 const mouse = { button: 0, clientX: 5, clientY: 5, isPrimary: true, pointerId: 1, pointerType: "mouse" };
@@ -140,6 +141,7 @@ describe("useLongPress", () => {
     const mouseBeside = { button: 0, isPrimary: true, pointerId: 7, pointerType: "mouse" };
     fireEvent.pointerDown(surface, mouseBeside);
     fireEvent.pointerUp(surface, mouseBeside);
+    fireEvent.click(surface);
     expect(onRelease).not.toHaveBeenCalled();
 
     fireEvent.pointerUp(surface, { button: 0, isPrimary: true, pointerId: 1, pointerType: "touch" });

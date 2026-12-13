@@ -35,6 +35,9 @@ export function useLongPress(
   const { delay = LONG_PRESS_DELAY_MS, onRelease } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
+  // The live hold, for the release. `firedRef` is the caller's to consume when
+  // it swallows a click, which must not cost a held finger its lift.
+  const holdRef = useRef(false);
   const startPos = useRef<{ x: number; y: number } | null>(null);
   const pointerIdRef = useRef<number | null>(null);
   // Kept past `clear()` so the release knows whether a mouse or a finger
@@ -56,9 +59,10 @@ export function useLongPress(
       if (!e.isPrimary || e.button !== 0) return;
       // A fired finger or pen hold owns the element until it lifts: another press
       // taking over (a mouse beside the finger) would swallow that lift.
-      const held = firedRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
+      const held = holdRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
       if (held && pointerIdRef.current !== e.pointerId) return;
       firedRef.current = false;
+      holdRef.current = false;
       // A second contact before the first ended takes over: the first press's timer must not fire.
       if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
@@ -83,6 +87,7 @@ export function useLongPress(
       }
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
+        holdRef.current = true;
         callback(pointerTypeRef.current);
       }, delay);
     },
@@ -112,7 +117,8 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
-    const fired = firedRef.current;
+    const fired = holdRef.current;
+    holdRef.current = false;
     clear();
     if (fired) onRelease?.(pointerTypeRef.current);
   }, [clear, onRelease]);
@@ -124,7 +130,8 @@ export function useLongPress(
     } catch {
       // Ignore capture-release mismatches from browsers/test harnesses.
     }
-    const fired = firedRef.current;
+    const fired = holdRef.current;
+    holdRef.current = false;
     clear();
     firedRef.current = false;
     if (fired) onRelease?.(pointerTypeRef.current);
