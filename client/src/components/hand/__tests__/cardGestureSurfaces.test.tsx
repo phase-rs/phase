@@ -850,7 +850,9 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+      // The preview also waits for the carried face's Motion springs to come to rest.
+      await waitFor(() =>
+        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
     } finally {
       finishGlide();
       await settle();
@@ -894,7 +896,9 @@ describe("hand card surface", () => {
 
       finishGlide();
       await settle();
-      expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true);
+      // The preview also waits for the carried face's Motion springs to come to rest.
+      await waitFor(() =>
+        expect(screen.queryByRole("img", { name: "Lightning Bolt" })?.closest("[data-card-preview]") != null).toBe(true));
     } finally {
       finishGlide();
       await settle();

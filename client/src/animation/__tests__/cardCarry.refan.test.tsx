@@ -1,4 +1,4 @@
-import { cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type * as FramerMotion from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -6,7 +6,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useCardCarry } from "../cardCarry.ts";
 
 const animateMock = vi.hoisted(() => vi.fn((
-  _value: unknown, _target: string, _options: { duration: number; delay: number },
+  _value: unknown, _target: number, _options: { duration: number; delay: number },
 ) => ({ stop: vi.fn() })));
 
 vi.mock("framer-motion", async (original) => ({
@@ -29,16 +29,16 @@ describe("carry re-fan", () => {
     expect(animateMock).not.toHaveBeenCalled();
     rerender({ angle: -8 });
     const [, target, timing] = animateMock.mock.calls[0];
-    expect(target).toContain("rotate(-8deg)");
+    expect(target).toBe(-8);
     expect(timing).toMatchObject({ duration: 0.5, delay: 0.18 });
   });
 
-  it("takes the new angle immediately when an existing veil hides the re-fan", () => {
+  it("takes the new angle immediately when an existing veil hides the re-fan", async () => {
     const { result, rerender } = renderHook(({ angle }) => useCardCarry(angle, 0, 0), {
       initialProps: { angle: -3 },
     });
     rerender({ angle: 9 });
     expect(animateMock).not.toHaveBeenCalled();
-    expect(result.current.transform.get()).toContain("rotate(9deg)");
+    await waitFor(() => expect(result.current.transform.get()).toContain("rotate(9deg)"));
   });
 });

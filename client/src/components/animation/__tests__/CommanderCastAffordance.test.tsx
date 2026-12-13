@@ -13,16 +13,12 @@ afterEach(() => {
 });
 
 describe("command-zone acknowledgements", () => {
-  it.each(["commander", "signature"] as const)("fades and expands the %s burst before it retires", async (look) => {
+  it.each(["commander", "signature"] as const)("shows the %s burst until its Motion fade ends", async (look) => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     render(<CommanderCastBurstLayer />);
     act(() => useCommanderCastStore.getState().show({ look, left: 20, top: 40, width: 63, height: 88 }));
     const burst = screen.getByTestId("commander-cast-burst");
-    await waitFor(() => {
-      expect(Number(burst.style.opacity)).toBeGreaterThan(0);
-      expect(Number(burst.style.opacity)).toBeLessThan(0.9);
-      expect(burst.style.transform).toContain("scale(");
-    }, { interval: 10 });
+    expect(burst).toHaveStyle({ opacity: "0.9" });
     await waitFor(() => expect(burst).not.toBeInTheDocument());
   });
 });

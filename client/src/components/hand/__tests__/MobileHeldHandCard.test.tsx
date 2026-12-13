@@ -53,7 +53,7 @@ describe("MobileHeldHandCard", () => {
   it("shows the rose edge instead of the offered glow when the engine refuses the play", () => {
     render(
       <MobileHeldHandCard
-        gesture={{ ...gesture, phase: "return", castReady: false, refused: true }}
+        gesture={{ ...gesture, phase: "return", castReady: false, refused: true, completeReturn: () => {} }}
         object={object}
       />,
     );
@@ -63,13 +63,17 @@ describe("MobileHeldHandCard", () => {
     expect(classes.some((list) => list.contains(UNPLAYABLE_ROSE_EDGE))).toBe(true);
     expect(classes.some((list) => list.contains("ring-cyan-400"))).toBe(false);
     // The refused return fades the edge out over the glide; a held (not refused) card never does.
-    expect(classes.some((list) => list.contains("rose-edge-fade-release"))).toBe(true);
+    const edge = heldCard!.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
+    expect(edge?.style.boxShadow).toContain("0 0 14px 3px");
   });
 
   it("keeps the rose edge whole, with no fade, while an unoffered card is merely held above the line", () => {
     render(<MobileHeldHandCard gesture={{ ...gesture, playable: false, castReady: false, offsetY: -200 }} object={object} />);
     const heldCard = document.querySelector("[data-mobile-held-card]");
-    expect(heldCard?.querySelector(".rose-edge-fade")).toBeNull();
+    // A held card paints the class's whole edge: no Motion value overrides its shadow.
+    const edge = heldCard?.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
+    expect(edge).not.toBeNull();
+    expect(edge?.style.boxShadow).toBe("");
   });
 
   it("leaves no rose edge once the refused glide has ended and the gesture is cleared", () => {
