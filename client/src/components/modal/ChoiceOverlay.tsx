@@ -195,7 +195,7 @@ export function ChoiceOverlay({
             <div
               data-testid="choice-footer"
               className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2${
-                peek ? " max-sm:[@media(max-height:499px)]:pr-11" : ""
+                peek ? " max-sm:[@media(max-height:499px)]:pr-[calc(2.75rem_+_env(safe-area-inset-right,0px))]" : ""
               }`}
             >
               {footer}

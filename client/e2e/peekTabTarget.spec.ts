@@ -7,10 +7,13 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
-// reaches on the open tab to 44px (not on the square tab a narrow screen draws); a mouse gets the
-// drawn box, and so does the restore tab under either pointer. The open tab hangs past its dialog,
-// so a dialog that fills the width must not push it off the screen, and on every scene here its
-// added reach must sit over no control: a tap there must stay a tap on the tab. Real
+// reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
+// On a screen under 500px tall the restore tab is 64px tall and sits higher.
+// The open tab hangs past its dialog, so a dialog
+// that fills the width must not push it off the screen, and on every scene here its added reach
+// must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
+// toward the board, and its inner strip can lie over the board's rightmost column at its height;
+// that is the accepted trade for a 44px target, and the scenes below assert no control there. Real
 // WASM adapter, real layout, real pointer hit testing, four surfaces: the Aura dialog
 // (DialogShell, a centred card), a nine-card discard choice (ChoiceOverlay, full-bleed below
 // 1024px), a named choice (ChoiceOverlay: a w-fit column, or a full-bleed grid of options) and
@@ -315,31 +318,76 @@ test.describe("coarse 568x320 choice footer", () => {
 });
 
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
-// badge at the restore tab's height, partly under the tab. The row is moved there, and the badge
-// is touched just left of the tab.
-test.describe("coarse 812x375 hand badge beside the restore tab", () => {
+// badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
+// the badge is touched at its upper left corner.
+test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
   for (const scene of [aura, discard(2)]) {
-    test(`${scene.key}: a touch on the hand badge beside the restore tab opens the hand`, async ({ page }) => {
+    test(`${scene.key}: the restore tab keeps 44px and a touch on the hand badge opens the hand`, async ({ page }) => {
       const panics = await load(page, scene);
       await page.getByLabel(PEEK).click();
       await expect(page.getByLabel(RESTORE)).toBeVisible();
       await page.waitForTimeout(500);
+      await page.getByTestId("action-rail-status-row").evaluate((row) => {
+        row.style.maxWidth = "110px";
+        row.style.flexWrap = "wrap-reverse";
+      });
       const badge = page.getByRole("button", { name: /^View full hand/ }).filter({ visible: true });
+      await expect.poll(async () => (await badge.boundingBox())!.y, { message: "the badge has wrapped up" }).toBeLessThan(240);
       const tab = await probe(page, RESTORE);
-      const resting = (await badge.boundingBox())!;
-      const lift = resting.y + resting.height / 2 - (tab.drawn.top + tab.drawn.h / 2);
-      await page.getByTestId("action-rail-status-row").evaluate((row, by) => { row.style.translate = `0 ${-by}px`; }, lift);
+      expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+      expect(tab.stolen, "its added area covers no control").toEqual([]);
       const box = (await badge.boundingBox())!;
-      expect(box.x, "part of the badge is left of the tab").toBeLessThan(tab.drawn.left - 1);
-      await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
-      await expect(page.getByRole("button", { name: "Close", exact: true }), "the hand opens").toBeVisible();
+      expect(tab.drawn.bottom, "the tab ends above the badge").toBeLessThanOrEqual(box.y);
+      await page.touchscreen.tap(box.x + 0.6, box.y + 4);
+      // By name: the dialog moved out of the way is still mounted, with its own Close button.
+      await expect(page.getByRole("dialog", { name: /^Hand \(/ }), "the hand opens").toBeVisible();
       await expect(page.getByLabel(RESTORE), "the dialog stays out of the way").toHaveCount(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   }
 });
+
+/** The discard choice with one spell on the stack, so the board behind it draws the stack panel. */
+function withStack(scene: Scene): Scene {
+  const state = JSON.parse(scene.save) as { objects: Record<string, unknown>; stack: unknown[] };
+  state.objects["500"] = gameObjectFactory.instant().ownedBy(1).named("Shock").withId(500).params({
+    zone: "Stack", card_id: 500, card_types: { supertypes: [], core_types: ["Instant"], subtypes: [] },
+  }).build();
+  state.stack = [{ id: 500, source_id: 500, controller: 1, kind: { type: "Spell", data: { card_id: 500, actual_mana_spent: 1 } } }];
+  return { ...scene, save: JSON.stringify(state) };
+}
+
+// The collapsed stack's tab shares the right edge with the restore tab, and moves in with a notch.
+for (const inset of [0, 44]) {
+  test.describe(`coarse 812x375 collapsed stack, right inset ${inset}`, () => {
+    test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+    test("the restore tab and the stack's tab keep apart, both inside the safe area", async ({ page, context }) => {
+      const panics = await load(page, withStack(discard(2)));
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: inset } });
+      await page.getByLabel(PEEK).click();
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+      const stackTab = page.getByTestId("stack-collapsed-tab");
+      await expect.poll(async () => {
+        const box = await stackTab.boundingBox();
+        return box ? Math.round(box.x + box.width) : 0;
+      }, { message: "the stack's tab rests at the safe area's edge" }).toBe(812 - inset);
+      await expect.poll(async () => (await probe(page, RESTORE)).drawn.w).toBeCloseTo(36, 0);
+      const tab = await probe(page, RESTORE);
+      const stack = (await stackTab.boundingBox())!;
+      expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+      expect(tab.drawn.top >= stack.y + stack.height || tab.drawn.bottom <= stack.y, "the two tabs do not share a height").toBe(true);
+      if (inset) expect(tab.reach.right, "the restore tab is inside the safe area").toBeLessThanOrEqual(812 - inset);
+      await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
+      await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
 
 // A notched phone on its side: `viewport-fit=cover` runs a full-width choice under the cutout, so
 // its tab has to keep inside the right safe-area inset, and its choices clear of the tab.
@@ -382,11 +430,13 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
   const narrow = viewport.width < 640;
   const openSquare = narrow && scene.narrowOpenIsSquare;
   const restoreSquare = narrow;
-  test(`${scene.key} ${scene.seats}p ${viewport.width}x${viewport.height} ${touch ? "touch" : "mouse"}: tabs keep their drawn size and stay on screen; the open tab reaches 44px by touch and takes no control's tap`, async ({ page }) => {
+  // On a phone on its side the restore tab is shorter and sits higher, clear of the hand button.
+  const restoreShort = !narrow && viewport.height < 500;
+  test(`${scene.key} ${scene.seats}p ${viewport.width}x${viewport.height} ${touch ? "touch" : "mouse"}: tabs keep their size, stay on screen, reach 44px by touch and take no control's tap`, async ({ page }) => {
     const panics = await load(page, scene);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
 
-    for (const [state, label, square, bare] of [["open", PEEK, openSquare, openSquare], ["peeked", RESTORE, restoreSquare, true]] as const) {
+    for (const [state, label, square, bare] of [["open", PEEK, openSquare, openSquare], ["peeked", RESTORE, restoreSquare, restoreSquare]] as const) {
       if (state === "peeked") {
         await page.getByLabel(PEEK).click();
         await expect(page.getByLabel(RESTORE)).toBeVisible();
@@ -398,7 +448,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
       const m = await probe(page, label);
       // Drawn size is main's: 36 x 96, or the 36px square a narrow viewport draws.
       expect(m.drawn.w, `${at} width`).toBeCloseTo(36, 0);
-      expect(m.drawn.h, `${at} height`).toBeCloseTo(square ? 36 : 96, 0);
+      expect(m.drawn.h, `${at} height`).toBeCloseTo(square ? 36 : state === "peeked" && restoreShort ? 64 : 96, 0);
       // The whole drawn box is on screen: a screen edge must not clip the tab.
       expect(m.drawn.left, `${at} left edge on screen`).toBeGreaterThanOrEqual(0);
       expect(m.drawn.right, `${at} right edge on screen`).toBeLessThanOrEqual(m.viewportW);
@@ -424,8 +474,9 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         expect(m.exactReach, `${at} exact reach is 44px`).toBeCloseTo(44, 1);
         // Where the 44px comes from: 4px each side, or 8px toward the dialog alone for the choice
         // placement below `lg` (its card may reach the screen edge, so the outer side is never
-        // assumed to have a gutter).
-        const inwardOnly = scene.openHitInwardOnly && viewport.width < 1024;
+        // assumed to have a gutter) and for the restore tab, which grows toward the board and
+        // never toward the screen edge.
+        const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
         expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? { left: 8, right: 0 } : { left: 4, right: 4 });
         expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
         expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
@@ -500,7 +551,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
         await expect(page.getByLabel(RESTORE), "a touch on the open tab peeks the picker").toBeVisible();
         await page.waitForTimeout(500);
         const restore = await probe(page, RESTORE);
-        expect(restore.reach.w, "the restore tab is hittable across its drawn box").toBeGreaterThanOrEqual(35);
+        expect(restore.reach.w, "the restore tab is hittable across 44px").toBeGreaterThanOrEqual(43.5);
         await page.touchscreen.tap(restore.drawn.left + restore.drawn.w / 2, restore.drawn.top + restore.drawn.h / 2);
         await expect(page.getByLabel(RESTORE), "a touch on the restore tab brings the picker back").toHaveCount(0);
         await expect(dialog).toBeVisible();
@@ -547,7 +598,7 @@ for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820
   test.describe(`taps on the added area, coarse tablet ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport, hasTouch: true });
     for (const scene of [aura, discard(2)]) {
-      test(`${scene.key}: a tap in the open tab's added area peeks the dialog; the restore tab answers inside its drawn box only`, async ({ page }) => {
+      test(`${scene.key}: a tap just inside each edge of the 44px reach works the tab; one just past it does not`, async ({ page }) => {
         const panics = await load(page, scene);
         const open = await probe(page, PEEK);
         const cy = open.drawn.top + open.drawn.h / 2;
@@ -576,9 +627,7 @@ for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820
 
         const restore = await probe(page, RESTORE);
         const ry = restore.drawn.top + restore.drawn.h / 2;
-        // The restore tab has no added area: a tap just past its drawn box, on either side, leaves
-        // the dialog peeked, and a tap just inside it restores the dialog.
-        expect(restore.pseudo, "the restore tab has no added area").toBe("none");
+        // A tap just past the reach, on either side, leaves the dialog peeked.
         await page.touchscreen.tap(restore.reach.left - 3, ry);
         await page.waitForTimeout(300);
         await expect(page.getByLabel(RESTORE), "a tap past the restore tab's reach leaves it peeked").toBeVisible();
@@ -587,8 +636,10 @@ for (const viewport of [{ width: 820, height: 1180 }, { width: 1180, height: 820
           await page.waitForTimeout(300);
           await expect(page.getByLabel(RESTORE), "a tap past the restore tab's right reach leaves it peeked").toBeVisible();
         }
-        await page.touchscreen.tap(restore.drawn.left + 1.5, ry);
-        await expect(page.getByLabel(RESTORE), "a tap inside the restore tab restores the dialog").toHaveCount(0);
+        // A tap at the restore tab's added inner edge restores the dialog.
+        expect(restore.reach.left, "the restore tab adds area toward the board").toBeLessThan(restore.drawn.left - 1);
+        await page.touchscreen.tap(restore.reach.left + 1, ry);
+        await expect(page.getByLabel(RESTORE), "a tap in the restore tab's added area restores the dialog").toHaveCount(0);
         expect(panics, "the engine accepts the scene's state").toEqual([]);
       });
     }

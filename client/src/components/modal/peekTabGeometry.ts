@@ -1,19 +1,26 @@
 /**
- * Geometry of the right-hand peek tab ("Move dialog out of the way"): one place
- * for its invisible touch area and for how far it hangs past its dialog.
+ * Geometry of the right-hand peek tab ("Move dialog out of the way") and its
+ * restore tab ("Restore dialog"): one place for the invisible touch area, for
+ * how far the open tab hangs past its dialog and for where the restore tab
+ * sits on a short screen.
  *
- * The tab is drawn 36px wide and stays that way. On a coarse pointer an
+ * Both tabs are drawn 36px wide and stay that way. On a coarse pointer an
  * invisible `::before` box widens what a touch reaches to 44px, the width of a
  * tap target; a mouse gets exactly the drawn box. Two cases fall short of that:
- * the 36x36 square tab a narrow screen draws has no added area, and a tab the
+ * the 36x36 square tabs a narrow screen draws have no added area, and a tab the
  * screen edge clips (the mulligan panel's, on a narrow screen) reaches only what
- * is on screen. The added area is small and sits where it takes least: 4px to
- * each side. Its inner 4px lie over the dialog, just inside the 24-32px of it
+ * is on screen. The added area is small and sits where it takes least:
+ *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog, just inside the 24-32px of it
  * the drawn tab already covers (the placement below sets how far it hangs); its
- * outer 4px lie in the gutter beside the dialog. A full-bleed `choice` card
- * leaves no such gutter, so that placement grows 8px inward instead, and
- * `ChoiceOverlay` reserves room for it. The restore tab ("Restore dialog") has
- * no added area: the controls around it leave none to take.
+ *     outer 4px lie in the gutter beside the dialog. A full-bleed `choice` card
+ *     leaves no such gutter, so that placement grows 8px inward instead, and
+ *     `ChoiceOverlay` reserves room for it;
+ *   - the restore tab grows 8px toward the board, never toward the screen edge:
+ *     a dialog that fills the width leaves its first card tile peeking out beside
+ *     the tab there, and a tap on that tile must stay a tap on the tile. The
+ *     board's own right margin is 12px, so a permanent drawn in the rightmost
+ *     column at the tab's height can sit under this strip; that is the trade for
+ *     a 44px target and is listed in the pull request.
  *
  * The open tab hangs past the dialog's right edge so it reads as attached to it.
  * That overhang must fit in the screen gutter beside the dialog, or the screen
@@ -98,3 +105,13 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   // or more.
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
+
+/** The restore tab is `fixed`, 12px in from the right edge of its containing
+ * block, vertically centred and 96px tall. Under 500px of height (a phone on
+ * its side, `useIsCompactHeight`'s threshold) the status row can wrap up to
+ * that middle, with the hand button under the tab, so there it is 64px tall and
+ * starts 39.5% down: below where a short stack puts its collapsed tab and above
+ * the row's highest chip. A notched phone also moves it inside the right safe-area inset, and 8%
+ * lower, clear of the stack's tab there. */
+export const PEEK_RESTORE_TAB =
+  `[@media(max-height:499px)]:top-[calc(39.5%_+_min(8%,env(safe-area-inset-right,0px)*8))] [@media(max-height:499px)]:right-[calc(0.75rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-16 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;

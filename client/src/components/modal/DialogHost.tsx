@@ -11,6 +11,7 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { getBoardChoiceView } from "../../viewmodel/gameStateView.ts";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
 import { DialogPeekCtx, type DialogPeekContext } from "./dialogPeekContext.ts";
+import { PEEK_RESTORE_TAB } from "./peekTabGeometry.ts";
 
 // `WaitingFor` variants that do NOT render a centered dialog/overlay.
 // Board-level interactions (Priority, combat declarations) and pre-game
@@ -265,7 +266,7 @@ export function PeekRestoreTab({
   // (especially with non-zero safe-area insets).
   const positionClass =
     direction === "right"
-      ? "right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl"
+      ? `right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
       : "left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl";
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
