@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { expectReach44, installReach, type ReachWindow } from "./hitTargetReach";
+import { expectReach44 } from "./hitTargetReach";
 import { openScene } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
@@ -27,16 +27,6 @@ const MOMIR_BASICS = Object.fromEntries(["Plains", "Island", "Swamp", "Mountain"
     keywords: [], abilities: [], triggers: [], static_abilities: [], replacements: [],
   }];
 }));
-
-/** The control's reach through its middle is 44px or more tall and the middle lands on it. For a control wider than 44px
- *  whose fractional width trips the end checks of the full measure: this change grows only its height. */
-async function expectTall44(target: Locator): Promise<void> {
-  await target.page().evaluate(installReach);
-  await expect.poll(() => target.evaluate((button) => {
-    const { centre, tall } = (window as unknown as ReachWindow).reachOf(button);
-    return { centre, tall };
-  })).toEqual({ centre: true, tall: true });
-}
 
 /** The opening-hand card's size beside a clone of itself without the phone rule's classes, in the same panel and zoom. */
 async function mulliganCardAgainstMain(page: Page): Promise<{ same: boolean; card: string[]; main: string[] }> {
@@ -79,7 +69,7 @@ type Box = { x: number; y: number; width: number; height: number };
 
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
  *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
- *  may lose a strip to one: a card that loses more than a quarter of its bounding box, or more than 60% of what a
+ *  may lose a strip to one: a card that loses more than a fifth of its bounding box, or more than a third of what a
  *  finger could otherwise reach (chips already lie over some cards), is listed too. */
 async function stolenTaps(page: Page): Promise<string[]> {
   return page.evaluate(() => {
@@ -109,7 +99,7 @@ async function stolenTaps(page: Page): Promise<string[]> {
           else stolen.add(`${name(other)} takes taps from ${name(control)}`);
         }
       }
-      if (taken > all / 4 || taken > points * 0.6) stolen.add(`added tap areas take too much of ${name(control)}`);
+      if (taken > all / 5 || taken > points / 3) stolen.add(`added tap areas take too much of ${name(control)}`);
     }
     return [...stolen];
   });
@@ -141,7 +131,8 @@ for (const { width, height } of PHONES) {
         const drawn = (await menu.boundingBox())!;
         expect({ width: drawn.width, height: drawn.height }).toEqual({ width: 28, height: 28 });
         await expectReach44(menu);
-        await expectTall44(phase);
+        // The phase chip keeps main's size: an added area would cover more of the card it lies over.
+        expect(await phase.evaluate((chip) => getComputedStyle(chip, "::before").content)).toBe("none");
         await expectReach44(hand);
         if (seats > 2) {
           await expectReach44(page.getByRole("button", { name: /active opponent/ }));
