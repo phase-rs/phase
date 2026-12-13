@@ -124,6 +124,21 @@ afterEach(() => {
   viewport(originalViewport.width, originalViewport.height);
 });
 
+it("leaves a touch-sized scrollable card body in a minimum-height dock", () => {
+  safe = 0;
+  prompt = false;
+  resize(568, 320, true);
+  boardRect = new DOMRect(368, 0, 200, 98);
+  setGameStoreForTest({ gameState: gameStateFactory.withPlayers(0, 1).withStack(buildStackEntry()).build() });
+  render(
+    <div data-stack-dock="" data-testid="geometry-board">
+      <StackDisplay effectiveMultiplayerBoardLayout="focused" onDockWidth={vi.fn()} />
+    </div>,
+  );
+  expect(measurePanel().height - 44 - 2).toBeGreaterThanOrEqual(44);
+  expect(screen.getByTestId("stack-pile-scroller")).toHaveClass("overflow-y-auto");
+});
+
 const cases = (["left", "right"] as const).flatMap((dock) =>
   [0.5, 1, 1.5, 2].flatMap((scale) =>
     // Phones, iPad widths in both orientations (744, 768, 820, 1024, 1180, 1366) and desktops.
@@ -343,6 +358,30 @@ it("preserves screen position across both anchor axes, moves from the original g
   expect(usePreferencesStore.getState().flexLayout.widgets.stackPanel).toEqual({ dx: 110, dy: 96 });
   act(() => usePreferencesStore.getState().setFlexWidgetOffset("stackPanel", { dx: 60, dy: 80 }));
   expect(position()).toEqual({ x: 200, y: 250 });
+});
+
+it("reprojects a held rail on rotation, including later samples using the old constraints", () => {
+  useUiStore.setState({ flexEditMode: true });
+  const saved = { dx: 0, dy: -60 };
+  usePreferencesStore.getState().setFlexWidgetOffset("actionRail", saved);
+  const { result, rerender } = renderHook(
+    (top: number) => useDraggableWidget({ kind: "widget", key: "actionRail" }, { left: 0, right: 0, top, bottom: 0 }),
+    { initialProps: -240 },
+  );
+  act(() => {
+    result.current.onDragStart(new MouseEvent("mousedown"), panInfo(0, 0));
+    result.current.y.set(-200);
+  });
+  expect(result.current.y.get()).toBe(-200);
+  rerender(-100);
+  expect(result.current.y.get()).toBe(-100);
+  rerender(0);
+  expect(result.current.y.get()).toBe(0);
+  act(() => result.current.y.set(-181));
+  expect(result.current.y.get()).toBe(0);
+  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual(saved);
+  act(() => result.current.onDragEnd());
+  expect(usePreferencesStore.getState().flexLayout.widgets.actionRail).toEqual({ dx: 0, dy: 0 });
 });
 
 it("projects the rail into the reserved runway before drag and persists only legal drops", () => {

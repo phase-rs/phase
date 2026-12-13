@@ -8,7 +8,7 @@ import { useResolvedGridRows, useResolvedSplitGridRows } from "../../../hooks/us
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 
 const VH = 1000; // round viewport height for easy arithmetic
-const seam = { top: 500, left: 0, width: 1200, size: 100, bandHeight: VH };
+const seam = { top: 500, left: 0, width: 1200, size: 100, bandHeight: VH, limits: { min: 0, max: VH, compact: false } };
 
 describe("resizeBand", () => {
   it("grows the band by the drag delta and keeps pct/pxCap in agreement", () => {
@@ -200,6 +200,26 @@ describe("saved grid boundary", () => {
     expect(usePreferencesStore.getState().flexLayout.gridBands[
       test.side === "top" ? "bottom" : "top"
     ]).toEqual(test.sibling);
+  });
+
+  it("leaves saved intent alone at an unreachable floor and clamps a shrinking drag to the live minimum", () => {
+    const props = { ...seam, side: "bottom" as const, size: 420, limits: { ...seam.limits, min: 420 } };
+    const view = render(createElement(ZoneSplitter, props));
+    const grip = screen.getByRole("separator");
+    Object.defineProperty(grip, "setPointerCapture", { configurable: true, value: vi.fn() });
+    const saved = () => usePreferencesStore.getState().flexLayout.gridBands.bottom;
+    const original = saved();
+    fireEvent.pointerDown(grip, { pointerId: 1, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 1, clientY: 400 });
+    expect(saved()).toEqual(original);
+    view.rerender(createElement(ZoneSplitter, { ...props, size: 160, limits: { ...seam.limits, min: 160 } }));
+    fireEvent.pointerDown(grip, { pointerId: 2, clientY: 500 });
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 590 });
+    expect(saved()).toEqual(original);
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 460 });
+    expect(saved()).toEqual({ pct: 20, pxCap: 200 });
+    fireEvent.pointerMove(grip, { pointerId: 2, clientY: 590 });
+    expect(saved()).toEqual({ pct: 16, pxCap: 160 });
   });
 
   it("stores reference caps through a real 4K splitter drag, not doubled pixels", () => {

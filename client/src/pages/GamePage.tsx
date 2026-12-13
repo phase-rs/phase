@@ -1760,14 +1760,17 @@ function GamePageContent({
       <DebugModeBanner />
       <PhaseTick />
 
-      <FlexEditOverlay bandHeight={plan.bandHeight} />
+      <FlexEditOverlay bandHeight={plan.bandHeight} bandLimits={plan.bandLimits} />
       {/* The log, safe edges, banners and edit toolbar are outside this frame.
           Only its allocated tracks, never its children, size the board. */}
       <div
         ref={layout.root}
+        className={`relative min-h-0 min-w-0 flex-1${plan.frameScroll ? " overflow-y-auto overscroll-contain [scrollbar-width:none]" : ""}`}
+      >
+      <div
         data-board-grid=""
         className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-h-0 min-w-0 flex-1${isReconnecting ? " pointer-events-none [--tap-through-events:none]" : ""}`}
-        style={{ gridTemplateRows, gridTemplateColumns }}
+        style={{ gridTemplateRows, gridTemplateColumns, height: plan.frameHeight }}
       >
         {/* Background layer for the table wash: the battlefield row's own box,
             painted under every row, so the wash sits behind the hand, the slim
@@ -1956,6 +1959,7 @@ function GamePageContent({
 
         <div
           data-action-dock=""
+          inert={isReconnecting}
           className={`absolute z-[34] flex items-center ${plan.railScroll ? "flex-col-reverse overflow-y-auto overscroll-contain thin-scrollbar" : "pointer-events-none flex-col justify-end"}`}
           style={{
             left: rail.x, width: rail.width, bottom: 0, height: rail.height + plan.railRunway,
@@ -1969,7 +1973,7 @@ function GamePageContent({
         maxScale={railMaxScale}
         offsetBounds={{ left: 0, right: 0, top: -plan.railRunway, bottom: 0 }}
         resizeCorner="bl"
-        className="pointer-events-none relative flex shrink-0 flex-col items-end gap-1.5 max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2 [&_button:enabled]:pointer-events-auto [&_.group]:pointer-events-auto"
+        className="pointer-events-none relative flex shrink-0 flex-col items-end gap-1.5 max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2 [&_button:enabled]:[pointer-events:var(--tap-through-events,auto)] [&_.group]:[pointer-events:var(--tap-through-events,auto)]"
         style={{
           width: plan.railInline,
           alignSelf: "flex-end",
@@ -2052,6 +2056,7 @@ function GamePageContent({
         </div>
       </DraggableWidget>
         </div>
+      </div>
       </div>
       </div>
 

@@ -6,6 +6,9 @@ import { useUiStore } from "../../stores/uiStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FLEX_PRESETS } from "./presets.ts";
 import { ZoneSplitter } from "./ZoneSplitter.tsx";
+import type { LayoutPlan } from "./gameLayout.ts";
+
+type FlexEditOverlayProps = Pick<LayoutPlan, "bandHeight" | "bandLimits">;
 
 /** Widget zones the overlay outlines + labels (the `data-flex-zone` values that
  *  map to a `settings:flexLayout.zones.*` key). The board tracks used only for
@@ -76,7 +79,7 @@ function measure(): Measured {
  *  the widget drags it enables — only the toolbar and the splitters capture
  *  pointers. Sits at the top of the stack (z-[70]+) above the game log (z-[60])
  *  and hovered cards (z-60) so it can annotate every target. */
-function FlexEditOverlayInner({ bandHeight }: { bandHeight: number }) {
+function FlexEditOverlayInner({ bandHeight, bandLimits }: FlexEditOverlayProps) {
   const { t } = useTranslation("settings");
   const setFlexEditMode = useUiStore((s) => s.setFlexEditMode);
   const applyFlexPreset = usePreferencesStore((s) => s.applyFlexPreset);
@@ -143,10 +146,10 @@ function FlexEditOverlayInner({ bandHeight }: { bandHeight: number }) {
           lands↔support width grip is no longer here — it rides the cell as a
           ColumnEdgeHandle (order-aware), rendered by PlayerArea. */}
       {m.topBoundary != null && m.topSize > 0 && (
-        <ZoneSplitter side="top" top={m.topBoundary} left={m.left} width={m.width} size={m.topSize} bandHeight={bandHeight} />
+        <ZoneSplitter side="top" top={m.topBoundary} left={m.left} width={m.width} size={m.topSize} bandHeight={bandHeight} limits={bandLimits.top} />
       )}
       {m.bottomBoundary != null && (
-        <ZoneSplitter side="bottom" top={m.bottomBoundary} left={m.left} width={m.width} size={m.bottomSize} bandHeight={bandHeight} />
+        <ZoneSplitter side="bottom" top={m.bottomBoundary} left={m.left} width={m.width} size={m.bottomSize} bandHeight={bandHeight} limits={bandLimits.bottom} />
       )}
 
       {/* Toolbar. */}
@@ -196,8 +199,8 @@ function FlexEditOverlayInner({ bandHeight }: { bandHeight: number }) {
 /** Gate wrapper: render nothing (and run no measurement effects) outside edit
  *  mode. Split so the hooks in {@link FlexEditOverlayInner} never run when the
  *  feature is off. */
-export function FlexEditOverlay({ bandHeight }: { bandHeight: number }) {
+export function FlexEditOverlay(props: FlexEditOverlayProps) {
   const flexEditMode = useUiStore((s) => s.flexEditMode);
   if (!flexEditMode) return null;
-  return <FlexEditOverlayInner bandHeight={bandHeight} />;
+  return <FlexEditOverlayInner {...props} />;
 }

@@ -1,5 +1,8 @@
-import type { CappedTrack, GridBands } from "../../stores/preferencesStore.ts";
+import type { GridBands } from "../../stores/preferencesStore.ts";
 import type { HandDemand } from "../hand/handFanPresentation.ts";
+import { MINI_CARD_H } from "../board/boardSizing.ts";
+import { STACK_MIN_DOCK_PX } from "../stack/stackLayout.ts";
+import { bandPixels, type BandLimits } from "./gridBandMath.ts";
 
 export interface Size { width: number; height: number }
 export interface LayoutRect extends Size { x: number; y: number }
@@ -35,6 +38,9 @@ export interface LayoutPlan {
   fanReach: number;
   fanWidth: number;
   bandHeight: number;
+  frameHeight: number;
+  frameScroll: boolean;
+  bandLimits: Record<keyof GridBands, BandLimits>;
   gridTemplateColumns: string;
   gridTemplateRows: string;
 }
@@ -55,8 +61,18 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const railScale = Math.min(input.railScale, portrait ? 1 : Math.max(1, spare / railInline));
   const railWidth = portrait ? width : Math.min(width, Math.ceil(railInline * railScale) + 2 * gap);
   const naturalHeight = Math.ceil(input.railHeight * railScale) + 2 * gap;
-  const maxHeight = portrait ? Math.floor(height * 0.4)
-    : stackWidth && stackSide === "right" ? Math.max(0, height - 136) : height;
+  const stackOnRight = stackSide === "right";
+  // Two seats need a creature and a support track each, plus the combat
+  // divider. The split band leaves 40% for the local seat. A short log-open
+  // column scrolls this minimum instead of clipping both rows into the HUD.
+  const seatMinimum = 2 * MINI_CARD_H;
+  const fieldMinimum = (input.split ? Math.ceil(seatMinimum / 0.4) : 2 * seatMinimum) + 10;
+  // When the frame has to scroll anyway, keep the opponent piles (53px)
+  // above the first seat. Otherwise preserve the compact band's saved size.
+  const topMin = !input.split && mobile && compact && height < fieldMinimum + piles.height + 53 ? 53 : 0;
+  const columnFloor = fieldMinimum + topMin + piles.height;
+  const maxHeight = Math.max(44 + 2 * gap, portrait ? Math.floor(height * 0.4)
+    : Math.max(height, columnFloor) - (stackWidth && stackOnRight ? STACK_MIN_DOCK_PX : 0));
   const railHeight = Math.min(naturalHeight, maxHeight);
   const railBelow = portrait ? railHeight : 0;
   const handWidth = width - (portrait ? 0 : railWidth);
@@ -64,47 +80,56 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
 
   // The anchor is independent of the live band: growing it opens space *above*
   // the hand. The reach additionally includes tilt, lift and departing cards.
-  const ribbon = Math.min(height * (mobile && compact ? 0.26 : 0.18), 150 * scale);
+  const ribbon = mobile && compact ? Math.max(68, Math.min(height * 0.26, 150 * scale))
+    : Math.min(height * 0.18, 150 * scale);
   const fanAnchor = Math.ceil(bar + (portrait ? hand.cardHeight + 52
     : bar ? Math.min(ribbon + hand.cardHeight / 4, hand.cardHeight + 48) : ribbon));
   const fanReach = Math.max(hand.organizer ? fanAnchor + 10 : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   const handFloor = Math.max(bar, piles.height, fanReach, input.heldReach);
-  const track = (band: CappedTrack, available: number) => Math.min(
-    available * band.pct / 100, compact ? Infinity : band.pxCap * scale,
-  );
   // A short rail shares the bottom band. A tall one costs less board space
   // beside it. Keep a small dead band so rounding cannot flip the choice.
-  const shared = Math.max(handFloor, track(input.bands.bottom, height));
+  const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
   const sideDock = !portrait && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
   const rightDock = sideDock ? railWidth : 0;
-  const stackOnRight = stackSide === "right";
   const stackSharesRail = stackOnRight && sideDock;
-  // Keep the stack header and its two 44px buttons intact. On a portrait
-  // phone the same scrollable panel takes a row rather than crushing the board.
-  const stackBelow = stackWidth > 0 && width - rightDock < 320 + (stackSharesRail ? 0 : Math.min(200, stackWidth));
-  const stackRow = stackBelow ? Math.min(160, Math.max(64, Math.floor((height - railBelow - handFloor) / 3))) : 0;
-  const stackRoom = width - (stackSharesRail ? 0 : rightDock) - 320;
+  // A short landscape phone can put the stack directly above the rail
+  // without losing another column, even when the field is narrower than 320.
+  const stackBelow = stackWidth > 0 && !stackSharesRail
+    && (width - rightDock < 320 + Math.min(200, stackWidth) || (!stackOnRight && height - handFloor < STACK_MIN_DOCK_PX + 60));
+  const stackRow = stackBelow
+    ? Math.min(160, Math.max(STACK_MIN_DOCK_PX, Math.floor((height - railBelow - handFloor) / 3))) : 0;
+  const stackRoom = stackSharesRail ? Math.max(rightDock, width - 320) : width - rightDock - 320;
   const stackInline = stackBelow ? 0 : Math.max(0, Math.min(stackWidth, stackRoom, Math.max(200, Math.floor(width * 0.3))));
   const left = stackOnRight ? 0 : stackInline;
   const right = Math.max(rightDock, stackOnRight ? stackInline : 0);
-  const bandHeight = Math.max(0, height - railBelow - stackRow);
-  const bottom = Math.min(bandHeight, Math.max(handFloor, track(input.bands.bottom, bandHeight),
-    sideDock || portrait ? 0 : railHeight));
-  const top = input.split ? 0 : Math.min(track(input.bands.top, bandHeight), Math.max(0, bandHeight - bottom - 96));
+
+  // Neither saved bands nor intrinsic chrome may eat the field. When the log
+  // or toolbar leaves less than the functional minima, scroll the independent
+  // outer viewport, not a zero-height field or a header-only stack.
+  const bottomMin = Math.max(handFloor, sideDock || portrait ? 0 : railHeight);
+  const frameHeight = Math.max(height, railBelow + stackRow + bottomMin + fieldMinimum + topMin,
+    railHeight + (stackSharesRail && stackWidth ? STACK_MIN_DOCK_PX : 0));
+  const bandHeight = frameHeight - railBelow - stackRow;
+  const bottomMax = bandHeight - fieldMinimum - topMin;
+  const bottom = Math.min(bottomMax, Math.max(bottomMin, bandPixels(input.bands.bottom, bandHeight, scale, compact)));
+  const topMax = Math.max(topMin, bandHeight - fieldMinimum - bottom);
+  const top = input.split ? 0 : Math.max(topMin, Math.min(bandPixels(input.bands.top, bandHeight, scale, compact), topMax));
   const boardHeight = bandHeight - bottom - top;
   const battlefield = { x: left, y: top, width: width - left - right, height: boardHeight };
-  const rail = { x: width - railWidth, y: height - railHeight, width: railWidth, height: railHeight };
+  const rail = { x: width - railWidth, y: frameHeight - railHeight, width: railWidth, height: railHeight };
   const stack = stackBelow
     ? { x: 0, y: top + boardHeight, width: width - rightDock, height: stackRow }
     : { x: stackOnRight ? width - stackInline : 0, y: 0, width: stackInline,
-        height: Math.min(top + boardHeight, stackSharesRail ? rail.y : height) };
+        height: Math.min(top + boardHeight, stackSharesRail ? rail.y : frameHeight) };
   const railRunway = sideDock && (!stackSharesRail || !stackWidth) ? rail.y
-    : portrait ? 0 : Math.max(0, rail.y - (height - bottom));
+    : portrait ? 0 : Math.max(0, rail.y - (frameHeight - bottom));
   return {
-    battlefield, stack, rail, sideDock, railScale, railInline, railRunway,
+    battlefield, stack, rail, sideDock, railScale, railInline, railRunway, frameHeight,
+    frameScroll: frameHeight > height,
+    bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
-    hand: { x: 0, y: height - bottom - railBelow, width: handWidth, height: bottom },
+    hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
     fanAnchor, fanReach, fanWidth, bandHeight,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,
     gridTemplateRows: `${top}px minmax(0,1fr) ${stackRow}px ${bottom}px ${railBelow}px`,

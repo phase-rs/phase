@@ -591,14 +591,18 @@ describe("GamePage — cEDH bracket-violation blocking modal", () => {
   it("gates board input, tap-through included, only while reconnecting", () => {
     renderGamePage();
     const grid = () => document.querySelector<HTMLElement>("[data-board-grid]")!;
+    const dock = () => grid().querySelector("[data-action-dock]");
     expect(grid().className).not.toContain("pointer-events-none");
+    expect(dock()).not.toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnecting", attempt: 1, maxAttempts: 3 }));
     // handTaps.spec.ts proves what these two classes block in a real browser.
     expect(grid().className).toContain("pointer-events-none [--tap-through-events:none]");
+    expect(dock()).toHaveAttribute("inert");
 
     act(() => capturedOnWsEvent?.({ type: "reconnected", inGame: true }));
     expect(grid().className).not.toContain("tap-through-events");
+    expect(dock()).not.toHaveAttribute("inert");
   });
 
   it("passes Two-Headed Giant to GameProvider for a direct local URL", () => {

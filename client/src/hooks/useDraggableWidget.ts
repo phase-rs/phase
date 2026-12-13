@@ -124,6 +124,24 @@ export function useDraggableWidget(
     return { x: rect.left - matrix.e, y: rect.top - matrix.f };
   }, []);
 
+  // Framer caches object constraints at pointer-down and renders a sample
+  // before calling onDrag. Project both a stationary hold on a new layout
+  // and subsequent writes made with the obsolete gesture-start bounds.
+  useLayoutEffect(() => {
+    if (!rail || left === undefined || right === undefined || top === undefined || bottom === undefined) return;
+    const projectX = (value: number) => {
+      if (value < left || value > right) x.set(Math.max(left, Math.min(right, value)));
+    };
+    const projectY = (value: number) => {
+      if (value < top || value > bottom) y.set(Math.max(top, Math.min(bottom, value)));
+    };
+    projectX(x.get());
+    projectY(y.get());
+    const stopX = x.on("change", projectX);
+    const stopY = y.on("change", projectY);
+    return () => { stopX(); stopY(); };
+  }, [rail, left, right, top, bottom, x, y]);
+
   // CSS anchors can change even when the four translation limits do not.
   // Compensate every layout commit before paint without refitting the hold.
   useLayoutEffect(() => {

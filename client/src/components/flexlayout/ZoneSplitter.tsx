@@ -2,7 +2,7 @@ import { useRef } from "react";
 
 import { defaultFlexLayout, usePreferencesStore, type CappedTrack } from "../../stores/preferencesStore.ts";
 import { screenScale } from "../../utils/screenScale.ts";
-import { resizeBand } from "./gridBandMath.ts";
+import { bandPixels, canResizeBand, resizeBand, type BandLimits } from "./gridBandMath.ts";
 import { SplitterHandle } from "./SplitterHandle.tsx";
 
 /** Default band tracks (computed once) — the snap-home target for band resizes. */
@@ -19,6 +19,7 @@ interface ZoneSplitterProps {
   width: number;
   size: number;
   bandHeight: number;
+  limits: BandLimits;
 }
 
 /**
@@ -27,13 +28,14 @@ interface ZoneSplitterProps {
  * absorbs the change. Positioned by {@link FlexEditOverlay} at the measured
  * boundary, so it never needs to know the grid geometry itself.
  */
-export function ZoneSplitter({ side, top, left, width, size, bandHeight }: ZoneSplitterProps) {
+export function ZoneSplitter({ side, top, left, width, size, bandHeight, limits }: ZoneSplitterProps) {
+  const enabled = canResizeBand(limits, bandHeight);
   const setFlexBand = usePreferencesStore((s) => s.setFlexBand);
   const startRef = useRef<{ y: number; track: CappedTrack; height: number; pointerId: number } | null>(null);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only the primary button (a finger or pen contact reports it too) starts or takes over a drag.
-    if (e.button > 0 || bandHeight <= 0) return;
+    if (e.button > 0 || !enabled) return;
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
     startRef.current = {
       y: e.clientY,
@@ -56,7 +58,13 @@ export function ZoneSplitter({ side, top, left, width, size, bandHeight }: ZoneS
     const dragY = e.clientY - start.y;
     // Top boundary grows downward; bottom boundary grows upward.
     const deltaPx = side === "top" ? dragY : -dragY;
-    setFlexBand(side, resizeBand(start.track, deltaPx, start.height, DEFAULT_BANDS[side], screenScale()));
+    if (!enabled || bandHeight !== start.height) return;
+    const scale = screenScale();
+    const track = resizeBand(start.track, deltaPx, bandHeight, DEFAULT_BANDS[side], scale, limits);
+    const saved = usePreferencesStore.getState().flexLayout.gridBands[side];
+    const visible = Math.max(limits.min, Math.min(limits.max, bandPixels(saved, bandHeight, scale, limits.compact)));
+    // A drag into the content floor must not erase intent saved on a larger display.
+    if (Math.abs(bandPixels(track, bandHeight, scale, limits.compact) - visible) > 0.01) setFlexBand(side, track);
   };
 
   // Only the pointer that owns the drag (the latest press) moves or ends it; another's release or cancel leaves it running.
@@ -70,6 +78,7 @@ export function ZoneSplitter({ side, top, left, width, size, bandHeight }: ZoneS
     <div
       role="separator"
       aria-orientation="horizontal"
+      aria-disabled={!enabled}
       data-flex-splitter={side}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -79,7 +88,7 @@ export function ZoneSplitter({ side, top, left, width, size, bandHeight }: ZoneS
       onPointerCancel={handlePointerUp}
       // Capture can be lost with neither of those; a no-op after them.
       onLostPointerCapture={handlePointerUp}
-      className="group fixed inset-x-0 z-[71] flex h-6 -translate-y-1/2 cursor-row-resize touch-none items-center justify-center"
+      className="group fixed inset-x-0 z-[71] flex h-6 -translate-y-1/2 cursor-row-resize touch-none items-center justify-center aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
       style={{ top, left, width }}
     >
       <SplitterHandle orientation="horizontal" />

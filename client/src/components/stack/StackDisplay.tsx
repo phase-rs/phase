@@ -5,6 +5,9 @@ import { useTranslation } from "react-i18next";
 import { stackCalloutFitsBeside } from "./stackCalloutArea.ts";
 import { StackEntry } from "./StackEntry.tsx";
 import {
+  STACK_BORDER_PX as PANEL_BORDER_HEIGHT,
+  STACK_HEADER_PX as PANEL_HEADER_HEIGHT,
+  STACK_MIN_PANEL_PX,
   STACK_STAGGER_X_PX, STACK_TOGGLE_ROOM_QUERY, stackCalloutToggleBox, stackCalloutToggleHitBox, stackFanStepPx, stackToggleHolesClipPath,
 } from "./stackLayout.ts";
 import { useMediaQuery } from "../../hooks/useMediaQuery.ts";
@@ -65,7 +68,6 @@ const STACK_CALLOUT_HOVER_GRACE_MS = 250;
 /** How long the pointer rests on a covered card before it takes the hover (and is raised). */
 const STACK_COVERED_HOVER_REST_MS = 150;
 const PANEL_PADDING_Y = 14;
-const PANEL_HEADER_HEIGHT = 44;
 // The entire collapsed tab remains on screen at either dock edge.
 const COLLAPSED_PEEK_PX = 44;
 const STACK_RIGHT_OFFSET_PX = 112;
@@ -76,8 +78,6 @@ const VERTICAL_VIEWPORT_INSET = 12;
 const TARGETING_PROMPT_GAP = 8;
 // Gap kept between the panel's bottom and the top of the action rail below it.
 const ACTION_RAIL_GAP = 8;
-// The panel's border (`border`, 1px on each edge) takes this much of its height.
-const PANEL_BORDER_HEIGHT = 2;
 // The least the panel shrinks to: its header inside its border.
 const MIN_PANEL_HEIGHT = PANEL_HEADER_HEIGHT + PANEL_BORDER_HEIGHT;
 // The Flex Layout zones of this panel and of the action rail: the `flexZone`
@@ -128,6 +128,8 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     const originTop = boardRect?.top ?? 0;
     const width = boardRect?.width ?? viewport.width;
     const height = boardRect?.height ?? viewport.height;
+    const inset = dock ? Math.min(VERTICAL_VIEWPORT_INSET, Math.max(0, (height - STACK_MIN_PANEL_PX) / 2))
+      : VERTICAL_VIEWPORT_INSET;
     const style = getComputedStyle(panel);
     const safe = (edge: string) => Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0;
     const rail = dock ? null : document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
@@ -142,11 +144,11 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       // Persistent chrome paints above the stack. A shortened board or saved
       // horizontal offset must not put the header behind its menu/badge row.
       top: Math.max(
-        Math.max(0, -originTop) + Math.max(VERTICAL_VIEWPORT_INSET, safe("top")),
+        dock ? inset : Math.max(0, -originTop) + Math.max(inset, safe("top")),
         menuRect && menuRect.left < panelRect.right && menuRect.right > panelRect.left
           ? menuRect.bottom - originTop + TARGETING_PROMPT_GAP : 0,
       ),
-      bottom: Math.min(height, viewport.height - originTop) - Math.max(VERTICAL_VIEWPORT_INSET, safe("bottom")),
+      bottom: dock ? height - inset : Math.min(height, viewport.height - originTop) - Math.max(inset, safe("bottom")),
       left: Math.max(0, -originLeft) + safe("left"),
       right: Math.min(width, viewport.width - originLeft) - safe("right"),
       // Resolved CSS edges retain fractions that offsetLeft rounds away.
@@ -686,18 +688,15 @@ export function StackDisplay({
   const headerFloor = headerClearsPrompt
     ? boardTopInset
     : Math.max(boardTopInset, promptBottom + TARGETING_PROMPT_GAP);
-  // If the prompt leaves no room at all, keeping the header inside the board
-  // takes precedence; the pile still scrolls in whatever space remains.
+  // A game dock guarantees the header AND a usable slice of the pile.
+  // Standalone displays still have to share the viewport with overlays.
+  const minimumHeight = onDockWidth ? STACK_MIN_PANEL_PX : MIN_PANEL_HEIGHT;
   const panelTopPx = Math.min(
-    Math.max(viewportTopPx, headerFloor), Math.max(boardTopInset, boardBottomLimit - MIN_PANEL_HEIGHT),
+    Math.max(viewportTopPx, headerFloor), Math.max(boardTopInset, boardBottomLimit - minimumHeight),
   );
-  // The panel ends at the bottom limit at the latest, and its pile scrolls in
-  // whatever room that leaves. Pushed down under a targeting prompt, it can
-  // have less room than its header: it keeps the header then, whose controls
-  // collapse the panel or move it to the other side.
   const panelHeight = Math.min(
     fullPanelHeight,
-    Math.max(MIN_PANEL_HEIGHT, panelBottomLimitPx - panelTopPx),
+    Math.max(minimumHeight, panelBottomLimitPx - panelTopPx),
   );
   // Fit the saved translation to this same rectangle, not the viewport. These
   // are render/drag bounds only: resizing must not rewrite the saved offset.

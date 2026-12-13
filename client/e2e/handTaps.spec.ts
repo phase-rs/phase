@@ -403,6 +403,19 @@ for (const [name, viewport, touch] of [["touch", { width: 768, height: 1024 }, t
   test.describe(`the reconnect gate, ${name}`, () => {
     test.use({ viewport, hasTouch: touch, isMobile: touch });
 
+    test("enabled rail buttons and tooltip groups yield to the reconnect gate", async ({ page }) => {
+      await loadBoard(page, 7);
+      const grid = page.locator("[data-board-grid]");
+      const controls = grid.locator('[data-flex-zone="actionRail"] :is(button:enabled, .group):visible');
+      const interactive = () => controls.evaluateAll((nodes) => nodes.filter((node) =>
+        getComputedStyle(node).pointerEvents !== "none").length);
+      await expect.poll(interactive).toBeGreaterThan(0);
+      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      expect(await interactive()).toBe(0);
+      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      await expect.poll(interactive).toBeGreaterThan(0);
+    });
+
     test("an opponent's card and the hand take nothing while gated, and work again after", async ({ page }) => {
       await loadBoard(page, 7);
       const grid = page.locator("[data-board-grid]");

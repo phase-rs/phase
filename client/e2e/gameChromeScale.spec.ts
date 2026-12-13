@@ -1797,6 +1797,44 @@ async function dragIntoBattlefield(page: Page) {
   await expectRailOutsideBoard(page);
 }
 
+test("short landscape with the log open keeps a scrollable stack body and a reachable action", async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await loadBoard(page, { seats: 4, scene: "stack", layout: "split" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Game log panel" })).toBeVisible();
+  const pile = page.getByTestId("stack-pile-scroller");
+  await expect.poll(() => pile.evaluate((el) => el.clientHeight)).toBeGreaterThanOrEqual(44);
+  await expect.poll(() => pile.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await pile.hover();
+  await page.mouse.wheel(0, -300);
+  await expect.poll(() => pile.evaluate((el) => el.scrollTop)).toBe(0);
+  await expectRailOutsideBoard(page);
+  await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
+});
+
+test("a held rail loses its vertical runway on rotation, before pointer-up", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 1200 });
+  await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale: 2 });
+  await openCustomizeLayout(page);
+  const rail = page.locator('[data-flex-zone="actionRail"]');
+  const box = (await rail.boundingBox())!;
+  const dy = () => rail.evaluate((node) => {
+    const transform = getComputedStyle(node).transform;
+    return transform === "none" ? 0 : new DOMMatrixReadOnly(transform).f;
+  });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height - 24);
+  await page.mouse.down();
+  await page.mouse.move(550, 640, { steps: 12 });
+  await expect.poll(dy).toBeLessThan(-80);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect.poll(dy).toBe(0);
+  await page.mouse.move(170, 240, { steps: 6 });
+  await expect.poll(dy).toBe(0);
+  await page.mouse.up();
+  await expect.poll(dy).toBe(0);
+});
+
 const railHintCases = [
   { hint: "flow", railScale: 1, dismissedHints: [], viewport: { width: 1600, height: 1200 } },
   { hint: "flow", railScale: 2, dismissedHints: [], viewport: { width: 1600, height: 1400 } },

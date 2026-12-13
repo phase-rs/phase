@@ -43,6 +43,29 @@ describe("game column reservations", () => {
     },
   );
 
+  it("shares the side dock at 568×320 with the log taking half the height", () => {
+    const plan = resolveGameLayout({ ...inputs(568, 160), stackWidth: 200, railHeight: 200 });
+    expect(plan.stack.height).toBeGreaterThanOrEqual(98);
+    expect(plan.stack.width).toBeGreaterThanOrEqual(200);
+    expect(plan.rail.height).toBeGreaterThanOrEqual(56);
+    expect(plan.battlefield.height).toBeGreaterThanOrEqual(186);
+    expect(plan.frameScroll).toBe(true);
+    expect(plan.frameHeight).toBeGreaterThan(160);
+    expect(intersects(plan.rail, plan.stack)).toBe(false);
+    expect(intersects(plan.stack, plan.battlefield)).toBe(false);
+  });
+
+  it("keeps the field reachable when simultaneous reservations exceed the viewport", () => {
+    // A portrait viewport shortened by an open log and edit toolbar.
+    const plan = resolveGameLayout({ ...inputs(375, 812), height: 240, stackWidth: 200, heldReach: 160 });
+    expect(plan.frameScroll).toBe(true);
+    expect(plan.battlefield.height).toBeGreaterThanOrEqual(96);
+    expect(plan.hand.height).toBeGreaterThanOrEqual(160);
+    expect(plan.stack.height).toBeGreaterThanOrEqual(98);
+    expect(plan.stack.y + plan.stack.height).toBeLessThanOrEqual(plan.hand.y);
+    expect(plan.hand.y + plan.hand.height).toBeLessThanOrEqual(plan.rail.y);
+  });
+
   it("fits the scaled bar, piles and fan in a log-narrowed desktop column", () => {
     const p = resolveGameLayout({ ...inputs(1024, 768), width: 704, railScale: 2 });
     expect(p.railScale).toBeLessThan(2);
