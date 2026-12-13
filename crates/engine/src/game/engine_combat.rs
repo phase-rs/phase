@@ -886,9 +886,11 @@ fn accept_combat_tax(
             // were already checked BEFORE costs were paid, so the paid
             // declaration commits from the validated snapshot without
             // revalidation (mirroring the attack arm above): surviving pairs
-            // land, vanished ones establish nothing, and the settled payment
-            // stands (CR 509.1f forbids partial payments, so a fully-paid
-            // tax is never refunded or voided). An empty survivor list lands
+            // land, vanished ones establish nothing, and the paid tax commits
+            // with the declaration (CR 509.1f forbids partial payments). In a
+            // shared-turn combined declaration a teammate's payment stays
+            // provisional until the combined declaration completes; voiding
+            // the split cancels it (CR 733.1). An empty survivor list lands
             // as an empty declaration — never back through validation, where
             // a live floor (e.g. menace gained mid-payment) would see the
             // frozen pair and strand the paid tax.
