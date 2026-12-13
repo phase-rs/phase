@@ -15398,12 +15398,6 @@ impl GameState {
         ExtraPhaseId(id)
     }
 
-    /// CR 701.20e: `player` looks at `cards`, which are shown only to them (and to
-    /// whoever makes their decisions, CR 723.4). The one authority for a private
-    /// look: the audience remembers the identities and the journal records the
-    /// look, which closes the local Undo's window (`game::undo_window`) and bars a
-    /// CR 733.1 cast reversal while the cards are still in a library. It never
-    /// touches the public reveal sets, which every viewer reads.
     /// CR 708.9 + CR 702.37e + CR 702.168d + CR 701.40b + CR 701.58b + CR 702.106c:
     /// Records a transient public disclosure of a face-down object (turned face up,
     /// or revealed as it leaves the battlefield/stack) so local Undo cannot step
@@ -15422,6 +15416,12 @@ impl GameState {
             .expect("a face-down disclosure must have a live journal cause");
     }
 
+    /// CR 701.20e: `player` looks at `cards`, which are shown only to them (and to
+    /// whoever makes their decisions, CR 723.4). The one authority for a private
+    /// look: the audience remembers the identities and the journal records the
+    /// look, which closes the local Undo's window (`game::undo_window`) and bars a
+    /// CR 733.1 cast reversal while the cards are still in a library. It never
+    /// touches the public reveal sets, which every viewer reads.
     pub(crate) fn record_private_look(&mut self, player: PlayerId, cards: &[ObjectId]) {
         self.record_private_look_with_audience(player, cards, None);
     }

@@ -243,7 +243,8 @@ pub(crate) fn is_reversal_barrier(
         // a face-down object revealed on turn-up or departure closes local Undo
         // without creating a persistent reveal marker. It is NOT a library
         // barrier: CR 733.1's cast-reversal exception covers only library acts
-        // (and a move into a library is already caught by `ZoneChange`).
+        // (and a move into a library is caught when it is journaled as a resolved
+        // `ZoneChange` command).
         ResolvedRulesCommand::FaceDownDisclosure(_) => {
             matches!(scope, HiddenZoneScope::HiddenZones)
         }
