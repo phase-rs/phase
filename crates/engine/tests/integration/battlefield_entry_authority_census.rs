@@ -106,9 +106,9 @@
 //! 1. Its rule is `opens_module || next.trim_end().ends_with('{')`, so a `#[cfg(test)]` item whose
 //!    `fn` signature spans multiple lines (header ending in `(`) is never scoped. Live instance:
 //!    `trigger_matchers.rs`'s `#[cfg(test)] pub(crate) fn test_trigger_source_context(`.
-//! 2. It matches only the literal string `#[cfg(test)]`, so
-//!    `#[cfg(any(test, feature = "test-support"))]` is never scoped either. Live instance:
-//!    `ability.rs`'s `set_test_trigger_source_recursive`.
+//! 2. It scopes only a `cfg` predicate it can POSITIVELY identify as test-only (`test`, the
+//!    `test-support` feature, and `any`/`all` compositions of them), so a test-only item gated
+//!    any other way — a `cfg_attr`, a custom feature that only tests enable — scores production.
 //!
 //! Both are fail-CLOSED for THIS census because CONJUNCT 1 pins the production hit set as an EXACT
 //! per-file multiset in which absent files must not appear: a mis-scoped test hit can only ADD an

@@ -29,6 +29,9 @@ use crate::game::engine::{
     object_decision_source, period_sign_check, pinnable_mana_color, pinned_decisions_to_points,
     proliferate_pins, replay_bounded_offer, PeriodSign, PublicFinalizeMode, SimulationProbeGuard,
 };
+
+#[cfg(any(test, feature = "test-support"))]
+use crate::game::engine::MeasuredCascadeForTests;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::mana_payment::{select_convoke_taps, ConvokeTapOrder};
 use crate::game::play_trace::{
@@ -459,6 +462,12 @@ pub(crate) struct BoundedOfferParts {
     pub(crate) predicted_winner: Option<PlayerId>,
     /// The witness built with the other parking, performed beside the suggestion.
     pub(crate) other_suggestion: Option<DecisionTemplate>,
+    /// The production mint's own measured cascade, carried with the candidate through the
+    /// confirmer's selection and attached to the installing `ActionResult`
+    /// (`ActionResult::measured_cascade_for_tests`), so a test read names the installed offer's
+    /// cascade rather than a candidate the confirmer measured and refused or discarded.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) measured_cascade: Option<MeasuredCascadeForTests>,
 }
 
 /// The refusal of a span whose optional choices are not `holder`'s alone: more than one seat's
@@ -3090,7 +3099,10 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                 let offered = match replay_bounded_offer(
                     frame,
                     holder,
-                    &frames,
+                    crate::game::engine::ReplayInput {
+                        frames: &frames,
+                        events: &events[first_from..second_from],
+                    },
                     &declared,
                     cleanup,
                     repetition_growth.clone(),
