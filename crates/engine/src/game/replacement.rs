@@ -8694,6 +8694,21 @@ fn has_damage_prevention_restriction(
         })
 }
 
+/// CR 702.16e + CR 615.12: check whether protection prevents pending damage
+/// from the bound dealer. An unknown dealer supplies no protection match.
+pub fn protection_prevents_stack_damage(
+    state: &GameState,
+    source: Option<ObjectId>,
+    recipient: &GameObject,
+) -> bool {
+    source
+        .and_then(|id| state.objects.get(&id))
+        .is_some_and(|source| {
+            !has_damage_prevention_restriction(state, source.id, Some(recipient.id))
+                && crate::game::keywords::protection_prevents_from(state, recipient, source)
+        })
+}
+
 fn is_prevention_disabled(state: &GameState, proposed: &ProposedEvent) -> bool {
     let ProposedEvent::Damage {
         source_id, target, ..

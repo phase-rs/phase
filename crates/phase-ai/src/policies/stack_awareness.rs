@@ -2,7 +2,7 @@ use engine::game::effects::deal_damage::stack_damage_would_result_in_counters;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
-use engine::game::keywords::protection_prevents_from;
+use engine::game::replacement::protection_prevents_stack_damage;
 use engine::types::ability::{Effect, QuantityExpr, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -518,11 +518,9 @@ pub(crate) fn nodes_acting_on(
 /// CR 120.3: what a `DealDamage` node with a fixed amount does to `object`, on
 /// the scale [`outcome_is_lethal`] judges. `None` for any other node.
 ///
-/// The damage of a node that names no other source (`damage_source: None`) is
-/// dealt by the node's own source: its deathtouch (CR 702.2b), wither and
-/// infect (CR 120.3d) are read, and `object`'s protection from it prevents the
-/// damage (CR 702.16e). The engine classifies whether the damage produces
-/// counters, including damage attributed to an explicit source.
+/// CR 702.16e + CR 120.3d + CR 702.2b: use the bound dealer for protection
+/// prevention, the damage result, and deathtouch. Recipient-wide statics can
+/// still change the damage result when the dealer is unknown.
 pub(crate) fn node_damage(
     state: &GameState,
     reach: &NodeReach<'_>,
@@ -531,21 +529,16 @@ pub(crate) fn node_damage(
     let node = reach.node;
     let Effect::DealDamage {
         amount: QuantityExpr::Fixed { value },
-        damage_source,
         ..
     } = &node.effect
     else {
         return None;
     };
     let amount = u32::try_from(*value).unwrap_or(0);
-    let source = damage_source
-        .is_none()
-        .then(|| state.objects.get(&node.source_id))
-        .flatten();
-    // CR 702.16e: protection prevents the damage.
-    if source.is_some_and(|source| protection_prevents_from(state, object, source)) {
+    if protection_prevents_stack_damage(state, reach.damage_source, object) {
         return Some(DamageOutcome::default());
     }
+    let source = reach.damage_source.and_then(|id| state.objects.get(&id));
     // CR 120.3d: wither and infect damage is dealt to a creature as counters.
     let as_counters = stack_damage_would_result_in_counters(
         state,
@@ -1848,11 +1841,16 @@ mod tests {
     }
 
     #[test]
-    fn torment_makes_asmo_self_damage_lethal_to_darksteel_myr() {
+    fn asmo_self_damage_uses_the_myrs_infect_and_protection() {
         use engine::game::ability_utils::build_resolved_from_def_with_targets;
-        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::keywords::ProtectionTarget;
 
-        for torment in [false, true] {
+        for (torment, infect, protection, expected_counters) in [
+            (false, true, false, 6),
+            (false, true, true, 0),
+            (false, false, false, 0),
+            (true, false, false, 6),
+        ] {
             let mut scenario = GameScenario::new();
             let myr = scenario
                 .add_creature_from_oracle(
@@ -1882,6 +1880,12 @@ mod tests {
             }
             let mut runner = scenario.build();
             let state = runner.state_mut();
+            let artifact = state.objects.get_mut(&myr).expect("Darksteel Myr");
+            artifact.base_card_types.core_types.push(CoreType::Artifact);
+            // Model the keyword granted by a resolved Tainted Strike.
+            if infect {
+                artifact.base_keywords.push(Keyword::Infect);
+            }
             engine::game::layers::evaluate_layers(state);
             let activation = state.objects[&asmo]
                 .abilities
@@ -1905,8 +1909,8 @@ mod tests {
                     ability: Box::new(ability),
                 },
             });
-            let reach =
-                stack_entry_node_reach(state, state.stack.back().expect("Asmo's activation"));
+            let entry = state.stack.back().expect("Asmo's activation").clone();
+            let reach = stack_entry_node_reach(state, &entry);
             let hit = reach
                 .iter()
                 .find(|step| {
@@ -1920,15 +1924,39 @@ mod tests {
                             }
                         )
                 })
-                .expect("Asmo's activation makes the Myr deal 6 damage to itself");
+                .unwrap_or_else(|| {
+                    panic!("Asmo's activation must bind self-damage before protection (Torment: {torment}, infect: {infect})")
+                });
+            assert_eq!(hit.damage_source, Some(myr));
+
+            // Model Tower of the Magistrate resolving in response. Bind the dealer
+            // above because stack reach withholds events with applicable prevention.
+            if protection {
+                state
+                    .objects
+                    .get_mut(&myr)
+                    .expect("Darksteel Myr")
+                    .base_keywords
+                    .push(Keyword::Protection(ProtectionTarget::CardType(
+                        "artifacts".to_string(),
+                    )));
+                engine::game::layers::evaluate_layers(state);
+            }
             // CR 120.3d + CR 702.12b + CR 704.5f: marked damage cannot destroy
             // the Myr, but the counters reduce its toughness to zero or less.
+            let outcome = node_damage(state, hit, &state.objects[&myr])
+                .expect("fixed self-damage prediction");
             assert_eq!(
-                will_target_die_from_stack(state, myr),
-                torment,
-                "Torment present: {torment}"
+                (
+                    outcome.minus_counters,
+                    will_target_die_from_stack(state, myr)
+                ),
+                (expected_counters, expected_counters > 0),
+                "Torment: {torment}, infect: {infect}, protection: {protection}"
             );
-            assert_eq!(hit.damage_source, Some(myr));
+            if protection {
+                assert_eq!(outcome, DamageOutcome::default());
+            }
             assert_eq!(
                 stack_damage_would_result_in_counters(state, None, &TargetRef::Object(myr)),
                 torment,
