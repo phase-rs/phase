@@ -67,6 +67,20 @@ async function startRoll(page: Page, seats: number): Promise<void> {
 
 type Box = { x: number; y: number; width: number; height: number };
 
+/** Waits until no control or card has moved for half a second. The neighbour checks accept the first empty answer, so
+ *  they must not read the screen while a prompt is still animating in. */
+async function settled(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const now = JSON.stringify(Array.from(document.querySelectorAll("button, [data-object-id]"), (element) => {
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return [x, y, width, height].map(Math.round);
+    }));
+    const state = window as unknown as { still?: { boxes: string; since: number } };
+    if (state.still?.boxes !== now) state.still = { boxes: now, since: performance.now() };
+    return performance.now() - state.still.since >= 500;
+  }, undefined, { polling: 100, timeout: 20_000 });
+}
+
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
  *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
  *  may lose a strip to one: a card that loses more than a fifth of its bounding box, or more than a third of what a
@@ -85,18 +99,26 @@ async function stolenTaps(page: Page): Promise<string[]> {
           const landing = document.elementFromPoint(x, y);
           all += 1;
           if (card && landing && control.contains(landing)) points += 1;
-          const other = landing?.closest<HTMLElement>(controls);
-          if (!other || other === control || other.contains(control) || control.contains(other)) continue;
-          const own = other.getBoundingClientRect();
-          if (x >= own.left - 1 && x <= own.right + 1 && y >= own.top - 1 && y <= own.bottom + 1) continue;
-          const before = other.style.pointerEvents;
-          other.style.pointerEvents = "none";
-          const without = document.elementFromPoint(x, y);
-          other.style.pointerEvents = before;
-          if (!without || !control.contains(without)) continue;
+          // Lift every added area lying over this point, topmost first: one can hide another.
+          let under = landing, thief: HTMLElement | undefined;
+          const lifted: Array<[HTMLElement, string]> = [];
+          for (;;) {
+            const other = under?.closest<HTMLElement>(controls);
+            if (!other || other === control || other.contains(control) || control.contains(other)) break;
+            const own = other.getBoundingClientRect();
+            if (x >= own.left - 1 && x <= own.right + 1 && y >= own.top - 1 && y <= own.bottom + 1) break;
+            thief ??= other;
+            lifted.push([other, other.style.pointerEvents]);
+            other.style.pointerEvents = "none";
+            const next = document.elementFromPoint(x, y);
+            if (next === under) break;
+            under = next;
+          }
+          for (const [element, before] of lifted) element.style.pointerEvents = before;
+          if (!thief || !under || !control.contains(under)) continue;
           // Of a card only what a finger could otherwise reach counts: what is on it now, and what an added area took.
           if (card) { points += 1; taken += 1; }
-          else stolen.add(`${name(other)} takes taps from ${name(control)}`);
+          else stolen.add(`${name(thief)} takes taps from ${name(control)}`);
         }
       }
       if (taken > all / 5 || taken > points / 3) stolen.add(`added tap areas take too much of ${name(control)}`);
@@ -378,7 +400,8 @@ for (const { width, height } of PHONES) {
       test("the auto-pass summary keeps its taps under the hand chip", async ({ page }) => {
         await openScene(page, "yields", 4);
         await expect(page.getByRole("button", { name: /^Auto-passing/ })).toBeVisible();
-        await expect.poll(() => stolenTaps(page)).toEqual([]);
+        await settled(page);
+        expect(await stolenTaps(page)).toEqual([]);
       });
     }
 
@@ -386,7 +409,8 @@ for (const { width, height } of PHONES) {
       test(`added tap areas leave controls all their taps and cards a usable share on the ${scene} screen`, async ({ page }) => {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
-        await expect.poll(() => stolenTaps(page)).toEqual([]);
+        await settled(page);
+        expect(await stolenTaps(page)).toEqual([]);
       });
     }
 
