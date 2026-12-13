@@ -263,6 +263,33 @@ test.describe("desktop card return while the pointer stays at the drop point", (
   });
 });
 
+test("4-player 4K: a refused hand card returns between the fan and the slim bar", async ({ page }) => {
+  await page.setViewportSize({ width: 3840, height: 2160 });
+  await loadHand(page, 4);
+  const [, , spell] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+  const bar = page.locator("[data-player-bar-slot]");
+  await expect(bar).toBeVisible();
+  const barLayer = await bar.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  const before = await restingBox(page, spell);
+  const from = await pointOn(page, spell);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y - 900, { steps: 12 });
+  await expect.poll(() => card.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(barLayer);
+
+  await page.mouse.up();
+  await expect.poll(() => card.evaluate((el, { barLayer, homeY }) => {
+    const layer = Number(getComputedStyle(el).zIndex);
+    return el.querySelector('[style*="232, 160, 168"]') !== null
+      && Math.abs(el.getBoundingClientRect().y - homeY) > 3
+      && layer < barLayer
+      && Array.from(document.querySelectorAll("[data-hand-card]")).every((other) =>
+        other === el || Number(getComputedStyle(other).zIndex) < layer,
+      );
+  }, { barLayer, homeY: before.y })).toBe(true);
+});
+
 test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {
   await loadHand(page, 2);
   await page.setViewportSize({ width: 3440, height: 178 });

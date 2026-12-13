@@ -136,6 +136,41 @@ function handPoint(page: Page) {
 
 const allVisible = (faces: number[]) => faces.every((f) => f === 1);
 
+test("desktop drag takeover dismisses the open hand zoom without travelling across the lifted card", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2, "normal");
+  const at = (await handPoint(page))!;
+  await page.mouse.move(at.x, at.y);
+  const zoom = page.locator("[data-card-preview]");
+  await expect.poll(async () => (await measure(page)).faces[at.idx]).toBe(0);
+  // At its resting pose the zoom has no transform. Measure only its exit.
+  await expect(zoom).toHaveCSS("transform", "none");
+  const travel = await zoom.evaluateHandle((el) => {
+    const start = el.getBoundingClientRect();
+    const seen = { distance: 0 };
+    const sample = () => {
+      if (!el.isConnected) return;
+      if (Number(getComputedStyle(el).opacity) > 0.1) {
+        const box = el.getBoundingClientRect();
+        seen.distance = Math.max(seen.distance, Math.hypot(box.x - start.x, box.y - start.y, box.width - start.width));
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return seen;
+  });
+
+  const card = page.locator("[data-hand-card]").nth(at.idx);
+  const home = (await card.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 180, { steps: 8 });
+  await expect.poll(async () => home.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+  await expect(zoom).toHaveCount(0);
+  await expect.poll(async () => (await measure(page)).faces[at.idx]).toBe(1);
+  expect(await travel.jsonValue()).toEqual({ distance: 0 });
+  await page.mouse.up();
+});
+
 for (const seats of [2, 4]) {
   for (const motion of ["normal", "reduced"] as const) {
     test.describe(`${seats} players, ${motion} motion, mouse`, () => {

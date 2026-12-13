@@ -86,7 +86,7 @@ export interface ScryOutcomePayload {
  * ever become true; offsets and the release threshold are presentation only. */
 export interface MobileHandGesture {
   objectId: ObjectId;
-  phase: "preview" | "drag" | "return";
+  phase: "preview" | "drag" | "submitted" | "return";
   sourceOrigin: {
     bottom: number;
     centerX: number;

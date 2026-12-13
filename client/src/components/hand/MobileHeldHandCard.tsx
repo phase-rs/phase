@@ -51,6 +51,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
   const shakeX = useMotionValue(0);
   const dragging = gesture?.phase === "drag";
+  const held = dragging || gesture?.phase === "submitted";
   const returning = gesture?.phase === "return";
   const origin = gesture?.sourceOrigin;
   const objectId = gesture?.objectId;
@@ -59,9 +60,9 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const { begin, sample, release } = carry;
 
   useLayoutEffect(() => {
-    if (!dragging || !origin || objectId == null) return;
+    if (!held || !origin || objectId == null) return;
     begin({ centerX: origin.centerX, centerY: origin.top + origin.height / 2 });
-  }, [begin, dragging, objectId, origin]);
+  }, [begin, held, objectId, origin]);
 
   useLayoutEffect(() => {
     if (!dragging || !gesture) return;
@@ -75,8 +76,8 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   }, [dragging, gesture, overlayRef, sample]);
 
   useLayoutEffect(() => {
-    if (!dragging && !animatedRefusal) release();
-  }, [animatedRefusal, dragging, release]);
+    if (!held && !animatedRefusal) release();
+  }, [animatedRefusal, held, release]);
 
   useLayoutEffect(() => {
     if (gesture?.phase !== "return") return;
@@ -140,7 +141,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
 
   if (
     typeof document === "undefined"
-    || !gesture || (!dragging && !returning) || (returning && !refused && !carry.enabled)
+    || !gesture || (!held && !returning) || (returning && !refused && !carry.enabled)
     || object == null
     || gesture.objectId !== object.id
   ) {

@@ -304,7 +304,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     endHold(gesture.owner);
     if (gestureRef.current !== gesture) return;
     optionsRef.current.carry?.release();
-    apply({ type: "cancel" });
+    apply({ type: "return" });
     const element = scope.current;
     if (element === null) {
       finish(gesture);
@@ -369,7 +369,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       if (gestureRef.current !== gesture || gesture.returnAnimation !== pendingShake) return;
       shake.stop();
       optionsRef.current.carry?.release();
-      apply({ type: "cancel" });
+      apply({ type: "return" });
       if (still) {
         holdStaticRefusal(gesture, element);
         return;

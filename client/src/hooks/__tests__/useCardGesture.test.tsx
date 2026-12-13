@@ -245,6 +245,7 @@ describe("useCardGesture", () => {
     await flush();
     expect(result.current.refusing).toBe(refusing);
     expect(animation.animate).toHaveBeenCalledOnce();
+    expect(result.current.phase).toBe("Cancelled");
     expect(isCardGestureHeld(useUiStore.getState())).toBe(false);
     glide.resolve(undefined);
     await flush();

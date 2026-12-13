@@ -99,7 +99,9 @@ export function CommanderCastAffordance({ active, armed, allowed, look, cost, ta
           data-commander-cast-affordance={look}
           data-armed={armed || undefined}
           data-blocked={!allowed || undefined}
-          className="pointer-events-none absolute inset-0"
+          // Keep the hint and chevrons in the lane's stacking context even at
+          // full opacity, below the card button that paints after this layer.
+          className="pointer-events-none absolute inset-0 z-0"
           initial={{ opacity: calm ? 1 : 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

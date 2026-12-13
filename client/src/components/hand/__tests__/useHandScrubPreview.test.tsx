@@ -703,21 +703,31 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
   });
 
-  it.each(["applied", "refused"] as const)("holds the pose until a %s cast settles", async (status) => {
+  it.each(["applied", "refused"] as const)("clears the drop outline but keeps the pose until a %s cast settles", async (status) => {
     vi.useFakeTimers();
+    if (status === "refused") {
+      returnMotion.shake.mockReturnValueOnce(deferredMotion());
+      returnMotion.glide.mockResolvedValueOnce(undefined);
+    }
     let settle!: (outcome: DispatchOutcome) => void;
     const submission = new Promise<DispatchOutcome>((resolve) => {
       settle = resolve;
     });
     const onReleaseToCast = vi.fn(() => submission);
     render(
-      <ScrubHarness
-        onOpen={vi.fn()}
-        isPlayable={() => true}
-        canReleaseToCast={() => true}
-        onReleaseToCast={onReleaseToCast}
-      />,
+      <>
+        <div data-testid="drop-surface" data-play-surface />
+        <ScrubHarness
+          onOpen={vi.fn()}
+          isPlayable={() => true}
+          canReleaseToCast={() => true}
+          onReleaseToCast={onReleaseToCast}
+        />
+        <HeldFace />
+      </>,
     );
+    const surface = screen.getByTestId("drop-surface");
+    surface.getBoundingClientRect = () => new DOMRect(0, 0, 200, 40);
     const hand = screen.getByTestId("hand");
     hand.getBoundingClientRect = () => rect(0, 200);
     screen.getByTestId("card-11").getBoundingClientRect = () => rect(0, 100);
@@ -732,11 +742,16 @@ describe("useHandScrubPreview", () => {
     });
     act(() => vi.advanceTimersByTime(400));
     fireEvent.pointerMove(hand, { clientX: 52, clientY: 10, isPrimary: true, pointerId: 35, pointerType: "touch" });
+    expect(surface).toHaveAttribute("data-play-drag-over");
+    const face = document.querySelector<HTMLElement>("[data-mobile-held-card]")!;
+    const { left, top } = face.style;
     fireEvent.pointerUp(hand, { button: 0, clientX: 52, clientY: 10, isPrimary: true, pointerId: 35, pointerType: "touch" });
 
     expect(onReleaseToCast).toHaveBeenCalledWith(11);
-    // In flight: neither the pose nor its auto-pass hold may be released yet.
-    expect(useUiStore.getState().mobileHandGesture).not.toBeNull();
+    expect(surface).not.toHaveAttribute("data-play-drag-over");
+    expect(face).toHaveStyle({ left, top });
+    expect(face).toHaveAttribute("data-mobile-held-card-state", "cast-ready");
+    expect(face).toBeInTheDocument();
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
 
     await act(async () => {
@@ -773,7 +788,7 @@ describe("useHandScrubPreview", () => {
       act(() => vi.advanceTimersByTime(400));
       fireEvent.pointerMove(hand, { ...contact, clientY: 10 });
       fireEvent.pointerUp(hand, { ...contact, clientY: 10 });
-      expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11, phase: "drag" });
+      expect(useUiStore.getState().mobileHandGesture).toMatchObject({ objectId: 11, phase: "submitted" });
       expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
 
       act(() => {

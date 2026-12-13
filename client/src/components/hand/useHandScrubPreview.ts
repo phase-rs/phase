@@ -219,9 +219,7 @@ export function useHandScrubPreview(
     const owner = holdOwnerRef.current;
     // Read before the preview is dismissed: dismissal also drops the gesture.
     const heldGesture = useUiStore.getState().mobileHandGesture;
-    const castObjectId = releasedAbovePlayLine && heldGesture?.castReady
-      ? heldGesture.objectId
-      : null;
+    const castGesture = releasedAbovePlayLine && heldGesture?.castReady ? heldGesture : null;
     clearHoldTimer();
     scrubbingRef.current = false;
     const pointerId = pointerIdRef.current;
@@ -277,7 +275,7 @@ export function useHandScrubPreview(
       }
       setMobileHandGesture(returningGesture);
     };
-    if (castObjectId === null) {
+    if (castGesture === null) {
       returnHeldCard(releasedAbovePlayLine);
       releaseHold(owner);
       return;
@@ -294,14 +292,15 @@ export function useHandScrubPreview(
         && current.gameSessionGeneration === gameSessionGeneration
         && current.rewindCount === rewindCount && current.pendingUndoId === pendingUndoId;
     };
-    const pending = onReleaseToCast?.(castObjectId);
+    const pending = onReleaseToCast?.(castGesture.objectId);
     if (!(pending instanceof Promise)) {
       releaseHold(owner);
       return;
     }
-    if (ownsPose()) setMobileHandGesture(heldGesture);
+    const submitted: MobileHandGesture = { ...castGesture, phase: "submitted" };
+    if (ownsPose()) setMobileHandGesture(submitted);
     const settle = (outcome: DispatchOutcome | null | void) => {
-      if (ownsPose() && useUiStore.getState().mobileHandGesture === heldGesture) {
+      if (ownsPose() && useUiStore.getState().mobileHandGesture === submitted) {
         if (outcome === null) returnHeldCard(false);
         else if (outcome && outcome.status !== "applied") returnHeldCard(outcome.status === "refused");
         else setMobileHandGesture(null);

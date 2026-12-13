@@ -1110,6 +1110,11 @@ function CardPreviewInner({
       exit="dismissed"
       variants={{
         dismissed: () => {
+          // Desktop drag takes over the face immediately. Shrinking that preview
+          // to the hand now would send a second copy across the lifted card.
+          if (handPreview && useUiStore.getState().isDragging) {
+            return { opacity: 0, transition: { duration: 0 } };
+          }
           // Motion can translate or rotate the source without resizing it.
           // Resolve the destination when exit starts, not when hover began.
           let destination = handPreview && movePreview ? handOrigin : null;
