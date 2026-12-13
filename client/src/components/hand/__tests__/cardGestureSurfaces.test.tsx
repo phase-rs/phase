@@ -25,6 +25,8 @@ const dragDouble = vi.hoisted(() => {
       layout: unknown;
       transition: unknown;
       whileDrag: unknown;
+      onHoverStart?: () => void;
+      onHoverEnd?: () => void;
     }>(),
     reducedMotion: false,
     mobile: false,
@@ -60,6 +62,7 @@ vi.mock("framer-motion", async (importOriginal) => {
   const make = (tag: string) => forwardRef<HTMLElement, Record<string, unknown>>(
     function MotionDouble(props, ref) {
       const { children, onDragStart, onDrag, onDragEnd, ...rest } = props;
+      const { onHoverStart, onHoverEnd } = rest as { onHoverStart?: () => void; onHoverEnd?: () => void };
       const localRef = useRef<HTMLElement | null>(null);
       const style = resolveStyle(rest.style);
       const domProps: Record<string, unknown> = {};
@@ -73,7 +76,7 @@ vi.mock("framer-motion", async (importOriginal) => {
         const element = localRef.current;
         if (element === null || typeof onDragEnd !== "function") return;
         const { layout, transition, whileDrag } = rest;
-        dragDouble.motionProps.set(element, { layout, transition, whileDrag });
+        dragDouble.motionProps.set(element, { layout, transition, whileDrag, onHoverStart, onHoverEnd });
         return () => { dragDouble.motionProps.delete(element); };
       });
       useEffect(() => {
@@ -1199,7 +1202,7 @@ describe("companion surface", () => {
     const { container, rerender } = render(view(false));
     const card = container.firstElementChild as HTMLElement;
     const hover = (name: "onHoverStart" | "onHoverEnd") => act(() => {
-      (dragDouble.motionProps.get(card) as Record<string, () => void>)[name]();
+      dragDouble.motionProps.get(card)?.[name]?.();
     });
     const rest = card.style.zIndex;
 
