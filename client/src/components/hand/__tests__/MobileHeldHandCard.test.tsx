@@ -74,7 +74,7 @@ describe("MobileHeldHandCard", () => {
     const { rerender } = render(<MobileHeldHandCard gesture={gesture} object={object} />);
     expect(layer()).toBe("");
     rerender(<MobileHeldHandCard gesture={returning} object={object} />);
-    expect(Number(layer())).toBeLessThan(GAME_Z.dialogHost);
+    expect(layer()).toBe(String(GAME_Z.handReturn));
   });
 
   it("keeps the rose edge whole, with no fade, while an unoffered card is merely held above the line", () => {
