@@ -5046,6 +5046,9 @@ mod tests {
     use super::test_helpers::{pay_life_cost, payload_bearing_samples};
     use super::*;
 
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
     #[test]
     fn companion_creature_restriction_colon_form_accepts_an() {
         let keyword = "Companion:Each creature card in your starting deck is an Elf card.";
