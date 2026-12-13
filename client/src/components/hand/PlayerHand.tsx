@@ -1171,6 +1171,7 @@ const HandCard = memo(function HandCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
+  const endTouchHold = useUiStore((s) => s.endTouchHold);
   // Touch tablets at the slim-bar breakpoint use this generic long press (the
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
   // centred view as that hook and closes when it lifts; a mouse hold keeps
@@ -1183,13 +1184,7 @@ const HandCard = memo(function HandCard({
     },
     {
       onRelease: (pointerType) => {
-        if (pointerType === "mouse") return;
-        // A later hold on another card owns the view now; this lift is not its.
-        const holder = useUiStore.getState().touchHoldObjectId;
-        if (holder != null && holder !== objectId) return;
-        // Dismissal clears the hold atomically, so the exit never re-renders
-        // as a docked/cursor preview for a frame.
-        dismissPreview();
+        if (pointerType !== "mouse") endTouchHold(objectId);
       },
     },
   );
@@ -1200,9 +1195,7 @@ const HandCard = memo(function HandCard({
   // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     cancelLongPress();
-    if (useUiStore.getState().touchHoldObjectId === objectId) {
-      useUiStore.getState().dismissPreview();
-    }
+    useUiStore.getState().endTouchHold(objectId);
   }, [objectId, slimBar, isMobile, cancelLongPress]);
 
   // The open chooser's ring replaces the playable glow and selection ring: all
@@ -1567,6 +1560,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
+  const endTouchHold = useUiStore((s) => s.endTouchHold);
   // A touch hold on a castable exile/graveyard wing gets the same centred view
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
   const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
@@ -1577,13 +1571,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
     },
     {
       onRelease: (pointerType) => {
-        if (pointerType === "mouse") return;
-        // A later hold on another card owns the view now; this lift is not its.
-        const holder = useUiStore.getState().touchHoldObjectId;
-        if (holder != null && holder !== objectId) return;
-        // Dismissal clears the hold atomically, so the exit never re-renders
-        // as a docked/cursor preview for a frame.
-        dismissPreview();
+        if (pointerType !== "mouse") endTouchHold(objectId);
       },
     },
   );
@@ -1594,9 +1582,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     cancelLongPress();
-    if (useUiStore.getState().touchHoldObjectId === objectId) {
-      useUiStore.getState().dismissPreview();
-    }
+    useUiStore.getState().endTouchHold(objectId);
   }, [objectId, slimBar, isMobile, cancelLongPress]);
   const flightHidden = useFlightVeil(objectId);
   const choosing = useAbilityChoiceRing(objectId);

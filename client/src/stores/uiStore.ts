@@ -593,6 +593,9 @@ interface UiStoreActions {
   setMobileHandOpen: (open: boolean) => void;
   setMobileHandGesture: (gesture: MobileHandGesture | null) => void;
   beginTouchHold: (id: ObjectId) => void;
+  /** Ends `id`'s touch hold. Leaves another card's hold alone, and keeps a
+   *  preview requested for another card since the hold began. */
+  endTouchHold: (id: ObjectId) => void;
   setHandFilter: (filter: FilterKey) => void;
   toggleDebugPanel: () => void;
   setDebugPanelTab: (tab: "console" | "actions") => void;
@@ -1223,6 +1226,15 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   setMobileHandOpen: (open) => set({ mobileHandOpen: open }),
   setMobileHandGesture: (gesture) => set({ mobileHandGesture: gesture }),
   beginTouchHold: (id) => set({ touchHoldObjectId: id }),
+
+  endTouchHold: (id) => {
+    const { touchHoldObjectId, inspectedObjectId } = get();
+    if (touchHoldObjectId !== id) return;
+    // Dismissal clears the hold atomically, so the exit never re-renders as a
+    // docked/cursor preview for a frame.
+    if (inspectedObjectId == null || inspectedObjectId === id) get().dismissPreview();
+    else set({ touchHoldObjectId: null });
+  },
   setHandFilter: (filter) => set({ handFilter: filter }),
   toggleDebugPanel: () => set((state) => ({ debugPanelOpen: !state.debugPanelOpen })),
   setDebugPanelTab: (tab) => set({ debugPanelTab: tab }),

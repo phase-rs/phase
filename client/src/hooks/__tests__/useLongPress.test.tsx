@@ -148,6 +148,22 @@ describe("useLongPress", () => {
     expect(onRelease).toHaveBeenCalledExactlyOnceWith("touch");
   });
 
+  it("still releases a hold whose click was swallowed before the finger moved", () => {
+    const onFire = vi.fn();
+    const onRelease = vi.fn();
+    render(<PressSurface onFire={onFire} onRelease={onRelease} />);
+    const surface = screen.getByTestId("surface");
+    const finger = { button: 0, isPrimary: true, pointerId: 1, pointerType: "touch" };
+
+    press("touch");
+    act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
+    fireEvent.click(surface);
+    fireEvent.pointerMove(surface, { ...finger, clientX: 60, clientY: 40 });
+    fireEvent.pointerUp(surface, finger);
+
+    expect(onRelease).toHaveBeenCalledExactlyOnceWith("touch");
+  });
+
   it("does not report a release for a short tap", () => {
     const onFire = vi.fn();
     const onRelease = vi.fn();

@@ -100,7 +100,7 @@ export function useLongPress(
       // A press that already fired keeps its pointer id until the lift: the
       // move must not clear it, or the release never reaches `onRelease` and a
       // centred touch hold stays up.
-      if (firedRef.current || !startPos.current || !timerRef.current) return;
+      if (holdRef.current || !startPos.current || !timerRef.current) return;
       const dx = e.clientX - startPos.current.x;
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {

@@ -240,6 +240,23 @@ describe("PlayerHand slim hold patch", () => {
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
   });
 
+  it("keeps a preview opened on another card when the finger lifts", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    const { container } = render(<PlayerHand />);
+    const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[3]}"]`)!;
+    const finger = { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1, clientX: 100, clientY: 400 };
+
+    fireEvent.pointerDown(card, finger);
+    act(() => vi.advanceTimersByTime(1000));
+    // A mouse moved over another card since: its preview replaced the held one.
+    act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
+    fireEvent.pointerUp(card, finger);
+
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[9]);
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+  });
+
   it("hovers again on the first mouse move where the mouseenter beat it", () => {
     vi.useFakeTimers();
     setFifteenCardHand();

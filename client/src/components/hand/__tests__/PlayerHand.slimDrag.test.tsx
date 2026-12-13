@@ -191,7 +191,7 @@ describe("slim hand drag band", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
   });
 
-  it("still casts a release above the resting peek while the hand is collapsed", () => {
+  it("does not turn a flick above the resting peek into a reorder", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);
     container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
