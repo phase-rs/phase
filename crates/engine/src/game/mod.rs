@@ -70,6 +70,12 @@ pub(crate) mod engine_debug;
 pub(crate) mod engine_modes;
 pub(crate) mod engine_payment_choices;
 pub(crate) mod engine_priority;
+#[cfg(feature = "test-support")]
+pub use engine_priority::run_post_action_pipeline;
+#[cfg(feature = "test-support")]
+pub use engine_priority::run_post_action_pipeline_after_ordinary_action;
+#[cfg(feature = "test-support")]
+pub use engine_priority::run_post_action_pipeline_from;
 pub(crate) mod engine_replacement;
 pub(crate) mod engine_resolution_choices;
 pub mod engine_resolve_batch;
