@@ -79,8 +79,8 @@ type Box = { x: number; y: number; width: number; height: number };
 
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
  *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
- *  may lose a strip to one: a card that loses more than a quarter of its face, or more than 60% of what a finger
- *  could otherwise reach (chips already lie over some cards), is listed too. */
+ *  may lose a strip to one: a card that loses more than a quarter of its bounding box, or more than 60% of what a
+ *  finger could otherwise reach (chips already lie over some cards), is listed too. */
 async function stolenTaps(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
@@ -249,7 +249,8 @@ for (const { width, height } of PHONES) {
       // The play or draw line (turn position with more players) is part of the height to fit.
       await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const keep = page.getByRole("button", { name: "Keep Hand", exact: true });
-      const mulligan = page.getByRole("button", { name: /^Mulligan to / });
+      // With more than two players the first mulligan is free, and the button says so.
+      const mulligan = page.getByRole("button", { name: seats > 2 ? "Free Mulligan" : /^Mulligan to / });
       await expectOnScreen(page, keep, "Keep Hand");
       await expectOnScreen(page, mulligan, "Mulligan");
       expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
