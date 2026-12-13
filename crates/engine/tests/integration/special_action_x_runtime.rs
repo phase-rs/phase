@@ -259,6 +259,231 @@ fn offered_turn_up_bounds_repeated_x_and_disguise_and_pays_the_chosen_cost() {
     }
 }
 
+/// CR 106.6 + CR 118.3: the turn-face-up X range excludes mana that can't pay
+/// the morph cost, and both advertised endpoints are payable.
+#[test]
+fn turn_face_up_x_bounds_exclude_mana_restricted_to_activations() {
+    use engine::types::ability::ChosenAttribute;
+    use engine::types::game_state::{CastPaymentMode, ManaAmountComposition, PayableResource};
+    use engine::types::mana::ManaColor;
+
+    const SUNKEN_CITADEL: &str = "This land enters tapped. As it enters, choose a color.\n\
+        {T}: Add one mana of the chosen color.\n\
+        {T}: Add two mana of the chosen color. Spend this mana only to activate abilities of land sources.";
+
+    for choose_max in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let bane = scenario
+            .add_creature_to_hand_from_oracle(P0, "Bane of the Living", 4, 3, BANE_OF_THE_LIVING)
+            .id();
+        let citadel = scenario
+            .add_land_from_oracle(P0, "Sunken Citadel", SUNKEN_CITADEL)
+            .id();
+        let mut runner = scenario.build();
+        play_face_down(&mut runner, bane);
+        add_mana(&mut runner, ManaType::Black, 2);
+        add_mana(&mut runner, ManaType::Colorless, 1);
+        // Model an untapped Citadel that previously entered with black chosen.
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&citadel)
+            .unwrap()
+            .chosen_attributes
+            .push(ChosenAttribute::Color(ManaColor::Black));
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: citadel,
+                ability_index: 1,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("float the Citadel's two restricted mana");
+        let restricted_from_citadel = |unit: &engine::types::mana::ManaShape| {
+            unit.source_id == citadel && !unit.restrictions.is_empty()
+        };
+        let pool = &runner.state().players[0].mana_pool;
+        assert_eq!(pool.count_where(restricted_from_citadel), 2);
+        assert_eq!(pool.total(), 5);
+
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            })
+            .expect("open the morph X prompt");
+        let WaitingFor::PayAmountChoice {
+            player: P0,
+            source_id,
+            resource:
+                PayableResource::Mana {
+                    composition: ManaAmountComposition::ConcretizeX,
+                    ..
+                },
+            min,
+            max,
+            ..
+        } = runner.state().waiting_for
+        else {
+            panic!("expected a turn-face-up X prompt");
+        };
+        assert_eq!(source_id, bane);
+        assert_eq!(
+            (min, max),
+            (0, 1),
+            "only the three unrestricted pips can pay"
+        );
+        assert_eq!(pool_total(&runner), 5);
+
+        let amount = if choose_max { max } else { min };
+        runner
+            .act(GameAction::SubmitPayAmount { amount })
+            .expect("the advertised endpoint must pay and turn Bane face up");
+        assert!(!runner.state().objects[&bane].face_down);
+        let pool = &runner.state().players[0].mana_pool;
+        assert_eq!(pool.count_where(restricted_from_citadel), 2);
+        assert_eq!(pool.total(), 3 - amount as usize);
+    }
+}
+
+/// CR 104.3a + CR 800.4a: concession removes the owner's Bane even when
+/// another player controls it. An unanswered morph X prompt pays nothing.
+#[test]
+fn turn_face_up_x_prompt_returns_priority_when_the_permanent_leaves_with_its_owner() {
+    use engine::game::engine::apply;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::{ManaAmountComposition, PayableResource};
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PostCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    let control_magic = scenario.add_real_card(P1, "Control Magic", Zone::Hand, db);
+    let island = scenario.add_real_card(P1, "Island", Zone::Library, db);
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+
+    for color in [
+        ManaType::Blue,
+        ManaType::Blue,
+        ManaType::Colorless,
+        ManaType::Colorless,
+    ] {
+        runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            color,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    runner.cast(control_magic).target_object(bane).resolve();
+    let permanent = &runner.state().objects[&bane];
+    assert!(permanent.face_down);
+    assert_eq!((permanent.owner, permanent.controller), (P0, P1));
+
+    for _ in 0..3 {
+        runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            ManaType::Black,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+    }
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("P1 opens the morph X prompt");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayAmountChoice {
+            player: P1,
+            source_id,
+            resource: PayableResource::Mana {
+                composition: ManaAmountComposition::ConcretizeX,
+                ..
+            },
+            ..
+        } if source_id == bane
+    ));
+
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::Concede { player_id: P0 },
+    )
+    .expect("the owner can concede while P1 is choosing X");
+    assert!(!runner.state().battlefield.contains(&bane));
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    assert_eq!(runner.state().players[1].mana_pool.total(), 3);
+
+    let card_id = runner.state().objects[&island].card_id;
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::PlayLand {
+            object_id: island,
+            card_id,
+        },
+    )
+    .expect("P1 can take a normal priority action after the prompt is dropped");
+    assert_eq!(runner.state().objects[&island].zone, Zone::Battlefield);
+}
+
+/// CR 708.5: the non-controller's interaction view must not advertise a
+/// private turn-face-up announcement, even when given an unfiltered state.
+#[test]
+fn turn_face_up_x_prompt_looks_like_priority_to_the_non_chooser_from_raw_state() {
+    use engine::game::interaction::{bind_interaction_authority, derive_viewer_interaction};
+    use engine::types::interaction::InteractionSessionId;
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario
+        .add_creature_to_hand_from_oracle(P0, "Bane of the Living", 4, 3, BANE_OF_THE_LIVING)
+        .id();
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    add_mana(&mut runner, ManaType::Black, 2);
+    bind_interaction_authority(
+        runner.state_mut(),
+        InteractionSessionId("private-turn-up-x".into()),
+    )
+    .unwrap();
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    let priority_kind = derive_viewer_interaction(state, state, P1).waiting_for_kind;
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("open the private morph X prompt");
+    let state = runner.state();
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::PayAmountChoice { player: P0, .. }
+    ));
+    let chooser = derive_viewer_interaction(state, state, P0);
+    assert!(chooser.can_submit);
+    assert_ne!(chooser.waiting_for_kind, priority_kind);
+
+    let other = derive_viewer_interaction(state, state, P1);
+    assert!(!other.can_submit);
+    assert_eq!(other.waiting_for_kind, priority_kind);
+}
+
 /// CR 724.5 + CR 724.5a: the controller answers for the active player,
 /// using only the active player's mana.
 #[test]
