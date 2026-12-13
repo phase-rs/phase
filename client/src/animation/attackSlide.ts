@@ -39,18 +39,20 @@ export function attackThrustPx(step: number, thrust: number, room: number, peakS
 /**
  * A running lunge held inside the room there is now: its timing does not change and the pull back (away from the line) is untouched.
  * At every frame the card's leading edge, its travel toward the line plus what its scale grows it by, stays within `room`; the scale
- * takes at most half of the room, and the run ends on the resting step. The same object when everything already fits (to within half
- * a pixel, the grain the room is measured in).
+ * takes at most half of the room, and the run ends exactly on `rest`, the resting step the card is handed to. The same object when
+ * it already ends there and everything fits (to within half a pixel, the grain the room is measured in).
  */
-export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, halfHeight: number): CardLunge {
+export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, halfHeight: number, rest: number): CardLunge {
   const peak = attackPeakScale(Math.max(...lunge.scaleKeyframes), room / 2, halfHeight);
   const last = lunge.yKeyframes.length - 1;
   const grown = (scale: number) => Math.max(0, scale - 1) * halfHeight;
+  const end = direction * rest;
   const fits = lunge.yKeyframes.every((y, index) => y * direction + grown(lunge.scaleKeyframes[index]) <= room + 0.5);
-  if (fits) return lunge;
+  if (fits && Math.abs(lunge.yKeyframes[last] - end) < 0.01) return lunge;
   const scaleKeyframes = lunge.scaleKeyframes.map((scale) => Math.min(scale, peak));
   const yKeyframes = lunge.yKeyframes.map((y, index) => {
-    const limit = index === last ? room / ATTACK_SPRING_OVERSHOOT : room - grown(scaleKeyframes[index]);
+    if (index === last) return end;
+    const limit = room - grown(scaleKeyframes[index]);
     return y * direction <= limit ? y : direction * Math.max(0, limit);
   });
   return { ...lunge, yKeyframes, scaleKeyframes };

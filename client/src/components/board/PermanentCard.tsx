@@ -808,7 +808,8 @@ export const PermanentCard = memo(function PermanentCard({
       // The pull back is away from the line, so it keeps its full length: a card with little room still reads as striking forward.
       const windUp = from - direction * attackSlidePx(isCompactHeight) * band.windUp;
       const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
-      const rest = direction * magnitude;
+      // The run ends on the very step the card rests at afterwards.
+      const rest = direction * attackStepPx(room, attackSlidePx(isCompactHeight));
       const hanging = band.hang > 0;
       const next: CardLunge = {
         ...(hanging
@@ -952,15 +953,15 @@ export const PermanentCard = memo(function PermanentCard({
   // A lunge is recorded in pixels when it starts. If its room shrinks while it runs (a row wraps, the screen turns) or before a redrawn
   // card picks it up, the rest of the run is held inside the room there is now: same timing, nothing replayed.
   useLayoutEffect(() => {
-    if (!lunge) return;
+    if (!lunge || !Number.isFinite(attackRoom)) return;
     const record = lungeRecord(objectId, sessionGeneration);
     if (!record?.lunge) return;
-    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, attackHalf);
+    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, attackHalf, attackStep);
     if (fitted === record.lunge) return;
     const next = { ...record, lunge: fitted };
     recordLunge(objectId, next);
     setLunge(remainingLunge(next, performance.now()));
-  }, [lunge, attackRoom, attackHalf, attackDirection, objectId, sessionGeneration]);
+  }, [lunge, attackRoom, attackHalf, attackStep, attackDirection, objectId, sessionGeneration]);
 
   if (!obj) return null;
 

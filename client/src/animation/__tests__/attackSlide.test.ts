@@ -101,7 +101,7 @@ describe("a running lunge is held inside the room there is now", () => {
 
   it("shrinks forward travel and peak scale, and leaves the pull back and the timing alone", () => {
     // Stepping up (-1), 40 px half height: 8 px of room leaves 4 for the scale (1.09 needs 3.6) and the rest for travel.
-    const fitted = fitLunge(lunge, -1, 8, 40);
+    const fitted = fitLunge(lunge, -1, 8, 40, 7);
     expect(fitted.yKeyframes[1]).toBe(10);
     expect(fitted.yKeyframes[2]).toBeCloseTo(-(8 - 0.09 * 40), 5);
     expect(fitted.scaleKeyframes[2]).toBe(1.09);
@@ -109,18 +109,20 @@ describe("a running lunge is held inside the room there is now", () => {
     expect(fitted.durationMs).toBe(520);
     // No frame reaches past the room, and the run ends on the resting step.
     fitted.yKeyframes.forEach((y, index) => expect(-y + Math.max(0, fitted.scaleKeyframes[index] - 1) * 40).toBeLessThanOrEqual(8 + 1e-9));
-    expect(fitted.yKeyframes[3]).toBe(-3);
+    expect(fitted.yKeyframes[3]).toBe(-7);
+    // A run that ends anywhere but the resting step is refitted, however much room there is.
+    expect(fitLunge(lunge, -1, 40, 40, 6).yKeyframes[3]).toBe(-6);
     // A room one pixel short of the reach is refitted, not waved through.
     const reach = 20 + 0.09 * 40;
-    expect(fitLunge(lunge, -1, reach - 1, 40)).not.toBe(lunge);
-    const none = fitLunge(lunge, -1, 0, 40);
+    expect(fitLunge(lunge, -1, reach - 1, 40, 3)).not.toBe(lunge);
+    const none = fitLunge(lunge, -1, 0, 40, 0);
     expect(none.yKeyframes).toEqual([0, 10, -0, -0]);
     expect(Math.max(...none.scaleKeyframes)).toBe(1);
   });
 
   it("is the same lunge when it already fits", () => {
-    expect(fitLunge(lunge, -1, 40, 40)).toBe(lunge);
-    expect(fitLunge(lunge, -1, Infinity, 40)).toBe(lunge);
+    expect(fitLunge(lunge, -1, 40, 40, 3)).toBe(lunge);
+    expect(fitLunge(lunge, -1, Infinity, 40, 3)).toBe(lunge);
   });
 });
 

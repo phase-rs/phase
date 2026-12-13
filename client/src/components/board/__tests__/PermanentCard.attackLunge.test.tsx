@@ -526,6 +526,49 @@ describe("PermanentCard committed-attacker lunge", () => {
     clock.mockRestore();
   });
 
+  it("holds a running lunge inside new room without cancelling or restarting it", async () => {
+    // Geometry for the seat and the cards: each element's box is what `data-box` says; a card is 100x80.
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [left, top, width, height] = JSON.parse(this.dataset.box ?? (this.dataset.permanentCard !== undefined ? "[350,300,100,80]" : "[0,0,800,600]"));
+      return new DOMRect(left, top, width, height);
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(80);
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const seat = (committed: number[]) => <div data-testid="player-area-0">{view(committed)}</div>;
+    try {
+      const { rerender, container } = render(seat([]));
+      rerender(seat([OBJECT]));
+      const played = frames(lastCard().animate?.y);
+      expect(Math.min(...played), "a full strike while the room is free").toBeLessThan(-30);
+
+      // 150 ms in, a card appears just ahead of the attacker.
+      now = 1150;
+      await act(async () => {
+        const ahead = document.createElement("div");
+        ahead.dataset.permanentCard = "";
+        ahead.dataset.box = "[350,243,100,40]";
+        container.querySelector('[data-testid="player-area-0"]')!.append(ahead);
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+
+      const fitted = frames(lastCard().animate?.y);
+      expect(fitted, "the run goes on").toHaveLength(played.length);
+      expect(yTransition(lastCard()).delay, "from where it had got to").toBeCloseTo(-0.15);
+      // Front edge at 340 - half the turned card; the new card ends at 283.
+      const half = (100 * Math.sin((8 * Math.PI) / 180) + 80 * Math.cos((8 * Math.PI) / 180)) / 2;
+      const room = 340 - half - 283;
+      expect(Math.min(...fitted)).toBeGreaterThanOrEqual(-room);
+      expect(Math.max(...fitted), "the pull back is kept").toBeCloseTo(Math.max(...played), 5);
+    } finally {
+      rect.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("does not replay a finished lunge after a redraw", () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
     const first = render(view([]));
