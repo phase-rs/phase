@@ -41233,6 +41233,10 @@ pub(crate) struct DamageBatchLedger {
     /// A consumed one-shot stays eligible only for the same source's portions of a combat
     /// batch.
     pub(crate) applications: Vec<(AppliedReplacementKey, ObjectId)>,
+    /// CR 400.7 + CR 614.5 + CR 615.8: provenance for a parser-produced
+    /// targeted fan-out whose primary and continuation portions share this
+    /// noncombat batch. The identity is absent for ordinary damage batches.
+    pub(crate) joined_damage_run: Option<Box<crate::types::ability::JoinedDamageRunIdentity>>,
     /// A printed guard reads once for the whole batch (Undergrowth Champion ruling: "its
     /// prevention effect will apply once to all that damage").
     pub(crate) settled_guards: Vec<crate::types::ability::SettledDamageGuard>,

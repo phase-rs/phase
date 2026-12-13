@@ -28311,7 +28311,9 @@ fn try_parse_targeted_damage_fanout_inner(
                 opt(tag::<_, _, OracleError<'_>>(",")),
                 preceded(multispace0, tag("and each other ")),
                 nom_target::parse_type_filter_word,
-                preceded(multispace0, parse_targeted_damage_fanout_relation),
+                preceded(multispace0, |input| {
+                    parse_targeted_damage_fanout_relation(input, ctx)
+                }),
                 opt(tag(".")),
             ),
             |(_, _, fanout_type, relation, _)| (fanout_type, relation),
@@ -28331,15 +28333,15 @@ fn try_parse_targeted_damage_fanout_inner(
     // This class is specifically target-relative. Validate the closed relation
     // vocabulary before attaching it here, so the secondary population cannot
     // silently widen beyond the selected target. CR 608.2c.
-    let valid_relation = match &relation {
-        FilterProp::SameNameAsParentTarget => true,
-        FilterProp::SharesQuality {
-            quality: SharedQuality::Color | SharedQuality::CreatureType,
-            reference: Some(reference),
-            relation: SharedQualityRelation::Shares,
-        } if matches!(reference.as_ref(), TargetFilter::ParentTarget) => true,
-        _ => false,
-    };
+    let valid_relation = matches!(relation, FilterProp::SameNameAsParentTarget)
+        || matches!(
+            &relation,
+            FilterProp::SharesQuality {
+                quality: SharedQuality::Color | SharedQuality::CreatureType,
+                reference: Some(reference),
+                relation: SharedQualityRelation::Shares,
+            } if matches!(reference.as_ref(), TargetFilter::ParentTarget)
+        );
     if !valid_relation {
         return None;
     }
@@ -28384,26 +28386,16 @@ fn try_parse_targeted_damage_fanout_inner(
 /// target, not the spell or ability source; lower the two shared-quality
 /// spellings directly to `ParentTarget` so an activated ability whose subject
 /// is `SelfRef` cannot resolve the relation against its source.
-fn parse_targeted_damage_fanout_relation(input: &str) -> OracleResult<'_, FilterProp> {
-    alt((
-        super::oracle_target::parse_same_name_suffix,
-        value(
-            FilterProp::SharesQuality {
-                quality: SharedQuality::Color,
-                reference: Some(Box::new(TargetFilter::ParentTarget)),
-                relation: SharedQualityRelation::Shares,
-            },
-            tag("that shares a color with it"),
-        ),
-        value(
-            FilterProp::SharesQuality {
-                quality: SharedQuality::CreatureType,
-                reference: Some(Box::new(TargetFilter::ParentTarget)),
-                relation: SharedQualityRelation::Shares,
-            },
-            tag("that shares a creature type with it"),
-        ),
-    ))
+fn parse_targeted_damage_fanout_relation<'a>(
+    input: &'a str,
+    ctx: &ParseContext,
+) -> OracleResult<'a, FilterProp> {
+    alt((super::oracle_target::parse_same_name_suffix, |input| {
+        let mut relation_ctx = ctx.clone();
+        relation_ctx.with_object_pronoun_ref(TargetFilter::ParentTarget, |relation_ctx| {
+            super::oracle_target::parse_shared_quality_clause(input, relation_ctx)
+        })
+    }))
     .parse(input)
 }
 

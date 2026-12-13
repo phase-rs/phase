@@ -17501,7 +17501,11 @@ fn resolve_effect_step(
 fn resolve_effect_step_with_damage_run(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    joined_damage: Option<(
+        &ResolvedAbility,
+        Vec<deal_damage::DamagePortion>,
+        crate::types::ability::JoinedDamageRunIdentity,
+    )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     crate::game::zones::within_instruction(
@@ -17515,7 +17519,11 @@ fn resolve_effect_step_with_damage_run(
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
-    joined_damage: Option<(&ResolvedAbility, Vec<deal_damage::DamagePortion>)>,
+    joined_damage: Option<(
+        &ResolvedAbility,
+        Vec<deal_damage::DamagePortion>,
+        crate::types::ability::JoinedDamageRunIdentity,
+    )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
     match &ability.effect {
@@ -17554,8 +17562,8 @@ fn resolve_effect_node(
         effect if deal_damage::is_multi_event_damage_instruction(effect) => {
             let (tail, progress) = LegacyEffectBoundary::run(state, ability, |state, boundary| {
                 let tail = match joined_damage {
-                    Some((anchor, portions)) => deal_damage::resolve_joined_damage_run(
-                        state, ability, anchor, portions, events,
+                    Some((anchor, portions, identity)) => deal_damage::resolve_joined_damage_run(
+                        state, ability, anchor, portions, identity, events,
                     ),
                     None => deal_damage::resolve_instruction(state, ability, events)
                         .expect("multi-event damage instruction dispatches"),
@@ -32825,6 +32833,7 @@ fn resolve_chain_body(
     let mut damage_delivery_owner = None;
     let mut damage_records = None;
     let mut joined_damage_tail = None;
+    let mut joined_damage_identity = None;
     // CR 610.3a / CR 610.3b + CR 118.12: per-call verdicts for this node's bounded zone
     // move. Each `resolve_effect` call (one per repeat iteration) is judged on
     // its OWN event window by the resolver's own predicate; the node counts as
@@ -33386,13 +33395,20 @@ fn resolve_chain_body(
                                         // The joined instruction owns this first hand-off now.
                                         state.last_parent_target_missing_reason = None;
                                         joined_damage_tail = Some(run.tail_anchor);
+                                        joined_damage_identity = Some(run.identity);
                                         run.portions
                                     },
                                 );
                             resolve_effect_step_with_damage_run(
                                 state,
                                 iter_effective,
-                                joined_damage_tail.as_deref().zip(portions),
+                                joined_damage_tail
+                                    .as_deref()
+                                    .zip(portions)
+                                    .zip(joined_damage_identity.clone())
+                                    .map(|((anchor, portions), identity)| {
+                                        (anchor, portions, identity)
+                                    }),
                                 events,
                             )
                         }

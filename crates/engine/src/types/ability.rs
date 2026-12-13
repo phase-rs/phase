@@ -2030,6 +2030,18 @@ pub struct NamedDamageSource {
     pub name: Option<String>,
 }
 
+/// CR 400.7 + CR 614.5 + CR 615.8: provenance for one parser-produced joined
+/// damage instruction. The owner distinguishes this prepared instruction from
+/// another instruction using the same source; the source incarnation prevents
+/// a zone-changed object from inheriting the instruction's consumed shields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JoinedDamageRunIdentity {
+    pub owner: DamageDeliveryOwnerId,
+    pub source: ObjectIncarnationRef,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub applications: Vec<(AppliedReplacementKey, ObjectId)>,
+}
+
 /// CR 616.1 + CR 101.4: a damage portion's replacement choice that a redirect handed to a player
 /// later in APNAP order than another outstanding choice of the same batch. The batch asks it once
 /// every earlier player's outstanding choice is answered. The event keeps the replacements
@@ -2157,6 +2169,11 @@ pub struct ParkedDamageBatch {
     pub awaited_context: Option<NamedDamageSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifelink: Option<SplitLifelinkResults>,
+    /// CR 400.7 + CR 614.5 + CR 615.8: exact provenance for a parked joined
+    /// targeted-fanout batch. Older saves omit this field and resume as an
+    /// ordinary batch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_damage_run: Option<Box<JoinedDamageRunIdentity>>,
 }
 
 /// CR 104.3e + CR 104.3f + CR 104.4a: the effect-stated wins and losses of one simultaneous
@@ -2497,6 +2514,12 @@ pub struct SpellContext {
     /// The damage instruction that owns this suspended result or delivery node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_delivery_owner: Option<DamageDeliveryOwnerId>,
+    /// CR 400.7 + CR 614.5 + CR 615.8: the parser-produced targeted fan-out
+    /// instruction whose noncombat damage batch is still in flight. This is
+    /// carried with a parked/resumed node instead of being re-derived from a
+    /// source id, so a later independent instruction cannot reuse its shield.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_damage_run: Option<Box<JoinedDamageRunIdentity>>,
     /// CR 701.20e + CR 608.2g: The result of the parent look or cast
     /// instruction, owned by its immediate member-driven child. The child
     /// iterates this snapshot, including an explicitly empty result.

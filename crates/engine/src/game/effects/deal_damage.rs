@@ -22,10 +22,10 @@ use crate::types::ability::{
     CommittedDamageRecipient, DamageBatchOrigin, DamageBatchSchedule, DamageBatchSplit,
     DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePauseObservers,
     DamagePortionGate, DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect,
-    EffectError, EffectKind, EventOutcomes, ExcessRecipient, NamedDamageSource, ParkedDamageBatch,
-    PlayerFilter, QuantityExpr, RawDamagePortion, ReplacedDamagePortion, ResolvedAbility,
-    SplitDamagePortion, SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming,
-    TargetDamageSourceBinding, TargetFilter, TargetRef,
+    EffectError, EffectKind, EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity,
+    NamedDamageSource, ParkedDamageBatch, PlayerFilter, QuantityExpr, RawDamagePortion,
+    ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion, SplitLifelinkResults,
+    SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -2580,6 +2580,7 @@ fn run_damage_batch_phases(
         mut schedule,
         awaited_context: _,
         mut lifelink,
+        joined_damage_run: _,
     } = parked;
     // CR 614.9: older saves kept ordinary waiting portions in `remaining` and
     // only capped children in `split`. New ordinary queued portions have context.
@@ -2773,6 +2774,7 @@ fn run_damage_batch_phases(
                         schedule,
                         awaited_context: Some(ctx.named_source()),
                         lifelink,
+                        joined_damage_run: ability.context.joined_damage_run.clone(),
                     },
                     boundary,
                     &[],
@@ -4090,6 +4092,10 @@ pub(crate) fn park_damage_batch(
     boundary: ChildStackDepth,
     dealt_before_pause: &[RecordedDamageDealt],
 ) -> Result<DamageTail, EffectError> {
+    let mut parked = parked;
+    if parked.joined_damage_run.is_none() {
+        parked.joined_damage_run = ability.context.joined_damage_run.clone();
+    }
     let replaced = replaced
         .iter()
         .filter_map(|(ctx, event)| match event {
@@ -4738,8 +4744,22 @@ pub(crate) fn resolve_resume_damage_batch(
         .as_deref()
         .cloned()
         .unwrap_or_default();
-    replacement::with_damage_batch(state, ability, |state| {
-        run_damage_batch(state, ability, kind, replaced, portions, parked, events)
+    let mut resume_ability = ability.clone();
+    resume_ability.context.joined_damage_run = resume_ability
+        .context
+        .joined_damage_run
+        .clone()
+        .or_else(|| parked.joined_damage_run.clone());
+    replacement::with_damage_batch(state, &resume_ability, |state| {
+        run_damage_batch(
+            state,
+            &resume_ability,
+            kind,
+            replaced,
+            portions,
+            parked,
+            events,
+        )
     })
 }
 
@@ -4998,6 +5018,7 @@ pub(super) type DamagePortion = (DamageContext, TargetRef, u32);
 pub(super) struct JoinedDamageRun {
     pub(super) tail_anchor: Box<ResolvedAbility>,
     pub(super) portions: Vec<DamagePortion>,
+    pub(super) identity: JoinedDamageRunIdentity,
 }
 
 /// CR 608.2f + CR 120.4b + CR 615.12: a same-source joined instruction
@@ -5005,14 +5026,16 @@ pub(super) struct JoinedDamageRun {
 /// Bind its destinations against the same state, before any portion acts.
 #[inline(never)]
 pub(super) fn prepare_joined_damage_run(
-    state: &GameState,
+    state: &mut GameState,
     ability: &ResolvedAbility,
 ) -> Option<JoinedDamageRun> {
     if !joins_next_damage_clause(ability) || !can_collect_joined_damage(ability) {
         return None;
     }
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
-    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id) {
+    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
+        && !replacement::damage_may_have_one_shot_source_prevention(state, source.source_id)
+    {
         return None;
     }
 
@@ -5082,11 +5105,24 @@ pub(super) fn prepare_joined_damage_run(
     }
 
     let tail_anchor = tail_anchor?;
-    let mut first_portions = collect_joined_damage_portions(state, ability, source)?;
+    let source_incarnation = source.source_incarnation?;
+    let mut first_portions = collect_joined_damage_portions(state, ability, source.clone())?;
     first_portions.append(&mut portions);
+    let owner = ability
+        .context
+        .damage_delivery_owner
+        .unwrap_or_else(|| state.allocate_damage_delivery_owner());
     Some(JoinedDamageRun {
         tail_anchor,
         portions: first_portions,
+        identity: JoinedDamageRunIdentity {
+            owner,
+            source: ObjectIncarnationRef {
+                object_id: source.source_id,
+                incarnation: source_incarnation,
+            },
+            applications: Vec::new(),
+        },
     })
 }
 
@@ -5155,6 +5191,7 @@ pub(super) fn resolve_joined_damage_run(
     ability: &ResolvedAbility,
     tail_anchor: &ResolvedAbility,
     portions: Vec<DamagePortion>,
+    identity: JoinedDamageRunIdentity,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
     let kind = EffectKind::from(&ability.effect);
@@ -5163,12 +5200,24 @@ pub(super) fn resolve_joined_damage_run(
         pause_observers: DamagePauseObservers::All,
         ..DamageBatchSchedule::default()
     };
+    let mut tail_anchor_with_identity = tail_anchor.clone();
+    tail_anchor_with_identity.context.joined_damage_run = Some(Box::new(identity.clone()));
     replacement::with_damage_batch(state, ability, |state| {
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.joined_damage_run = Some(Box::new(identity.clone()));
+        }
         // The stash hands off from the last bound node. Its targets exclude
         // dispatch-only hydration, which preparation used only to collect hits.
         let previously_hydrated =
             std::mem::take(&mut state.current_step_targets_hydrated_from_event_context);
-        let result = run_object_damage_batch(state, tail_anchor, kind, schedule, portions, events);
+        let result = run_object_damage_batch(
+            state,
+            &tail_anchor_with_identity,
+            kind,
+            schedule,
+            portions,
+            events,
+        );
         state.current_step_targets_hydrated_from_event_context = previously_hydrated;
         result
     })

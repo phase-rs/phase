@@ -4514,7 +4514,13 @@ pub(crate) fn with_damage_batch<T>(
         [] => read_damage_guards(state),
         guards => guards.to_vec(),
     };
-    with_settled_damage_guards(state, settled_guards, body)
+    let joined_damage_run = ability.context.joined_damage_run.clone();
+    with_settled_damage_guards(state, settled_guards, |state| {
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.joined_damage_run = joined_damage_run;
+        }
+        body(state)
+    })
 }
 
 /// CR 608.2f + CR 700.1: run `body` under guards a batch already read. The applications
@@ -4536,6 +4542,7 @@ fn with_settled_damage_guards<T>(
             unpreventable_combat_riders: None,
             damage_instruction_result: None,
             split_portions: None,
+            joined_damage_run: None,
         }));
     let result = body(state);
     state.damage_batch_ledger = restore;
@@ -4716,12 +4723,19 @@ fn consumed_replacement_applies_in_combat_batch(
     match event {
         ProposedEvent::Damage {
             source_id,
-            is_combat: true,
+            is_combat,
+            source_incarnation,
             ..
         } => state.damage_batch_ledger.as_ref().is_some_and(|ledger| {
-            ledger
-                .applications
-                .contains(&(AppliedReplacementKey::for_event(event, rid), *source_id))
+            let application = (AppliedReplacementKey::for_event(event, rid), *source_id);
+            if *is_combat {
+                return ledger.applications.contains(&application);
+            }
+            ledger.joined_damage_run.as_ref().is_some_and(|joined| {
+                joined.source.object_id == *source_id
+                    && Some(joined.source.incarnation) == *source_incarnation
+                    && joined.applications.contains(&application)
+            })
         }),
         _ => false,
     }
@@ -4746,6 +4760,13 @@ fn record_damage_batch_application(
         let application = (key, damage_source);
         if !ledger.applications.contains(&application) {
             ledger.applications.push(application);
+        }
+        if let Some(joined) = ledger.joined_damage_run.as_mut() {
+            if joined.source.object_id == damage_source
+                && !joined.applications.contains(&application)
+            {
+                joined.applications.push(application);
+            }
         }
     }
 }
@@ -8780,6 +8801,37 @@ pub(crate) fn damage_may_have_unpreventable_rider(state: &GameState, source: Obj
             && super::functioning_abilities::replacement_functions_in_zone(host, definition)
             && has_damage_prevention_restriction(state, source, Some(host.id))
     })
+}
+
+/// CR 615.3 + CR 615.8: a targeted one-shot prevention shield can cover every
+/// portion of one joined noncombat damage instruction. Keep the admission
+/// conservative at the instruction level; the replacement pipeline still
+/// performs the exact source/recipient applicability check for each portion.
+pub(crate) fn damage_may_have_one_shot_source_prevention(
+    state: &GameState,
+    _source: ObjectId,
+) -> bool {
+    use crate::types::ability::ShieldKind;
+    use crate::types::replacements::ReplacementEvent;
+
+    let pending = state.pending_damage_replacements.iter().any(|definition| {
+        matches!(
+            definition.event,
+            ReplacementEvent::DamageDone | ReplacementEvent::DealtDamage
+        ) && definition.shield_kind == ShieldKind::PreventionOneShot
+            && !definition.is_consumed
+    });
+    pending
+        || super::functioning_abilities::active_replacements(state).any(|(_, host, definition)| {
+            host.is_phased_in_permanent()
+                && matches!(
+                    definition.event,
+                    ReplacementEvent::DamageDone | ReplacementEvent::DealtDamage
+                )
+                && definition.shield_kind == ShieldKind::PreventionOneShot
+                && !definition.is_consumed
+                && super::functioning_abilities::replacement_functions_in_zone(host, definition)
+        })
 }
 
 /// CR 615.12 + CR 400.7: bind the physical recipient at selection. An
@@ -19486,6 +19538,7 @@ pub(crate) fn replace_combat_damage_batch(
             )),
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
     // Absolute indices stay valid only while the replacement lists are unchanged between portions:
@@ -26619,6 +26672,7 @@ mod tests {
             unpreventable_combat_riders: None,
             damage_instruction_result: None,
             split_portions: None,
+            joined_damage_run: None,
         }));
 
         let obj = state.objects.get_mut(&champion).unwrap();
@@ -26689,6 +26743,7 @@ mod tests {
             unpreventable_combat_riders: None,
             damage_instruction_result: None,
             split_portions: None,
+            joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(
             &state,

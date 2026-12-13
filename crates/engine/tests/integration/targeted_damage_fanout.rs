@@ -14,6 +14,11 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
+const IZZET_STATICASTER_ORACLE: &str =
+    "Haste.\n{T}: Izzet Staticaster deals 1 damage to target creature and each other creature with the same name as that creature.";
+const AWE_STRIKE_ORACLE: &str =
+    "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
+
 fn red_mana(count: usize) -> Vec<ManaUnit> {
     (0..count)
         .map(|_| ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
@@ -95,4 +100,35 @@ fn izzet_staticaster_activation_targets_and_resolves_same_name_fanout() {
     assert_eq!(outcome.damage_marked(same_name), 1);
     assert_eq!(outcome.damage_marked(same_type), 0);
     assert_eq!(outcome.damage_marked(unrelated), 0);
+}
+
+#[test]
+fn oracle_text_joined_damage_shares_one_shot_prevention_across_fanout() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3, IZZET_STATICASTER_ORACLE)
+        .id();
+    let (target, same_name, same_type, unrelated) = target_board(&mut scenario);
+    let awe_strike = scenario
+        .add_spell_to_hand_from_oracle(P0, "Awe Strike", true, AWE_STRIKE_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(2));
+
+    let mut runner = scenario.build();
+    let life_before = runner.life(P0);
+    runner.cast(awe_strike).target_object(source).resolve();
+    let outcome = runner.activate(source, 1).target_object(target).resolve();
+
+    assert_eq!(outcome.damage_marked(target), 0);
+    assert_eq!(outcome.damage_marked(same_name), 0);
+    assert_eq!(outcome.damage_marked(same_type), 0);
+    assert_eq!(outcome.damage_marked(unrelated), 0);
+    assert_eq!(runner.life(P0), life_before + 2);
+
+    runner.state_mut().objects.get_mut(&source).unwrap().tapped = false;
+    let second = runner.activate(source, 1).target_object(target).resolve();
+    assert_eq!(second.damage_marked(target), 1);
+    assert_eq!(second.damage_marked(same_name), 1);
+    assert_eq!(runner.life(P0), life_before + 2);
 }
