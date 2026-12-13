@@ -10367,7 +10367,7 @@ impl Template {
         Self::lay(remainder, &parts, &sums[1].at, inserter).map(|(slice, _)| slice)
     }
 
-    /// `remainder` with each moved part laid at its places among `items`; `inserter` inserts each
+    /// `remainder` with each moved part laid at the places `at` indexes; `inserter` inserts each
     /// member's element into the remainder's declared lists and lays each batch part's elements.
     /// With each entry's place.
     fn lay(
@@ -10594,7 +10594,7 @@ pub(crate) fn tally_members(
         footprints: [footprint.clone(), footprint.clone()],
     };
     let named = MemberBinding::of_entry(template)?;
-    // Member 2's live part, moved to member index + 2; each minted value moves by the members
+    // Member 2's live part, moved to each later member; each minted value moves by the members
     // laid before it.
     let items: Vec<Item> = (1..=members.len() + 1)
         .map(|j| Item::Member(Part::Block, j))

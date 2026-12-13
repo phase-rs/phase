@@ -1083,7 +1083,7 @@ fn a_tally_inserts_each_member_without_rescanning_its_list() {
     assert_taken(&offer, taken, 6, 2, [[2, 2], [2, 64]]);
 }
 
-/// A take sums each laid layout once, never once per operand it moves.
+/// A take reads its laid-before sums from tables, never by walking a layout per operand it moves.
 #[test]
 fn a_take_sums_each_layout_once() {
     let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
