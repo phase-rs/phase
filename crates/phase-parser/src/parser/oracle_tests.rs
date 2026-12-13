@@ -43548,3 +43548,87 @@ fn player_scoped_combat_caps_preserve_printed_controls() {
         ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
     )), "{:?}", sivitri.abilities);
 }
+
+#[test]
+fn opening_hand_delay_phrase_works_before_and_after_the_effect() {
+    let for_controller = |phase| DelayedTriggerCondition::AtNextPhaseForPlayer {
+        phase,
+        player: PlayerId(0),
+        gate: crate::types::ability::TurnGate::None,
+        binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
+    };
+    for (phrase, expected) in [
+        (
+            "at the beginning of your first upkeep",
+            for_controller(Phase::Upkeep),
+        ),
+        (
+            "at the beginning of the first upkeep",
+            DelayedTriggerCondition::AtNextPhase {
+                phase: Phase::Upkeep,
+            },
+        ),
+        (
+            "at the beginning of your first main phase of the game",
+            for_controller(Phase::PreCombatMain),
+        ),
+    ] {
+        for clause in [
+            format!("{phrase}, scry 3."),
+            format!("scry 3 {phrase}."),
+            format!("scry 3 {phrase}"),
+        ] {
+            let line =
+                format!("You may reveal this card from your opening hand. If you do, {clause}");
+            let ability =
+                try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                    .unwrap_or_else(|| panic!("failed to parse {clause}"))
+                    .value;
+            assert_eq!(ability.kind, AbilityKind::BeginGame);
+            assert!(ability.optional);
+            assert!(matches!(
+                *ability.effect,
+                Effect::Reveal {
+                    target: TargetFilter::SelfRef
+                }
+            ));
+            let delayed = ability
+                .sub_ability
+                .expect("reveal must create a delayed trigger");
+            let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = *delayed.effect
+            else {
+                panic!("expected delayed trigger for {clause}");
+            };
+            assert_eq!(condition, expected, "{clause}");
+            assert!(
+                matches!(
+                    *effect.effect,
+                    Effect::Scry {
+                        count: QuantityExpr::Fixed { value: 3 },
+                        ..
+                    }
+                ),
+                "{clause}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_hand_delay_phrase_requires_the_complete_terminal_rider() {
+    for clause in [
+        "scry 3 at the beginning of your first upkeep, then draw a card.",
+        "scry 3 at the beginning of your first upkeep of the game.",
+        "at the beginning of the first upkeep of the game, scry 3.",
+        "scry 3 at the beginning of your first main phase.",
+    ] {
+        let line = format!("You may reveal this card from your opening hand. If you do, {clause}");
+        assert!(
+            try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                .is_none(),
+            "{clause}"
+        );
+    }
+}
