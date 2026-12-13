@@ -26,8 +26,9 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 }
 
 /**
- * The rail's parts on the board's right-hand side, each where the player has put the rail. Docked
- * on the narrow rail they count at their unscaled size.
+ * The rail's parts that can lie on the board, each where the player has put the rail. Docked, only
+ * the parts on the right-hand side count (the portrait phone rail runs across the bottom); dragged
+ * away, any part over the board does. Docked on the narrow rail they count at their unscaled size.
  */
 function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   const box = rail.getBoundingClientRect();
@@ -40,7 +41,8 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   // (GamePage), which says nothing about where it now is.
   const { transform } = getComputedStyle(rail);
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-  const limited = e === 0 && f === 0 &&
+  const docked = e === 0 && f === 0;
+  const limited = docked &&
     column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
   const unscale = limited ? 1 / scale : 1;
   const x = (at: number) => box.right - (box.right - at) * unscale;
@@ -51,12 +53,19 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
     if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];
     const footprint = { left: x(rect.left), right: x(rect.right), top: y(rect.top), bottom: y(rect.bottom) };
     const centre = (footprint.left + footprint.right) / 2;
-    return centre > area.left + area.width / 2 && footprint.left > area.left ? [footprint] : [];
+    const onBoard = docked
+      ? centre > area.left + area.width / 2 && footprint.left > area.left
+      : footprint.right > area.left && footprint.left < area.right;
+    return onBoard ? [footprint] : [];
   });
 }
 
-/** The player's cards in a row: faces, collapsed-zone tiles and the commander dock (as GamePage's limit reads them). */
-const CARD_SURFACES = "[data-permanent-card], [data-zone-summary], [data-command-dock] [data-object-id], [data-command-dock] button";
+/**
+ * The player's cards in a row: faces, piles (their count badges hang outside the face),
+ * collapsed-zone tiles and the commander dock.
+ */
+const CARD_SURFACES = "[data-permanent-card], [data-board-surface], [data-zone-summary], " +
+  "[data-command-dock] [data-object-id], [data-command-dock] button";
 /** What those paint, with the exiled cards a face shows beside it. */
 const CARD_PAINT = `${CARD_SURFACES}, [data-exile-ghost]`;
 /** Whether a subtree that came or went holds any of that. */
@@ -114,18 +123,22 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         ].join();
         if (row.dataset.railPadded === question) continue;
         row.style.paddingRight = "";
+        row.style.paddingLeft = "";
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
         const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
         const boxes = Array.from(cards, painted);
         const under = footprints.some((part) => boxes.some((card) =>
           card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
-        // Then make room for every part level with the row, wherever its cards move to.
+        // Then make room for every part level with the row, wherever its cards move to: on whichever
+        // side of the row that takes less of it (the right, unless the player dragged the rail left).
         const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
-        const reach = under ? Math.max(0, ...footprints
-          .filter((part) => bottom > part.top && box.top < part.bottom)
-          .map((part) => box.right - part.left + RAIL_GAP_PX)) : 0;
+        const level = under ? footprints.filter((part) => bottom > part.top && box.top < part.bottom) : [];
+        const fromRight = Math.max(0, ...level.map((part) => box.right - part.left + RAIL_GAP_PX));
+        const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
+        const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
+        const reach = Math.min(fromLeft, fromRight);
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
-        row.style.paddingRight = padding;
+        row.style[side] = padding;
         if (padding) row.dataset.railPadded = question;
         else delete row.dataset.railPadded;
         // Whatever changed may have left room for the support cards' own width again.
@@ -164,10 +177,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       if (under().length === 0) return;
       const box = plate.getBoundingClientRect();
       // Only a row that made room can have moved a card under the plate.
-      const shift = Math.max(0, ...Array.from(rows(), (row) => {
+      // Negative where the room was made on the left.
+      const shift = Array.from(rows(), (row) => {
         const { top, bottom } = row.getBoundingClientRect();
-        return box.bottom > top && box.top < bottom ? Number.parseFloat(row.style.paddingRight) / 2 || 0 : 0;
-      }));
+        if (box.bottom <= top || box.top >= bottom || row.dataset.railPadded === undefined) return 0;
+        return ((Number.parseFloat(row.style.paddingRight) || 0) - (Number.parseFloat(row.style.paddingLeft) || 0)) / 2;
+      }).reduce((most, next) => (Math.abs(next) > Math.abs(most) ? next : most), 0);
       if (shift === 0) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
@@ -234,6 +249,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {
         row.style.paddingRight = "";
+        row.style.paddingLeft = "";
         delete row.dataset.railPadded;
         delete row.dataset.railCrowded;
       }

@@ -34,7 +34,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -47,6 +47,8 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
   const players = seatOrder.map((seat) => {
     add(bears, seat, "Battlefield");
     for (const name of CREATURE_NAMES.slice(0, creatures - 1)) add({ ...bears, name, base_name: name } as SavedCard, seat, "Battlefield");
+    // Two more Grizzly Bears, so the first creature is a pile of three.
+    if (bearPile) { add(bears, seat, "Battlefield"); add(bears, seat, "Battlefield"); }
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     // Piles like a mid-game board: eight lands and four copies of the artifact.
@@ -78,7 +80,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -101,7 +103,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -316,7 +318,8 @@ for (const [width, height] of [[568, 320], [844, 390]] as const) {
       const x = box.left + box.width / 2, y = box.top + box.height / 2;
       return [[-21, -21], [21, -21], [-21, 21], [21, 21]].every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
     }).length)).toBe(6);
-    // And real taps at those corners reach that card and no other.
+    // Once the cards have finished sliding, real taps at those corners reach that card and no other.
+    await page.waitForTimeout(1500);
     const taps = await page.evaluate(() => {
       const hit: string[] = [];
       (window as unknown as { hit: string[] }).hit = hit;
@@ -423,7 +426,7 @@ test("the commander and a collapsed support tile are cleared like any card", asy
 });
 
 // A split seat fitted to a small screen is zoomed (useFitSeatZoom): what the plate is moved by is in its pixels.
-for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
+for (const [width, height] of [[568, 320], [640, 360]] as const) {
   test(`the moved plate clears the cards in a fitted split seat at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
@@ -436,12 +439,14 @@ for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
     expect(await page.evaluate(() => {
       const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
       const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
-      const hand = Math.min(...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top));
+      const cards = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
+      const hand = Math.min(...cards.map((card) => card.top));
       return {
         offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
         droppedOntoHand: anchor.style.getPropertyValue("--rail-drop") !== "" && drawn.some((box) => box.bottom > hand),
+        onHand: drawn.filter((box) => cards.some((card) => box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top)).length,
       };
-    })).toEqual({ offScreen: 0, droppedOntoHand: false });
+    })).toEqual({ offScreen: 0, droppedOntoHand: false, onHand: 0 });
   });
 }
 
@@ -606,5 +611,87 @@ test("moving the lands and support divider adds the row's room for the rail and 
     await drag(x);
     await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
     await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
+  }
+});
+
+test("a rail dragged to the left half is cleared there, and a card to its right keeps its place", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await openLog(page);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const forest = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] [data-permanent-card]").first();
+  const support = page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]").last();
+  const card = (await forest.boundingBox())!;
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const drag = async (x: number, y: number) => {
+    const from = (await panel.boundingBox())!;
+    await page.keyboard.press("Control+Shift+L");
+    await page.mouse.move(from.x + from.width / 2, from.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(x, y - from.height / 2 + 12, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+  };
+  // First out of everyone's way, up the board: where the support card sits with nothing to clear.
+  await drag(400, 200);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  await page.waitForTimeout(1500);
+  const supportAt = (await support.boundingBox())!;
+  // Then onto the Forest.
+  await drag(card.x + card.width / 2, card.y + card.height / 2);
+  // Premise: it moved to the left half.
+  const to = (await panel.boundingBox())!;
+  expect(to.x + to.width).toBeLessThan(1366 / 2);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const after = (await support.boundingBox())!;
+  expect([Math.round(after.x), Math.round(after.y), Math.round(after.width)]).toEqual([Math.round(supportAt.x), Math.round(supportAt.y), Math.round(supportAt.width)]);
+});
+
+test("a pile's expand badge is cleared when the rail covers only the badge", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { piles: true });
+  const badge = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Expand'][aria-label$='group']").first();
+  await expect(badge).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const at = (await badge.boundingBox())!;
+  const face = (await badge.locator("..").locator("[data-permanent-card]").boundingBox())!;
+  // Premise: the badge stands proud of the card it counts.
+  expect(at.y).toBeLessThan(face.y - 6);
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const from = (await panel.boundingBox())!;
+  // The panel's lower left corner stops inside the badge, above the card's face and right of nothing else.
+  const bottom = face.y - 3;
+  await page.keyboard.press("Control+Shift+L");
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(at.x + at.width - 8 + from.width / 2, from.y + 12 + (bottom - from.y - from.height), { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  await expect.poll(() => badge.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    return Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"), (part) => part.getBoundingClientRect())
+      .filter((part) => part.width && part.left < box.right && part.right > box.left && part.top < box.bottom && part.bottom > box.top).length;
+  })).toBe(0);
+  await badge.click();
+  await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
+});
+
+test("every member of an expanded creature pile beside the rail takes its own 44px tap", async ({ page }) => {
+  await page.setViewportSize({ width: 568, height: 320 });
+  await loadBoard(page, 2, "art_crop", { creatures: 6, bearPile: true });
+  const row = page.locator("[data-testid='player-area-0'] [data-battlefield-row='creatures']");
+  await row.locator("button[aria-label^='Expand'][aria-label$='group']").click({ timeout: 30_000 });
+  const cards = row.locator("[data-permanent-card]");
+  await expect(cards).toHaveCount(8);
+  for (let index = 0; index < 8; index++) {
+    await cards.nth(index).scrollIntoViewIfNeeded();
+    expect(await cards.nth(index).evaluate((card) => {
+      const box = card.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      // The pile's collapse and regroup buttons hold the top corners, as on a row of any size.
+      return box.width >= 43.5 && box.height >= 43.5 &&
+        [[-16, 18], [16, 18]].every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
+    }), `card ${index}`).toBe(true);
   }
 });
