@@ -5652,6 +5652,125 @@ fn compound_verb_carry_forward_up_to_prefix() {
     }
 }
 
+/// CR 608.2c + CR 603.2c: the counted card-zone conjunct of one printed
+/// instruction. Sphinx's Approach and Dragon's Approach print "You may exile
+/// this spell and four cards named <this card> from your graveyard." The pair is
+/// ONE simultaneous action, so the counted pick owns the instruction and the
+/// source exile is its committed continuation; the pick's exact count and zone
+/// filter come from the typed exile grammar (CR 107.1).
+#[test]
+fn compound_counted_named_graveyard_conjunct_rides_the_typed_parse() {
+    let clause = parse_effect_clause(
+        "exile this spell and four cards named Sphinx's Approach from your graveyard",
+        &mut ParseContext::default(),
+    );
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Exile,
+        target: TargetFilter::Typed(filter),
+        ..
+    } = &clause.effect
+    else {
+        panic!(
+            "the counted pick must own the instruction, got {:?}",
+            clause.effect
+        );
+    };
+    assert!(
+        filter.properties.contains(&FilterProp::Named {
+            name: "Sphinx's Approach".to_string()
+        }),
+        "the counted set must keep the printed name, got {filter:?}"
+    );
+    assert_eq!(
+        clause.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the exact count must come from the typed parse"
+    );
+    let source_move = clause
+        .sub_ability
+        .expect("the source exile chains under the pick");
+    assert!(
+        matches!(
+            *source_move.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the source exile must be the pick's committed continuation, got {:?}",
+        source_move.effect
+    );
+    assert_eq!(
+        source_move.sub_link,
+        crate::types::ability::SubAbilityLink::ContinuationStep,
+        "the source exile is part of the same instruction"
+    );
+}
+
+/// CR 608.2c + CR 608.2d: the same shape on the whole card. Sphinx's Approach
+/// is one optional counted instruction whose source exile is its committed
+/// continuation, followed by the "If you do" search. No clause falls back to
+/// `Unimplemented`.
+#[test]
+fn counted_named_graveyard_set_keeps_the_approach_class_supported() {
+    let parsed = parse_oracle_text(
+        "Draw two cards. Then you may exile this spell and four cards named Sphinx's Approach \
+         from your graveyard. If you do, search your library for a Sphinx creature card, put it \
+         onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's \
+         Approach.",
+        "Sphinx's Approach",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let draw = parsed
+        .abilities
+        .first()
+        .expect("Sphinx's Approach is a spell ability");
+    assert!(
+        !tree_has_unimplemented(draw),
+        "the whole card must parse without a gap, got {:#?}",
+        draw
+    );
+    let pick = draw
+        .sub_ability
+        .as_deref()
+        .expect("the optional counted pick follows the draw");
+    assert!(pick.optional, "the printed 'you may' is the optional head");
+    assert_eq!(
+        pick.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the whole card keeps the exact four"
+    );
+    let source_move = pick
+        .sub_ability
+        .as_deref()
+        .expect("the source exile chains under the pick");
+    assert!(
+        matches!(
+            &*source_move.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "expected the source exile, got {:?}",
+        source_move.effect
+    );
+    let search = source_move
+        .sub_ability
+        .as_deref()
+        .expect("the gated search follows the source exile");
+    assert!(
+        matches!(*search.effect, Effect::SearchLibrary { .. }),
+        "expected the Sphinx search, got {:?}",
+        search.effect
+    );
+}
+
 #[test]
 fn compound_verb_carry_forward_return_target_only_tail_aether_tradewinds() {
     let clause = parse_effect_clause(
