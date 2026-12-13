@@ -1389,6 +1389,8 @@ const HandCard = memo(function HandCard({
           onPointerEnter: hover.handlers.onPointerEnter,
           onPointerMove: (event: React.PointerEvent<HTMLDivElement>) => {
             longPressHandlers.onPointerMove(event);
+            // A mouse back after a finger: its mouseenter came first and was taken for the finger's.
+            if (hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
             hover.handlers.onPointerMove(event);
           },
           onPointerLeave: (event: React.PointerEvent<HTMLDivElement>) => {
@@ -1763,6 +1765,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         onPointerEnter: hover.handlers.onPointerEnter,
         onPointerMove: (event) => {
           longPressHandlers.onPointerMove(event);
+          if (hover.touched.current && event.pointerType !== "touch") onMouseEnter(objectId);
           hover.handlers.onPointerMove(event);
         },
         onPointerLeave: (event) => {

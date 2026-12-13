@@ -9,12 +9,12 @@ import { buildGameObject, buildObjectMap } from "../../../test/factories/gameObj
 import { buildGameState } from "../../../test/factories/gameStateFactory.ts";
 import { CardPreview } from "../CardPreview.tsx";
 
-const previewArt = vi.hoisted(() => ({ rotated: false }));
+const previewArt = vi.hoisted(() => ({ rotated: false, loading: false }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string) => ({
-    src: `${cardName}.png`,
-    isLoading: false,
+    src: previewArt.loading ? null : `${cardName}.png`,
+    isLoading: previewArt.loading,
     isRotated: previewArt.rotated,
     isFlip: false,
   })),
@@ -68,6 +68,7 @@ afterEach(() => {
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
   previewArt.rotated = false;
+  previewArt.loading = false;
   setViewport(1280, 768);
   useGameStore.setState({ gameState: null, gameId: null, gameMode: null, spellCosts: {}, gameSessionGeneration: 0 });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
@@ -204,10 +205,12 @@ describe("CardPreview touch hold", () => {
   });
 
   it.each([
-    { name: "a phone scrub, which grows from the card", touchActive: true },
-    { name: "a tablet long press, which fades in", touchActive: false },
-  ])("draws the hand card's loaded art behind the face for $name", ({ touchActive }) => {
+    { name: "a phone scrub, which grows from the card", touchActive: true, drawn: true },
+    { name: "a tablet long press, which fades in", touchActive: false, drawn: true },
+    { name: "a hand card whose own art never drew", touchActive: false, drawn: false },
+  ])("borrows only drawn hand art while its image loads: $name", ({ touchActive, drawn }) => {
     setViewport(390, 844);
+    previewArt.loading = true;
     const object = cardIn("Hand");
     loadCard(object);
     useUiStore.getState().beginTouchHold(object.id);
@@ -216,10 +219,16 @@ describe("CardPreview touch hold", () => {
     source.dataset.objectId = String(object.id);
     if (touchActive) source.dataset.handTouchActive = "true";
     source.innerHTML = '<div data-hand-card-face><img src="small-art.png"></div>';
+    // jsdom loads no images: say whether this one drew.
+    const art = source.querySelector("img")!;
+    Object.defineProperty(art, "complete", { value: true });
+    Object.defineProperty(art, "naturalWidth", { value: drawn ? 244 : 0 });
     document.body.appendChild(source);
 
     const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
 
-    expect(faceBox(container).face.style.backgroundImage).toContain("small-art.png");
+    const borrowed = container.querySelector('[data-preview-face] img[src="small-art.png"]');
+    if (drawn) expect(borrowed).not.toBeNull();
+    else expect(borrowed).toBeNull();
   });
 });

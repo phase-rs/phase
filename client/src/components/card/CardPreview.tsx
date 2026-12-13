@@ -218,7 +218,8 @@ export function CardPreview({
       `[data-hand-card][data-object-id="${handSourceObjectId}"]`,
     );
     const art = source?.querySelector<HTMLImageElement>("[data-hand-card-face] img");
-    const artSrc = art?.currentSrc || art?.getAttribute("src") || undefined;
+    // Only art that actually drew: a request that is pending or failed would underlay nothing or a broken image.
+    const artSrc = art?.complete && art.naturalWidth > 0 ? art.currentSrc || art.getAttribute("src") || undefined : undefined;
 
     // The source card leaves the fan as soon as the hold becomes active. Keep
     // using the geometry captured immediately before that collapse so the
@@ -974,6 +975,9 @@ function CardPreviewInner({
   ) * animationSpeedMultiplier;
 
   useLayoutEffect(() => {
+    // A leaving zoom belongs to its exit animation: an imperative one would interrupt it.
+    if (!isPresent) return;
+
     if (activeMobileHandDragObjectId != null) {
       const duration = (
         shouldReduceMotion ? 0.06 : 0.12
@@ -991,8 +995,6 @@ function CardPreviewInner({
       });
       return;
     }
-
-    if (!isPresent) return;
 
     const handSourceChanged =
       handOrigin != null

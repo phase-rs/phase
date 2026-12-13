@@ -257,7 +257,9 @@ test.describe("iPad landscape, touch hold", () => {
     expect(Math.abs(box!.width - (537.6 * 5) / 7)).toBeLessThanOrEqual(2);
 
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await page.mouse.move(2, 2);
+    // The lift alone closes it, and the mouse events the browser synthesizes do not reopen it.
     await expect.poll(async () => (await measure(page)).zoom).toBeNull();
+    await page.waitForTimeout(300);
+    expect((await measure(page)).zoom).toBeNull();
   });
 });

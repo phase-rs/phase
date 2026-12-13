@@ -177,4 +177,17 @@ describe("PlayerHand slim hold patch", () => {
     act(() => vi.advanceTimersByTime(1000));
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[14]);
   });
+
+  it("hovers again on the first mouse move where the mouseenter beat it", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    const { container } = render(<PlayerHand />);
+    const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[14]}"]`)!;
+
+    fireEvent.pointerDown(card, { pointerType: "touch", button: 0, clientX: 970, clientY: 650 });
+    fireEvent.pointerUp(card, { pointerType: "touch", button: 0 });
+    fireEvent.pointerMove(card, { pointerType: "mouse", buttons: 0, clientX: 971, clientY: 650 });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[14]);
+  });
 });
