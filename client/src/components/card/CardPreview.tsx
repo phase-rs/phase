@@ -1248,6 +1248,7 @@ const MOBILE_ACTION_PILL_CLASS = [
 function MobilePreviewOverlay({
   cardName,
   art,
+  flip180 = false,
   fallback,
   reloadOtherSurfaces,
   onDismiss,
@@ -1260,6 +1261,8 @@ function MobilePreviewOverlay({
    *  `useCardImage` with raw `printed_ref` fields is exactly the mobile
    *  hidden-information bypass the PR 7551 review flagged. */
   art: CardPreviewArt;
+  /** Desktop's held Ctrl on a flip card; a touch screen uses the button. */
+  flip180?: boolean;
   /** The artless tile's name, rules text and reload, or null while the face
    *  has art or is still resolving it. Resolved by the parent for the same
    *  reason: the overlay never looks a card up itself. */

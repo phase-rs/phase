@@ -116,6 +116,9 @@ interface PendingStart {
   presentedMs: number;
   spec: CardFlightSpec;
   from: CardPose | null;
+  /** The surface `from` was measured on. A joined resolution replaces `spec`,
+   *  so the departure surface is kept here. */
+  source: HTMLElement | null;
   face: AnimationImageSnapshot;
   classics: (() => void)[];
   /** The board surface the card rests as while it waits to leave the
@@ -442,6 +445,7 @@ class CardVfxController {
       presentedMs,
       spec,
       from,
+      source: sourceElement(spec.route, spec.sourceId),
       face,
       classics: [classic],
       rest: tile ? undefined : null,
@@ -801,11 +805,12 @@ class CardVfxController {
       runAll(pending.classics);
       return;
     }
-    const { spec, presentedMs, rest, classics } = pending;
-    // A released card is still settling in the hand while its face loads, so
-    // take over from where it is now; a source already gone keeps the old pose.
-    const from = (spec.route.from === "Hand" || spec.route.from === "Command" ? this.measureSource(spec) : null)
-      ?? pending.from;
+    const { spec, presentedMs, source, rest, classics } = pending;
+    // A released card is still settling while its face loads, so take over from
+    // where that same surface is now; one that is gone keeps the offered pose.
+    const from = source?.isConnected && source.offsetWidth > 0 && this.canvas
+      ? measureCardPose(source, this.canvas.getBoundingClientRect())
+      : pending.from;
     this.start(this.scene, spec, presentedMs, from, this.scene.uploadFace(image), rest ?? null, classics);
   }
 

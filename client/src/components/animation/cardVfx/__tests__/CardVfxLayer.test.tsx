@@ -22,7 +22,6 @@ import {
   RESOLVE_FLIGHT_MS,
   SETTLE_MS,
 } from "../cardFlight.ts";
-import { measureCardPose } from "../cardAnchors.ts";
 import type { CardFlightRoute, CardFlightSpec, SweepSpec } from "../cardFlightSpecs.ts";
 import {
   CARD_FLIGHT_FACE_READY_MAX_MS,
@@ -32,7 +31,7 @@ import {
   PIXEL_RATIO_CAP,
 } from "../CardVfxLayer.tsx";
 import { SHATTER_CRACK_S, SHATTER_FALL_S } from "../cardShatter.ts";
-import { CardVfxScene, SCENE_EFFECT_KINDS } from "../cardVfxScene.ts";
+import { type CardVfxScene, SCENE_EFFECT_KINDS } from "../cardVfxScene.ts";
 import type {
   CardShatterSpec,
   CardVfxSpec,
@@ -472,27 +471,39 @@ describe("CardVfxLayer present contract", () => {
     expect(classic).not.toHaveBeenCalled();
   });
 
+  const zoneCard = (zone: "Hand" | "Graveyard", objectId: number) => zone === "Hand"
+    ? handCard(objectId)
+    : anchor({ "data-zone-fan-card": zone, "data-object-id": String(objectId) });
+
   it.each([
-    ["moves", "takes off from where the hand card is now"],
-    ["leaves", "keeps the pose measured at the offer"],
-  ])("V3-1f: when the source %s while the face loads, the flight %s", async (change) => {
+    ["a hand cast", "Hand", false],
+    ["a graveyard wing cast", "Graveyard", false],
+    ["a cast joined by its resolution", "Hand", true],
+  ] as const)("V3-1f: %s takes off from where its card settled while the face loaded", async (_name, zone, joined) => {
     const { present } = await readyLayer();
-    const card = handCard(X);
-    const start = vi.spyOn(CardVfxScene.prototype, "startCardFlight");
-    const pose = () => measureCardPose(card, canvas().getBoundingClientRect());
-    const offered = pose();
-    present(spec(X, CAST, { startFace: face(X), endFace: face(X) }));
+    // X settles 200px to the right while its face loads; Y's card is gone by
+    // then, so Y keeps the pose it was offered from, which is where X began.
+    const moving = zoneCard(zone, X);
+    const leaving = zoneCard(zone, Y);
+    for (const [id, name] of [[X, "Llanowar Elves"], [Y, "Grizzly Bears"]] as const) {
+      const faces = { startFace: face(id, name), endFace: face(id, name) };
+      present(spec(id, { ...CAST, from: zone }, faces));
+      if (joined) present(spec(id, RESOLVE, faces));
+    }
 
-    card.getBoundingClientRect = () => new DOMRect(240, 500, CARD_W, CARD_H);
-    const moved = pose();
-    if (change === "leaves") card.remove();
-    const loader = faceLoader();
+    moving.getBoundingClientRect = () => new DOMRect(240, 600, CARD_W, CARD_H);
+    leaving.remove();
     await act(async () => {
-      if (loader) fireEvent.load(loader);
+      for (const name of ["Llanowar Elves", "Grizzly Bears"]) {
+        const loader = faceLoader(name);
+        if (loader) fireEvent.load(loader);
+      }
     });
+    await frames(1);
 
-    expect(moved).not.toEqual(offered);
-    expect(start.mock.calls[0]?.[0].from).toEqual(change === "moves" ? moved : offered);
+    const flights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight") ?? [];
+    expect(flights).toHaveLength(2);
+    expect(flights[0].position[0] - flights[1].position[0]).toBeGreaterThan(100);
   });
 
   it("V3-1g (i): a second present for a flying object hands off from its pose with no unveil between", async () => {

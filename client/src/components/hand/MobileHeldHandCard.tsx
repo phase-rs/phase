@@ -177,30 +177,33 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       }
       data-mobile-held-card-phase={gesture.phase}
     >
-      <CardCarrySurface carry={carry}>
-        <motion.div
-          className={`relative h-full w-full rounded-lg ${highlightClass}`}
-          style={{ boxShadow: animatedRefusal ? roseShadow : "", x: shakeX }}
-        >
-          <CardImage
-            cardName={object.name}
-            size="normal"
-            oracleId={object.printed_ref?.oracle_id}
-            faceName={object.printed_ref?.face_name}
-            ownerPrinting={object.printing}
-            foilObjectId={object.id}
-            foilTilt={carry.enabled ? { x: carry.tiltY, y: carry.tiltX } : undefined}
-            unimplementedMechanics={object.unimplemented_mechanics}
-            className="!h-full !w-full"
-          />
-          <div className="pointer-events-none absolute inset-0 @container">
-            <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
-          </div>
-          {stormCopyCount !== undefined && (
-            <StormCopyBadge count={stormCopyCount} variant="held" />
-          )}
-        </motion.div>
-      </CardCarrySurface>
+      {/* The refusal shake moves the face, its shadow and its sheen together. */}
+      <motion.div className="relative h-full w-full" style={{ x: shakeX }}>
+        <CardCarrySurface carry={carry}>
+          <motion.div
+            className={`relative h-full w-full rounded-lg ${highlightClass}`}
+            style={{ boxShadow: animatedRefusal ? roseShadow : "" }}
+          >
+            <CardImage
+              cardName={object.name}
+              size="normal"
+              oracleId={object.printed_ref?.oracle_id}
+              faceName={object.printed_ref?.face_name}
+              ownerPrinting={object.printing}
+              foilObjectId={object.id}
+              foilTilt={carry.enabled ? { x: carry.tiltY, y: carry.tiltX } : undefined}
+              unimplementedMechanics={object.unimplemented_mechanics}
+              className="!h-full !w-full"
+            />
+            <div className="pointer-events-none absolute inset-0 @container">
+              <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
+            </div>
+            {stormCopyCount !== undefined && (
+              <StormCopyBadge count={stormCopyCount} variant="held" />
+            )}
+          </motion.div>
+        </CardCarrySurface>
+      </motion.div>
     </motion.div>,
     document.body,
   );
