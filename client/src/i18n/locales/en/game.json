@@ -2554,6 +2554,7 @@
     "searchPlaceholder": "Search by name...",
     "noCardsFound": "No cards found",
     "buttonSubtitle": "Select one option",
+    "delegatedSubtitle": "Choose for {{player}}.",
     "substituteSubtitle": "Choose who will answer for the player who left.",
     "numberSubtitle": "Enter a whole number {{min}} or greater",
     "filterPlaceholder": "Filter options...",

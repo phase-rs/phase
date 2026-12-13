@@ -4278,22 +4278,6 @@ fn abandon_source_bound_resolution_prompt(
             ..
         }) if frame.ability.controller == player
     );
-    // CR 800.4g: the outstanding table choice can be made by a substitute
-    // when the spell itself survives. The post-sweep path asks its controller.
-    if matches!(&state.waiting_for, WaitingFor::NamedChoice {
-        player: chooser,
-        persist_player: Some(_),
-        choice_type: crate::types::ability::ChoiceType::Color { .. }
-            | crate::types::ability::ChoiceType::CreatureType { .. },
-        ..
-    } if *chooser == player)
-        && state
-            .resolving_stack_entry
-            .as_ref()
-            .is_some_and(|entry| !leaving_set.contains(&entry.controller))
-    {
-        return;
-    }
     let abandon = selecting_resolution_sacrifice
         || parked_resolution_sacrifice
         || match &state.waiting_for {
@@ -4332,6 +4316,20 @@ fn abandon_source_bound_resolution_prompt(
             {
                 false
             }
+            // CR 608.2m + CR 800.4a: the table choice and its consumer
+            // survive even if the resolving spell leaves the stack. CR 800.4g:
+            // reconcile the outstanding answer after the sweep settles control.
+            WaitingFor::NamedChoice {
+                persist_player: Some(_),
+                choice_type:
+                    crate::types::ability::ChoiceType::Color { .. }
+                    | crate::types::ability::ChoiceType::CreatureType { .. },
+                ..
+            }
+            | WaitingFor::NamedChoice {
+                substituted_quality: Some(_),
+                ..
+            } if state.resolving_stack_entry.is_some() => false,
             WaitingFor::NamedChoice {
                 free_entry: None,
                 player: chooser,

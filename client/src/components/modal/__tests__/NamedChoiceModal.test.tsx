@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
+import { getPlayerDisplayName } from "../../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -168,6 +169,46 @@ describe("NamedChoiceModal", () => {
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "ChooseOption",
       data: { choice: "Blue" },
+    });
+  });
+
+  it("requires a fresh color selection after answering for another seat", () => {
+    const data: NamedChoiceData = {
+      player: 2,
+      persist_player: 1,
+      choice_type: { Color: { excluded: [] } },
+      options: ["White", "Blue", "Black", "Red", "Green"],
+    };
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-1" } }),
+    });
+    const { rerender } = render(<NamedChoiceModal data={data} />);
+    const delegated = `Choose for ${getPlayerDisplayName(1, undefined, "seat")}.`;
+    expect(screen.getByText(delegated)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "White" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenNthCalledWith(1, {
+      type: "ChooseOption", data: { choice: "White" },
+    });
+
+    setGameStoreForTest({
+      gameState: buildGameState({ derived: { waiting_for_identity: "color-for-player-2" } }),
+    });
+    rerender(
+      <NamedChoiceModal
+        data={{ ...data, persist_player: 2, prior_quality_choices: [[1, "White"]] }}
+      />,
+    );
+    expect(screen.queryByText(delegated)).not.toBeInTheDocument();
+    expect(screen.getByText("Select one option")).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "Confirm" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Green" }));
+    fireEvent.click(confirm);
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, {
+      type: "ChooseOption", data: { choice: "Green" },
     });
   });
 

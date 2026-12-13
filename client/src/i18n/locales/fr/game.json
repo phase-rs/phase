@@ -2513,6 +2513,7 @@
     "searchPlaceholder": "Rechercher par nom...",
     "noCardsFound": "Aucune carte trouvée",
     "buttonSubtitle": "Sélectionnez une option",
+    "delegatedSubtitle": "Choisissez pour {{player}}.",
     "numberSubtitle": "Entrez un nombre entier supérieur ou égal à {{min}}",
     "filterPlaceholder": "Filtrer les options...",
     "noOptionsMatch": "Aucune option ne correspond"

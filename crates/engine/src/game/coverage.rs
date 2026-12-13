@@ -45,7 +45,9 @@ use crate::types::ability::{
     TapStateChange, TargetFilter, TriggerCondition, TriggerDefinition, TypeFilter, TypedFilter,
     ZoneRef,
 };
-use crate::types::ability::{CastFromZoneDriver, LingeringCastBudget};
+use crate::types::ability::{
+    CastFromZoneDriver, ChosenColorBy, ChosenCreatureTypeBy, LingeringCastBudget,
+};
 use crate::types::ability_visit::{ability_tree_any, visit_direct_effect_ability_payloads};
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, SubtypeSet};
@@ -1226,7 +1228,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
             FilterProp::HasSupertype { value } => {
                 parts.push(format!("{value}").to_lowercase());
             }
-            FilterProp::IsChosenCreatureType { .. } => parts.push("chosen creature type".into()),
+            FilterProp::IsChosenCreatureType { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenCreatureTypeBy::Source => "chosen creature type",
+                    ChosenCreatureTypeBy::AnyPlayer => "creature type chosen by any player",
+                }
+                .into(),
+            ),
             FilterProp::MostPrevalentCreatureTypeIn { zone, scope } => {
                 let scope_str = match scope {
                     ControllerRef::You => "your",
@@ -1402,7 +1410,13 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("targets {}", fmt_target(filter)));
             }
             FilterProp::Named { name } => parts.push(format!("named \"{name}\"")),
-            FilterProp::IsChosenColor { .. } => parts.push("chosen color".into()),
+            FilterProp::IsChosenColor { chosen_by } => parts.push(
+                match chosen_by {
+                    ChosenColorBy::Source => "chosen color",
+                    ChosenColorBy::ObjectController => "color chosen by object controller",
+                }
+                .into(),
+            ),
             FilterProp::PowerGTSource => parts.push("power > source".into()),
             FilterProp::AnyOf { props } => {
                 let inner_tf = TypedFilter::default().properties(props.clone());
@@ -20107,6 +20121,36 @@ mod tests {
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
+
+    #[test]
+    fn chosen_quality_signature_includes_choice_authority() {
+        let format =
+            |property| fmt_typed_filter(&TypedFilter::default().properties(vec![property]));
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::Source
+            }),
+            "chosen color"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenColor {
+                chosen_by: ChosenColorBy::ObjectController
+            }),
+            "color chosen by object controller"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::Source
+            }),
+            "chosen creature type"
+        );
+        assert_eq!(
+            format(FilterProp::IsChosenCreatureType {
+                chosen_by: ChosenCreatureTypeBy::AnyPlayer
+            }),
+            "creature type chosen by any player"
+        );
+    }
 
     /// `QuantityQuality` is a handled feature that walks its quantity exactly
     /// once — the same quantity keys a `QuantityComparison` of that quantity

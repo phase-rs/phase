@@ -9901,7 +9901,7 @@ pub(crate) fn subtype_matches_with_changeling(
     subtype: &str,
     subtypes: &[String],
     keywords: &[Keyword],
-    all_creature_types: &[String],
+    all_creature_types: &[impl AsRef<str>],
 ) -> bool {
     if subtypes.iter().any(|s| s.eq_ignore_ascii_case(subtype)) {
         return true;
@@ -9911,7 +9911,7 @@ pub(crate) fn subtype_matches_with_changeling(
     if keywords.iter().any(|k| matches!(k, Keyword::Changeling))
         && all_creature_types
             .iter()
-            .any(|t| t.eq_ignore_ascii_case(subtype))
+            .any(|t| t.as_ref().eq_ignore_ascii_case(subtype))
     {
         return true;
     }
@@ -12693,19 +12693,32 @@ fn player_chosen_color(
         .iter()
         .find_map(|attribute| match attribute {
             ChosenAttribute::Color(color) => Some(color),
-            _ => None,
+            ChosenAttribute::CreatureType(_)
+            | ChosenAttribute::BasicLandType(_)
+            | ChosenAttribute::CardType(_)
+            | ChosenAttribute::OddOrEven(_)
+            | ChosenAttribute::CardName(_)
+            | ChosenAttribute::Number(_)
+            | ChosenAttribute::RevealedNumber(_)
+            | ChosenAttribute::Player(_)
+            | ChosenAttribute::TwoColors(_)
+            | ChosenAttribute::TributeOutcome(_)
+            | ChosenAttribute::Keyword(_)
+            | ChosenAttribute::Label(_)
+            | ChosenAttribute::Card(_)
+            | ChosenAttribute::Counter(_)
+            | ChosenAttribute::Direction(_)
+            | ChosenAttribute::CopiableSnapshot(_)
+            | ChosenAttribute::NotedManaSpent(_) => None,
         })
 }
 
-fn player_chosen_creature_types(state: &GameState) -> impl Iterator<Item = &String> {
+fn player_chosen_creature_types(state: &GameState) -> impl Iterator<Item = &str> {
     state
         .players
         .iter()
         .flat_map(|player| &player.chosen_attributes)
-        .filter_map(|attr| match attr {
-            ChosenAttribute::CreatureType(value) => Some(value),
-            _ => None,
-        })
+        .filter_map(ChosenAttribute::creature_type)
 }
 
 fn matches_filter_prop(
@@ -13344,7 +13357,7 @@ fn matches_filter_prop(
                         chosen,
                         &obj.card_types.subtypes,
                         &obj.keywords,
-                        std::slice::from_ref(chosen),
+                        &[chosen],
                     )
             } else {
                 object_matches_subtype(obj, chosen, &state.all_creature_types)
@@ -14099,7 +14112,7 @@ fn zone_change_record_matches_property(
         }),
         FilterProp::IsChosenCreatureType { chosen_by: ChosenCreatureTypeBy::AnyPlayer } => {
             player_chosen_creature_types(state).any(|chosen| subtype_matches_with_changeling(
-                chosen, &record.subtypes, &record.keywords, std::slice::from_ref(chosen),
+                chosen, &record.subtypes, &record.keywords, &[chosen],
             ))
         }
         FilterProp::MostPrevalentCreatureTypeIn { .. } => false,

@@ -14120,7 +14120,9 @@ pub(super) fn has_controller_color_exile_exception(input: &str) -> bool {
 
 // CR 701.13a + CR 105.4 + CR 110.2: exempt colorless permanents and
 // permanents whose sole color is the answer their current controller gave.
-fn controller_color_exile_exception(input: &str) -> OracleResult<'_, TargetFilter> {
+pub(in crate::parser) fn controller_color_exile_exception(
+    input: &str,
+) -> OracleResult<'_, TargetFilter> {
     use crate::types::ability::{ChosenColorBy, Comparator};
     let (rest, ()) = all_consuming(terminated(
         preceded(

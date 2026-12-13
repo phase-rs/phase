@@ -88,6 +88,7 @@ export function SecretAgendaModal({ data }: { data: SecretAgendaChoice["data"] }
 }
 
 export function NamedChoiceModal({ data }: { data: OptionChoice["data"] }) {
+  const promptIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
   const typeKey = getChoiceTypeKey(data.choice_type);
   // CR 201.4: the open card-name prompt publishes no options (any card name may
   // be typed). A closed card-name domain (Garth One-Eye) publishes exactly its
@@ -103,7 +104,15 @@ export function NamedChoiceModal({ data }: { data: OptionChoice["data"] }) {
   if (freeEntry?.kind === "Number") {
     return <NumberEntry contract={freeEntry} />;
   }
-  return <ButtonGrid data={data} typeKey={typeKey} />;
+  const answerSeat = "persist_player" in data ? data.persist_player : undefined;
+  const subjectId = "decision_subject_id" in data ? data.decision_subject_id : undefined;
+  return (
+    <ButtonGrid
+      key={promptIdentity ?? `${typeKey}/${data.player}/${answerSeat}/${subjectId}`}
+      data={data}
+      typeKey={typeKey}
+    />
+  );
 }
 
 /** CR 107.1a/b: free-entry numeric prompt, rendered and bounded entirely from
@@ -344,6 +353,14 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
     }
   }, [dispatch, selected]);
 
+  const answerSeat = "persist_player" in data ? data.persist_player : undefined;
+  const subtitle = "substituted_quality" in data && data.substituted_quality
+    ? t("namedChoice.substituteSubtitle")
+    : answerSeat != null && answerSeat !== data.player
+      ? t("namedChoice.delegatedSubtitle", {
+          player: getPlayerDisplayName(answerSeat, undefined, "seat"),
+        })
+      : t("namedChoice.buttonSubtitle");
   const title = t(CHOICE_TYPE_TITLE_KEYS.get(typeKey) ?? "namedChoice.title.fallback");
   const isPlayerChoice = typeKey === "Player" || typeKey === "Opponent";
   const showFilter = !isPlayerChoice && data.options.length > FILTERABLE_OPTION_THRESHOLD;
@@ -364,9 +381,7 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
   return (
     <ChoiceOverlay
       title={title}
-      subtitle={t("substituted_quality" in data && data.substituted_quality
-        ? "namedChoice.substituteSubtitle"
-        : "namedChoice.buttonSubtitle")}
+      subtitle={subtitle}
       widthClassName="w-fit max-w-full"
       maxWidthClassName="max-w-3xl"
       footer={<ConfirmButton onClick={handleConfirm} disabled={selected === null} />}

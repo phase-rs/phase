@@ -2182,6 +2182,7 @@
   },
   "namedChoice": {
     "buttonSubtitle": "选择一项",
+    "delegatedSubtitle": "请替{{player}}做出选择。",
     "filterPlaceholder": "筛选选项…",
     "noCardsFound": "未找到牌",
     "noOptionsMatch": "没有匹配的选项",

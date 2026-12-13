@@ -6067,13 +6067,24 @@ fn detect_condition_unless(
     {
         return;
     }
-    // CR 608.2c: an object-relative exception ("unless it's ..."), the only
-    // unless clause in the unit, lowered into the mass effect's population.
-    let object_relative_unless = cleaned.contains(" unless it's ") // allow-noncombinator: swallow detector marker scan on classified text
-        || cleaned.contains(" unless they're "); // allow-noncombinator: swallow detector marker scan on classified text
-    if object_relative_unless
-        && cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
-        && evidence.any_effect(has_negated_population_exception)
+    // CR 608.2c: use the same population grammar as lowering to verify
+    // the full exception on the mass exile that owns this guard.
+    if cleaned.match_indices(" unless ").count() == 1 // allow-noncombinator: swallow detector marker scan on classified text
+        && scan_at_word_boundaries(
+            cleaned,
+            super::oracle_effect::imperative::controller_color_exile_exception,
+        )
+        .is_some_and(|expected| {
+            evidence.any_effect(|effect| matches!(
+                effect,
+                Effect::ChangeZoneAll {
+                    origin: Some(Zone::Battlefield),
+                    destination: Zone::Exile,
+                    target,
+                    ..
+                } if *target == expected
+            ))
+        })
     {
         return;
     }
@@ -6154,22 +6165,6 @@ fn detect_condition_unless(
         truncate(original, 140),
         swallowed_clause_gap(SwallowedAxis::Guard(GuardWord::Unless), cleaned),
     ));
-}
-
-/// CR 608.2c: an object-relative "unless" exception on a mass effect lowers to
-/// a negated conjunct of the effect's population filter ("exile each permanent
-/// unless it's ..." = each permanent that is not ...).
-fn has_negated_population_exception(effect: &Effect) -> bool {
-    let (Effect::ChangeZoneAll { target, .. } | Effect::DestroyAll { target, .. }) = effect else {
-        return false;
-    };
-    let TargetFilter::And { filters } = target else {
-        return false;
-    };
-    filters.len() > 1
-        && filters
-            .iter()
-            .any(|part| matches!(part, TargetFilter::Not { .. }))
 }
 
 // ── Detector I: Condition_AsLongAs ──────────────────────────────────────
@@ -12285,31 +12280,55 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
     #[test]
     fn condition_unless_requires_the_object_exception_on_the_mass_move() {
         let oracle = "Each player chooses a color. Then exile each permanent unless it's colorless or it's only the color its controller chose.";
-        let mut parsed = parse_named(oracle, "Selective Obliteration", &["Sorcery"]);
+        let parsed = parse_named(oracle, "Selective Obliteration", &["Sorcery"]);
         assert!(!any_ability_has_unimplemented(&parsed));
         assert!(!has_swallowed_detector(&parsed, "Condition_Unless"));
 
-        let consumer = parsed.abilities[0].sub_ability.as_deref_mut().unwrap();
-        let Effect::ChangeZoneAll {
-            target: TargetFilter::And { filters },
-            ..
-        } = consumer.effect.as_mut()
-        else {
-            panic!("expected mass move with a conjoined population filter");
-        };
-        filters.retain(|filter| !matches!(filter, TargetFilter::Not { .. }));
+        for removed in 0..2 {
+            for unrelated in [false, true] {
+                let mut mutated = parsed.clone();
+                let consumer = mutated.abilities[0].sub_ability.as_deref_mut().unwrap();
+                let Effect::ChangeZoneAll {
+                    target: TargetFilter::And { filters },
+                    ..
+                } = consumer.effect.as_mut()
+                else {
+                    panic!("expected mass move with a conjoined population filter");
+                };
+                let Some(TargetFilter::Not { filter }) = filters.last_mut() else {
+                    panic!("expected a negated population exception");
+                };
+                let TargetFilter::Or {
+                    filters: alternatives,
+                } = filter.as_mut()
+                else {
+                    panic!("expected the two printed alternatives");
+                };
+                assert_eq!(alternatives.len(), 2);
+                alternatives.remove(removed);
+                **filter = alternatives.pop().unwrap();
+                if unrelated {
+                    filters.push(TargetFilter::Not {
+                        filter: Box::new(TargetFilter::Typed(TypedFilter::creature())),
+                    });
+                }
 
-        let mut warnings = Vec::new();
-        super::detect_condition_unless(
-            &oracle.to_ascii_lowercase(),
-            oracle,
-            &UnitEvidence::of(&parsed),
-            &mut warnings,
-        );
-        assert!(warnings.iter().any(|warning| matches!(
-            warning,
-            OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
-        )));
+                let mut warnings = Vec::new();
+                super::detect_condition_unless(
+                    &oracle.to_ascii_lowercase(),
+                    oracle,
+                    &UnitEvidence::of(&mutated),
+                    &mut warnings,
+                );
+                assert!(
+                    warnings.iter().any(|warning| matches!(
+                        warning,
+                        OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_Unless"
+                    )),
+                    "missing alternative {removed}, unrelated exclusion {unrelated}"
+                );
+            }
+        }
     }
 
     /// A negated population conjunct only accounts for an object-relative

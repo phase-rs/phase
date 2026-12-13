@@ -819,7 +819,22 @@ pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option
                 ChosenAttribute::CreatureType(_) => {
                     choice.is_some_and(|kind| !matches!(kind, ChoiceType::CreatureType { .. }))
                 }
-                _ => true,
+                ChosenAttribute::BasicLandType(_)
+                | ChosenAttribute::CardType(_)
+                | ChosenAttribute::OddOrEven(_)
+                | ChosenAttribute::CardName(_)
+                | ChosenAttribute::Number(_)
+                | ChosenAttribute::RevealedNumber(_)
+                | ChosenAttribute::Player(_)
+                | ChosenAttribute::TwoColors(_)
+                | ChosenAttribute::TributeOutcome(_)
+                | ChosenAttribute::Keyword(_)
+                | ChosenAttribute::Label(_)
+                | ChosenAttribute::Card(_)
+                | ChosenAttribute::Counter(_)
+                | ChosenAttribute::Direction(_)
+                | ChosenAttribute::CopiableSnapshot(_)
+                | ChosenAttribute::NotedManaSpent(_) => true,
             });
     }
 }
