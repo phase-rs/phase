@@ -3279,8 +3279,6 @@ for (const [seats, anchor, dx, dy, width, height] of [
   [4, "multiplayer", 0, -48, 1920, 1080],
   [2, "oneVsOne", 84, 0, 1920, 1080],
 ] as const) {
-  // At 1180×820 the in-area dock grazes the four-seat tabs with or without a saved offset, so
-  // that size asserts only that no permanent is under it.
   const wide = width === 1920;
   test(`opponent command dock stays inline with a saved ${anchor} offset (${seats} seats, ${width}x${height})`, async ({ page }) => {
     await page.setViewportSize({ width, height });
@@ -3323,7 +3321,7 @@ for (const [seats, anchor, dx, dy, width, height] of [
     expect(y).toBeGreaterThanOrEqual(0);
     expect(x + w).toBeLessThanOrEqual(m.viewport.w);
     expect(y + h).toBeLessThanOrEqual(m.viewport.h);
-    if (wide) expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
+    expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
     const underDock = await page.locator("[data-permanent-card]").evaluateAll((cards, d) => cards.flatMap((card) => {
       const r = card.getBoundingClientRect();
       return !card.closest("[data-command-dock]") && r.right > d.x && r.left < d.x + d.w && r.bottom > d.y && r.top < d.y + d.h
