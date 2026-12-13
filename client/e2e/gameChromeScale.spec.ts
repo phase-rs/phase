@@ -3940,9 +3940,9 @@ for (const { width, height, touch } of [
       const entries = dock.locator('[title*="Bloodsower"], [title*="Weaver"]');
       await expect(entries).toHaveCount(10);
       const last = entries.last();
-      // Whether the last entry is wholly inside the scroll box and the board column, and is what a
+      // Whether an entry is wholly inside the scroll box and the board column, and is what a
       // pointer at its centre would hit.
-      const reached = () => last.evaluate((node) => {
+      const reached = (entry = last) => entry.evaluate((node) => {
         const r = node.getBoundingClientRect();
         const box = node.closest("[data-opponent-cards]")!.getBoundingClientRect();
         const column = node.closest("[data-game-board-column]")!.getBoundingClientRect();
@@ -4000,6 +4000,15 @@ for (const { width, height, touch } of [
       await expect(host, "nothing fades once the end is in view").toHaveCSS("mask-image", "none");
       expect(await host.evaluate((node) => node.getBoundingClientRect().right
         - node.closest("[data-game-board-column]")!.getBoundingClientRect().right), "the scrollbar is inside the board").toBeLessThanOrEqual(1);
+      // Every badge, not only the last: stepping the region from top to end brings each one into it.
+      const missed = new Set(Array.from({ length: 10 }, (_, index) => index));
+      for (let top = 0, previous = -1; missed.size > 0; top += 16) {
+        const now = await host.evaluate((node, to) => { node.scrollTop = to; return node.scrollTop; }, top);
+        for (const index of missed) if (await reached(entries.nth(index))) missed.delete(index);
+        if (now === previous) break;
+        previous = now;
+      }
+      expect([...missed], "each of the ten badges can be scrolled into view").toEqual([]);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });
