@@ -653,9 +653,15 @@ describe("DraftPodPage workspace", () => {
     const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
     expect(dialog).toBeInTheDocument();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    const closeButton = within(dialog).getByRole("button", { name: "Close" });
+    fireEvent.click(closeButton);
 
-    expect(screen.queryByRole("dialog", { name: "Pod Draft in Progress" })).toBe(dialog);
+    // Still in the DOM while it fades (role query would miss it: aria-hidden
+    // retires it from the accessibility tree the instant the exit starts).
+    expect(dialog).toBeInTheDocument();
+    const overlay = dialog.closest('[aria-hidden="true"]');
+    expect(overlay).toHaveAttribute("inert");
+    expect(overlay).toHaveClass("pointer-events-none");
     await waitForElementToBeRemoved(dialog);
   });
 

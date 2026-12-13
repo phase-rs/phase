@@ -119,7 +119,40 @@ describe("ModeChoiceModal", () => {
       });
     });
 
-    expect(screen.queryByRole("dialog")).toBe(dialog);
+    // Still in the DOM while it fades (role query would miss it: aria-hidden
+    // retires it from the accessibility tree the instant the exit starts).
+    expect(dialog).toBeInTheDocument();
     await waitForElementToBeRemoved(dialog);
+  });
+
+  it("retires the departing dialog's buttons the instant its exit starts", async () => {
+    setWaitingFor({
+      type: "ModeChoice",
+      data: {
+        player: 0,
+        modal: singleChoiceModal(),
+        pending_cast: buildPendingCast({ object_id: 50 }),
+      },
+    });
+
+    render(<ModeChoiceModal />);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    dispatchMock.mockClear();
+
+    act(() => {
+      useGameStore.setState({
+        waitingFor: null,
+        gameState: buildGameState({ objects: {}, priority_player: 0, waiting_for: undefined }),
+      });
+    });
+
+    const overlay = cancel.closest('[aria-hidden="true"]');
+    expect(overlay).toHaveAttribute("inert");
+    expect(overlay).toHaveClass("pointer-events-none");
+
+    await waitForElementToBeRemoved(cancel);
+    // A stale click, had it reached the handler, would dispatch against
+    // whatever prompt replaces this one; confirm nothing was dispatched.
+    expect(dispatchMock).not.toHaveBeenCalled();
   });
 });

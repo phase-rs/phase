@@ -1,4 +1,4 @@
-import { motion, useDragControls, useReducedMotion } from "framer-motion";
+import { motion, useDragControls, useIsPresent, useReducedMotion } from "framer-motion";
 import {
   useEffect,
   useId,
@@ -120,13 +120,19 @@ export function DialogShell({
 }: DialogShellProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
+  // False only while AnimatePresence is playing this dialog's exit: its own
+  // caller already decided to unmount it, but the departing copy stays
+  // interactive for the exit's duration unless retired here.
+  const isPresent = useIsPresent();
   const peek = useOptionalDialogPeek();
   const isNarrow = useIsNarrowViewport();
   const reduceMotion = useReducedMotion();
   const effectPace = usePreferencesStore(
     (s) => s.animationSpeedMultiplier * s.pacingMultipliers.effects,
   );
-  const entranceDuration = reduceMotion ? 0 : 0.2 * effectPace;
+  // Paces both the entrance and the exit: a hardcoded exit duration would let
+  // the dialog animate out even with reduced motion or a zero pacing multiplier.
+  const motionDuration = reduceMotion ? 0 : 0.2 * effectPace;
   const inspectHoverProps = useInspectHoverProps();
   const resolvedEyebrow = eyebrow ?? t("dialogShell.eyebrow");
   const cardHoverProps =
@@ -199,12 +205,17 @@ export function DialogShell({
   ) => (
     <motion.div
       ref={constraintsRef}
-      className={OVERLAY_CLASS}
+      className={isPresent ? OVERLAY_CLASS : `${OVERLAY_CLASS} pointer-events-none`}
       data-card-preview-dock="side"
-      initial={entranceDuration > 0 ? { opacity: 0 } : false}
-      animate={{ opacity: 1, transition: { duration: entranceDuration } }}
+      // Retired the instant the exit starts: the departing dialog is still
+      // animating out, but can no longer be clicked, tabbed to, or submit a
+      // stale choice against whatever prompt replaces it.
+      aria-hidden={isPresent ? undefined : true}
+      inert={!isPresent}
+      initial={motionDuration > 0 ? { opacity: 0 } : false}
+      animate={{ opacity: 1, transition: { duration: motionDuration } }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.2 }}
+      transition={{ duration: motionDuration }}
       onKeyDown={onKeyDown}
     >
       <div
@@ -221,10 +232,10 @@ export function DialogShell({
         // tell it from any other dialog (Preferences) on the page.
         data-trapped-dialog={trapFocus ? "" : undefined}
         aria-labelledby={titleId}
-        initial={entranceDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
-        animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: entranceDuration, ease: "easeOut" } }}
+        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
+        animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
         exit={{ scale: 0.95, opacity: 0, y: 10 }}
-        transition={{ duration: 0.2, ease: "easeOut" }}
+        transition={{ duration: motionDuration, ease: "easeOut" }}
         drag
         dragListener={false}
         dragControls={dragControls}
