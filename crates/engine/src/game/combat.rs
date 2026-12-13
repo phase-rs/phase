@@ -3990,7 +3990,7 @@ impl BlockDeclarationConstraints {
         accepts: impl Fn(&[(ObjectId, ObjectId)]) -> bool,
     ) -> Option<Vec<(ObjectId, ObjectId)>> {
         let pairs = legal_block_pairs(&get_valid_block_targets_for_player(state, self.player));
-        let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+        let mut probe_budget = ProbeBudget::default();
         probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
             .or_else(|| {
                 let mut chosen = Vec::new();
@@ -4543,8 +4543,8 @@ fn attacker_maxed_in_committed(state: &GameState, attacker: ObjectId) -> bool {
 /// runs per enumerated candidate (O(P^3) skips in the triple phase),
 /// so the restriction sweep, committed counts, and per-blocker limits
 /// are hoisted here once — each skip is then O(1) map lookups. Same
-/// predicate, same enumeration order (and the same R10-F1 budget
-/// semantics: only validations spend).
+/// predicate, same enumeration order. A skip spends no validation, only
+/// one of [`ProbeBudget`]'s candidates.
 struct ProbeSkipCache {
     maxed: HashSet<ObjectId>,
     limits: HashMap<ObjectId, u32>,
@@ -4603,6 +4603,40 @@ fn completion_probe_unusable(cache: &ProbeSkipCache, candidate: &[(ObjectId, Obj
     })
 }
 
+/// Work limits for one run of the completion probes, shared by its
+/// singleton, pair and triple phases.
+struct ProbeBudget {
+    /// Candidates the caller's legality check may still judge.
+    validations: usize,
+    /// Candidates the probes may still enumerate, skipped ones included. One
+    /// blocker facing N attackers has O(N^3) candidates and skips almost all
+    /// of them, so `validations` alone doesn't bound the loops.
+    candidates: usize,
+}
+
+impl Default for ProbeBudget {
+    fn default() -> Self {
+        Self {
+            validations: MAX_PREFERRED_BLOCKER_PROPOSALS,
+            candidates: MAX_PROBE_CANDIDATES,
+        }
+    }
+}
+
+impl ProbeBudget {
+    /// Take one candidate to examine, or report that either limit is spent.
+    fn examine(&mut self) -> bool {
+        if self.validations == 0 || self.candidates == 0 {
+            return false;
+        }
+        self.candidates -= 1;
+        true
+    }
+}
+
+/// Upper bound on the candidates one run of the completion probes enumerates.
+const MAX_PROBE_CANDIDATES: usize = 1 << 16;
+
 /// Exact singleton, pair, then triple completion probes over `pairs`,
 /// sharing one `budget` across all three phases (R10-F1: the triple
 /// phase is O(P^3) core validations). Same-attacker pairs complete
@@ -4618,31 +4652,31 @@ fn probe_singleton_pair_and_triple_completions(
     pairs: &[(ObjectId, ObjectId)],
     state: &GameState,
     accepts: &impl Fn(&[(ObjectId, ObjectId)]) -> bool,
-    budget: &mut usize,
+    budget: &mut ProbeBudget,
 ) -> Option<Vec<(ObjectId, ObjectId)>> {
     let skip = ProbeSkipCache::collect(state, pairs);
     for pair in pairs {
-        if *budget == 0 {
+        if !budget.examine() {
             return None;
         }
         if completion_probe_unusable(&skip, &[*pair]) {
             continue;
         }
-        *budget -= 1;
+        budget.validations -= 1;
         if accepts(&[*pair]) {
             return Some(vec![*pair]);
         }
     }
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
-            if *budget == 0 {
+            if !budget.examine() {
                 return None;
             }
             let candidate = [pairs[i], pairs[j]];
             if completion_probe_unusable(&skip, &candidate) {
                 continue;
             }
-            *budget -= 1;
+            budget.validations -= 1;
             if accepts(&candidate) {
                 return Some(candidate.to_vec());
             }
@@ -4651,14 +4685,14 @@ fn probe_singleton_pair_and_triple_completions(
     for i in 0..pairs.len() {
         for j in (i + 1)..pairs.len() {
             for k in (j + 1)..pairs.len() {
-                if *budget == 0 {
+                if !budget.examine() {
                     return None;
                 }
                 let candidate = [pairs[i], pairs[j], pairs[k]];
                 if completion_probe_unusable(&skip, &candidate) {
                     continue;
                 }
-                *budget -= 1;
+                budget.validations -= 1;
                 if accepts(&candidate) {
                     return Some(candidate.to_vec());
                 }
@@ -4755,7 +4789,7 @@ fn defender_has_legal_completion(
                 .count() as u32
                 >= score_bound
     };
-    let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+    let mut probe_budget = ProbeBudget::default();
     if probe_singleton_pair_and_triple_completions(&pairs, state, &probe_accepts, &mut probe_budget)
         .is_some()
     {
@@ -4786,7 +4820,7 @@ fn defender_has_legal_completion(
     // (Skipped when the pre-build probes already ran this exact gate —
     // empty requirements make the bound and the maximum both zero.)
     if !requirements.is_empty() {
-        let mut probe_budget = MAX_PREFERRED_BLOCKER_PROPOSALS;
+        let mut probe_budget = ProbeBudget::default();
         if probe_singleton_pair_and_triple_completions(&pairs, state, &accepts, &mut probe_budget)
             .is_some()
         {
@@ -12386,7 +12420,10 @@ mod tests {
             .map(|i| (ObjectId(i), ObjectId(100 + i)))
             .collect();
         let calls = Cell::new(0usize);
-        let mut budget = 211usize;
+        let mut budget = ProbeBudget {
+            validations: 211,
+            ..Default::default()
+        };
         let found = probe_singleton_pair_and_triple_completions(
             &pairs,
             &state,
@@ -12405,13 +12442,16 @@ mod tests {
             211,
             "20 singletons and 190 pairs use the budget before the first triple"
         );
-        assert_eq!(budget, 0, "the budget is fully spent");
+        assert_eq!(budget.validations, 0, "the budget is fully spent");
 
         // Control: only the first triple satisfies. Budget 211 reaches
         // and accepts it; budget 210 dies in the pair phase.
         let only_first_triple =
             |candidate: &[(ObjectId, ObjectId)]| candidate == [pairs[0], pairs[1], pairs[2]];
-        let mut budget = 211usize;
+        let mut budget = ProbeBudget {
+            validations: 211,
+            ..Default::default()
+        };
         assert!(
             probe_singleton_pair_and_triple_completions(
                 &pairs,
@@ -12422,7 +12462,10 @@ mod tests {
             .is_some(),
             "budget 211 reaches the first triple"
         );
-        let mut budget = 210usize;
+        let mut budget = ProbeBudget {
+            validations: 210,
+            ..Default::default()
+        };
         assert!(
             probe_singleton_pair_and_triple_completions(
                 &pairs,
@@ -12433,6 +12476,38 @@ mod tests {
             .is_none(),
             "budget 210 never starts the triple phase"
         );
+    }
+
+    /// A candidate the probes skip still counts toward the enumeration limit:
+    /// one normal blocker facing 100 attackers validates its 100 singletons and
+    /// then only skips, so it must stop before the 161,700 triples run out.
+    #[test]
+    fn probe_enumeration_is_bounded_when_candidates_are_skipped() {
+        use std::cell::Cell;
+        let mut state = GameState::new(FormatConfig::commander(), 3, 42);
+        let blocker = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let pairs: Vec<(ObjectId, ObjectId)> =
+            (0..100u64).map(|i| (blocker, ObjectId(1000 + i))).collect();
+        let calls = Cell::new(0usize);
+        let mut budget = ProbeBudget::default();
+        let found = probe_singleton_pair_and_triple_completions(
+            &pairs,
+            &state,
+            &|_| {
+                calls.set(calls.get() + 1);
+                false
+            },
+            &mut budget,
+        );
+        assert!(found.is_none());
+        assert_eq!(calls.get(), 100, "only the singletons are validated");
+        assert_eq!(budget.candidates, 0, "the enumeration limit stops the run");
     }
 
     /// CR 118.12a: pins the runtime combat-tax mode set against the parser-facing
