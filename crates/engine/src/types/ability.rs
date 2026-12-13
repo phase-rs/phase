@@ -2784,7 +2784,8 @@ pub struct ObjectPlayerAssignment {
 /// CR 602.2a + CR 707.9a: "this ability" for an activated ability whose copy
 /// effect keeps it, bound at the activation's announcement
 /// (`effects::become_copy::bind_announced_this_ability`) from the
-/// characteristic set or donor the announced slot names. The stack object has
+/// characteristic set the announced slot names, or from the selected granted
+/// definition when the slot was granted. The stack object has
 /// the text of the ability that created it, so it is never re-read: an effect
 /// that ends in response (an Aura's copy effect, a grant) cannot change it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

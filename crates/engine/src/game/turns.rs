@@ -1792,8 +1792,10 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     // token image, so the step clear keeps the incarnations a pending carrier can
     // still read as its own copy source (the collector loop normalisation uses),
     // read before either table is pruned. CR 611.2c + CR 400.7: it also keeps the
-    // last known copiable values of every donor a live grant names, read at the
-    // granted ability's announcement (Quicksilver Elemental activating, in main 2,
+    // last known copiable values of every donor a live grant names. The selected
+    // grant carries the ability's text; a granted ability with activation
+    // restrictions reads its donors' values at announcement to tell its own
+    // restrictions from the grant's (Quicksilver Elemental activating, in main 2,
     // an ability it gained from a creature that died in main 1). Every other entry
     // is history.
     let readable = state.readable_own_copy_sources();

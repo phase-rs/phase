@@ -25525,10 +25525,12 @@ pub enum PersistedRestoreError {
     LegacyAnnouncedThisAbilityNotRestorable,
     /// CR 611.2c + CR 707.2 + CR 400.7: a save written before step transitions
     /// kept a granted ability's departed donor's last-known copiable values holds
-    /// a live grant of an ability whose copy effect keeps "this ability", and an
-    /// incarnation the grant names no longer answers for its text. The text is
-    /// never re-derived from the restored board.
-    #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the text of the permanent it was gained from. It cannot be continued. Load a current save or start a new game.")]
+    /// a live grant of an ability whose copy effect keeps "this ability", and a
+    /// donor incarnation the grant names no longer answers with its copiable
+    /// values. The selected grant carries the ability's text; the donor values
+    /// tell the ability's own activation restrictions apart from the grant's,
+    /// and they are never re-derived from the restored board.
+    #[error("RESTORE_INCOMPATIBLE_GRANTED_ABILITY_DONOR_VALUES: This saved game contains an ability one permanent gained from another, whose copy effect keeps \"this ability\", and it was made by an earlier version of the game that did not keep the last-known values of the permanent it was gained from, which are needed to tell that ability's own restrictions apart from the grant's. It cannot be continued. Load a current save or start a new game.")]
     LegacyGrantedAbilityDonorValuesNotRestorable,
     /// CR 613.11: the old writer did not retain this emblem's relative order.
     #[error("old save has an emblem {emblem:?} with timestamp 0 and a competing hand-size source; their relative hand-size order cannot be known")]
