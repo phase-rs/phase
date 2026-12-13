@@ -309,7 +309,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
 
 /** Observe both the viewport and its intrinsic content: either can change
  * overflow without a window resize (cards, Card Size, or the row cap). */
-function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: string }) {
+function OpponentRowsScroller({ children, gap, dockReserve }: { children: ReactNode; gap: string; dockReserve: number }) {
   const { t } = useTranslation("game");
   const viewportRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -346,12 +346,15 @@ function OpponentRowsScroller({ children, gap }: { children: ReactNode; gap: str
       ref={viewportRef}
       data-opponent-rows-scroller
       data-opponent-rows
+      // A scrollbar at the board's edge would sit under the dock. While there is one, the viewport ends
+      // where the dock starts and the content keeps its width: the rows' own padding lies in the clip.
+      style={overflows && dockReserve > 0 ? { marginRight: dockReserve, overflowX: "hidden" } : undefined}
       role={overflows ? "region" : undefined}
       tabIndex={overflows ? 0 : -1}
       aria-label={overflows ? t("cardReport.zone.Battlefield") : undefined}
       className="min-h-0 overflow-y-auto overscroll-contain touch-pan-y focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-cyan-400"
     >
-      <div ref={contentRef} className={`flex flex-col ${gap}`}>
+      <div ref={contentRef} className={`flex flex-col ${gap}`} style={overflows && dockReserve > 0 ? { marginRight: -dockReserve } : undefined}>
         {children}
       </div>
     </div>
@@ -820,7 +823,7 @@ export function PlayerArea({
               style={constrainOpponentRows ? { maxHeight: `${opponentRowsHeightFraction * 100}%` } : undefined}
             >
               {constrainOpponentRows ? (
-                <OpponentRowsScroller gap={areaGap}>
+                <OpponentRowsScroller gap={areaGap} dockReserve={commandDockReserve}>
                   {(partitioned?.other.length ?? 0) > 0 && (
                     // The dock reaches this row from above. The reserve is outside the row, so the
                     // row's fit zoom does not shrink it, and it adds to the row's own tap clearance.

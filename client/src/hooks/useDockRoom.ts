@@ -72,9 +72,12 @@ export function useDockRoom(host: HTMLElement | null, boundSelector: string, key
   return host ? room : null;
 }
 
+/** The creature row holds nothing this close to its top: its regroup button sits 4px down. */
+const ROW_EMPTY_TOP = 4;
+
 /**
- * Whether `host`'s first child, as far as the host shows it, extends below the
- * top of the element `rowSelector` finds on the same board column: the row then
+ * Whether `host`'s first child, as far as the host shows it, extends into the
+ * element `rowSelector` finds on the same board column: the row then
  * has to leave it room. The row's top does not depend on the room it leaves (it
  * takes what is left of its column), so reserving cannot flip the answer back.
  */
@@ -99,7 +102,8 @@ export function useReachesRow(host: HTMLElement | null, rowSelector: string, key
       }
       watched = targets;
       setReaches(row != null && child != null
-        && Math.min(child.getBoundingClientRect().bottom, host.getBoundingClientRect().bottom) > row.getBoundingClientRect().top);
+        && Math.min(child.getBoundingClientRect().bottom, host.getBoundingClientRect().bottom)
+          > row.getBoundingClientRect().top + ROW_EMPTY_TOP);
     };
     if (typeof ResizeObserver !== "undefined") resize = new ResizeObserver(read);
     read();

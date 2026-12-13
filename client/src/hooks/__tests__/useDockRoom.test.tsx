@@ -91,7 +91,7 @@ function RowProbe({ dock, row, onReaches }: { dock: number; row: number; onReach
 }
 
 describe("useReachesRow", () => {
-  it("is true only while the dock, as far as its host shows it, extends below the row's top", () => {
+  it("is true only while the dock, as far as its host shows it, extends into the row", () => {
     const seen: boolean[] = [];
     const reaches = (dock: number, row: number) => {
       cleanup();
@@ -100,6 +100,7 @@ describe("useReachesRow", () => {
     };
     expect(reaches(150, 220), "a dock that fits but hangs over the row").toBe(true);
     expect(reaches(100, 220), "a dock that ends above the row").toBe(false);
+    expect(reaches(124, 220), "a dock that dips only into the row's empty top").toBe(false);
     // The host ends at 300px: what the child has below that is scrolled out of sight.
     expect(reaches(500, 320), "a scrolling dock over a row that starts below it").toBe(false);
   });

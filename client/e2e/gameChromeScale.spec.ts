@@ -4025,6 +4025,22 @@ for (const { width, height, touch } of [
   });
 }
 
+test.describe("opponent command dock over overflowing rows 1024x520", () => {
+  test.use({ viewport: { width: 1024, height: 520 } });
+  test("the rows' scrollbar stays beside the dock", async ({ page }) => {
+    await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", withBattle: true, dismissedHints: ["flow", "sandbox", "report"] });
+    const dock = page.locator('[data-command-dock="opponent"]');
+    await expect(dock.locator("xpath=.."), "the raised dock is a scroll region here").toHaveAttribute("role", "region");
+    const scroller = page.locator('[data-play-surface="1"] [data-opponent-rows-scroller]');
+    await expect(scroller, "the rows overflow, so there is a scrollbar").toHaveAttribute("role", "region");
+    await expect.poll(async () => {
+      const [rows, tile] = [(await scroller.boundingBox())!, (await dock.boundingBox())!];
+      return rows.x + rows.width - tile.x;
+    }, { message: "the scroll viewport ends where the dock starts" }).toBeLessThanOrEqual(0);
+    expect(await scroller.evaluate((node) => getComputedStyle(node).overflowX), "nothing scrolls sideways").toBe("hidden");
+  });
+});
+
 // Where the page has no room for the larger dock under the piles, it stays in the opponent's middle row
 // at its old size: a phone, a short window, and the split layout (whose panes draw their own).
 for (const { width, height } of [
