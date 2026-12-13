@@ -4,7 +4,7 @@
 //! says nothing applied reads them. Analysis measures the repetition; this module is the one
 //! writer that performs it on a state.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
@@ -42,7 +42,8 @@ use crate::types::resolved_commands::{
     ResolvedStackPushReplayInvariantError, ResolvedStackRemovalReplayInvariantError,
     ResolvedTokenCreationReplayInvariantError, ResolvedTriggerCollectionReplayInvariantError,
     ResolvedUncommittedTriggerRemovalReplayInvariantError, ResolvedZoneChangeReplayInvariantError,
-    ResolvedZoneRecordReplayInvariantError, RulesExecutionNodeKind,
+    ResolvedZoneRecordReplayInvariantError, RulesExecutionNodeKind, RulesExecutionNodeRef,
+    SettlementNode,
 };
 
 use super::layers;
@@ -312,14 +313,10 @@ fn rerecord(
 /// Reopens the node a command-less entry opened, with the slice node's recorded metadata.
 fn reopen(
     journal: &mut ResolvedRulesJournal,
-    slice: &RepetitionSlice,
+    nodes: &BTreeMap<RulesExecutionNodeRef, &SettlementNode>,
     entry: &ResolvedCommandJournalEntry,
 ) -> Result<(), BatchRefusal> {
-    let node = slice
-        .nodes
-        .iter()
-        .find(|node| node.identity == entry.node)
-        .ok_or(BatchRefusal::Rerecorded)?;
+    let node = *nodes.get(&entry.node).ok_or(BatchRefusal::Rerecorded)?;
     let reopened = match &node.kind {
         RulesExecutionNodeKind::Proposal => journal.begin_proposal(),
         RulesExecutionNodeKind::PlayerLeave => journal.begin_player_leave(),
@@ -410,6 +407,10 @@ pub(crate) fn apply_slice_settling(
     }
     let start = JournalLengths::of(&state.resolved_rules_journal);
     let mut settles = slice.settles.iter().copied().peekable();
+    let mut nodes = BTreeMap::new();
+    for node in &slice.nodes {
+        nodes.entry(node.identity).or_insert(node);
+    }
     for entry in &slice.entries {
         settle_through(state, &mut settles, Some(entry.ordinal), mode);
         match &entry.command {
@@ -423,7 +424,7 @@ pub(crate) fn apply_slice_settling(
                 rerecord(&mut state.resolved_rules_journal, command)
                     .map_err(BatchRefusal::Journal)?;
             }
-            None => reopen(&mut state.resolved_rules_journal, slice, entry)?,
+            None => reopen(&mut state.resolved_rules_journal, &nodes, entry)?,
         }
         observe(state);
     }

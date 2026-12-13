@@ -16,7 +16,7 @@ use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
 use engine::game::perf_counters::{
     arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
-    take_repetition_captures, RepetitionCapture, TakeCostRecord,
+    take_cost_snapshot, take_repetition_captures, RepetitionCapture, TakeCostRecord,
 };
 use engine::game::period_batch::PerformEveryRepetition;
 use engine::game::period_confirm::{confirm_for_tests, OfferRefusal};
@@ -1081,6 +1081,20 @@ fn a_tally_inserts_each_member_without_rescanning_its_list() {
         "{tally:?}"
     );
     assert_taken(&offer, taken, 6, 2, [[2, 2], [2, 64]]);
+}
+
+/// A take sums each laid layout once, never once per operand it moves.
+#[test]
+fn a_take_sums_each_layout_once() {
+    let mut board = board(1, 6, &[], LoopDetectionMode::Interactive);
+    assert_eq!(board.repetition(Order::Printed), Stop::Offer);
+    let before = take_cost_snapshot();
+    take_recorded(&mut board.state().clone(), 6);
+    let laid = take_cost_snapshot().since(before);
+    assert!(
+        laid.laid_sums_read > 0 && laid.laid_items_summed <= laid.laid_sums_read,
+        "{laid:?}"
+    );
 }
 
 /// In `server-release`, board G's take of 12 delivers 12 repetitions and 8192 Scutes, from its

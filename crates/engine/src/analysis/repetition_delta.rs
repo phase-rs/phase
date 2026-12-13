@@ -9527,11 +9527,11 @@ impl Law {
 /// moves to the same offset in the destination's predecessor window; an older one stays. A reading
 /// of a subject the parts move moves by what they add before it. `owner` is the template's member
 /// or occurrence (or batch, flagged) and the destination's it moves to (`None`: the remainder);
-/// `kinds` is each side's occurrence kinds; `cards` renames each library card the records name.
+/// `sums` is each side's laid-before sums under the law; `cards` renames each library card the
+/// records name.
 struct Mover<'a> {
     law: &'a Law,
-    items: [&'a [Item]; 2],
-    kinds: [&'a [usize]; 2],
+    sums: &'a [LaidSums; 2],
     owner: Option<(bool, usize, usize)>,
     renamed: Option<(&'a MemberBinding, &'a MemberBinding)>,
     cards: &'a [(ObjectId, ObjectId)],
@@ -9547,6 +9547,55 @@ struct Destination<'a> {
     footprints: [Footprint; 2],
 }
 
+/// A side's layout under a law: each item's first place, and per sequence what the items laid
+/// before each place add.
+struct LaidSums {
+    at: BTreeMap<Item, usize>,
+    sums: BTreeMap<SeqKey, Vec<i128>>,
+}
+
+impl LaidSums {
+    /// Each side's sums under `law`, side by side with `items` and `kinds`.
+    fn sides(law: &Law, items: [&[Item]; 2], kinds: [&[usize]; 2]) -> [Self; 2] {
+        [0, 1].map(|side| Self::of(&law.added, items[side], kinds[side]))
+    }
+
+    /// `items`' sums, each item adding its kind's addition.
+    fn of(added: &Additions, items: &[Item], kinds: &[usize]) -> Self {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_laid_items_summed(items.len() as u64);
+        let mut at = BTreeMap::new();
+        let mut sums: BTreeMap<SeqKey, Vec<i128>> =
+            added.keys().map(|&(_, key)| (key, vec![0])).collect();
+        for (index, item) in items.iter().enumerate() {
+            at.entry(*item).or_insert(index);
+            let item = Self::kind(kinds, *item);
+            for (key, sums) in &mut sums {
+                sums.push(sums[index] + level(added, (item, *key)));
+            }
+        }
+        Self { at, sums }
+    }
+
+    /// The template item whose addition `item` adds: its owner's kind's part, a batch's the
+    /// collection's.
+    fn kind(kinds: &[usize], item: Item) -> Item {
+        match item {
+            Item::Member(part, _) if part.batch() => Item::Member(part, 0),
+            Item::Member(part, j) => Item::Member(part, kinds.get(j).copied().unwrap_or(0)),
+            Item::Rest(r) => Item::Rest(r),
+        }
+    }
+
+    /// What the items laid before `item` add to `key`; `None` when `item` is not laid.
+    fn before(&self, item: Item, key: SeqKey) -> Option<i128> {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_laid_sum_read();
+        let at = *self.at.get(&item)?;
+        Some(self.sums.get(&key).map_or(0, |sums| sums[at]))
+    }
+}
+
 impl Mover<'_> {
     fn to(&self, place: Place) -> Option<Place> {
         match (place, self.owner) {
@@ -9560,32 +9609,10 @@ impl Mover<'_> {
         }
     }
 
-    /// The template item whose addition `item` of side `side` adds: its owner's kind's part, a
-    /// batch's the collection's.
-    fn kind(&self, side: usize, item: Item) -> Item {
-        match item {
-            Item::Member(part, _) if part.batch() => Item::Member(part, 0),
-            Item::Member(part, j) => {
-                Item::Member(part, self.kinds[side].get(j).copied().unwrap_or(0))
-            }
-            Item::Rest(r) => Item::Rest(r),
-        }
-    }
-
-    fn before(&self, side: usize, place: Place, key: SeqKey) -> Option<i128> {
-        let items = self.items[side];
-        let at = items.iter().position(|item| *item == place.item())?;
-        Some(
-            items[..at]
-                .iter()
-                .map(|item| level(&self.law.added, (self.kind(side, *item), key)))
-                .sum(),
-        )
-    }
-
     /// What the items laid before `from`'s destination add less what those before `from` add.
     fn laid_shift(&self, key: SeqKey, from: Place) -> Option<i128> {
-        Some(self.before(1, self.to(from)?, key)? - self.before(0, from, key)?)
+        let [template, destination] = self.sums;
+        Some(destination.before(self.to(from)?.item(), key)? - template.before(from.item(), key)?)
     }
 
     fn shift(&self, key: SeqKey, from: Place) -> Option<i128> {
@@ -10304,13 +10331,13 @@ impl Template {
         };
         let items = layout(&entries_of(remainder), lay)?;
         let template = &self.laid.members.get(1)?.binding;
+        let sums = LaidSums::sides(&self.law, [&self.laid.items, &items], [&[], &[]]);
         let mut parts = Vec::new();
         let mut members = vec![(bindings.first()?, first_entry)];
         for (j, binding) in bindings.iter().enumerate().skip(1) {
             let mover = Mover {
                 law: &self.law,
-                items: [&self.laid.items, &items],
-                kinds: [&[], &[]],
+                sums: &sums,
                 owner: Some((false, 1, j)),
                 renamed: Some((template, binding)),
                 cards: &[],
@@ -10337,7 +10364,7 @@ impl Template {
             prompt: None,
             batches: Vec::new(),
         };
-        Self::lay(remainder, &parts, &items, inserter).map(|(slice, _)| slice)
+        Self::lay(remainder, &parts, &sums[1].at, inserter).map(|(slice, _)| slice)
     }
 
     /// `remainder` with each moved part laid at its places among `items`; `inserter` inserts each
@@ -10346,7 +10373,7 @@ impl Template {
     fn lay(
         remainder: &RepetitionSlice,
         parts: &[(RepetitionSlice, Places)],
-        items: &[Item],
+        at: &BTreeMap<Item, usize>,
         mut inserter: Inserter<'_>,
     ) -> Option<(RepetitionSlice, Vec<Place>)> {
         let index = |place: Place| -> Option<(usize, usize)> {
@@ -10354,7 +10381,7 @@ impl Template {
                 Place::Member(_, _, offset) => offset,
                 Place::Rest(_) => 0,
             };
-            Some((items.iter().position(|item| *item == place.item())?, offset))
+            Some((*at.get(&place.item())?, offset))
         };
         let mut entries = Vec::new();
         let rest_of: BTreeMap<u64, usize> = remainder
@@ -10567,32 +10594,34 @@ pub(crate) fn tally_members(
         footprints: [footprint.clone(), footprint.clone()],
     };
     let named = MemberBinding::of_entry(template)?;
-    let items = [Item::Member(Part::Block, 1), Item::Member(Part::Block, 2)];
+    // Member 2's live part, moved to member index + 2; each minted value moves by the members
+    // laid before it.
+    let items: Vec<Item> = (1..=members.len() + 1)
+        .map(|j| Item::Member(Part::Block, j))
+        .collect();
+    let added = (after.iter())
+        .map(|(key, to)| {
+            let item = Item::Member(Part::Block, 0);
+            ((item, *key), to - level(&before, *key))
+        })
+        .collect();
+    let law = Law {
+        start: before,
+        added,
+        carried: BTreeMap::new(),
+        drawn: BTreeMap::new(),
+        fit: BTreeMap::new(),
+        serial: (0, 0),
+        subjects: Vec::new(),
+    };
+    let sums = LaidSums::sides(&law, [&items[..1], &items], [&[], &[]]);
     let mut tallied = RepetitionSlice::default();
     for (index, entry) in members.iter().enumerate() {
-        // Member 2's live part, moved one member per step; each minted value moves by the
-        // members before it.
-        let step = index as i128 + 1;
-        let law = Law {
-            start: before.clone(),
-            added: (after.iter())
-                .map(|(key, to)| {
-                    let item = Item::Member(Part::Block, 0);
-                    ((item, *key), step * (to - level(&before, *key)))
-                })
-                .collect(),
-            carried: BTreeMap::new(),
-            drawn: BTreeMap::new(),
-            fit: BTreeMap::new(),
-            serial: (0, 0),
-            subjects: Vec::new(),
-        };
         let to = MemberBinding::of_entry(entry)?;
         let mover = Mover {
             law: &law,
-            items: [&items[..1], &items],
-            kinds: [&[], &[]],
-            owner: Some((false, 1, 2)),
+            sums: &sums,
+            owner: Some((false, 1, index + 2)),
             renamed: Some((&named, &to)),
             cards: &[],
             units: &[],
@@ -10653,10 +10682,14 @@ fn certify_multiplying(frames: [&GameState; 3], holder: PlayerId) -> Option<Cert
         footprints: [template.start_footprint.clone(), Footprint::of(s1, 1)],
     };
     // Condition 2: member 1 of each slice binds whichever source the order resolves first.
+    let sums = LaidSums::sides(
+        &template.law,
+        [&template.laid.items, &laid.items],
+        [&[], &[]],
+    );
     let mover = Mover {
         law: &template.law,
-        items: [&template.laid.items, &laid.items],
-        kinds: [&[], &[]],
+        sums: &sums,
         owner: None,
         renamed: Some((&template.laid.members[0].binding, &bindings[0])),
         cards: &[],
@@ -11397,10 +11430,11 @@ impl LibraryOrder {
         let items = layout(&entries, Lay::Batches(&laid))?;
         let kinds: Vec<usize> = occurrences.iter().map(|occurrence| occurrence.2).collect();
         let rest_kinds = self.kinds_of(&rest.laid)?;
+        let rest_sums =
+            LaidSums::sides(&rest.law, [&rest.laid.items, &items], [&rest_kinds, &kinds]);
         let mover = Mover {
             law: &rest.law,
-            items: [&rest.laid.items, &items],
-            kinds: [&rest_kinds, &kinds],
+            sums: &rest_sums,
             owner: None,
             renamed: None,
             cards: &[],
@@ -11408,14 +11442,22 @@ impl LibraryOrder {
             destination,
         };
         let remainder = rest.moved(&rest.records, &rest.places, &mover)?;
+        let occurring: BTreeSet<usize> = kinds.iter().copied().collect();
+        let kind_sums = (occurring.into_iter())
+            .map(|kind| {
+                let template = &self.kinds[kind].template;
+                let template_kinds = self.kinds_of(&template.laid)?;
+                let items = [&template.laid.items[..], &items];
+                let sums = LaidSums::sides(&template.law, items, [&template_kinds, &kinds]);
+                Some((kind, sums))
+            })
+            .collect::<Option<BTreeMap<_, _>>>()?;
         let mut parts = Vec::new();
         for (j, &(_, _, kind, _, card)) in occurrences.iter().enumerate() {
             let template = &self.kinds[kind];
-            let template_kinds = self.kinds_of(&template.template.laid)?;
             let mover = Mover {
                 law: &template.template.law,
-                items: [&template.template.laid.items, &items],
-                kinds: [&template_kinds, &kinds],
+                sums: kind_sums.get(&kind)?,
                 owner: Some((false, template.owner, j)),
                 renamed: None,
                 cards: &[(template.card, card)],
@@ -11428,11 +11470,15 @@ impl LibraryOrder {
         }
         let (collection, batch) = &self.collection;
         let collection_kinds = self.kinds_of(&collection.laid)?;
+        let collection_sums = LaidSums::sides(
+            &collection.law,
+            [&collection.laid.items, &items],
+            [&collection_kinds, &kinds],
+        );
         for b in 0..laid.len() {
             let mover = Mover {
                 law: &collection.law,
-                items: [&collection.laid.items, &items],
-                kinds: [&collection_kinds, &kinds],
+                sums: &collection_sums,
                 owner: Some((true, *batch, b)),
                 renamed: None,
                 cards: &[],
@@ -11462,7 +11508,7 @@ impl LibraryOrder {
             prompt: None,
             batches: elements,
         };
-        let (slice, places) = Template::lay(&remainder, &parts, &items, inserter)?;
+        let (slice, places) = Template::lay(&remainder, &parts, &rest_sums[1].at, inserter)?;
         Some((
             reopened(&slice, &places)?,
             self.rates.strides(laid.len(), kinds)?,
@@ -11646,10 +11692,14 @@ fn certify_library_order(
         start: s1,
         footprints: [Footprint::of(s0, 0), Footprint::of(s1, 1)],
     };
+    let sums = LaidSums::sides(
+        &rests[0].law,
+        [&laid[0].0.items, &laid[1].0.items],
+        [&kinds_at[0], &kinds_at[1]],
+    );
     let mover = Mover {
         law: &rests[0].law,
-        items: [&laid[0].0.items, &laid[1].0.items],
-        kinds: [&kinds_at[0], &kinds_at[1]],
+        sums: &sums,
         owner: None,
         renamed: None,
         cards: &[],
@@ -13191,10 +13241,11 @@ impl Advancing<'_> {
                     members: bindings.len(),
                 };
                 let items = layout(&entries_of(&delta.remainder), lay).ok_or(REFUSED)?;
+                let sums =
+                    LaidSums::sides(&template.law, [&template.laid.items, &items], [&[], &[]]);
                 let mover = Mover {
                     law: &template.law,
-                    items: [&template.laid.items, &items],
-                    kinds: [&[], &[]],
+                    sums: &sums,
                     owner: None,
                     renamed: Some((&template.laid.members[0].binding, &bindings[0])),
                     cards: &[],
@@ -14396,6 +14447,64 @@ mod tests {
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
     use std::collections::{HashMap, HashSet};
+
+    #[test]
+    fn a_laid_sum_is_the_walk_over_the_items_laid_before_it() {
+        use Item::{Member, Rest};
+        let items = [
+            Member(Part::Push, 2),
+            Member(Part::Push, 1),
+            Rest(0),
+            Member(Part::Defer, 1),
+            Rest(1),
+            Member(Part::Opening, 0),
+            Member(Part::Withdraw, 1),
+            Member(Part::Block, 1),
+            Member(Part::Block, 2),
+        ];
+        let object = SeqKey::Alloc(Allocator::Object);
+        let stack = SeqKey::Len(Sequence::Stack);
+        let added: Additions = [
+            ((Rest(0), object), 2),
+            ((Rest(1), stack), 1),
+            ((Member(Part::Push, 0), object), 1),
+            ((Member(Part::Push, 1), object), 3),
+            ((Member(Part::Block, 0), stack), -1),
+            ((Member(Part::Defer, 0), SeqKey::Read(0)), 5),
+            ((Member(Part::Withdraw, 0), object), 4),
+        ]
+        .into_iter()
+        .collect();
+        let keys = [
+            stack,
+            object,
+            SeqKey::Read(0),
+            SeqKey::Alloc(Allocator::Timestamp),
+        ];
+        for (kinds, pinned) in [(&[][..], 8), (&[1, 0, 1][..], 10)] {
+            let sums = LaidSums::of(&added, &items, kinds);
+            let walk = |item: Item, key: SeqKey| {
+                let at = items.iter().position(|laid| *laid == item)?;
+                Some(
+                    items[..at]
+                        .iter()
+                        .map(|laid| level(&added, (LaidSums::kind(kinds, *laid), key)))
+                        .sum::<i128>(),
+                )
+            };
+            for item in items.iter().copied().chain([Rest(9)]) {
+                for key in keys {
+                    assert_eq!(sums.before(item, key), walk(item, key), "{item:?} {key:?}");
+                }
+            }
+            assert_eq!(sums.before(Member(Part::Block, 2), object), Some(pinned));
+            assert_eq!(sums.before(Rest(9), object), None);
+            assert_eq!(
+                sums.before(Rest(1), SeqKey::Alloc(Allocator::Timestamp)),
+                Some(0)
+            );
+        }
+    }
 
     /// A multiplying segment repeats only where every watch's margins stay equal and no life
     /// charge or growth moves; a boundary offset certification fixed is not read.

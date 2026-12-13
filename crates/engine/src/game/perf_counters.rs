@@ -490,8 +490,9 @@ pub struct AttackDeclarationSolverCounters {
 /// Test-only counters for the work a replay take does on the turn's growing history: history
 /// records deep-copied, map-backed history entries a state copy does not share, state copies,
 /// keyed journal reads and the records they examine, the replay drive's whole-state
-/// snapshots, and the mana-pool entries and units walked. Kept out of [`PerfCounterSnapshot`]
-/// for the same reason as the counter sets above.
+/// snapshots, the mana-pool entries and units walked, and the layout items a closed-form take's
+/// laid-before tables sum and the sums it reads. Kept out of [`PerfCounterSnapshot`] for the
+/// same reason as the counter sets above.
 #[cfg(feature = "test-support")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TakeCostCounters {
@@ -505,6 +506,8 @@ pub struct TakeCostCounters {
     pub journal_records_examined: u64,
     pub drive_snapshots: u64,
     pub pool_entries_walked: u64,
+    pub laid_items_summed: u64,
+    pub laid_sums_read: u64,
 }
 
 #[cfg(feature = "test-support")]
@@ -522,6 +525,8 @@ impl TakeCostCounters {
                 - earlier.journal_records_examined,
             drive_snapshots: self.drive_snapshots - earlier.drive_snapshots,
             pool_entries_walked: self.pool_entries_walked - earlier.pool_entries_walked,
+            laid_items_summed: self.laid_items_summed - earlier.laid_items_summed,
+            laid_sums_read: self.laid_sums_read - earlier.laid_sums_read,
         }
     }
 }
@@ -888,6 +893,8 @@ thread_local! {
             journal_records_examined: 0,
             drive_snapshots: 0,
             pool_entries_walked: 0,
+            laid_items_summed: 0,
+            laid_sums_read: 0,
         })
     };
     #[cfg(feature = "test-support")]
@@ -1796,6 +1803,16 @@ pub(crate) fn outside_take_cost(check: impl FnOnce()) {
 #[cfg(feature = "test-support")]
 pub fn record_pool_entries_walked(entries: u64) {
     with_take_cost(|c| c.pool_entries_walked += entries);
+}
+
+#[cfg(feature = "test-support")]
+pub fn record_laid_items_summed(items: u64) {
+    with_take_cost(|c| c.laid_items_summed += items);
+}
+
+#[cfg(feature = "test-support")]
+pub fn record_laid_sum_read() {
+    with_take_cost(|c| c.laid_sums_read += 1);
 }
 
 #[cfg(feature = "test-support")]
