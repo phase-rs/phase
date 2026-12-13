@@ -1652,10 +1652,12 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
       const self = area.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
       const box = self.getBoundingClientRect();
       const matrix = new DOMMatrixReadOnly(getComputedStyle(self).transform);
+      // "In front" is judged from the card's slot, so a card struck straight through still counts.
+      const slot = box.top + box.height / 2 - matrix.m42;
       const obstacle = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
         const next = other.getBoundingClientRect();
         const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
-          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top + next.height / 2 < box.top + box.height / 2 - box.height / 2;
+          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top + next.height / 2 < slot - box.height / 2;
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
@@ -1723,8 +1725,8 @@ test("375x812: a rear-line attacker's lunge stops at the card in front of it and
 // The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room.
 test("1920x1080: a card appearing in front mid wind-up holds the running lunge, which stays inside their own seat", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  // 60 px of clearance for a full strike, of which the card that appears leaves 30.
-  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (_id, slot) => intrude(page, slot, 30), 60);
+  // 90 px of clearance for a full strike, of which the card that appears leaves 50: the full resting step and a strike past it.
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (_id, slot) => intrude(page, slot, 50), 90);
   const after = frames.slice(3);
   expect(after.every((frame) => Number.isFinite(frame.obstacle)), "the new card is in front").toBe(true);
   expectStrike(frames);
