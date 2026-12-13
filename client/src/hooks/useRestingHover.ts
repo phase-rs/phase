@@ -22,7 +22,8 @@ export interface RestingPointer {
  *  stops on the element, and stays true until it leaves. A pointer passing
  *  through, or dragging with a button held, never sets it. `pointing` says a
  *  mouse or pen is over the element, `visited` that one ever was; touch is left
- *  to its own gestures. `onRest` also receives the pointer position, so a hold
+ *  to its own gestures, and `touched` says the latest pointer was a finger, whose
+ *  synthesized mouse events are not a hover. `onRest` also receives the pointer position, so a hold
  *  patch can be centred on the pointer that started the rest. */
 export function useRestingHover(
   onRest: (element: Element, point: RestingPointer) => void,
@@ -31,6 +32,7 @@ export function useRestingHover(
   const restingRef = useRef(false);
   const pointing = useRef(false);
   const visited = useRef(false);
+  const touched = useRef(false);
   const last = useRef<Sample | null>(null);
   const lastPoint = useRef<RestingPointer>({ x: 0, y: 0 });
   const element = useRef<Element | null>(null);
@@ -46,7 +48,8 @@ export function useRestingHover(
   };
 
   const track = (event: ReactPointerEvent) => {
-    if (event.pointerType === "touch") return;
+    touched.current = event.pointerType === "touch";
+    if (touched.current) return;
     element.current = event.currentTarget;
     lastPoint.current = { x: event.clientX, y: event.clientY };
     pointing.current = true;
@@ -65,7 +68,10 @@ export function useRestingHover(
   };
 
   // A press is a grab or a click, not a rest: drop the pending one.
-  const press = () => window.clearTimeout(timer.current);
+  const press = (event: ReactPointerEvent) => {
+    touched.current = event.pointerType === "touch";
+    window.clearTimeout(timer.current);
+  };
 
   const leave = () => {
     window.clearTimeout(timer.current);
@@ -79,6 +85,7 @@ export function useRestingHover(
     resting,
     pointing,
     visited,
+    touched,
     handlers: { onPointerEnter: track, onPointerMove: track, onPointerDown: press, onPointerLeave: leave },
   };
 }

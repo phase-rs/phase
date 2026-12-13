@@ -156,4 +156,25 @@ describe("PlayerHand slim hold patch", () => {
     fireEvent.pointerLeave(layer, { pointerType: "mouse" });
     expect(layer.querySelector("[data-hand-hold-patch]")).toBeNull();
   });
+
+  it("does not take the mouse hover a lifted finger synthesizes for a hover", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    appendBar();
+    const { container } = render(<PlayerHand slimBar />);
+    const layer = container.querySelectorAll<HTMLElement>("[data-hand-peek]")[14];
+    const card = layer.querySelector<HTMLElement>("[data-hand-card]")!;
+
+    // A browser follows a finger's lift with a mouseenter no mouse sent.
+    fireEvent.pointerDown(card, { pointerType: "touch", button: 0, clientX: 970, clientY: BAR_TOP - 10 });
+    fireEvent.pointerUp(card, { pointerType: "touch", button: 0 });
+    fireEvent.mouseEnter(layer);
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    // A real mouse afterwards hovers as before.
+    fireEvent.pointerEnter(layer, { pointerType: "mouse", buttons: 0, clientX: 970, clientY: BAR_TOP - 10 });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[14]);
+  });
 });

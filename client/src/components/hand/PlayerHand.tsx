@@ -1319,7 +1319,7 @@ const HandCard = memo(function HandCard({
           setHoldPatch(null);
         },
         onMouseEnter: isMobile ? undefined : () => {
-          if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+          if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
         },
         onMouseLeave: isMobile ? undefined : () => onMouseLeave(objectId),
       } : undefined}
@@ -1358,7 +1358,7 @@ const HandCard = memo(function HandCard({
       }}
       onMouseEnter={isMobile || slimBar ? undefined : () => {
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
-        if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+        if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
       }}
       onMouseLeave={isMobile || slimBar ? undefined : () => onMouseLeave(objectId)}
       data-hand-held-source={isMobileDragged || undefined}
@@ -1398,7 +1398,7 @@ const HandCard = memo(function HandCard({
         }),
         onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerDown(event);
-          hover.handlers.onPointerDown();
+          hover.handlers.onPointerDown(event);
           // A click selects the card, which lifts it from under the pointer before the
           // pointer has rested. Hold that spot now, measured while the card is still
           // where it was pressed, so a second click lands on the same card. An existing
@@ -1684,7 +1684,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
           setHoldPatch(null);
         },
         onMouseEnter: isMobile ? undefined : () => {
-          if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+          if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
         },
         onMouseLeave: isMobile ? undefined : () => onMouseLeave(objectId),
       } : undefined}
@@ -1727,7 +1727,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       }}
       onMouseEnter={isMobile || slimBar ? undefined : () => {
         // A mouse or pen over the slim hand waits for `hover` to see it rest.
-        if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
+        if (!hover.touched.current && (!slimBar || !hover.pointing.current)) onMouseEnter(objectId);
       }}
       onMouseLeave={isMobile || slimBar ? undefined : () => onMouseLeave(objectId)}
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
@@ -1735,7 +1735,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       {...longPressHandlers}
       onPointerDown={(event) => {
         longPressHandlers.onPointerDown(event);
-        hover.handlers.onPointerDown();
+        hover.handlers.onPointerDown(event);
         // A click selects the card, which lifts it from under the pointer before the
         // pointer has rested. Hold that spot now, measured while the card is still
         // where it was pressed, so a second click lands on the same card. An existing
