@@ -1228,12 +1228,16 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   beginTouchHold: (id) => set({ touchHoldObjectId: id }),
 
   endTouchHold: (id) => {
-    const { touchHoldObjectId, inspectedObjectId } = get();
+    const { touchHoldObjectId, inspectedObjectId, deliberateInspection } = get();
     if (touchHoldObjectId !== id) return;
     // Dismissal clears the hold atomically, so the exit never re-renders as a
     // docked/cursor preview for a frame.
     if (inspectedObjectId == null || inspectedObjectId === id) get().dismissPreview();
-    else set({ touchHoldObjectId: null });
+    // Its saved request goes with it, or a later refusal would bring the card back.
+    else set({
+      touchHoldObjectId: null,
+      deliberateInspection: deliberateInspection?.id === id ? null : deliberateInspection,
+    });
   },
   setHandFilter: (filter) => set({ handFilter: filter }),
   toggleDebugPanel: () => set((state) => ({ debugPanelOpen: !state.debugPanelOpen })),

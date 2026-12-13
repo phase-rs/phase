@@ -66,11 +66,11 @@ function appendBar() {
   return bar;
 }
 
-const TEST_WIDTH = window.innerWidth;
+const TEST_WIDTH = Object.getOwnPropertyDescriptor(window, "innerWidth")!;
 
 afterEach(() => {
   cleanup();
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: TEST_WIDTH });
+  Object.defineProperty(window, "innerWidth", TEST_WIDTH);
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.querySelectorAll("[data-player-bar-layout]").forEach((node) => node.remove());
@@ -249,12 +249,15 @@ describe("PlayerHand slim hold patch", () => {
     fireEvent.pointerDown(card, finger);
     act(() => vi.advanceTimersByTime(1000));
     expect(useUiStore.getState().touchHoldObjectId).toBe(HAND_IDS[3]);
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND_IDS[3]);
     // A mouse moved over another card since: its preview replaced the held one.
     act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
     fireEvent.pointerUp(card, finger);
 
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[9]);
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    // Nothing is left for a refused play to restore.
+    expect(useUiStore.getState().deliberateInspection).toBeNull();
   });
 
   it("hovers again on the first mouse move where the mouseenter beat it", () => {
