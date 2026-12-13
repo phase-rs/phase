@@ -6,6 +6,10 @@ const RAIL_PARTS =
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
+/** Clear board kept between the plate and a card beside it. */
+const PLATE_GAP_PX = 2;
+/** The most the plate shrinks to fit a gap between cards. */
+const PLATE_MIN_SCALE = 0.9;
 /** Long enough for a card that is sliding into place to arrive. */
 const SETTLE_MS = 450;
 
@@ -129,6 +133,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // Decided from where the plate sits unmoved, or a move would undo its own cause.
       plate.style.removeProperty("--rail-shift");
       plate.style.removeProperty("--rail-drop");
+      plate.style.removeProperty("scale");
       const widget = plate.querySelector<HTMLElement>("[data-flex-zone='playerHud']");
       if (widget && getComputedStyle(widget).transform !== "none") return;
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
@@ -147,10 +152,38 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       }));
       if (shift === 0) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
+      if (under().length === 0 || fitBetween(plate, shift, drawn(), cards)) return;
       // Never off the screen, nor down over the hand.
       const floor = Math.min(window.innerHeight, ...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top));
       const drop = Math.min(Math.max(0, ...under()), floor - Math.max(0, ...drawn().map((rect) => rect.bottom)));
       if (drop > 0) plate.style.setProperty("--rail-drop", `${drop}px`);
+    };
+
+    // Where the moved plate still lies on a card, it goes into the nearest gap between the cards at
+    // its level that holds it, shrinking a little if it must. False where there is no such gap.
+    const fitBetween = (plate: HTMLElement, shift: number, parts: DOMRect[], cards: DOMRect[]): boolean => {
+      const left = Math.min(...parts.map((part) => part.left));
+      const width = Math.max(...parts.map((part) => part.right)) - left;
+      const centre = left + width / 2;
+      const level = cards
+        .filter((card) => parts.some((part) => card.top < part.bottom && card.bottom > part.top))
+        .sort((a, b) => a.left - b.left);
+      const gaps: { from: number; to: number }[] = [];
+      let from = area.getBoundingClientRect().left;
+      // Only gaps with a card on their right: past the last card is the rail.
+      for (const card of level) {
+        if ((card.left - from - 2 * PLATE_GAP_PX) / width >= PLATE_MIN_SCALE) gaps.push({ from, to: card.left });
+        from = Math.max(from, card.right);
+      }
+      const places = gaps.map((gap) => {
+        const scale = Math.min(1, (gap.to - gap.from - 2 * PLATE_GAP_PX) / width);
+        const half = (width * scale) / 2 + PLATE_GAP_PX;
+        return { scale, move: centre - Math.min(Math.max(centre, gap.from + half), gap.to - half) };
+      }).sort((a, b) => Math.abs(a.move) - Math.abs(b.move));
+      if (places.length === 0) return false;
+      plate.style.setProperty("--rail-shift", `${shift + places[0].move}px`);
+      if (places[0].scale < 1) plate.style.scale = String(places[0].scale);
+      return true;
     };
 
     // A card arriving or leaving need not resize its row.
@@ -180,6 +213,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
       plate?.style.removeProperty("--rail-shift");
       plate?.style.removeProperty("--rail-drop");
+      plate?.style.removeProperty("scale");
     };
   }, [areaRef, enabled, seat]);
 }

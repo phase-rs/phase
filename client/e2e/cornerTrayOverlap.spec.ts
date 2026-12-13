@@ -263,8 +263,8 @@ for (const [width, height] of [
         // Premise: the cards are on the board to be covered.
         await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
         await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
-        // On the two tightest screens the plate has to sit over a support card.
-        if (!(height <= 320 || height === 480)) await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
+        // On the narrowest screen the plate has to sit over a support card.
+        if (width > 568) await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
       }
       // Something in the rail restyling itself every frame costs no re-measurement of the rows.
       await page.waitForTimeout(1500);
