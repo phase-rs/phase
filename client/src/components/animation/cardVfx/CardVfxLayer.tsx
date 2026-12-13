@@ -801,7 +801,11 @@ class CardVfxController {
       runAll(pending.classics);
       return;
     }
-    const { spec, presentedMs, from, rest, classics } = pending;
+    const { spec, presentedMs, rest, classics } = pending;
+    // A released card is still settling in the hand while its face loads, so
+    // take over from where it is now; a source already gone keeps the old pose.
+    const from = (spec.route.from === "Hand" || spec.route.from === "Command" ? this.measureSource(spec) : null)
+      ?? pending.from;
     this.start(this.scene, spec, presentedMs, from, this.scene.uploadFace(image), rest ?? null, classics);
   }
 

@@ -28,7 +28,7 @@ vi.mock("framer-motion", async (importOriginal) => ({
 
 vi.mock("../../../animation/unplayableCard.ts", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../../animation/unplayableCard.ts")>(),
-  playUnplayableShake: returnMotion.shake,
+  shakeUnplayableX: returnMotion.shake,
 }));
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -865,7 +865,7 @@ describe("useHandScrubPreview", () => {
     rerender(<><ScrubHarness onOpen={onOpen} /><HeldFace /></>);
     const portal = document.querySelector('[data-mobile-held-card-state="refused"]');
     expect(portal).toBeInTheDocument();
-    expect(returnMotion.shake).toHaveBeenCalledWith(portal, false);
+    expect(returnMotion.shake).toHaveBeenCalledOnce();
     expect(returnMotion.glide).not.toHaveBeenCalled();
 
     await act(async () => { shake.finish(); });

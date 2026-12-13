@@ -14,6 +14,7 @@ import { screenScale } from "../../utils/screenScale.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
 
 const GROW_RATIO = CARD_CARRY_LIFT * CARD_CARRY_SCALE_GAIN / 2;
+const GUIDE_FADE_EASE: [number, number, number, number] = [0.4, 0, 0.2, 1];
 const SOFT_SIDES = "linear-gradient(90deg, transparent, #000 28%, #000 72%, transparent)";
 const SIGIL = "radial-gradient(circle, transparent 44%, #000 44.7%, #000 46.7%, transparent 47.3%, transparent 48%, #000 48.7%, transparent 49.3%)";
 const PALETTES = {
@@ -127,23 +128,27 @@ export function CommanderCastAffordance({ active, armed, allowed, look, cost, ta
               }}
             />
           )}
-          <div
+          <motion.div
             data-testid="commander-cast-line"
-            className="absolute left-1/2 -translate-x-1/2 border-t-2 border-dashed transition-opacity"
+            className="absolute left-1/2 -translate-x-1/2 border-t-2 border-dashed"
+            initial={false}
+            animate={{ opacity: ready && !calm ? 0 : 1 }}
+            transition={{ duration, ease: GUIDE_FADE_EASE }}
             style={{
               top,
               width: "min(250%, calc(100% + 2 * var(--commander-room, 0px)))",
               borderColor: `rgba(${palette.rgb},.75)`,
               maskImage: SOFT_SIDES,
-              opacity: ready && !calm ? 0 : 1,
-              transitionDuration: `${duration}s`,
             }}
           />
           {look === "commander" ? (
-            <div
+            <motion.div
               data-testid="commander-cast-chevrons"
-              className="absolute left-1/2 z-20 w-4 -translate-x-1/2 transition-opacity"
-              style={{ top: -COMMANDER_ARM_PX / 2 - 34, opacity: ready ? 0 : 1, transitionDuration: `${duration}s` }}
+              className="absolute left-1/2 z-20 w-4 -translate-x-1/2"
+              initial={false}
+              animate={{ opacity: ready ? 0 : 1 }}
+              transition={{ duration, ease: GUIDE_FADE_EASE }}
+              style={{ top: -COMMANDER_ARM_PX / 2 - 34 }}
             >
               {[0, 1, 2].map((i) => (
                 <i

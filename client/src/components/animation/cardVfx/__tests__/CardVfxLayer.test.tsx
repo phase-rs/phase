@@ -22,6 +22,7 @@ import {
   RESOLVE_FLIGHT_MS,
   SETTLE_MS,
 } from "../cardFlight.ts";
+import { measureCardPose } from "../cardAnchors.ts";
 import type { CardFlightRoute, CardFlightSpec, SweepSpec } from "../cardFlightSpecs.ts";
 import {
   CARD_FLIGHT_FACE_READY_MAX_MS,
@@ -31,7 +32,7 @@ import {
   PIXEL_RATIO_CAP,
 } from "../CardVfxLayer.tsx";
 import { SHATTER_CRACK_S, SHATTER_FALL_S } from "../cardShatter.ts";
-import { type CardVfxScene, SCENE_EFFECT_KINDS } from "../cardVfxScene.ts";
+import { CardVfxScene, SCENE_EFFECT_KINDS } from "../cardVfxScene.ts";
 import type {
   CardShatterSpec,
   CardVfxSpec,
@@ -469,6 +470,29 @@ describe("CardVfxLayer present contract", () => {
     );
     expect(firstYRender).toBeGreaterThan(faceUpload);
     expect(classic).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["moves", "takes off from where the hand card is now"],
+    ["leaves", "keeps the pose measured at the offer"],
+  ])("V3-1f: when the source %s while the face loads, the flight %s", async (change) => {
+    const { present } = await readyLayer();
+    const card = handCard(X);
+    const start = vi.spyOn(CardVfxScene.prototype, "startCardFlight");
+    const pose = () => measureCardPose(card, canvas().getBoundingClientRect());
+    const offered = pose();
+    present(spec(X, CAST, { startFace: face(X), endFace: face(X) }));
+
+    card.getBoundingClientRect = () => new DOMRect(240, 500, CARD_W, CARD_H);
+    const moved = pose();
+    if (change === "leaves") card.remove();
+    const loader = faceLoader();
+    await act(async () => {
+      if (loader) fireEvent.load(loader);
+    });
+
+    expect(moved).not.toEqual(offered);
+    expect(start.mock.calls[0]?.[0].from).toEqual(change === "moves" ? moved : offered);
   });
 
   it("V3-1g (i): a second present for a flying object hands off from its pose with no unveil between", async () => {

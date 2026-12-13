@@ -6,7 +6,7 @@ import { useCardCarry } from "../../animation/cardCarry.ts";
 import { markPlaySurface } from "../../animation/playSurface.ts";
 import {
   fadeUnplayableRose,
-  playUnplayableShake,
+  shakeUnplayableX,
   UNPLAYABLE_GLIDE_EASE,
   UNPLAYABLE_GLIDE_MS,
   UNPLAYABLE_ROSE_EDGE,
@@ -49,6 +49,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   const animationSpeedMultiplier = usePreferencesStore((s) => s.animationSpeedMultiplier);
   const [overlayRef, animate] = useAnimate<HTMLDivElement>();
   const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
+  const shakeX = useMotionValue(0);
   const dragging = gesture?.phase === "drag";
   const returning = gesture?.phase === "return";
   const origin = gesture?.sourceOrigin;
@@ -117,7 +118,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
     if (!animatedRefusal) return glide();
 
     const fade = fadeUnplayableRose(roseShadow, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS);
-    const shake = playUnplayableShake(element, false);
+    const shake = shakeUnplayableX(shakeX);
     let stopGlide: (() => void) | undefined;
     const cancelShakeSettlement = settleWhenDone(shake.promise, () => {
       if (useUiStore.getState().mobileHandGesture !== gesture) return;
@@ -131,7 +132,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       else shake.stop();
       fade.stop();
     };
-  }, [animate, animatedRefusal, carry.enabled, gesture, overlayRef, release, roseShadow]);
+  }, [animate, animatedRefusal, carry.enabled, gesture, overlayRef, release, roseShadow, shakeX]);
 
   if (
     typeof document === "undefined"
@@ -179,7 +180,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       <CardCarrySurface carry={carry}>
         <motion.div
           className={`relative h-full w-full rounded-lg ${highlightClass}`}
-          style={{ boxShadow: animatedRefusal ? roseShadow : "" }}
+          style={{ boxShadow: animatedRefusal ? roseShadow : "", x: shakeX }}
         >
           <CardImage
             cardName={object.name}

@@ -226,6 +226,45 @@ describe("CardPreview chosen attributes", () => {
     useUiStore.setState({ altHeld: false });
   });
 
+  it.each([
+    ["a flip card", true],
+    ["a one-face card", false],
+  ])("turns %s over with Ctrl in the short-window detail view only when it flips", (_kind, isFlip) => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    const name = isFlip ? "Budoka Gardener" : "Pithing Needle";
+    const object = battlefieldObject({ zone: "Hand", name });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    const mock = vi.mocked(useCardImage);
+    const previous = mock.getMockImplementation()!;
+    mock.mockImplementation((...args) => ({ ...previous(...args), isFlip }));
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+    try {
+      render(<CardPreview cardName={name} objectId={object.id} handSourceObjectId={object.id} />);
+      const image = screen.getByAltText(name);
+      expect(image).not.toHaveClass("rotate-180");
+
+      fireEvent.keyDown(window, { key: "Control" });
+      expect(image.classList.contains("rotate-180")).toBe(isFlip);
+      // The detail view stays click-through: Ctrl turns it, no button does.
+      expect(screen.queryByRole("button")).not.toBeInTheDocument();
+
+      fireEvent.keyUp(window, { key: "Control" });
+      expect(image).not.toHaveClass("rotate-180");
+    } finally {
+      mock.mockImplementation(previous);
+      source.remove();
+    }
+  });
+
   it("does not claim a hand card when the preview is docked to the side", () => {
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });

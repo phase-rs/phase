@@ -117,6 +117,21 @@ export function playUnplayableShake(
   };
 }
 
+/** The release shake for a surface that binds its own Motion `x`. */
+export function shakeUnplayableX(x: MotionValue<number>): UnplayableShakeHandle {
+  const animation = animate(x, unplayableShakeFrames(), { duration: UNPLAYABLE_SHAKE_MS / 1000, ease: "linear" });
+  return {
+    promise: Promise.resolve(animation).then(
+      () => {},
+      () => {},
+    ),
+    stop: () => {
+      animation.stop();
+      x.set(0);
+    },
+  };
+}
+
 /** Play the click/tap hop + side shake once. */
 export function animateUnplayableNudge(element: HTMLElement | null, still: boolean): void {
   if (still || element === null || typeof element.animate !== "function") return;

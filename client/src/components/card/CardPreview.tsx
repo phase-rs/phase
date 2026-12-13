@@ -1066,6 +1066,7 @@ function CardPreviewInner({
       <MobilePreviewOverlay
         cardName={cardName}
         art={activeArt}
+        flip180={flip180}
         fallback={artFallback}
         reloadOtherSurfaces={reloadOtherSurfaces}
         onDismiss={onDismiss ?? dismissPreview}
@@ -1401,7 +1402,7 @@ function MobilePreviewOverlay({
               onError={() => art.advanceFailedSource?.(src)}
               className={isRotated
                 ? MOBILE_PREVIEW_ROTATED_IMAGE_CLASS
-                : `absolute inset-0 h-full w-full object-cover${isFlip ? " transition-transform duration-200" : ""}${flipped ? " rotate-180" : ""}`}
+                : `absolute inset-0 h-full w-full object-cover${isFlip ? " transition-transform duration-200" : ""}${flipped || flip180 ? " rotate-180" : ""}`}
             />
           )}
         </div>
