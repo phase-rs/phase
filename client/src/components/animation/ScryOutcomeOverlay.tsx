@@ -25,7 +25,7 @@ export function ScryOutcomeOverlay() {
     <AnimatePresence>
       {outcome && (
         <motion.div
-          className="pointer-events-none fixed top-[max(env(safe-area-inset-top),0.75rem)] left-1/2 z-[52] -translate-x-1/2"
+          className="pointer-events-none game-board-center-x fixed top-[max(env(safe-area-inset-top),0.75rem)] z-[52] -translate-x-1/2"
           role="status"
           aria-live="polite"
           initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -12, scale: 0.96 }}
