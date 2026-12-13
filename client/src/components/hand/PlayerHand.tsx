@@ -1314,6 +1314,10 @@ const HandCard = memo(function HandCard({
       zIndex={zIndex}
       surfaceHandlers={slimBar ? {
         ...hover.handlers,
+        onPointerLeave: () => {
+          hover.handlers.onPointerLeave();
+          setHoldPatch(null);
+        },
         onMouseEnter: isMobile ? undefined : () => {
           if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
         },
@@ -1395,6 +1399,15 @@ const HandCard = memo(function HandCard({
         onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
           longPressHandlers.onPointerDown(event);
           hover.handlers.onPointerDown();
+          // A click selects the card, which lifts it from under the pointer before the
+          // pointer has rested. Hold that spot now, measured while the card is still
+          // where it was pressed, so a second click lands on the same card. An existing
+          // patch is already under the pointer.
+          if (slimBar && holdPatch == null && event.pointerType !== "touch" && event.button === 0) {
+            const layer = event.currentTarget.parentElement;
+            const point = { x: event.clientX, y: event.clientY };
+            if (layer) setHoldPatch(handHoldPatchGeometry(layer, point, event.currentTarget) ?? null);
+          }
           // The slim layer's hold patch is a portal, so Framer's native
           // pointerdown listener on the card never sees a press that starts on
           // it while React's does. Starting the hook's own pan from here routes
@@ -1453,7 +1466,7 @@ const HandCard = memo(function HandCard({
           style={{ opacity: rightEdgeOpacity }}
         />
       </motion.div>
-      {holdLayer != null && lifted && holdPatch != null && createPortal(
+      {holdLayer != null && slimBar && holdPatch != null && createPortal(
         <span aria-hidden data-card-hover data-hand-hold-patch="" className="absolute" style={holdPatch} />,
         holdLayer,
       )}
@@ -1666,6 +1679,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
       zIndex={layerZ}
       surfaceHandlers={slimBar ? {
         ...hover.handlers,
+        onPointerLeave: () => {
+          hover.handlers.onPointerLeave();
+          setHoldPatch(null);
+        },
         onMouseEnter: isMobile ? undefined : () => {
           if (!slimBar || !hover.pointing.current) onMouseEnter(objectId);
         },
@@ -1719,6 +1736,15 @@ const ZoneFanCard = memo(function ZoneFanCard({
       onPointerDown={(event) => {
         longPressHandlers.onPointerDown(event);
         hover.handlers.onPointerDown();
+        // A click selects the card, which lifts it from under the pointer before the
+        // pointer has rested. Hold that spot now, measured while the card is still
+        // where it was pressed, so a second click lands on the same card. An existing
+        // patch is already under the pointer.
+        if (slimBar && holdPatch == null && event.pointerType !== "touch" && event.button === 0) {
+          const layer = event.currentTarget.parentElement;
+          const point = { x: event.clientX, y: event.clientY };
+          if (layer) setHoldPatch(handHoldPatchGeometry(layer, point, event.currentTarget) ?? null);
+        }
         // The slim layer's hold patch is a portal: Framer's native pointerdown
         // listener on the card never sees a press that starts on it, but
         // React's does. Starting the hook's own pan from here routes the patch
@@ -1776,7 +1802,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       <div className="pointer-events-none absolute inset-0 @container">
         <ManaCostPips cost={displayCost} isReduced={isReduced} backFace={backFace} size="fluid" />
       </div>
-      {holdLayer != null && lifted && holdPatch != null && createPortal(
+      {holdLayer != null && slimBar && holdPatch != null && createPortal(
         <span aria-hidden data-card-hover data-hand-hold-patch="" className="absolute" style={holdPatch} />,
         holdLayer,
       )}

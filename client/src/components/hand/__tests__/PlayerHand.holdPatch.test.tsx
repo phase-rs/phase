@@ -139,4 +139,21 @@ describe("PlayerHand slim hold patch", () => {
     expect(neighbour).toHaveAttribute("data-hand-peek", "active");
     expect(end.querySelector("[data-hand-hold-patch]")).toBeNull();
   });
+
+  it("holds the pressed spot at once, before the pointer has rested", () => {
+    vi.useFakeTimers();
+    setFifteenCardHand();
+    appendBar();
+    const { container } = render(<PlayerHand slimBar />);
+    const layer = container.querySelectorAll<HTMLElement>("[data-hand-peek]")[14];
+    layer.getBoundingClientRect = () => rect(940, 300, LAYER_WIDTH, 400);
+    const card = layer.querySelector<HTMLElement>("[data-hand-card]")!;
+    Object.defineProperty(card, "offsetWidth", { configurable: true, value: CARD_WIDTH });
+
+    fireEvent.pointerDown(card, { pointerType: "mouse", button: 0, clientX: 970, clientY: BAR_TOP - 10 });
+    expect(layer.querySelector("[data-hand-hold-patch]")).not.toBeNull();
+
+    fireEvent.pointerLeave(layer, { pointerType: "mouse" });
+    expect(layer.querySelector("[data-hand-hold-patch]")).toBeNull();
+  });
 });
