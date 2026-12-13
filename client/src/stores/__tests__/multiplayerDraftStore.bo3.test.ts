@@ -110,6 +110,18 @@ function promptGame(matchId: string, gameNumber: number) {
   });
 }
 
+function mockHostDeckAcceptance(draftView: DraftPlayerView) {
+  let revision = 0;
+  mocks.submitDeck.mockImplementation(async (mainDeck: string[], commanders: string[]) => {
+    mocks.eventHandler!({
+      type: "deckOwnerAccepted",
+      view: draftView,
+      acceptedDeckOwner: { seat: 0, revision: ++revision, mainDeck, commanders, companion: null, printings: [] },
+    });
+    return draftView;
+  });
+}
+
 describe("multiplayerDraftStore Bo3", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -137,7 +149,7 @@ describe("multiplayerDraftStore Bo3", () => {
 
     it("seeds_the_submitted_partition_and_uses_only_the_durable_intergame_command", async () => {
       const draftView = view();
-      mocks.submitDeck.mockResolvedValue(draftView);
+      mockHostDeckAcceptance(draftView);
       await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
@@ -154,10 +166,12 @@ describe("multiplayerDraftStore Bo3", () => {
       });
       await useMultiplayerDraftStore.getState().submitDeck();
 
-      expect(mocks.submitDeck).toHaveBeenCalledWith(["Twin", "Island"], []);
+      expect(mocks.submitDeck).toHaveBeenCalledWith(["Twin", "Island"], [], undefined, undefined, expect.any(Function));
       expect(useMultiplayerDraftStore.getState().submittedPartition).toEqual({
         mainDeck: ["Twin", "Island"], sideboard: ["Twin", "Forest"],
       });
+      expect(useMultiplayerDraftStore.getState().submittedWorkspaceState?.placements["twin-b"]?.zone)
+        .toBe("sideboard");
       useMultiplayerDraftStore.setState({
         seatIndex: 0,
         matchPairing: {
@@ -222,6 +236,64 @@ describe("multiplayerDraftStore Bo3", () => {
     });
   });
 
+  it("uses the accepted sideboard copy IDs when projecting submitted zones", async () => {
+    const draftView: DraftPlayerView = {
+      ...view(), kind: "Premier", match_config: { match_type: "Bo1" },
+      pool: [...view().pool.map((copy) => ({
+        ...copy, name: "Typhoid Rats", set_code: "isd", collector_number: "120",
+      })), { ...card("excluded"), name: "Walking Corpse", set_code: "isd", collector_number: "126" }],
+    };
+    await useMultiplayerDraftStore.getState().hostDraft({ ...hostConfig, kind: "Premier" });
+    mocks.eventHandler!({ type: "viewUpdated", view: draftView });
+    mocks.eventHandler!({
+      type: "deckOwnerAccepted",
+      view: draftView,
+      acceptedDeckOwner: {
+        seat: 0, revision: 1, mainDeck: ["Typhoid Rats"], commanders: [], companion: null,
+        copySelection: ["twin-b"], sideboardCopyIds: ["twin-a"],
+      },
+    });
+    const state = useMultiplayerDraftStore.getState();
+    expect(state.submittedWorkspaceState?.placements["twin-b"].zone).toBe("deck");
+    expect(state.submittedWorkspaceState?.placements["twin-a"].zone).toBe("sideboard");
+    expect(state.submittedWorkspaceState?.placements).not.toHaveProperty("excluded");
+    expect(state.submittedPartition?.sideboard).toEqual(["Typhoid Rats"]);
+  });
+
+  it("keeps the submitted Traditional copy when the workspace changes before acknowledgement", async () => {
+    const draftView = view();
+    draftView.pool = draftView.pool.map((copy) => ({ ...copy, name: "Typhoid Rats", set_code: "isd", collector_number: "120" }));
+    await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
+    mocks.eventHandler!({ type: "viewUpdated", view: draftView });
+    const store = useMultiplayerDraftStore.getState;
+    store().setWorkspacePlacement("twin-a", { zone: "sideboard", row: 0, column: 0, order: 0 });
+    store().setWorkspacePlacement("twin-b", { zone: "deck", row: 0, column: 0, order: 0 });
+    let acknowledge!: () => void;
+    mocks.submitDeck.mockImplementationOnce(async (mainDeck, commanders, _companion, intent, onQueued) => {
+      expect(intent).toBeUndefined();
+      onQueued?.("traditional-submission");
+      await new Promise<void>((resolve) => { acknowledge = resolve; });
+      mocks.eventHandler!({
+        type: "deckOwnerAccepted",
+        view: draftView,
+        acceptedDeckOwner: {
+          seat: 0, revision: 1, submissionId: "traditional-submission",
+          mainDeck, commanders, companion: null,
+        },
+      });
+      return draftView;
+    });
+    const pending = store().submitDeck();
+    await vi.waitFor(() => expect(acknowledge).toBeTypeOf("function"));
+    store().setWorkspacePlacement("twin-b", { zone: "sideboard", row: 0, column: 0, order: 0 });
+    store().setWorkspacePlacement("twin-a", { zone: "deck", row: 0, column: 0, order: 0 });
+    acknowledge();
+    await pending;
+    expect(store().workspaceState?.placements["twin-a"].zone).toBe("deck");
+    expect(store().submittedWorkspaceState?.placements["twin-b"].zone).toBe("deck");
+  });
+
+
   /**
    * V11. MTR 7.3: the deck a player brings to a new match is the one they last
    * chose between matches, so game 2 of a later match is seeded from that
@@ -237,7 +309,7 @@ describe("multiplayerDraftStore Bo3", () => {
   describe("per-match between-games seed", () => {
     it("seeds_a_new_match_from_the_latest_submission_and_keeps_a_reconnected_match_configuration", async () => {
       const draftView = view();
-      mocks.submitDeck.mockResolvedValue(draftView);
+      mockHostDeckAcceptance(draftView);
       await useMultiplayerDraftStore.getState().hostDraft(hostConfig);
       mocks.eventHandler!({ type: "workspaceRestored", workspaceState: null });
       mocks.eventHandler!({ type: "viewUpdated", view: draftView });
@@ -245,7 +317,7 @@ describe("multiplayerDraftStore Bo3", () => {
       store().setWorkspacePlacement("twin-b", { zone: "sideboard", row: 0, column: 0, order: 0 });
       store().addBasicLand("Island");
       await store().submitDeck();
-      expect(mocks.submitDeck).toHaveBeenLastCalledWith(["Twin", "Island"], []);
+      expect(mocks.submitDeck).toHaveBeenLastCalledWith(["Twin", "Island"], [], undefined, undefined, expect.any(Function));
 
       mocks.eventHandler!({ type: "matchStart", launch: hostLaunch("match-1", 1, ["Twin", "Island"]) });
       promptGame("match-1", 2);
@@ -264,7 +336,7 @@ describe("multiplayerDraftStore Bo3", () => {
       store().removeBasicLand("Island");
       store().addBasicLand("Forest");
       await store().submitDeck();
-      expect(mocks.submitDeck).toHaveBeenLastCalledWith(["Twin", "Forest"], []);
+      expect(mocks.submitDeck).toHaveBeenLastCalledWith(["Twin", "Forest"], [], undefined, undefined, expect.any(Function));
       const revised = store().submittedPartition;
       expect(revised).toEqual({ mainDeck: ["Twin", "Forest"], sideboard: ["Twin"] });
 

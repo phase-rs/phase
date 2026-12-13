@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { usePreferencesStore } from "../preferencesStore";
 import { blockerAssignmentPairs, useUiStore } from "../uiStore";
 
+// Read through loose types so these tests also compile against a tree without the request store.
+const restoreSince = (mark: number) => ({ restoreRequestsSince: mark }) as never;
+
 describe("uiStore", () => {
   beforeEach(() => {
     act(() => {
@@ -73,6 +76,43 @@ describe("uiStore", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(5);
     expect(useUiStore.getState().inspectedFaceIndex).toBe(1);
     expect(useUiStore.getState().altHeld).toBe(true);
+  });
+
+  it("keeps Alt pinned for the same sticky inspection but resets it for a different object", () => {
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(5);
+      useUiStore.getState().setAltHeld(true);
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(5, 1));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 5,
+      inspectedFaceIndex: 1,
+      previewSticky: true,
+      altHeld: true,
+    });
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    expect(useUiStore.getState()).toMatchObject({
+      inspectedObjectId: 6,
+      previewSticky: true,
+      altHeld: false,
+    });
+  });
+
+  it("restores only requests made after the release, and none after a dismissal", () => {
+    const store = useUiStore.getState();
+    act(() => store.inspectObjectSticky(5));
+    const mark = store.previewRequestMark();
+    act(() => store.suppressCardReturnPreview("a", restoreSince(mark)));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("a"));
+
+    act(() => useUiStore.getState().inspectObjectSticky(6));
+    act(() => useUiStore.getState().dismissPreview());
+    act(() => useUiStore.getState().suppressCardReturnPreview("b", restoreSince(mark)));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    act(() => useUiStore.getState().releaseCardReturnPreview("b"));
   });
 
   it("addSelectedCard appends to selectedCardIds", () => {
