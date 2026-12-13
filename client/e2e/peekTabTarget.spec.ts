@@ -521,7 +521,9 @@ async function beneath(page: Page) {
 }
 
 for (const seats of [2, 4]) {
-  for (const { width, height, side, bottom } of [{ width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 300, side: 0, bottom: 0 }]) {
+  for (const { width, height, side, bottom } of [
+    { width: 932, height: 430, side: 59, bottom: 21 }, { width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 300, side: 0, bottom: 0 },
+  ]) {
     for (const stack of ["right collapsed", "left collapsed", "left open"] as const) {
       test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats, full board, stack ${stack}`, () => {
         test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
@@ -537,7 +539,7 @@ for (const seats of [2, 4]) {
           await page.waitForTimeout(700);
           if (stack !== "left open") await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
           await page.waitForTimeout(1500);
-          const tab = await probe(page, RESTORE);
+          let tab = await probe(page, RESTORE);
           expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
           expect(tab.drawn.left, "it stays at the left edge, inside the safe area").toBeCloseTo(side, 0);
           if (stack === "left collapsed") {
@@ -551,6 +553,13 @@ for (const seats of [2, 4]) {
             await page.touchscreen.tap(card.point!.x, card.point!.y);
             await page.waitForTimeout(300);
             await expect(page.getByLabel(RESTORE), `a touch on card ${card.id} leaves the dialog out of the way`).toHaveCount(1);
+          }
+          if (stack === "left collapsed") {
+            await page.getByTestId("stack-collapsed-tab").tap();
+            await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "the stack's tab opens the stack").toBeVisible();
+            await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
+            await page.waitForTimeout(700);
+            tab = await probe(page, RESTORE);
           }
           await page.touchscreen.tap(tab.reach.right - 1, tab.drawn.top + tab.drawn.h / 2);
           await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);

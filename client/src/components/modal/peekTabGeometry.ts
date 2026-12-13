@@ -115,16 +115,17 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * left-docked stack's card, and before a full row's first card on a 640px
  * screen), 44px tall with its top 200px above the bottom edge (and any bottom
  * safe-area inset), never above the piles at the top, its chevron turned into the
- * board. A stack docked and collapsed on the left has its tab on that edge at
- * mid-height, so the restore tab then ends just above it: its top 56px over the
- * middle of the screen, less half any bottom inset.
+ * board. A stack docked and collapsed on the left has its own tab on that edge,
+ * at the middle of the stack panel, not of the screen. The panel starts no higher
+ * than 56px and is over 200px tall, so there the restore tab takes a fixed place
+ * above it, 88px from the top (plus any top inset).
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
   `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
-  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[calc(50%_-_3.5rem_-_env(safe-area-inset-bottom,0px)/2)]`,
+  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[calc(5.5rem_+_env(safe-area-inset-top,0px))]`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media(min-height:500px)]:pointer-coarse:before:-left-[9px] [@media(min-height:500px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,
