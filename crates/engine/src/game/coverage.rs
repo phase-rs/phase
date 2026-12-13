@@ -6609,7 +6609,37 @@ pub fn build_parse_details(
         build_casting_option_item(option, &mut items);
     }
 
+    for item in &mut items {
+        keep_legacy_chosen_quality_labels(item);
+    }
     items
+}
+
+/// Debug-formatted labels print a source-bound chosen color or creature type
+/// with its default selector. Print it as before so legacy coverage signatures
+/// stay byte-identical; the other selectors keep their field.
+fn keep_legacy_chosen_quality_labels(item: &mut ParsedItem) {
+    const LEGACY: [(&str, &str); 2] = [
+        ("IsChosenColor { chosen_by: Source }", "IsChosenColor"),
+        (
+            "IsChosenCreatureType { chosen_by: Source }",
+            "IsChosenCreatureType",
+        ),
+    ];
+    let normalize = |text: &mut String| {
+        for (current, legacy) in LEGACY {
+            if text.contains(current) {
+                *text = text.replace(current, legacy);
+            }
+        }
+    };
+    normalize(&mut item.label);
+    for (_, value) in &mut item.details {
+        normalize(value);
+    }
+    for child in &mut item.children {
+        keep_legacy_chosen_quality_labels(child);
+    }
 }
 
 /// Digital-only Alchemy (no CR entry): a boon grant requires an executable
@@ -20121,6 +20151,42 @@ mod tests {
     use crate::types::replacements::ReplacementEvent;
     use crate::types::statics::{BlockExceptionKind, ProhibitionScope};
     use crate::types::zones::{EtbTapState, Zone};
+
+    #[test]
+    fn debug_labels_keep_the_legacy_source_selector_text() {
+        let blocker = |chosen_by| {
+            let mut item = ParsedItem {
+                pawprint_block: None,
+                pawprint_row: None,
+                face_pawprint_block: None,
+                category: ParseCategory::Static,
+                label: format!(
+                    "{}",
+                    StaticMode::CantBeBlockedBy {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature()
+                                .properties(vec![FilterProp::IsChosenColor { chosen_by }]),
+                        ),
+                    }
+                ),
+                source_text: None,
+                supported: true,
+                details: vec![],
+                children: vec![],
+                diagnoses: Vec::new(),
+                gap: None,
+            };
+            keep_legacy_chosen_quality_labels(&mut item);
+            item.label
+        };
+        let legacy = blocker(ChosenColorBy::Source);
+        assert!(legacy.contains("properties: [IsChosenColor] "), "{legacy}");
+        let controller = blocker(ChosenColorBy::ObjectController);
+        assert!(
+            controller.contains("IsChosenColor { chosen_by: ObjectController }"),
+            "{controller}"
+        );
+    }
 
     #[test]
     fn chosen_quality_signature_includes_choice_authority() {
