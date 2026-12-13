@@ -121,8 +121,10 @@ export interface CardGestureBindings<T extends HTMLElement = HTMLElement> {
   /** True from an ineligible release above the line until the glide home
    *  settles; the surface keeps its rose refusal edge visible. */
   readonly refusing: boolean;
-  /** The fading release edge, absent when the rose cue is held whole. */
-  readonly roseShadow: MotionValue<string> | undefined;
+  /** The fading release edge, or "" when the rose cue is held whole or off. "" is applied as a
+   *  style: Motion keeps the last value of a style key that is merely dropped, which would leave
+   *  the faded shadow on the card over its own rings. */
+  readonly roseShadow: MotionValue<string> | "";
 }
 
 interface CardGesture {
@@ -704,6 +706,6 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     phase: state.phase,
     armed: state.armed,
     refusing,
-    roseShadow: refusing && fadingRefusal ? roseShadow : undefined,
+    roseShadow: refusing && fadingRefusal ? roseShadow : "",
   };
 }

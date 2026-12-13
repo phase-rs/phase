@@ -17,7 +17,7 @@ describe("useUnplayableNudge", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     const { result } = renderHook(() => useUnplayableNudge());
     act(() => result.current.nudge(null));
-    const edge = result.current.roseShadow!;
+    const edge = result.current.roseShadow as Exclude<typeof result.current.roseShadow, "">;
     const glowAlpha = () => Number(/rgba\(\s*232,\s*160,\s*168,\s*([\d.]+)\)$/.exec(edge.get())?.[1]);
     expect(edge.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
     await waitFor(() => expect(glowAlpha()).toBeLessThan(0.4));
@@ -38,7 +38,7 @@ describe("useUnplayableNudge", () => {
     act(() => result.current.nudge(null));
     act(() => vi.advanceTimersByTime(UNPLAYABLE_ROSE_MS - 1));
     expect(result.current.rose).toBe(true);
-    expect(result.current.roseShadow).toBeUndefined();
+    expect(result.current.roseShadow).toBe("");
     act(() => vi.advanceTimersByTime(1));
     expect(result.current.rose).toBe(false);
   });

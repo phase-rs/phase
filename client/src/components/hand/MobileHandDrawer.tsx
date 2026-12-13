@@ -443,7 +443,7 @@ const DrawerCard = memo(function DrawerCard({
     <motion.button
       ref={cardRef}
       className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
-      style={{ boxShadow: !isPlayable ? roseShadow : undefined }}
+      style={{ boxShadow: !isPlayable ? roseShadow : "" }}
       data-object-id={objectId}
       onClick={handleClick}
       {...handlers}

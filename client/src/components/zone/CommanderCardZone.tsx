@@ -355,7 +355,7 @@ function CommanderCard({
       <motion.div
         ref={nudgeRef}
         className={`relative h-full w-full overflow-hidden rounded-lg border shadow-md ${castArmed ? theme.armed : theme.border} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
-        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : undefined }}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know

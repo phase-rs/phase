@@ -124,7 +124,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
       <motion.div
         ref={nudgeRef}
         className={`relative overflow-hidden rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
-        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : undefined }}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {src ? (
           <CardFoilImage

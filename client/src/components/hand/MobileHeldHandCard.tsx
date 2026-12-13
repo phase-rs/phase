@@ -179,7 +179,7 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       <CardCarrySurface carry={carry}>
         <motion.div
           className={`relative h-full w-full rounded-lg ${highlightClass}`}
-          style={{ boxShadow: animatedRefusal ? roseShadow : undefined }}
+          style={{ boxShadow: animatedRefusal ? roseShadow : "" }}
         >
           <CardImage
             cardName={object.name}

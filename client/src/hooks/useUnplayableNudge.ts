@@ -53,5 +53,6 @@ export function useUnplayableNudge() {
   );
 
   // Reduced motion or speed 0 keeps the edge as it was: on for the hold, then cut.
-  return { rose, nudge, roseShadow: rose && !still ? roseShadow : undefined };
+  // "" rather than undefined: Motion keeps the last value of a style key that is merely dropped.
+  return { rose, nudge, roseShadow: rose && !still ? roseShadow : ("" as const) };
 }

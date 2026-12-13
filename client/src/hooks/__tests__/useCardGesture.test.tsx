@@ -323,7 +323,7 @@ describe("useCardGesture", () => {
       result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 }));
     });
     await flush();
-    expect(result.current.roseShadow?.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
+    expect(result.current.roseShadow && result.current.roseShadow.get()).toBe(UNPLAYABLE_ROSE_SHADOW);
 
     act(() => {
       result.current.surface.onPointerDownCapture(press(2));
@@ -331,7 +331,7 @@ describe("useCardGesture", () => {
     });
     expect(animation.animate).toHaveBeenCalledTimes(2);
     expect(result.current.refusing).toBe(true);
-    expect(result.current.roseShadow).toBeUndefined();
+    expect(result.current.roseShadow).toBe("");
   });
 
   it("replaces the old refusal's suppression without letting its glide settle the new refusal", async () => {

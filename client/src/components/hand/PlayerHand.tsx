@@ -1276,7 +1276,7 @@ const HandCard = memo(function HandCard({
       <motion.div
         ref={nudgeRef}
         className={`relative rounded-lg ${roseEdge ? UNPLAYABLE_ROSE_EDGE : glowClass} ${isSelected && !choosing && !gesture.refusing ? "ring-2 ring-cyan-400" : ""}`}
-        style={{ x: displaceX, boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : undefined }}
+        style={{ x: displaceX, boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         <AbilityChoiceRing objectId={objectId} />
         <div data-hand-card-face className={isZoomSource ? "opacity-0" : undefined}>
@@ -1525,7 +1525,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
         className={`relative overflow-hidden rounded-lg ${
           isSelected && !gesture.refusing ? "ring-2 ring-cyan-400" : ""
         } ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
-        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : undefined }}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         <CardImage
           cardName={cardName}
