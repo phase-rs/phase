@@ -421,6 +421,11 @@ for (const { width, height, right, bottom } of [
       expect(tab.drawn.h, "the restore tab is 44px tall").toBeCloseTo(44, 0);
       expect(Math.min(stack.y + stack.height, tab.drawn.top) - stack.y, "the stack's tab keeps 44px clear above it")
         .toBeGreaterThanOrEqual(44);
+      // Its left edge, which the dialog moved out of the way does not cover.
+      await page.touchscreen.tap(stack.x + 4, stack.y + 8);
+      await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "a touch opens the stack").toBeVisible();
+      await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
+      await page.waitForTimeout(700);
       await page.getByTestId("action-rail-status-row").evaluate((row) => {
         row.style.maxWidth = "110px";
         row.style.flexWrap = "wrap-reverse";
