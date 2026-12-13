@@ -2504,10 +2504,8 @@ fn publish_empty_return_result_for_active(
     state: &mut GameState,
     declaration: InstructionResultDeclaration,
 ) -> Result<(), EffectError> {
-    let occurrence_id = state
-        .active_return_result_occurrence
-        .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
     let result = match declaration {
+        InstructionResultDeclaration::Amount(_) => return Ok(()),
         InstructionResultDeclaration::ZoneChanges(_) => {
             crate::types::game_state::InstructionResult::ZoneChanges(Vec::new())
         }
@@ -2515,6 +2513,9 @@ fn publish_empty_return_result_for_active(
             crate::types::game_state::InstructionResult::Choice(Default::default())
         }
     };
+    let occurrence_id = state
+        .active_return_result_occurrence
+        .ok_or_else(|| EffectError::MissingParam("return result occurrence".to_string()))?;
     publish_instruction_result(state, occurrence_id, declaration.id(), result)
 }
 
@@ -23971,7 +23972,10 @@ pub(crate) fn upfront_optional_gate(
     ability: &ResolvedAbility,
     feasibility: OptionalFeasibility<'_>,
 ) -> Option<UpfrontOptionalGate> {
-    if !ability.optional || ability.optional_for.is_some() {
+    if !ability.optional
+        || ability.optional_for.is_some()
+        || counters::removal_owns_optional_choice(ability)
+    {
         return None;
     }
     // CR 608.2c + CR 608.2d + CR 603.12a: the three shapes that SUPPRESS the single up-front
@@ -35392,13 +35396,17 @@ fn resolve_chain_body(
                         child_stack_start,
                     )
                     .expect("continuation must remain outside its producer's child stack");
-            } else if state.resolution_stack.capture_child_boundary() == child_stack_start
-                && state.active_ability_continuation().is_some()
-                && state.active_ability_continuation() == pending_continuation_before.as_ref()
+            } else if counters::removal_owns_optional_choice(ability)
+                && matches!(state.waiting_for, WaitingFor::RemoveCountersChoice { .. })
+                || state.resolution_stack.capture_child_boundary() == child_stack_start
+                    && state.active_ability_continuation().is_some()
+                    && state.active_ability_continuation() == pending_continuation_before.as_ref()
             {
                 // CR 608.2c: the unchanged continuation belongs to an enclosing
                 // instruction. Keep this direct choice's tail above that owner
                 // so a die/repeat parent can park outside the complete child.
+                // CR 118.12: an optional counter distribution also owns a separate
+                // tail so its answer stamps only the instructions it governs.
                 let mut pending = PendingContinuation::new(Box::new(sub_clone), state);
                 pending.pending_return_result_producer = pending_return_result_producer;
                 pending.x_announcement = x_announcement;
@@ -58136,7 +58144,7 @@ mod tests {
             counter_type: Some(CounterType::Generic("oil".to_string())),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let parent = |optional: bool, performed: bool| {
             let mut ability =
@@ -58176,7 +58184,7 @@ mod tests {
             counter_type: Some(CounterType::Generic("study".to_string())),
             count: QuantityExpr::Fixed { value: 1 },
             target: TargetFilter::SelfRef,
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let parent = |optional: bool, performed: bool| {
             let mut ability =
@@ -75254,7 +75262,7 @@ mod tests {
                     counter_type: Some(CounterType::Plus1Plus1),
                     count: QuantityExpr::Fixed { value: 1 },
                     target: TargetFilter::ParentTarget,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             )
         };
@@ -79877,7 +79885,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -79905,7 +79913,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 2 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -80044,7 +80052,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
             source,
@@ -80154,7 +80162,7 @@ mod tests {
                     },
                 },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
             vec![],
         );
@@ -86084,7 +86092,7 @@ mod repeat_admission_tests {
 mod saturating_amount_tests {
     use super::{previous_effect_amount_from_events, previous_effect_excess_amount_from_events};
     use crate::types::ability::{
-        Effect, EffectKind, EffectScope, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+        Effect, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
     };
     use crate::types::counter::CounterType;
     use crate::types::events::{GameEvent, LifeTotalReading};
@@ -86109,7 +86117,7 @@ mod saturating_amount_tests {
                 counter_type: None,
                 count: QuantityExpr::Fixed { value: -1 },
                 target: TargetFilter::Any,
-                scope: EffectScope::All,
+                scope: crate::types::ability::CounterRemovalScope::All,
             },
             vec![],
         )
@@ -86812,5 +86820,64 @@ mod paused_pick_host_ownership_tests {
                 ContinuationHostOwnership::Shared
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_result_tests {
+    use super::*;
+    use crate::types::ability::{QuantityRef, ReturnResultId};
+    use crate::types::game_state::PendingCounterRemovalQueue;
+
+    #[test]
+    fn counter_removal_amount_reads_nested_occurrences_independently() {
+        let mut state = GameState::new_two_player(1);
+        let producer = ReturnResultId(1);
+        let reader = ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(1), PlayerId(0));
+        let amount = QuantityExpr::Ref {
+            qty: QuantityRef::InstructionResultAmount {
+                producer: Some(producer),
+            },
+        };
+
+        assert_eq!(begin_return_result_occurrence(&mut state).unwrap(), None);
+        let outer = state.active_return_result_occurrence.unwrap();
+        let settled = PendingCounterRemovalQueue {
+            remaining: Default::default(),
+            effect_kind: EffectKind::RemoveCounter,
+            source_ability_id: reader.source_id,
+            total: 3,
+            applied_total: 3,
+            in_flight: None,
+            result_producer: Some((outer, producer)),
+        };
+        let saved = serde_json::to_value(settled).unwrap();
+        state.push_counter_removals(serde_json::from_value(saved).unwrap());
+
+        assert_eq!(
+            begin_return_result_occurrence(&mut state).unwrap(),
+            Some(outer)
+        );
+        let inner = state.active_return_result_occurrence.unwrap();
+        assert_eq!(
+            crate::game::quantity::read_instruction_result_amount(&state, Some(producer)),
+            None
+        );
+        counters::publish_counter_removal_total(&mut state, 5, Some((inner, producer)));
+
+        // The queue is the only owner still retaining the outer occurrence.
+        retire_unreferenced_return_result_frames(&mut state);
+        assert!(state.return_result_frames.contains_key(&outer));
+        counters::drain_pending_counter_removals(&mut state, &mut Vec::new());
+        assert_eq!(
+            crate::game::quantity::resolve_quantity_with_targets(&state, &amount, &reader),
+            5
+        );
+
+        state.active_return_result_occurrence = Some(outer);
+        assert_eq!(
+            crate::game::quantity::resolve_quantity_with_targets(&state, &amount, &reader),
+            3
+        );
     }
 }

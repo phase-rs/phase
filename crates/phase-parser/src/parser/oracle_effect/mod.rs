@@ -18884,7 +18884,8 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_reads_chain_local_result(filter)
         }
-        QuantityRef::HandSize { .. }
+        QuantityRef::InstructionResultAmount { .. }
+        | QuantityRef::HandSize { .. }
         | QuantityRef::LifeTotal { .. }
         | QuantityRef::GraveyardSize { .. }
         | QuantityRef::LifeAboveStarting
@@ -25655,7 +25656,7 @@ fn try_parse_for_each_counter_kind_adjust_target(text: &str) -> Option<ParsedEff
                 counter_type: Some(CounterType::Plus1Plus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::ParentTarget,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         )
     };
@@ -28552,6 +28553,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::LifeLost { .. }
@@ -30289,6 +30291,21 @@ fn text_is_compound_subject_distribution(text: &str) -> bool {
     parse_compound_subject_prefix(&text.to_lowercase()).is_some()
 }
 
+fn parse_shared_counter_removal_amount(lower: &str) -> OracleResult<'_, Option<CounterType>> {
+    all_consuming(terminated(
+        super::oracle_quantity::parse_counters_removed_phrase,
+        (tag(" this way"), opt(tag("."))),
+    ))
+    .parse(lower.trim())
+}
+
+/// Recover the optional counter kind from a shared removal amount at binding time.
+pub(crate) fn shared_counter_removal_qualifier(lower: &str) -> Option<Option<CounterType>> {
+    nom_primitives::scan_at_word_boundaries(lower, |input| {
+        preceded(tag("equal to "), parse_shared_counter_removal_amount).parse(input)
+    })
+}
+
 /// CR 608.2c: "[you ]<verb> <resource> and <verb> <resource> [and …] equal to
 /// <quantity>" — coordinated amount-elided verbs sharing ONE trailing
 /// "equal to" postmodifier (Lifeblood Hydra: "you gain life and draw cards
@@ -30324,9 +30341,19 @@ fn try_parse_shared_equal_to_quantity_compound(
     // (e.g. the gain-life "equal to" arm) would accept just the head conjunct
     // and silently drop the rest, so a decline must be an explicit
     // `Unimplemented` for the whole clause, never `None`.
-    let Some(qty) = parse_equal_to_count(rest_lower, ctx).filter(|qty| {
-        !is_difference_anaphor_placeholder(qty) && !quantity_reads_chain_local_result(qty)
-    }) else {
+    // CR 608.2h: both conjuncts read the same settled removal result.
+    // The chain builder binds this provisional reference to its producer.
+    let removed_count = parse_shared_counter_removal_amount(rest_lower)
+        .is_ok()
+        .then_some(QuantityExpr::Ref {
+            qty: QuantityRef::InstructionResultAmount { producer: None },
+        });
+    let Some(qty) = removed_count
+        .or_else(|| parse_equal_to_count(rest_lower, ctx))
+        .filter(|qty| {
+            !is_difference_anaphor_placeholder(qty) && !quantity_reads_chain_local_result(qty)
+        })
+    else {
         return Some(parsed_clause(Effect::unimplemented(
             "shared_equal_to_quantity_compound",
             tp.original,
@@ -32496,7 +32523,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
         // target to rebind; a mass removal's population is not "it".
         Effect::PutCounter { target, .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             target,
             ..
         }
@@ -40407,7 +40434,7 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
         // CR 122.1 + CR 115.10a: likewise only the single-scope counter removal.
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             target,
             ..
         }

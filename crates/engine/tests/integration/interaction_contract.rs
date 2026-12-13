@@ -8,7 +8,8 @@ use engine::game::derived_views::{derive_filtered_views, ClientGameStateRef};
 use engine::game::engine::apply;
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, preview_interaction,
-    preview_interaction_with_rejection, resolve_interaction_response, submit_interaction,
+    preview_interaction_with_rejection, project_amount_assignment_controls,
+    resolve_interaction_response, submit_interaction,
 };
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -49,6 +50,29 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db as load_db;
+
+#[test]
+fn amount_assignment_controls_project_shared_capacity_and_row_limits() {
+    let initial = project_amount_assignment_controls(&[(1, 0), (2, 0)], Some(2));
+    assert_eq!(initial.remaining, Some(2));
+    assert!(initial.confirmable);
+
+    let partial = project_amount_assignment_controls(&[(1, 1), (2, 0)], Some(2));
+    assert_eq!(partial.remaining, Some(1));
+    assert!(!partial.rows[0].can_increment && partial.rows[0].can_decrement);
+    assert!(partial.rows[1].can_increment && !partial.rows[1].can_decrement);
+
+    let full = project_amount_assignment_controls(&[(1, 1), (2, 1)], Some(2));
+    assert_eq!(full.remaining, Some(0));
+    assert!(full.confirmable && full.rows.iter().all(|row| !row.can_increment));
+
+    assert!(!project_amount_assignment_controls(&[(1, 2)], None).confirmable);
+    assert!(!project_amount_assignment_controls(&[(2, 2), (1, 1)], Some(2)).confirmable);
+    assert!(!project_amount_assignment_controls(&[(u32::MAX, u32::MAX), (1, 1)], None).confirmable);
+    let uncapped = project_amount_assignment_controls(&[(1, 1), (2, 1)], None);
+    assert_eq!(uncapped.remaining, None);
+    assert!(uncapped.confirmable && uncapped.rows[1].can_increment);
+}
 
 fn priority_view(state: &GameState) -> engine::types::interaction::ViewerInteraction {
     viewer_interaction(state, P0)
@@ -323,6 +347,7 @@ fn oversized_priority_view_still_offers_a_bound_pass() {
             seat,
             GameAction::SetPriorityPassingMode {
                 mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -376,6 +401,7 @@ fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() 
             // no longer does (it passes responses to opposing abilities too), and this
             // test is about what a bound pass is admitted against, not the mode.
             mode: engine::types::game_state::PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();

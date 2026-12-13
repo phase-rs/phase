@@ -274,4 +274,63 @@ describe("saved grid boundary", () => {
     fireEvent.pointerMove(separator, { pointerId: 5, pointerType: "pen", clientY: 650 });
     expect(bands()).toEqual(carriedOn);
   });
+
+  it("ignores another pointer's move and release while the active one drags", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.pointerMove(separator, { pointerId: 9, clientY: 650 });
+    expect(bands(), "another pointer's move leaves the band alone").toEqual(dragged);
+    fireEvent.pointerUp(separator, { pointerId: 9, clientY: 650 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 580 });
+    expect(bands(), "another pointer's release leaves the drag running").not.toEqual(dragged);
+  });
+
+  it("ends the drag when the primary button is released while another is held", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    const before = bands();
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530, buttons: 3 });
+    const dragged = bands();
+    expect(dragged, "both buttons held still resizes").not.toEqual(before);
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600, buttons: 2 });
+    // Pressing the primary button again over the held one arrives as a move too: the ended drag does not come back.
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 620, buttons: 3 });
+    expect(bands(), "moves after the release leave the band alone").toEqual(dragged);
+  });
+
+  it("stops on a lost pointer capture and ignores a secondary button's press", () => {
+    render(createElement(ZoneSplitter, { side: "top", top: 500 }));
+    const separator = screen.getByRole("separator");
+    Object.defineProperties(separator, {
+      setPointerCapture: { configurable: true, value: vi.fn() },
+      releasePointerCapture: { configurable: true, value: vi.fn() },
+    });
+    const bands = () => usePreferencesStore.getState().flexLayout.gridBands.top;
+
+    fireEvent.pointerDown(separator, { pointerId: 6, clientY: 500 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 530 });
+    const dragged = bands();
+    fireEvent.lostPointerCapture(separator, { pointerId: 6 });
+    fireEvent.pointerMove(separator, { pointerId: 6, clientY: 600 });
+    expect(bands(), "a move after the capture is lost leaves the band alone").toEqual(dragged);
+
+    fireEvent(separator, new MouseEvent("pointerdown", { bubbles: true, button: 2, clientY: 500 }));
+    expect(separator.setPointerCapture).toHaveBeenCalledTimes(1);
+  });
 });

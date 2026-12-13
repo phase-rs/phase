@@ -239,6 +239,8 @@
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "pass": "Passer le tour",
     "stopPassing": "Arrêter de passer",
+    "passHint": "Passer la priorité",
+    "spaceKey": "Espace",
     "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
     "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
     "resolvingStack": "Résolution de la pile..."
@@ -2826,9 +2828,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Retirer des marqueurs",
+    "remaining": "Restants : {{remaining}}",
+    "decline": "Refuser",
+    "removeLabel": "Retirer"
   },
   "coinFlip": {
     "keep": {
@@ -2928,6 +2931,7 @@
     "close": "Fermer la fenêtre de décision de l’IA"
   },
   "status": {
+    "chooseAttackers": "Choisir attaquants",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3199,8 +3203,8 @@
     "description": {
       "FullControl": "S’arrête chaque fois que vous recevez la priorité.",
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
-      "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
-      "AutoPass": "Passe dans toutes les fenêtres de priorité, y compris en réponse aux sorts et capacités de vos adversaires. Ne s’arrête que pour les décisions que le jeu exige de vous, ou jusqu’à ce que vous désactiviez ce mode."
+      "SkipLowUseWindows": "Saute l'entretien, la pioche et la fin de tour vides, même si vous pouviez agir. Vos arrêts s'appliquent toujours.",
+      "AutoPass": "Passe jusqu’au début de votre prochain tour, puis votre mode précédent revient."
     }
   },
   "playerBar": {

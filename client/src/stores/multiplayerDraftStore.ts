@@ -26,7 +26,9 @@ import type {
   StandingEntry,
 } from "../adapter/draft-adapter";
 import { draftViewPresentation } from "../adapter/draft-adapter";
-import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, SubmitResult } from "../adapter/types";
+import type {
+  EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, PlayerId, SubmitResult,
+} from "../adapter/types";
 import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
 import type { DraftCardPlacement, DraftWorkspaceState } from "../components/draft/workspace/types";
@@ -68,6 +70,7 @@ import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { useGameStore } from "./gameStore";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
   preflightDraftPodHostRecovery,
@@ -2099,9 +2102,24 @@ async function retryDraftSettlement(launch: DraftMatchLaunch, role: DraftRole): 
 export const DRAFT_BOT_AI_SEAT: AISeatBinding = { playerId: 1, difficulty: "Medium" };
 
 /**
+ * The board a commit installs as a LOAD: whose saved return mode it carries,
+ * and the player's preference when the load began.
+ */
+interface LoadedReturnModeAdoption {
+  readonly seat: PlayerId;
+  readonly held: PriorityModeAtLoad;
+}
+
+/**
  * Returns the `GameLoopController` it just created, so a caller whose OWN
  * `throwIfAborted()` fires right after this resolves can dispose exactly that
  * controller by identity from its own catch.
+ *
+ * `load` is passed only when the committed board resumes a saved game (a draft
+ * room's restored host start, or a guest's rejoin with a retained token): the
+ * engine gives a saved Auto-pass's base mode back when that Auto-pass ends, so
+ * the saved mode becomes the preference for this load. A fresh pregame, a Bot
+ * match and a Commander launch keep the player's own preference.
  */
 async function installMatchRuntime(
   gameId: string,
@@ -2109,6 +2127,7 @@ async function installMatchRuntime(
   initResult: SubmitResult,
   controllerMode: "ai" | "online",
   signal: AbortSignal,
+  load?: LoadedReturnModeAdoption,
 ): Promise<GameLoopController> {
   // Fetched after this match's engine is up, so the snapshot is
   // newest-by-construction under the global seq counter: it always passes the
@@ -2122,7 +2141,7 @@ async function installMatchRuntime(
     seq: i,
   }));
 
-  useGameStore.getState().commitEngineSnapshot(snapshot, {
+  const accepted = useGameStore.getState().commitEngineSnapshot(snapshot, {
     extraState: {
       gameId,
       gameMode: "draft-match",
@@ -2136,6 +2155,9 @@ async function installMatchRuntime(
       lobbyProgress: null,
     },
   });
+  // As on the other load paths, after the board is published. The preference
+  // sync sends nothing while that board is on Auto-pass.
+  if (accepted && load) adoptLoadedReturnMode(snapshot.state, load.seat, load.held);
 
   disposeMatchController();
   activeMatchController = createGameLoopController({
@@ -4402,6 +4424,9 @@ export const useMultiplayerDraftStore = create<
   startMatchAttempt: async (signal, recovery) => {
     const { matchPairing, matchAdapter } = get();
     if (!matchPairing) return { status: "unavailable" };
+    // Read before this attempt's first await: a mode picked while the load is
+    // in flight is newer than the one the saved board carries.
+    const heldPriorityMode = priorityModeAtLoadStart();
     const gameId = draftMatchGameId(matchPairing);
     const responder = draftCloseResponders.get(gameId);
     if (responder && matchPairing.type !== "Bot"
@@ -4482,7 +4507,13 @@ export const useMultiplayerDraftStore = create<
       const artSnapshot = captureSubmissionArtPreferences();
       const { presentation, localSleeve } = captureSeatSleeve();
       if (matchPairing.type !== "HumanGuest") activateOwnGameSleeve(gameId, 0, localSleeve);
-      let runtime: { adapter: EngineAdapter; initResult: SubmitResult; mode: "ai" | "online" };
+      let runtime: {
+        adapter: EngineAdapter;
+        initResult: SubmitResult;
+        mode: "ai" | "online";
+        /** Set only when this attempt commits a resumed board, never a fresh pregame. */
+        load?: LoadedReturnModeAdoption;
+      };
       if (matchPairing.type === "HumanHost") {
         // Lower seat# hosts the match (D-09).
         const [{ hostRoom }, { P2PHostAdapter }] = await Promise.all([
@@ -4654,12 +4685,14 @@ export const useMultiplayerDraftStore = create<
           built.release();
           return { status: "unavailable" };
         }
+        // A reserved room's saved board is a LOAD; the room's fresh pregame is not.
         const resumed = draftRoom ? await matchAdapter.resumeRestoredGameState() : null;
         if (!resumed) await roomFull;
         runtime = {
           adapter: matchAdapter,
           initResult: resumed ? { events: [] } : await matchAdapter.startPregameGame(),
           mode: "online",
+          ...(resumed ? { load: { seat: 0, held: heldPriorityMode } } : {}),
         };
       } else if (matchPairing.type === "HumanGuest") {
         // Higher seat# joins as guest.
@@ -4672,6 +4705,11 @@ export const useMultiplayerDraftStore = create<
           ? `${guestOwner.capabilityId}:${gameId}:${draftRoom.binding.lifetime}` : undefined;
         const existing = tokenKey ? await loadP2PSessionStrict(tokenKey) : null;
         if (existing && existing.playerId !== 1) throw new Error("Retained game token does not match the draft seat");
+        // A retained token rejoins the saved game: the board `installMatchRuntime`
+        // commits is the `reconnect_ack` one (p2p-adapter `initializeGame()`
+        // settles on it after caching its state), so this is a load. A fresh
+        // join's `game_setup` board is not.
+        const rejoined = existing?.playerToken ? existing : null;
         assertCurrent();
         const { conn, peer, destroyPeer } = await connection.joinRoom(
           endpoint?.roomId ?? matchPairing.matchRoomCode,
@@ -4740,6 +4778,7 @@ export const useMultiplayerDraftStore = create<
           adapter: matchAdapter,
           initResult: await settleOnAbort(matchAdapter.initializeGame(), abort.signal),
           mode: "online",
+          ...(rejoined ? { load: { seat: rejoined.playerId, held: heldPriorityMode } } : {}),
         };
       } else {
         const { WasmAdapter } = await import("../adapter/wasm-adapter");
@@ -4783,7 +4822,9 @@ export const useMultiplayerDraftStore = create<
         runtime = { adapter: matchAdapter, initResult, mode: "ai" };
       }
       assertCurrent();
-      controller = await installMatchRuntime(gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal);
+      controller = await installMatchRuntime(
+        gameId, runtime.adapter, runtime.initResult, runtime.mode, abort.signal, runtime.load,
+      );
       assertCurrent();
       if (handle.coordinatorDeparted) {
         // Recovery committed after the coordinator retired. The game route
