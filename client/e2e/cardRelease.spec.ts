@@ -583,7 +583,7 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
         if (buttons.length > 0 && document.querySelector("[data-card-carried]")) {
           seen.sampledWhileCarried = true;
           // Every control of the chooser owns the hit at its own centre.
-          for (const button of buttons) {
+          for (const button of Array.from(buttons)) {
             const r = button.getBoundingClientRect();
             const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
             if (!button.contains(hit)) seen.blocked = true;
