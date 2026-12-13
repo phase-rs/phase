@@ -121,8 +121,8 @@ use super::oracle_target::{
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
-    parse_count_slot, parse_creature_subtype, parse_equal_to_count, parse_mana_symbols,
-    parse_number, split_around, starts_with_possessive, strip_after, CountSlot, TextPair,
+    parse_count_slot, parse_equal_to_count, parse_mana_symbols, parse_number, split_around,
+    starts_with_possessive, strip_after, CountSlot, TextPair,
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
@@ -27601,6 +27601,82 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
         }
     }
 
+    // CR 608.2c + CR 603.2c: Counted card-zone conjunct of one instruction.
+    // "You may exile this spell and four cards named Sphinx's Approach from
+    // your graveyard" (Sphinx's Approach, Dragon's Approach) splits on " and "
+    // into the verbless sub-text "four cards named … from your graveyard" — a
+    // counted card phrase, not an instruction of its own. Prepend the primary
+    // verb and lower through the typed exile grammar, which builds the exact
+    // `MultiTargetSpec` and zone filter (CR 107.1).
+    //
+    // The printed pair is ONE simultaneous action (CR 608.2f), so the counted
+    // pick owns the instruction: it gathers the controller's selection first
+    // and its replacement-aware batch also carries the source exile. The self
+    // move becomes its committed continuation, which the engine consumes into
+    // that batch — otherwise the two halves settle as two CR 603.2c zone-change
+    // events (The War Doctor triggers twice instead of once).
+    if matches!(sub_clause.effect, Effect::Unimplemented { .. })
+        && starts_counted_card_object(sub_lower.as_str())
+    {
+        if let Some(verb) = extract_effect_verb(&primary_effect) {
+            let reparsed_text = format!("{verb} {sub_text}");
+            let pick =
+                imperative::parse_counted_exile_clause(&reparsed_text, &mut continuation_ctx);
+            if let Some(pick) = pick {
+                let same_destination = match (&primary_effect, &pick.effect) {
+                    (
+                        Effect::ChangeZone {
+                            destination: primary_destination,
+                            ..
+                        },
+                        Effect::ChangeZone {
+                            destination: pick_destination,
+                            ..
+                        },
+                    ) => primary_destination == pick_destination,
+                    _ => false,
+                };
+                if same_destination
+                    && matches!(
+                        primary_effect,
+                        Effect::ChangeZone {
+                            target: TargetFilter::SelfRef,
+                            ..
+                        }
+                    )
+                {
+                    // The source exile is a continuation of the pick's
+                    // instruction; the pick's own tail (the "If you do"
+                    // search) follows the source move in printed order.
+                    let mut source_move =
+                        AbilityDefinition::new(AbilityKind::Spell, primary_effect);
+                    source_move.sub_ability = pick.sub_ability;
+                    source_move.sub_link = SubAbilityLink::ContinuationStep;
+                    source_move.instruction_join = InstructionJoin::ListSlot;
+                    return Some(ParsedEffectClause {
+                        history: pick.history,
+                        damage_source_subject: None,
+                        head_text: None,
+                        optional_targeting: false,
+                        unlowered_guard: None,
+                        linked_exile_return: None,
+                        effect: pick.effect,
+                        duration: None,
+                        sub_ability: Some(Box::new(source_move)),
+                        distribute: None,
+                        multi_target: pick.multi_target,
+                        condition: None,
+                        optional: false,
+                        unless_pay: None,
+                        entry_onset: ContinuousEffectOnset::WhenFollowed,
+                    });
+                }
+                sub_clause = pick;
+                shares_primary_verb = true;
+            }
+        }
+    }
+
     // CR 301.5 + CR 303.4: a mass leg qualified by an attachment relation ("and
     // all Auras attached to it") names the Auras/Equipment attached to the
     // primary object. No `TargetFilter` expresses that relation, so the
@@ -31591,6 +31667,36 @@ fn starts_counted_counter_placement(sub_lower: &str) -> bool {
     };
     nom_primitives::scan_contains(after_count, "counter on")
         || nom_primitives::scan_contains(after_count, "counters on")
+}
+
+/// CR 608.2c: a verbless counted card-zone conjunct — a count (article, number
+/// word, digit or X, all read by `parse_number_or_x`) followed by the card noun,
+/// with no verb of its own: "four cards named Sphinx's Approach from your
+/// graveyard" (Sphinx's Approach, Dragon's Approach), "two cards from your
+/// graveyard". The singular and plural noun are one axis. Counter conjuncts open
+/// with the same count shape but are claimed by
+/// [`starts_counted_counter_placement`] first, so this is the card sibling of
+/// that count-led arm.
+fn starts_counted_card_object(sub_lower: &str) -> bool {
+    let Ok((after_count, _)) = terminated(
+        nom_primitives::parse_number_or_x,
+        tag::<_, _, OracleError<'_>>(" "),
+    )
+    .parse(sub_lower) else {
+        return false;
+    };
+    alt((
+        value((), tag::<_, _, OracleError<'_>>("cards")),
+        value(
+            (),
+            terminated(
+                tag::<_, _, OracleError<'_>>("card"),
+                peek(alt((space1, eof))),
+            ),
+        ),
+    ))
+    .parse(after_count)
+    .is_ok()
 }
 
 /// Check if text contains anaphoric pronouns referencing a previously mentioned object.
@@ -45552,17 +45658,8 @@ fn parse_card_type_other_than(rest: &str) -> Option<Vec<CoreType>> {
 /// restricted `options` list rather than collapsing to the generic chooser
 /// (a partial candidate set is the whole point — CR 205.3m + CR 607.2d).
 fn parse_creature_type_enumeration(rest: &str) -> Option<Vec<String>> {
-    fn creature_type_word(input: &str) -> nom::IResult<&str, String, OracleError<'_>> {
-        match parse_creature_subtype(input) {
-            Some((canonical, len)) => Ok((&input[len..], canonical)),
-            None => Err(oracle_err(input)),
-        }
-    }
-    fn separator(input: &str) -> nom::IResult<&str, &str, OracleError<'_>> {
-        alt((tag(", or "), tag(", "), tag(" or "))).parse(input)
-    }
     let rest = rest.trim_end_matches('.').trim_end();
-    match all_consuming(nom::multi::separated_list1(separator, creature_type_word)).parse(rest) {
+    match all_consuming(crate::types::text_grammar::parse_creature_subtype_list).parse(rest) {
         Ok((_, items)) if items.len() >= 2 => Some(items),
         _ => None,
     }

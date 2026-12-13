@@ -80,6 +80,7 @@ mod dilemma_history_readers;
 mod dilemma_real_cards;
 mod diligent_farmhand_counts_as_named;
 mod diluvian_primordial_6754;
+mod dimir_keyrune_unblockable_animation;
 mod dina_noff_turn5_loader;
 mod dionus_constrained_echo_observer;
 mod discard_all_matching_cards;
