@@ -294,6 +294,11 @@ test.describe("phone, release while the held card fades into the drag", () => {
 
     const seen = await page.evaluate(() => (window as unknown as { __zoom: number[] }).__zoom);
     expect(seen.length).toBeGreaterThan(1);
-    for (let i = 1; i < seen.length; i++) expect(seen[i]).toBeLessThanOrEqual(seen[i - 1] + 0.02);
+    // Against the lowest seen so far: a slow climb is small from one frame to the next.
+    let lowest = 1;
+    for (const opacity of seen) {
+      expect(opacity).toBeLessThanOrEqual(lowest + 0.05);
+      lowest = Math.min(lowest, opacity);
+    }
   });
 });
