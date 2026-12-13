@@ -14,6 +14,7 @@ use engine::game::interaction::{bind_interaction_authority, derive_viewer_intera
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::{DebugAction, GameAction};
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     AutoPassRequest, FirstPass, GameState, PersistedGameState, TurnBoundary, WaitingFor,
 };
@@ -22,8 +23,10 @@ use engine::types::interaction::{
     InteractionAvailability, InteractionId, InteractionReasonCode, InteractionSessionId,
     ViewerInteraction,
 };
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -323,6 +326,268 @@ fn high_ground_stacks_cumulatively_with_a_creatures_own_grant() {
         .is_err(),
         "Brigade blocking 4 attackers exceeds its published cumulative capacity"
     );
+}
+
+fn attack_p1(runner: &mut GameRunner, attackers: &[ObjectId]) {
+    drive_to_declare_attackers(runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: attackers
+                .iter()
+                .map(|&attacker| (attacker, AttackTarget::Player(P1)))
+                .collect(),
+            bands: vec![],
+        })
+        .expect("declare attacks at P1");
+    drive_to_declare_blockers(runner);
+}
+
+fn secure_the_wastes_combat(mut scenario: GameScenario) -> (GameRunner, Vec<ObjectId>) {
+    scenario.at_phase(Phase::End);
+    scenario.with_library_top(P0, &["Draw step card"]);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 3],
+    );
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Secure the Wastes",
+            true,
+            "Create X 1/1 white Warrior creature tokens.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::White],
+            generic: 0,
+        })
+        .id();
+
+    // Cast in P2's end step so the Warriors can attack on P0's next turn.
+    let mut runner = scenario.build();
+    runner.state_mut().active_player = P2;
+    runner.state_mut().priority_player = P2;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P2 };
+    runner.act(GameAction::PassPriority).expect("P2 passes");
+    let outcome = runner.cast(spell).x(2).resolve();
+    let warriors: Vec<_> = outcome
+        .events()
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } if name == "Warrior" => Some(*object_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warriors.len(), 2, "Secure the Wastes created two Warriors");
+    attack_p1(&mut runner, &warriors);
+    (runner, warriors)
+}
+
+fn assert_p1_block_row(
+    waiting: &WaitingFor,
+    blocker: ObjectId,
+    attackers: &[ObjectId],
+    capacity: u32,
+    rooms: &[u32],
+) {
+    let WaitingFor::DeclareBlockers {
+        player: P1,
+        valid_block_targets,
+        block_capacities,
+        block_draft_rooms,
+        ..
+    } = waiting
+    else {
+        panic!("expected P1's blocker prompt, got {waiting:?}");
+    };
+    let targets = &valid_block_targets[&blocker];
+    assert_eq!(targets.len(), attackers.len());
+    assert!(attackers.iter().all(|attacker| targets.contains(attacker)));
+    assert_eq!(block_capacities[&blocker], Some(capacity));
+    assert_eq!(block_draft_rooms[&blocker].as_slice(), rooms);
+}
+
+fn commit_p1_blocks(runner: &mut GameRunner, assignments: &[(ObjectId, ObjectId)]) {
+    let result = runner
+        .act(GameAction::DeclareBlockers {
+            assignments: assignments.to_vec(),
+        })
+        .expect("the declaration offered by the prompt commits");
+    assert!(result.events.iter().any(|event| matches!(
+        event, GameEvent::BlockersDeclared { assignments: committed, .. } if committed.as_slice() == assignments
+    )));
+    assert_eq!(result.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+#[test]
+fn concession_removes_the_second_block_from_a_stolen_high_ground() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let agent = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Agent of Treachery",
+            2,
+            3,
+            "When this creature enters, gain control of target permanent.\nAt the beginning of your end step, if you control three or more permanents you don't own, draw three cards.",
+        )
+        .id();
+    // Model Agent's resolved steal: P2 still owns High Ground; P1 controls it.
+    let high_ground = scenario
+        .add_enchantment_from_oracle(P2, "High Ground", HIGH_GROUND)
+        .controlled_by(P1)
+        .id();
+    let (mut runner, warriors) = secure_the_wastes_combat(scenario);
+    assert_p1_block_row(&runner.state().waiting_for, agent, &warriors, 2, &[2, 1]);
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the owner of High Ground concedes");
+    assert!(!runner.state().battlefield.contains(&high_ground));
+    assert_p1_block_row(&result.waiting_for, agent, &warriors, 1, &[1]);
+
+    let assignments = [(agent, warriors[0]), (agent, warriors[1])];
+    assert!(runner
+        .act(GameAction::DeclareBlockers {
+            assignments: assignments.to_vec(),
+        })
+        .is_err());
+    commit_p1_blocks(&mut runner, &assignments[..1]);
+}
+
+#[test]
+fn concession_restores_the_second_block_when_humility_leaves() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let brigade = scenario
+        .add_creature_from_oracle(P1, "Foriysian Brigade", 2, 4, FORIYSIAN_BRIGADE)
+        .id();
+    scenario.add_enchantment_from_oracle(
+        P2,
+        "Humility",
+        "All creatures lose all abilities and have base power and toughness 1/1.",
+    );
+    let (mut runner, warriors) = secure_the_wastes_combat(scenario);
+    assert_p1_block_row(&runner.state().waiting_for, brigade, &warriors, 1, &[1]);
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the controller of Humility concedes");
+    assert_p1_block_row(&result.waiting_for, brigade, &warriors, 2, &[2, 1]);
+    commit_p1_blocks(
+        &mut runner,
+        &[(brigade, warriors[0]), (brigade, warriors[1])],
+    );
+}
+
+#[test]
+fn concession_republishes_attack_targets_and_allows_an_empty_declaration() {
+    for owner in [P0, P2] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let attacker = scenario
+            .add_creature(owner, "Attacker", 1, 1)
+            .controlled_by(P0)
+            .id();
+        let mut runner = scenario.build();
+        drive_to_declare_attackers(&mut runner);
+        let p1 = AttackTarget::Player(P1);
+        let p2 = AttackTarget::Player(P2);
+        let WaitingFor::DeclareAttackers {
+            player: P0,
+            valid_attack_targets_by_attacker: Some(before),
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("P0 must be declaring attackers");
+        };
+        assert_eq!(before[&attacker].as_slice(), &[p1, p2]);
+
+        let result = runner
+            .act(GameAction::Concede { player_id: P2 })
+            .expect("P2 concedes at P0's attacker prompt");
+        let WaitingFor::DeclareAttackers {
+            player: P0,
+            valid_attacker_ids,
+            valid_attack_targets,
+            valid_attack_targets_by_attacker: Some(after),
+            ..
+        } = result.waiting_for
+        else {
+            panic!("P0 still declares attackers");
+        };
+        let attacks = if owner == P0 {
+            assert_eq!(valid_attacker_ids.as_slice(), &[attacker]);
+            assert_eq!(valid_attack_targets.as_slice(), &[p1]);
+            assert_eq!(after[&attacker].as_slice(), &[p1]);
+            vec![(attacker, p1)]
+        } else {
+            assert!(valid_attacker_ids.is_empty());
+            assert!(valid_attack_targets.is_empty());
+            assert!(after.is_empty());
+            vec![]
+        };
+        let result = runner
+            .act(GameAction::DeclareAttackers {
+                attacks: attacks.clone(),
+                bands: vec![],
+            })
+            .expect("the declaration offered by the refreshed prompt commits");
+        assert!(result.events.iter().any(|event| matches!(
+            event, GameEvent::AttackersDeclared { attacks: committed, .. } if committed == &attacks
+        )));
+        if attacks.is_empty() {
+            assert_eq!(runner.state().phase, Phase::EndCombat);
+        }
+        assert_eq!(result.waiting_for, WaitingFor::Priority { player: P0 });
+    }
+}
+
+#[test]
+fn concession_republishes_empty_blocker_prompt_after_state_based_actions() {
+    let p3 = PlayerId(3);
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_life(p3, 0);
+    scenario
+        .add_creature(P2, "Abyssal Persecutor", 6, 6)
+        .from_oracle_text_with_keywords(
+            &["Flying", "Trample"],
+            "Flying, trample\nYou can't win the game and your opponents can't lose the game.",
+        );
+    scenario
+        .add_enchantment_from_oracle(p3, "Glorious Anthem", "Creatures you control get +1/+1.")
+        .controlled_by(P1);
+    let attacker = scenario.add_vanilla(P0, 1, 1);
+    let blocker = scenario
+        .add_creature(P1, "Blocker", 1, 1)
+        .with_damage_marked(1)
+        .id();
+    let mut runner = scenario.build();
+    attack_p1(&mut runner, &[attacker]);
+    assert_p1_block_row(&runner.state().waiting_for, blocker, &[attacker], 1, &[1]);
+    assert!(!runner.state().players[p3.0 as usize].is_eliminated);
+
+    // The now-unprevented loss removes Anthem. The lethal-damage check
+    // then kills the blocker, after the last player-departure sweep.
+    let result = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes at P1's blocker prompt");
+    assert!(runner.state().players[p3.0 as usize].is_eliminated);
+    assert_eq!(runner.state().objects[&blocker].zone, Zone::Graveyard);
+    let WaitingFor::DeclareBlockers {
+        player: P1,
+        valid_block_targets,
+        block_capacities,
+        block_draft_rooms,
+        ..
+    } = result.waiting_for
+    else {
+        panic!("P1 still declares blockers");
+    };
+    assert!(valid_block_targets.is_empty());
+    assert!(block_capacities.is_empty());
+    assert!(block_draft_rooms.is_empty());
+    commit_p1_blocks(&mut runner, &[]);
 }
 
 /// The rooms table for one published capacity: entry `n` is how many more

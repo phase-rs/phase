@@ -4012,6 +4012,8 @@ fn reconcile_terminal_sba(state: &mut GameState, result: &mut ActionResult) {
                 );
             }
         }
+        // State-based actions can change the offers after the last player left.
+        super::elimination::refresh_combat_prompt_after_departure(state);
         // SBA may have advanced waiting_for (e.g., GameOver, or Priority for
         // the next living player). Sync the result.
         result.waiting_for = state.waiting_for.clone();
