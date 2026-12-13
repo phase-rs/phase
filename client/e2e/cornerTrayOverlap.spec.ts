@@ -329,6 +329,8 @@ test("1366x1024 with the log open: the enlarged rail follows a row the layout ed
   const alignSupport = (side: "left" | "right") =>
     ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().dispatchEvent("click");
   for (const [side, low, high] of [["left", 1.3, 2], ["right", 1, 1.15], ["left", 1.3, 2]] as const) {
+    // Let the page's own delayed second look (500ms) pass, so only the alignment can cause one.
+    await page.waitForTimeout(1500);
     await alignSupport(side);
     await expect.poll(async () => {
       const { scale, moved } = await painted();
@@ -336,6 +338,32 @@ test("1366x1024 with the log open: the enlarged rail follows a row the layout ed
     }, `support ${side}`).toEqual({ follows: true, moved: [0, 0] });
     await expect.poll(async () => (await geometry(page)).controlOverlaps, `support ${side}`).toEqual([]);
   }
+
+  // Decoration that restyles itself every frame holds no card, so it costs no measurement. Each
+  // measurement writes the column width to the board, which is what is counted here.
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const decoration = document.createElement("div");
+    decoration.id = "probe-decoration";
+    document.querySelector("[data-game-board-column]")!.append(decoration);
+  });
+  await page.waitForTimeout(1500);
+  expect(await page.evaluate(async () => {
+    const { style } = document.querySelector<HTMLElement>("[data-game-board-column]")!;
+    const write = style.setProperty.bind(style);
+    let measured = 0;
+    style.setProperty = (name, value, priority) => {
+      if (name === "--corner-column-width") measured += 1;
+      write(name, value, priority);
+    };
+    const decoration = document.getElementById("probe-decoration")!;
+    for (let step = 0; step < 30; step += 1) {
+      decoration.style.left = `${step}px`;
+      await new Promise(requestAnimationFrame);
+    }
+    style.setProperty = write;
+    return measured;
+  })).toBe(0);
 });
 
 test.describe("action rail tooltips", () => {

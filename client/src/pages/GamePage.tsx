@@ -1013,6 +1013,12 @@ interface GamePageContentProps {
 /** The slim bar's narrowest arrangement that still shows every control, in HUD px. */
 const MIN_BAR_BESIDE_RAIL_PX = 265;
 
+/** What the narrow rail must not grow over: the player's cards, piles and commander. */
+function railSurfaceSelector(playerId: number): string {
+  const area = `[data-testid="player-area-${playerId}"]`;
+  return `${area} [data-permanent-card], ${area} [data-zone-summary], [data-command-dock="player"] [data-object-id], [data-command-dock="player"] button`;
+}
+
 /**
  * The largest scale at which the docked rail's controls stay off the player's own battlefield.
  * The rail grows up and left from its bottom-right corner, so a control meets a card only once
@@ -1034,11 +1040,8 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   )
     .filter((control) => control.height > 0)
     .map((control) => ({ x: (box.right - control.left) / scale, y: (box.bottom - control.top) / scale }));
-  const area = `[data-testid="player-area-${playerId}"]`;
   const surfaces = Array.from(
-    document.querySelectorAll(
-      `${area} [data-permanent-card], ${area} [data-zone-summary], [data-command-dock="player"] [data-object-id], [data-command-dock="player"] button`,
-    ),
+    document.querySelectorAll(railSurfaceSelector(playerId)),
     (surface) => surface.getBoundingClientRect(),
   ).filter((surface) => surface.height > 0);
   let cap = Infinity;
@@ -1717,10 +1720,15 @@ function GamePageContent({
       handObserver.observe(board, { childList: true, subtree: true });
     }
     // A surface can also move without anything resizing, mounting or leaving: the layout
-    // editor's cell alignment only changes a class. Looked at once per frame.
+    // editor's cell alignment only changes a class. Only a surface or a box holding one can
+    // move it, so decoration that animates every frame is ignored. Looked at once per frame.
     let frame = 0;
-    const surfaceObserver = new MutationObserver(() => {
+    const surfaceObserver = new MutationObserver((records) => {
       if (frame || !railClearsBoard()) return;
+      const surfaces = railSurfaceSelector(perspectivePlayerId);
+      const moves = records.some(({ target }) =>
+        target instanceof Element && (target.matches(surfaces) || target.querySelector(surfaces) !== null));
+      if (!moves) return;
       frame = window.requestAnimationFrame(() => {
         frame = 0;
         publish();
