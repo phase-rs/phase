@@ -2278,11 +2278,17 @@ interface LoadedReturnModeAdoption {
  * `throwIfAborted()` fires right after this resolves can dispose exactly that
  * controller by identity from its own catch.
  *
- * `load` is passed only when the committed board resumes a saved game (a draft
- * room's restored host start, or a guest's rejoin with a retained token): the
- * engine gives a saved Auto-pass's base mode back when that Auto-pass ends, so
- * the saved mode becomes the preference for this load. A fresh pregame, a Bot
- * match and a Commander launch keep the player's own preference.
+ * `load` is passed only when the committed board can resume a saved game (a
+ * draft room's restored host start, a guest's rejoin with a retained token, or
+ * a native seat's match board, which is the running game's state when the seat
+ * reattaches after a reload or a server restart): the engine gives a saved
+ * Auto-pass's base mode back when that Auto-pass ends, so the saved mode
+ * becomes the preference for this load. A native reattach's `held` is the
+ * preference as its resume began, before its first await, so it covers the
+ * whole reattach: the capability read, the socket and its answer, and this
+ * install. A fresh pregame, a Bot match and a Commander launch keep the
+ * player's own preference, and so does a native match's first board, which
+ * holds no Auto-pass.
  */
 async function installMatchRuntime(
   gameId: string,
@@ -2511,6 +2517,11 @@ interface NativeMatchRecord {
   readonly opponentPlayer: PlayerId;
   readonly opponentName: string;
   readonly gameId: string;
+  /**
+   * The player's priority preference as the resume whose reattach announced
+   * this match began; null for a match announced to a live owner.
+   */
+  readonly loadBegan: PriorityModeAtLoad | null;
   /** Aborted when the record is retired, so its install writes nothing after. */
   readonly abort: AbortController;
   state: "announced" | "installing" | "installed";
@@ -2541,11 +2552,16 @@ function retireNativeMatch(): void {
   clearInstalledGameRuntime(record.owner.adapter);
 }
 
-/** A match the server announced: a new identity retires the previous match and waits for its own `GameStarted`. */
+/**
+ * A match the server announced: a new identity retires the previous match and
+ * waits for its own `GameStarted`. `loadBegan` is the preference as the resume
+ * that delivered the announcement began, or null for a live owner's.
+ */
 function announceNativeMatch(
   owner: InstalledNativeOwner,
   event: Extract<ServerDraftAdapterEvent, { type: "matchStarting" }>,
   set: SetFn,
+  loadBegan: PriorityModeAtLoad | null,
 ): void {
   const identity: NativeDraftMatchIdentity = {
     matchId: event.matchId,
@@ -2560,6 +2576,7 @@ function announceNativeMatch(
     opponentPlayer: event.opponentPlayer,
     opponentName: event.opponentName,
     gameId: `draft-match-${event.matchId}`,
+    loadBegan,
     abort: new AbortController(),
     state: "announced",
     connection: "open",
@@ -2623,13 +2640,22 @@ function deliverNativeMatchUpdate(
 
 /**
  * Installs a native match's runtime on the draft adapter and publishes its
- * seat: the server's `your_player` and `opponent_player`.
+ * seat: the server's `your_player` and `opponent_player`. The board is
+ * installed as a load for that seat, since a reattach delivers the running
+ * game's state. The load holds the preference the record took as its resume
+ * began, so a mode picked at any point of the reattach stands; a match
+ * announced to a live owner reads the preference as this bind begins, on a
+ * first board that holds no Auto-pass.
  */
 async function bindNativeMatchRuntime(record: NativeMatchRecord, set: SetFn): Promise<void> {
-  const { owner, identity, gameId, opponentPlayer, opponentName } = record;
+  const { owner, identity, gameId, opponentPlayer, opponentName, loadBegan } = record;
+  // A live owner's match reads before the install's first await.
+  const load: LoadedReturnModeAdoption = { seat: identity.yourPlayer, held: loadBegan ?? priorityModeAtLoadStart() };
   try {
     activateOwnGameSleeve(gameId, identity.yourPlayer, captureSeatSleeve().localSleeve);
-    const controller = await installMatchRuntime(gameId, owner.adapter, { events: [] }, "online", record.abort.signal);
+    const controller = await installMatchRuntime(
+      gameId, owner.adapter, { events: [] }, "online", record.abort.signal, load,
+    );
     if (nativeMatch !== record) {
       disposeCapturedMatchController(controller);
       clearInstalledGameRuntime(owner.adapter);
@@ -2847,7 +2873,7 @@ function installDraftOwner(
     case "native": {
       const unsubscribe = install.adapter.onEvent((event) => {
         if (generation === lifecycleGeneration && installedDraftOwner === native) {
-          handleNativeEvent(event, set, native);
+          handleNativeEvent(event, set, native, null);
         }
       });
       const native: InstalledNativeOwner = { ...install, lifetime: { controller, generation, unsubscribe, route } };
@@ -3718,6 +3744,10 @@ export const useMultiplayerDraftStore = create<
     // It supersedes other attempts only once it begins to act, below.
     const provisional = registerProvisionalOwner();
     const isCurrentResume = () => isCurrentProvisional(provisional) && !signal?.aborted;
+    // The preference as this reattach begins, before its first await: a mode
+    // picked at any later point of it is newer than the board of a match its
+    // answer announces. Only this resume's handoff passes it on.
+    const loadBegan = priorityModeAtLoadStart();
     try {
       const loaded = await loadNativeDraftCapability(pointer);
       if (!isCurrentResume()) return { status: "superseded" };
@@ -3860,7 +3890,7 @@ export const useMultiplayerDraftStore = create<
         }, signal);
         set({ seatIndex: record.seatIndex });
         if (owner.role === "native") {
-          for (const event of buffered) handleNativeEvent(event, set, owner);
+          for (const event of buffered) handleNativeEvent(event, set, owner, loadBegan);
         }
         return { kind: "published", settled: published.settled, owner, epoch };
       });
@@ -6285,9 +6315,16 @@ function handleGuestEvent(event: DraftPodGuestEvent, set: SetFn, owner: Installe
  * game updates and its end drive the native match record, and a settled
  * reattach retrieves a held match's outcome. Picks, decisions and deck
  * submission settle in their own actions, and deck submission is recorded by
- * its awaiting caller, so their events write nothing here.
+ * its awaiting caller, so their events write nothing here. `loadBegan` is the
+ * preference as a resume began, for the events that resume buffered before its
+ * handoff, and null for a live owner's events.
  */
-function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: InstalledNativeOwner): void {
+function handleNativeEvent(
+  event: ServerDraftAdapterEvent,
+  set: SetFn,
+  owner: InstalledNativeOwner,
+  loadBegan: PriorityModeAtLoad | null,
+): void {
   switch (event.type) {
     case "waitingForPlayers":
       set({ phase: "lobby" });
@@ -6296,7 +6333,7 @@ function handleNativeEvent(event: ServerDraftAdapterEvent, set: SetFn, owner: In
       installNativeDraftView(event.view);
       break;
     case "matchStarting":
-      announceNativeMatch(owner, event, set);
+      announceNativeMatch(owner, event, set, loadBegan);
       break;
     case "gameStateUpdated":
       deliverNativeMatchUpdate(owner, event, set);

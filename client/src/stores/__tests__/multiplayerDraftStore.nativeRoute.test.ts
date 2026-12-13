@@ -11,7 +11,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
  * the module boundary only records each instance it constructs. Storage is
  * real on fake-indexeddb. The shared engine answers no codec session, so the
  * draft socket delivers snapshots; deck art decoration answers no printings.
- * The game runtime's remote delivery and loop controller are doubled.
+ * The game runtime's remote delivery and loop controller are doubled, and so
+ * is the gameplay preference sender, since the real dispatch layer needs a
+ * live engine.
  */
 
 const recorded = vi.hoisted(() => ({ adapters: [] as unknown[] }));
@@ -44,12 +46,14 @@ vi.mock("../../services/scryfall", async (importOriginal) => ({
 
 const runtime = vi.hoisted(() => ({
   processRemoteUpdate: vi.fn(async (..._args: unknown[]) => {}),
+  preferenceSend: vi.fn(async (..._args: unknown[]) => true),
   controller: { start: () => {}, dispose: () => {} },
 }));
 
 vi.mock("../../game/dispatch", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../game/dispatch")>(),
   processRemoteUpdate: runtime.processRemoteUpdate,
+  dispatchActionForGameSession: runtime.preferenceSend,
 }));
 
 vi.mock("../../game/controllers/gameLoopController", () => ({
@@ -82,11 +86,16 @@ class MockWebSocket extends EventTarget {
 
 vi.stubGlobal("WebSocket", MockWebSocket);
 
+import { act, cleanup, renderHook } from "@testing-library/react";
+
 import type { DraftCardInstance, DraftPlayerView, FifoPlayerView, FifoPromptId, SeatPublicView } from "../../adapter/draft-adapter";
 import { repoRoot } from "../../adapter/__tests__/rustEnumVariants";
 import { EMPTY_DRAFT_POOL_GROUPS } from "../../adapter/draft-adapter";
 import type { NativeDraftReadings, ServerDraftAdapter } from "../../adapter/server-draft-adapter";
+import { nextSnapshotSeq } from "../../adapter/types";
+import type { GameState, PriorityPassingMode } from "../../adapter/types";
 import { PROTOCOL_VERSION } from "../../adapter/ws-adapter";
+import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
 import {
   getDraftStore,
   inspectActiveNativeDraft,
@@ -101,7 +110,10 @@ import {
   isMultiplayerDraftPodLive,
   useMultiplayerDraftStore,
 } from "../multiplayerDraftStore";
+import { useEffectivePriorityPassingMode } from "../effectivePriorityPassingMode";
 import { useGameStore } from "../gameStore";
+import { useMultiplayerStore } from "../multiplayerStore";
+import { usePreferencesStore } from "../preferencesStore";
 
 const ENDPOINT = "wss://native.example/ws";
 const SESSION = "native-session-1";
@@ -397,6 +409,7 @@ beforeEach(async () => {
   recorded.adapters.length = 0;
   autosave.calls.length = 0;
   runtime.processRemoteUpdate.mockClear();
+  runtime.preferenceSend.mockClear();
   MockWebSocket.last = null;
 });
 
@@ -799,9 +812,13 @@ describe("the native match seat", () => {
     });
   }
 
-  function gameStarted(ws: MockWebSocket, fullKey: typeof FULL_KEY_M1, label: string): void {
+  /** The seat's `GameStarted`, its board spelled as the server sends one, with `board`'s fields over it. */
+  function gameStarted(ws: MockWebSocket, fullKey: typeof FULL_KEY_M1, label: string, board: Partial<GameState> = {}): void {
     receive(ws, "GameStarted", {
-      state: { label, turn_number: 1, active_player: 0, priority_player: 0, phase: "PreCombatMain", players: [], objects: {} },
+      state: {
+        label, turn_number: 1, active_player: 0, priority_player: 0, phase: "PreCombatMain",
+        waiting_for: { type: "Priority", data: { player: 0 } }, players: [], objects: {}, ...board,
+      },
       your_player: 1,
       full_key: fullKey,
     });
@@ -850,8 +867,15 @@ describe("the native match seat", () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
-  /** A reload's tab: the host's seat stored, recovered on a route that `route` ends. */
-  async function recoveredOnRoute(route: AbortController, answer: (ws: MockWebSocket) => void): Promise<MockWebSocket> {
+  /**
+   * A reload's tab: the host's seat stored, recovered on a route that `route`
+   * ends. `begun` runs right after the resume is called, before its socket opens.
+   */
+  async function recoveredOnRoute(
+    route: AbortController,
+    answer: (ws: MockWebSocket) => void,
+    begun?: () => void,
+  ): Promise<MockWebSocket> {
     const pointer = await saveNativeDraftCapability({
       capabilityId: "cap-route", endpoint: ENDPOINT, draftCode: "NAT001",
       playerToken: "tok-host", seatIndex: 0, participant: "host",
@@ -859,6 +883,7 @@ describe("the native match seat", () => {
     await publishActiveNativeDraft(pointer);
     MockWebSocket.last = null;
     const resuming = store().resumeNativeDraft({ signal: route.signal });
+    begun?.();
     const ws = await openSocket("ReconnectDraft");
     answer(ws);
     accept(ws, "ReconnectDraft", {
@@ -914,6 +939,191 @@ describe("the native match seat", () => {
     expect(useGameStore.getState().gameId).toBe("draft-match-m1");
     expect(store().nativeMatchSeat).toMatchObject({ gameId: "draft-match-m1", connection: "lost" });
     expect(store().phase).toBe("error");
+  });
+
+  describe("the saved return mode of a reattached match board", () => {
+    /** Seat 1's board as the engine saved it: a live Auto-pass over FullControl. */
+    const AUTO_PASS_OVER_FULL_CONTROL: Partial<GameState> = {
+      priority_passing_modes: { 1: "AutoPass" },
+      priority_passing_returns: { 1: "FullControl" },
+    };
+    const initialPreference = usePreferencesStore.getState();
+
+    beforeEach(() => {
+      usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+      useMultiplayerStore.getState().setActivePlayerId(1);
+    });
+
+    afterEach(() => {
+      cleanup();
+      usePreferencesStore.setState({
+        priorityPassingMode: initialPreference.priorityPassingMode,
+        priorityPassingModePicks: initialPreference.priorityPassingModePicks,
+      });
+      useMultiplayerStore.getState().setActivePlayerId(null);
+    });
+
+    /** The action types the preference sync sent, in order. */
+    function preferenceSends(): string[] {
+      return runtime.preferenceSend.mock.calls.map(([action]) => (action as { type: string }).type);
+    }
+
+    /** The base modes the preference sync sent, in order. */
+    function modeSends(): Array<string | undefined> {
+      return runtime.preferenceSend.mock.calls.flatMap(([action]) => {
+        const preference = action as { type?: string; data?: { mode?: string } };
+        return preference.type === "SetPriorityPassingMode" ? [preference.data?.mode] : [];
+      });
+    }
+
+    /** The preference sync and the effective mode, mounted together as the game screen mounts them. */
+    function renderPreferenceHooks() {
+      return renderHook(() => {
+        useGameplayPreferencesSync();
+        return useEffectivePriorityPassingMode();
+      });
+    }
+
+    /**
+     * Where a pick lands in the reattach: right after the resume is called,
+     * before its socket opens; inside the socket's answer, after
+     * `ReconnectDraft` is written and before the match's frames; or while the
+     * install fetches the board.
+     */
+    type ReattachWindow = "resumeCalled" | "socketAnswer" | "install";
+
+    /**
+     * A reload's reattach to the running match m1, whose `GameStarted` carries
+     * `board`. `during.run` runs once, in `during.window`.
+     */
+    async function reattachedTo(
+      board: Partial<GameState>,
+      during?: { readonly window: ReattachWindow; readonly run: () => void },
+    ): Promise<void> {
+      const runIn = (window: ReattachWindow) => {
+        if (during?.window === window) during.run();
+      };
+      await recoveredOnRoute(new AbortController(), (ws) => {
+        runIn("socketAnswer");
+        if (during?.window === "install") {
+          const adapter = nativeAdapter();
+          const fetch = adapter.getSnapshot.bind(adapter);
+          vi.spyOn(adapter, "getSnapshot").mockImplementationOnce(async () => {
+            runIn("install");
+            return fetch();
+          });
+        }
+        matchStart(ws, "m1", FULL_KEY_M1);
+        gameStarted(ws, FULL_KEY_M1, "m1", board);
+      }, () => runIn("resumeCalled"));
+      await vi.waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+    }
+
+    /** The engine ended seat 1's Auto-pass and gave back `mode`: the installed board's next state commits. */
+    async function autoPassEnds(mode: PriorityPassingMode): Promise<void> {
+      const installed = useGameStore.getState().gameState!;
+      const legalResult = await nativeAdapter().getLegalActions();
+      act(() => {
+        useGameStore.getState().commitEngineSnapshot({
+          seq: nextSnapshotSeq(),
+          state: { ...installed, priority_passing_modes: { 1: mode }, priority_passing_returns: {} },
+          legalResult,
+        }, {});
+      });
+    }
+
+    /** The player changes the mode and changes it back: the value is unchanged. */
+    const pickAndRevert = () => {
+      const { setPriorityPassingMode } = usePreferencesStore.getState();
+      setPriorityPassingMode("SkipLowUseWindows");
+      setPriorityPassingMode("Standard");
+    };
+
+    it("adopts the board's saved return mode for the seat", async () => {
+      const view = renderPreferenceHooks();
+      await reattachedTo(AUTO_PASS_OVER_FULL_CONTROL);
+      // Reach: the installed game is the reattached match's, on its saved Auto-pass.
+      expect(useGameStore.getState().gameId).toBe("draft-match-m1");
+      expect(useGameStore.getState().gameState?.priority_passing_modes?.[1]).toBe("AutoPass");
+      await vi.waitFor(() => expect(view.result.current).toBe("AutoPass"));
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+    });
+
+    it("sends the saved return mode, not the profile's, once the Auto-pass ends", async () => {
+      const view = renderPreferenceHooks();
+      await reattachedTo(AUTO_PASS_OVER_FULL_CONTROL);
+      // Reach: the sync ran for the reattached board, and wrote no mode over its live Auto-pass.
+      await vi.waitFor(() => expect(preferenceSends()).toContain("SetPhaseStops"));
+      expect(modeSends()).toEqual([]);
+
+      await autoPassEnds("FullControl");
+      await vi.waitFor(() => expect(modeSends()).toEqual(["FullControl"]));
+      expect(view.result.current).toBe("FullControl");
+    });
+
+    it("keeps a mode picked again while the reattach installs its board", async () => {
+      const view = renderPreferenceHooks();
+      let pickedDuringLoad = 0;
+      await reattachedTo(AUTO_PASS_OVER_FULL_CONTROL, {
+        window: "install",
+        run: () => {
+          pickAndRevert();
+          pickedDuringLoad += 1;
+        },
+      });
+      // Reach: the pick was made once, during the install, and the board holds the saved Auto-pass.
+      expect(pickedDuringLoad).toBe(1);
+      expect(useGameStore.getState().gameState?.priority_passing_modes?.[1]).toBe("AutoPass");
+      await vi.waitFor(() => expect(view.result.current).toBe("AutoPass"));
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+
+      await autoPassEnds("FullControl");
+      await vi.waitFor(() => expect(modeSends()).toEqual(["Standard"]));
+    });
+
+    it.each([
+      ["right after the resume is called", "resumeCalled"],
+      ["while the reattach's socket answers", "socketAnswer"],
+    ] as const)("keeps a mode picked again %s", async (_title, window) => {
+      const view = renderPreferenceHooks();
+      let picked = 0;
+      await reattachedTo(AUTO_PASS_OVER_FULL_CONTROL, {
+        window,
+        run: () => {
+          pickAndRevert();
+          picked += 1;
+        },
+      });
+      // Reach: the pick was made once, the seat is published for the reattached
+      // match, and its board holds the saved Auto-pass.
+      expect(picked).toBe(1);
+      expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1");
+      expect(useGameStore.getState().gameState?.priority_passing_modes?.[1]).toBe("AutoPass");
+      await vi.waitFor(() => expect(view.result.current).toBe("AutoPass"));
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+
+      await autoPassEnds("FullControl");
+      await vi.waitFor(() => expect(modeSends()).toEqual(["Standard"]));
+    });
+
+    it.each([
+      ["a reattached board with no Auto-pass", () => reattachedTo({ priority_passing_modes: { 1: "FullControl" } })],
+      ["a new match's first board", async () => {
+        const ws = await createdSeat();
+        push(ws, legacyView({ status: "MatchInProgress", current_round: 1 }));
+        matchStart(ws, "m1", FULL_KEY_M1);
+        gameStarted(ws, FULL_KEY_M1, "m1");
+        await vi.waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m1"));
+      }],
+    ] as const)("keeps the preference on %s", async (_title, install) => {
+      renderPreferenceHooks();
+      await install();
+      // Reach: the installed game is match m1's, and its board holds no Auto-pass for the seat.
+      expect(useGameStore.getState().gameId).toBe("draft-match-m1");
+      expect(useGameStore.getState().gameState?.priority_passing_modes?.[1]).not.toBe("AutoPass");
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+      await vi.waitFor(() => expect(modeSends()).toEqual(["Standard"]));
+    });
   });
 });
 
