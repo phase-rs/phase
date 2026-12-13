@@ -27,6 +27,7 @@ import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
+import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackSlidePx, attackThrustPx, freeAttackRoom, turnedHalfHeight, useAttackStep } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -792,13 +793,21 @@ export const PermanentCard = memo(function PermanentCard({
       // the direction because its slide already points the other way. Direction
       // follows the area that renders the card: the perspective seat's own area
       // is at the bottom, every other seat's is mirrored above it.
-      const magnitude = isCompactHeight ? 12 : 30;
       const direction = obj.controller === perspectivePlayerId ? -1 : 1;
+      // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
+      // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
+      const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
+      const room = freeAttackRoom(cardRef.current, direction, turn);
+      const half = turnedHalfHeight(cardRef.current, turn);
+      // The room goes to travel first: the scale takes at most half of it.
+      const peak = attackPeakScale(band.peakScale, room / 2, half);
+      const magnitude = Math.min(attackSlidePx(isCompactHeight), room / ATTACK_SPRING_OVERSHOOT);
       const from = currentTranslateY(cardRef.current);
       // Wind-up pulls back from wherever the card sits; the thrust is measured
       // from the card's slot.
-      const windUp = from - direction * magnitude * band.windUp;
-      const thrust = direction * magnitude * band.thrust;
+      // The pull back is away from the line, so it keeps its full length: a card with little room still reads as striking forward.
+      const windUp = from - direction * attackSlidePx(isCompactHeight) * band.windUp;
+      const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
       const rest = direction * magnitude;
       const hanging = band.hang > 0;
       const next: CardLunge = {
@@ -807,7 +816,7 @@ export const PermanentCard = memo(function PermanentCard({
               // A hanging band repeats the wind-up frame with explicit times,
               // then snaps to the thrust over a short, accelerating segment.
               yKeyframes: [from, windUp, windUp, thrust, rest],
-              scaleKeyframes: [1, band.windUpScale, band.windUpScale, band.peakScale, 1],
+              scaleKeyframes: [1, band.windUpScale, band.windUpScale, peak, 1],
               times: [
                 0,
                 LUNGE_ARRIVAL,
@@ -818,7 +827,7 @@ export const PermanentCard = memo(function PermanentCard({
               ease: LUNGE_HANG_EASE,
             }
           : {
-              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, band.peakScale, 1]),
+              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, peak, 1]),
               ease: "linear" as const,
             }),
         durationMs: band.durationMs * Math.min(multiplier, 1),
@@ -836,7 +845,7 @@ export const PermanentCard = memo(function PermanentCard({
       if (id === objectId || !isAttacker(id) || lungeRecord(id, sessionGeneration)) continue;
       recordLunge(id, own ?? { generation: sessionGeneration, startedAt: 0, lunge: null });
     }
-  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration]);
+  }, [attackingNow, combatMode, committedAttackerIds, coveredIds, objectId, obj, isCompactHeight, perspectivePlayerId, reduceMotion, selectedAttackers, sessionGeneration, tapAngle]);
 
   // The lunge is a finite keyframe run; after it, y is the resting slide again.
   useEffect(() => {
@@ -927,6 +936,18 @@ export const PermanentCard = memo(function PermanentCard({
       turn.stop();
     };
   }, [activeTapTurn, settleTapTurn]);
+
+  // Attacker slide-forward: the perspective player's creatures slide up, every
+  // other area's slide down; the card follows the area that renders it and
+  // stops at the edge of that area, the line between the seats.
+  const attackDirection = obj?.controller === perspectivePlayerId ? -1 : 1;
+  const attackStep = useAttackStep(
+    cardRef,
+    committedAttackerIds.has(objectId) || (combatMode === "attackers" && selectedAttackers.includes(objectId)),
+    attackDirection,
+    attackSlidePx(isCompactHeight),
+    obj?.tapped || tapAngle <= 45 ? tapAngle : 0,
+  );
 
   if (!obj) return null;
 
@@ -1090,9 +1111,7 @@ export const PermanentCard = memo(function PermanentCard({
   // Attacker slide-forward: the perspective player's creatures slide up, every
   // other area's slide down; the card follows the area that renders it.
   // Reduced on compact-height where 30px would overflow the small creature row.
-  const attackSlideMagnitude = isCompactHeight ? 12 : 30;
-  const attacksUpward = obj.controller === perspectivePlayerId;
-  const attackSlide = isAttacking ? (attacksUpward ? -attackSlideMagnitude : attackSlideMagnitude) : 0;
+  const attackSlide = isAttacking ? attackDirection * attackStep : 0;
 
   const handleClick = (e: React.MouseEvent) => {
     if (longPressFired.current) { longPressFired.current = false; return; }
@@ -1314,7 +1333,7 @@ export const PermanentCard = memo(function PermanentCard({
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
-      {isAttacking && <AttackArrow upward={attacksUpward} />}
+      {isAttacking && <AttackArrow upward={attackDirection < 0} />}
       {tapFlashActive && expiredTapFlash !== tapEdge?.sequence && (
         <motion.div
           key={`tap-flash-${tapEdge?.sequence}`}

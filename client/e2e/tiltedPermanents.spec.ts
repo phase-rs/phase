@@ -183,7 +183,8 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
       combat: {
-        attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null })),
+        // CR 508.1a: an attacker attacks an opponent, so the viewer's own attackers go at seat 1.
+        attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: attackingSeat === 0 ? 1 : 0, attack_target: { type: "Player", data: attackingSeat === 0 ? 1 : 0 }, band_id: null })),
         blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
         damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
       },
@@ -1479,3 +1480,115 @@ test.describe("narrow split board", () => {
     expect(await seen(), "the mouse's press reached the seat, and the drawer opens once").toEqual(["second mouse", "click"]);
   });
 });
+
+// Attackers step toward the table's middle, and the middle is the edge of their own seat: three declared attackers step as far as that
+// edge allows and never paint a pixel past it, at any seat of the table. (A board loaded already attacking plays no lunge: the lunge's
+// limits are unit-tested in attackSlide.test.ts.)
+// Red proofs: the area edge in freeAttackRoom (attackSlide.ts), removed or kept for the viewer's seat only.
+for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "focused", 1180, 820], [3, "split", 1920, 1080], [3, "split", 1180, 820], [3, "split", 1440, 900], [4, "split", 1920, 1080], [4, "split", 1180, 820], [4, "split", 1440, 900], [2, "focused", 375, 812], [2, "focused", 390, 844], [2, "focused", 812, 375], [2, "focused", 568, 320]] as const) {
+  test.describe(`attackers on ${seats} seats ${width}x${height}`, () => {
+    // Phones are touch screens: the sizes under 500 px on a side run with touch.
+    test.use({ hasTouch: Math.min(width, height) < 500 });
+  for (let attackingSeat = 0; attackingSeat < seats; attackingSeat++) {
+    test(`${seats} seats ${layout} ${width}x${height}: three attackers of seat ${attackingSeat} stay inside their own seat`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loadBoard(page, { seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat });
+      await expect(page.getByTestId(`player-area-${attackingSeat}`)).toBeVisible();
+      // The board settles as it mounts (rows measure, springs run): the seat is judged from the first settled frame.
+      await page.waitForTimeout(2000);
+      const attackerIds = [...Array(3).keys()].map((index) => String(boardState({ seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", attackingSeat }).combat!.attackers[index].object_id));
+      const seen = await page.evaluate(async ({ seat, attackerIds }) => {
+        const area = document.querySelector<HTMLElement>(`[data-testid="player-area-${seat}"]`)!;
+        const crossings: string[] = [];
+        let corner = 0;
+        let turned = 0;
+        let slid = 0;
+        for (let frame = 0; frame < 240; frame++) {
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+          const edge = area.getBoundingClientRect();
+          // The viewer's seat is at the bottom and steps up: its edge is the top; every other seat steps down to its bottom.
+          const up = seat === 0;
+          let tilted = 0;
+          for (const card of Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"))) {
+            const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+            if (Math.abs(matrix.b) > 0.01) tilted++;
+            if (matrix.f > 1) slid = Math.max(slid, matrix.f);
+            const painted = card.getBoundingClientRect();
+            if (!painted.width) continue;
+            // The step is the card's own: its box without the tilt (a card turns about its centre) never passes the seat's edge.
+            let zoom = 1;
+            for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+            const centre = (painted.top + painted.bottom) / 2;
+            const rest = up ? edge.top - (centre - card.offsetHeight * zoom / 2) : centre + card.offsetHeight * zoom / 2 - edge.bottom;
+            if (rest > 0.5) crossings.push(`frame ${frame} card ${card.dataset.permanentCard}: ${rest.toFixed(1)}px past the seat`);
+            // The painted box includes the turned corners: it stays inside the seat too.
+            const past = up ? edge.top - painted.top : painted.bottom - edge.bottom;
+            if (past > 0.5) crossings.push(`frame ${frame} card ${card.dataset.permanentCard}: corner ${past.toFixed(1)}px past the seat`);
+            corner = Math.max(corner, past);
+            // The turn is always 8 degrees, on every card.
+            const angle = Math.abs(Math.atan2(matrix.b, matrix.a) * 180 / Math.PI);
+            if (angle > 0.01 && Math.abs(angle - 8) > 0.1) crossings.push(`card ${card.dataset.permanentCard}: turned ${angle.toFixed(2)} degrees, not 8`);
+          }
+          turned = Math.max(turned, tilted);
+        }
+        // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
+        const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
+        const overlaps: string[] = [];
+        for (const a of cards) {
+          if (Math.abs(new DOMMatrixReadOnly(getComputedStyle(a).transform).f) < 0.5) continue;
+          const ra = a.getBoundingClientRect();
+          for (const b of cards) {
+            if (a === b || a.contains(b) || b.contains(a)) continue;
+            const rb = b.getBoundingClientRect();
+            const across = Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left);
+            const down = Math.min(ra.bottom, rb.bottom) - Math.max(ra.top, rb.top);
+            if (across > 1 && down > 1) overlaps.push(`${a.dataset.permanentCard} over ${b.dataset.permanentCard}: ${across.toFixed(0)}x${down.toFixed(0)}px`);
+          }
+        }
+        // Each attacker takes the usual step, or what its seat's edge leaves (measured turned, short of the spring's overshoot).
+        const full = window.innerHeight < 500 ? 12 : 30;
+        const short: string[] = [];
+        const edge = area.getBoundingClientRect();
+        const toward = seat === 0 ? -1 : 1;
+        for (const id of attackerIds) {
+          const card = cards.find((entry) => entry.dataset.permanentCard === id);
+          if (!card) continue;
+          let zoom = 1;
+          for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
+          const step = new DOMMatrixReadOnly(getComputedStyle(card).transform).f;
+          const box = card.getBoundingClientRect();
+          const half = (card.offsetWidth * Math.sin(8 * Math.PI / 180) + card.offsetHeight * Math.cos(8 * Math.PI / 180)) * zoom / 2;
+          const front = box.top + box.height / 2 - step * zoom + toward * half;
+          const room = Math.max(0, toward > 0 ? edge.bottom - front : front - edge.top) / zoom;
+          const expected = Math.min(full, Math.floor(room / 1.11 + 0.01));
+          // A card in a line in front limits the step further, so only the unobstructed ones are held to it.
+          const blocked = cards.some((other) => other !== card && toward * (other.getBoundingClientRect().top + other.getBoundingClientRect().height / 2 - (box.top + box.height / 2)) > half);
+          if (!blocked && Math.abs(step * toward - expected) > 1.5) short.push(`card ${id}: stepped ${(step * toward).toFixed(1)}px of ${expected}px (room ${room.toFixed(1)})`);
+        }
+        return { crossings, turned, slid, corner, overlaps, short };
+      }, { seat: attackingSeat, attackerIds });
+      // Serra Angel has vigilance and stays upright: the other two attackers turn.
+      expect(seen.turned, "the tapped attackers are turned").toBeGreaterThanOrEqual(2);
+      expect(seen.crossings.slice(0, 5)).toEqual([]);
+      expect(seen.overlaps.slice(0, 5), "an attacker that stepped never lands on another card of its seat").toEqual([]);
+      expect(seen.short, "each attacker steps as far as its seat allows").toEqual([]);
+    });
+  }
+  });
+}
+
+// A card tapped on a board already on screen: the row's reserve on the line side is still there once the tap has added its own padding.
+for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const) {
+  test(`${width}x${height}: cards tapped live stay inside their own seat`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadSandbox(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true });
+    const card = page.getByTestId("player-area-0").locator(`[data-permanent-card="${viewerCreature(0)}"]`);
+    const past = () => card.evaluate((el) => el.closest('[data-testid="player-area-0"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top);
+    const before = await past();
+    expect(before, "the untapped card is inside its seat").toBeLessThanOrEqual(0.5);
+    await tapThroughMenu(page, viewerCreature(0), "Tap");
+    await expect(card).toHaveAttribute("data-tap-angle", "8");
+    await page.waitForTimeout(1500);
+    expect(await past(), "the turned corner stays on its own side of the line").toBeLessThanOrEqual(0.5);
+  });
+}
