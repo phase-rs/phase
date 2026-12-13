@@ -149,6 +149,9 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     // the bottom action buttons. The phase tray must clear the hand too.
     trayHandOverlaps: overlaps(trays, hand),
     actionHandOverlaps: overlaps(controls, hand),
+    // Everything the rail draws, not just its buttons: status line, hand badge and panel.
+    railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
+      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
   };
 }, traySelector));
 
@@ -235,6 +238,25 @@ for (const [width, height, display = "full_card"] of [
         }
       });
     }
+  });
+}
+
+// The player's battlefield lays out beside the rail at every size where the rail is a column.
+for (const [width, height] of [
+  [568, 320], [844, 390], [900, 740], [1024, 768], [1024, 1366], [1180, 820], [1280, 480], [1366, 768], [1366, 1024], [1920, 1080],
+] as const) {
+  test.describe(`${width}x${height} rail footprint`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+    test("nothing in the action rail covers the player's cards", async ({ page }) => {
+      await loadBoard(page, 2, "art_crop");
+      await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+      for (const log of width < 1024 ? ["closed"] : ["closed", "open"]) {
+        if (log === "open") await openLog(page);
+        // Premise: the cards are on the board to be covered.
+        await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
+        await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
+      }
+    });
   });
 }
 

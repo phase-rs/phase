@@ -2240,3 +2240,9 @@ select.select-dark option {
 [data-play-drag-over]:not([data-play-surface]) {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
 }
+
+/* A battlefield row narrowed for the action rail (useRailFootprintReserve) shares its width by
+   content, so a nearly empty lands column cannot make the support column wrap. */
+[data-rail-padded] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]) {
+  flex-basis: auto;
+}
