@@ -197,6 +197,7 @@ export function AppShell() {
           settingsReturnFocusRef={settingsReturnFocusRef}
           hideVolume={phoneDraftChrome}
           hideLanguage={phoneDraftChrome}
+          fullscreenInTopRow={phoneDraftChrome}
         />
 
         {whatsNewOpen && (

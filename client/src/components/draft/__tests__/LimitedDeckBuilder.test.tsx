@@ -356,7 +356,7 @@ describe("LimitedDeckBuilder", () => {
   });
 
   it.each(["tablet-portrait", "tablet-landscape"] as const)(
-    "uses Add lands in the expanded %s Deck",
+    "uses Add lands in the %s Deck",
     (responsiveLayout) => {
       const onAutoSuggestLands = vi.fn();
       render(
@@ -381,7 +381,7 @@ describe("LimitedDeckBuilder", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: "Deck (1 card)" }));
+      if (responsiveLayout === "tablet-portrait") fireEvent.click(screen.getByRole("button", { name: "Deck 1" }));
       const addLands = screen.getByRole("button", { name: "Add Lands" });
       expect(addLands).toHaveClass("min-h-11");
       expect(screen.queryByRole("button", { name: "Lands" })).not.toBeInTheDocument();
@@ -436,8 +436,13 @@ describe("LimitedDeckBuilder", () => {
       expect(screen.getByRole("button", { name: "Move Side 0 to Deck" })).toBeVisible();
     } else {
       expect(screen.getByRole("region", { name: "Pool" })).toBeVisible();
-      expect(screen.queryByRole("region", { name: "Deck" })).toBeNull();
-      expect(screen.getByRole("button", { name: "Deck (0 cards)" })).toHaveAttribute("aria-expanded", "false");
+      if (responsiveLayout === "tablet-portrait") {
+        expect(screen.queryByRole("region", { name: "Deck" })).toBeNull();
+        expect(screen.getByRole("button", { name: "Deck 0" })).toHaveAttribute("aria-expanded", "false");
+      } else {
+        expect(screen.getByRole("region", { name: "Deck" })).toBeVisible();
+        expect(screen.getByRole("heading", { name: "Deck (0 cards)" })).toBeVisible();
+      }
     }
   });
 
@@ -511,6 +516,32 @@ describe("LimitedDeckBuilder", () => {
       expect(container.querySelector("[data-tablet-landscape-builder-row]")).not.toBeInTheDocument();
     });
 
+  it("shows the whole-deck status on the collapsed tablet portrait bar", () => {
+    const land = { ...TEST_VIEW.pool[0], name: "Evolving Wilds", type_line: "Land" };
+    const view = { ...TEST_VIEW, pool: [land] };
+    const workspace = addVirtualBasic({
+      ...createDraftWorkspaceState(),
+      placements: { [land.instance_id]: { zone: "deck", row: 0, column: 0, order: 0 } },
+    }, view.pool, { name: "Forest", instanceId: "added-forest" });
+
+    render(<LiveLimitedDeckBuilder
+      responsiveLayout="tablet-portrait"
+      local={{
+        view, workspace,
+        preferences: createDefaultDraftWorkspacePreferences(),
+        interactionLocked: false,
+        onWorkspaceChange: () => {},
+        onPreferencesChange: () => {},
+        onSubmitDeck: () => {},
+        onAddBasicLand: () => {},
+        onRemoveBasicLand: () => {},
+      }}
+    />);
+    const bar = screen.getByRole("button", { name: "Deck 2" });
+    expect(bar).toHaveAttribute("aria-expanded", "false");
+    expect(bar).toHaveAccessibleDescription(/2 \/ 40 cards.*0 spells \+ 2 lands.*38 more needed/);
+  });
+
   it("uses container height unchanged for embedded tablet builders", () => {
     const { container } = render(
       <LimitedDeckBuilder
@@ -583,7 +614,7 @@ describe("LimitedDeckBuilder", () => {
     expect(container.querySelector("[data-tablet-builder-summary]")).not.toBeInTheDocument();
     expect(container.querySelector("[data-tablet-builder-actions]")).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Deck (1 card)" }));
+    expect(screen.getByRole("heading", { name: "Deck (1 card)" })).toBeVisible();
     expect(onPreferencesChange).not.toHaveBeenCalled();
 
     rerender(
@@ -1200,7 +1231,7 @@ describe("LimitedDeckBuilder deck export", () => {
         />,
       );
 
-      fireEvent.click(screen.getByRole("button", { name: /^Deck \(/ }));
+      if (responsiveLayout === "phone-portrait") fireEvent.click(screen.getByRole("button", { name: "Deck (1)" }));
       expect(screen.getByRole("button", { name: "Add Lands" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Export deck" })).toBeEnabled();
     },

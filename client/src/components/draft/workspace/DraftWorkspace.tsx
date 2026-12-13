@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -182,6 +183,7 @@ export interface DraftWorkspaceProps {
   deckControls?: ReactNode;
   compactDeckControls?: ReactNode;
   deckSummary?: ReactNode;
+  tabletDeckBarStatus?: ReactNode;
   phoneActions?: ReactNode;
   phoneDeckSection?: ReactNode;
   phoneAnalysis?: ReactNode;
@@ -208,6 +210,7 @@ export function DraftWorkspace({
   deckControls,
   compactDeckControls,
   deckSummary,
+  tabletDeckBarStatus,
   phoneActions,
   phoneDeckSection,
   phoneAnalysis,
@@ -226,6 +229,9 @@ export function DraftWorkspace({
   const { t } = useTranslation(["draft", "common"]);
   const [compactZone, setCompactZone] = useState<DraftZone>("sideboard");
   const [builderDeckOpen, setBuilderDeckOpen] = useState(false);
+  const deckPanelId = useId();
+  const deckBarLabelId = useId();
+  const deckBarStatusId = useId();
   const [moveFocus, setMoveFocus] = useState<{ zone: DraftZone; instanceId: string } | null>(null);
   const editableBuilder = responsiveContext === "builder" && !fixedPool;
   const [filter, setFilter] = useState<DraftWorkspaceFilter>("deck");
@@ -685,7 +691,6 @@ export function DraftWorkspace({
       ? moveFocus.instanceId
       : undefined,
     onCrossZoneFocus: (destination: DraftZone, instanceId: string) => {
-      if (editableBuilder && destination === "deck") setBuilderDeckOpen(true);
       if (!editableBuilder && destination === "sideboard" && sideboardCollapsed && !desktopWorkspace) {
         toggleSideboard();
       }
@@ -698,12 +703,27 @@ export function DraftWorkspace({
       setMoveFocus(null);
     }
   }, [moveFocus, normalized]);
-  const crossZoneDirection = editableBuilder && desktopWorkspace ? "horizontal" : "vertical";
+  const portraitBuilder = editableBuilder && tabletPortraitLayout;
+  const landscapeBuilder = editableBuilder && tabletLandscapeLayout;
+  const crossZoneDirection = editableBuilder && (desktopWorkspace || landscapeBuilder)
+    ? "horizontal"
+    : "vertical";
+  const publishEditableBoardChange = (next: DraftWorkspaceState) => {
+    if (onWorkspaceChange(next) === false) return false;
+    if (portraitBuilder && Object.entries(next.placements).some(([id, placement]) => (
+      placement.zone === "deck" && normalized.placements[id]?.zone === "sideboard"
+    ))) {
+      setBuilderDeckOpen(true);
+    }
+    return true;
+  };
   const deck = (
     <section
       aria-label={t("workspace.zone.deck")}
       data-zone="deck"
-      className={builderCompact
+      className={editableBuilder && tabletLayout
+        ? "min-w-0 shrink-0"
+        : builderCompact
         ? "flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
         : builderPhonePortraitLayout
         ? "min-w-0 shrink-0"
@@ -730,7 +750,7 @@ export function DraftWorkspace({
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
           oppositeZonePreferences={preferences.sideboard}
-          onWorkspaceChange={onWorkspaceChange}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
           onPreferencesChange={(next) => setBoardPreferences("deck", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
@@ -836,10 +856,19 @@ export function DraftWorkspace({
     </section>
   );
   const editableBoards = (
-    <div data-workspace-composition="pool-first" className={desktopWorkspace
-      ? "grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 overflow-y-auto"
-      : "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto"}>
-      <section aria-label={t("workspace.zone.sideboard")} data-zone="sideboard" className="min-w-0">
+    <div
+      data-workspace-composition="pool-first"
+      className={portraitBuilder
+        ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+        : `grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 ${landscapeBuilder
+          ? "flex-1 overflow-hidden"
+          : "overflow-y-auto"}`}
+    >
+      <section
+        aria-label={t("workspace.zone.sideboard")}
+        data-zone="sideboard"
+        className={tabletLayout ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain" : "min-w-0"}
+      >
         <CardPoolBoard
           {...boardFocus("sideboard")}
           grants={grants}
@@ -853,7 +882,7 @@ export function DraftWorkspace({
           oppositeZonePreferences={preferences.deck}
           cardPreviewMode={cardPreviewMode}
           cardPreviewHoverDelayMs={0}
-          onWorkspaceChange={onWorkspaceChange}
+          onWorkspaceChange={portraitBuilder ? publishEditableBoardChange : onWorkspaceChange}
           onPreferencesChange={(next) => setBoardPreferences("sideboard", next)}
           interactionLocked={interactionLocked}
           dragController={dragController}
@@ -868,22 +897,38 @@ export function DraftWorkspace({
             ? workspaceDragProjectionTarget : undefined}
         />
       </section>
-      <div data-builder-deck-rail className="flex min-w-0 flex-col gap-2">
-        {desktopWorkspace && (
+      {portraitBuilder ? (
+        <div data-builder-deck-rail className="flex max-h-[calc(45dvh_+_3.5rem)] min-h-0 shrink-0 flex-col border-t border-jade/30 bg-slate-950">
+          <div id={deckPanelId} hidden={!builderDeckOpen} className="max-h-[45dvh] min-h-0 overflow-y-auto overscroll-contain">
+            {builderDeckOpen && <>{deckSummary}{deck}</>}
+          </div>
+          <button
+            type="button"
+            aria-controls={deckPanelId}
+            aria-expanded={builderDeckOpen}
+            aria-labelledby={deckBarLabelId}
+            aria-describedby={tabletDeckBarStatus ? deckBarStatusId : undefined}
+            className="flex min-h-11 w-full shrink-0 items-center gap-3 bg-jade/10 px-4 py-2 text-left text-fg hover:bg-jade/15 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-jade"
+            onClick={() => setBuilderDeckOpen((open) => !open)}
+          >
+            <span id={deckBarLabelId} className="shrink-0 font-display text-sm font-semibold">
+              {t("workspace.deckBar", { count: counts.deck })}
+            </span>
+            <span id={deckBarStatusId} className="min-w-0 flex-1 text-xs text-fg-muted">
+              {tabletDeckBarStatus}
+            </span>
+            <span aria-hidden="true" className={`size-2 shrink-0 border-b-2 border-r-2 border-jade ${builderDeckOpen ? "rotate-45" : "-rotate-[135deg]"}`} />
+          </button>
+        </div>
+      ) : (
+        <div data-builder-deck-rail className={`flex min-w-0 flex-col gap-2 ${landscapeBuilder ? "min-h-0 overflow-y-auto overscroll-contain" : ""}`}>
           <h2 className="px-2 pt-2 font-display text-sm font-semibold text-fg">
             {t("workspace.count.deck", { count: counts.deck })}
           </h2>
-        )}
-        {tabletLayout && (
-          <button type="button" aria-expanded={builderDeckOpen}
-            className="min-h-11 text-left"
-            onClick={() => setBuilderDeckOpen(!builderDeckOpen)}>
-            {t("workspace.count.deck", { count: counts.deck })}
-          </button>
-        )}
-        {deckSummary}
-        {(desktopWorkspace || builderDeckOpen) && deck}
-      </div>
+          {deckSummary}
+          {deck}
+        </div>
+      )}
     </div>
   );
   const editablePhone = (

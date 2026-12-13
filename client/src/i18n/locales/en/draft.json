@@ -251,6 +251,7 @@
   },
   "workspace": {
     "locked": "Pick in progress.",
+    "deckBar": "Deck {{count}}",
     "shell": { "label": "Deck workspace", "show": "Show Deck workspace", "hide": "Hide deck workspace", "title": "Build your deck" },
     "view": { "label": "Workspace view", "board": "Board", "compact": "Compact" },
     "preview": { "label": "Card preview", "none": "None", "follow": "Follow", "side": "Side", "shift": "Shift" },

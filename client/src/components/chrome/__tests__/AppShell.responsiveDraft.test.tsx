@@ -11,7 +11,7 @@ import {
   type DraftShellTopAction,
 } from "../ShellContext";
 
-const chromeControlProps: Array<{ hideVolume?: boolean; hideLanguage?: boolean }> = [];
+const chromeControlProps: Array<{ hideVolume?: boolean; hideLanguage?: boolean; fullscreenInTopRow?: boolean }> = [];
 const phoneActionClick = vi.fn();
 const pauseActionClick = vi.fn();
 const endActionClick = vi.fn();
@@ -28,7 +28,7 @@ vi.mock("../../../hooks/useChangelog", () => ({
 vi.mock("../../menu/MenuParticles", () => ({ SceneParticles: () => null }));
 vi.mock("../../modal/WhatsNewModal", () => ({ WhatsNewModal: () => null }));
 vi.mock("../CardDataLoadingBar", () => ({ CardDataLoadingBar: () => null }));
-vi.mock("../ChromeControls", () => ({ ChromeControls: (props: { hideVolume?: boolean; hideLanguage?: boolean }) => {
+vi.mock("../ChromeControls", () => ({ ChromeControls: (props: { hideVolume?: boolean; hideLanguage?: boolean; fullscreenInTopRow?: boolean }) => {
   chromeControlProps.push(props);
   return <div data-testid="chrome-controls" />;
 } }));
@@ -128,6 +128,7 @@ describe("AppShell responsive draft chrome", () => {
     expect(screen.getByTestId("chrome-controls")).toBeInTheDocument();
     expect(chromeControlProps[chromeControlProps.length - 1]).toMatchObject({
       hideVolume: true,
+      fullscreenInTopRow: true,
       hideLanguage: true,
     });
 
@@ -138,6 +139,7 @@ describe("AppShell responsive draft chrome", () => {
       .toEqual(["Home", "End Draft"]);
     expect(screen.queryByRole("button", { name: "Pod Draft in Progress" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Pause Draft" })).not.toBeInTheDocument();
+    expect(chromeControlProps.at(-1)?.fullscreenInTopRow).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Hide progress" }));
     await waitFor(() => expect(document.querySelector("[data-shell-draft-steps]")).not.toBeInTheDocument());
@@ -172,6 +174,7 @@ describe("AppShell responsive draft chrome", () => {
     expect(document.querySelectorAll("[data-step-arrow]")).toHaveLength(0);
     expect(chromeControlProps[chromeControlProps.length - 1]).toMatchObject({
       hideVolume: false,
+      fullscreenInTopRow: false,
       hideLanguage: false,
     });
 

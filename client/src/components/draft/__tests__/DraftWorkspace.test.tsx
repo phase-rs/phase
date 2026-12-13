@@ -3431,35 +3431,46 @@ describe("editable Pool-first board", () => {
     second: { zone: "sideboard", row: 0, column: 0, order: 1 },
   });
 
-  it("transfers keyboard focus with the exact copy in both horizontal directions", () => {
-    const workspaceChanges = vi.fn();
-    const { container } = render(<StatefulWorkspace
-      cards={cards} initialWorkspace={initialWorkspace}
-      initialPreferences={createDefaultDraftWorkspacePreferences()}
-      workspaceChanges={workspaceChanges} responsiveLayout="desktop" responsiveContext="builder" poolFirst
-    />);
-    expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Visual builder" })).toBeNull();
-    const cardIn = (zone: string) => container.querySelector<HTMLButtonElement>(
-      `[data-zone="${zone}"] [data-instance-id="second"] > button`,
-    )!;
-    const modifier = { ctrlKey: true, shiftKey: true };
-    cardIn("sideboard").focus();
-    fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowLeft" });
-    expect(workspaceChanges).not.toHaveBeenCalled();
-    expect(cardIn("sideboard")).toHaveFocus();
+  it.each(["desktop", "tablet-landscape"] as const)(
+    "transfers keyboard focus with the exact copy in both horizontal directions on %s", (responsiveLayout) => {
+      const workspaceChanges = vi.fn();
+      const { container } = render(<StatefulWorkspace
+        cards={cards} initialWorkspace={initialWorkspace}
+        initialPreferences={createDefaultDraftWorkspacePreferences()}
+        workspaceChanges={workspaceChanges} responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      />);
+      expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Visual builder" })).toBeNull();
+      if (responsiveLayout === "tablet-landscape") {
+        const composition = container.querySelector<HTMLElement>('[data-workspace-composition="pool-first"]')!;
+        expect(composition).toHaveClass("grid", "grid-cols-[minmax(0,2fr)_minmax(0,1fr)]");
+        const pool = within(composition).getByRole("region", { name: "Pool" });
+        const deck = within(composition).getByRole("region", { name: "Deck" });
+        expect(pool).toHaveClass("overflow-y-auto");
+        expect(deck.parentElement).toHaveClass("overflow-y-auto");
+        expect(pool.nextElementSibling).toBe(deck.parentElement);
+        expect(screen.queryByRole("button", { name: /^Deck/ })).not.toBeInTheDocument();
+      }
+      const cardIn = (zone: string) => container.querySelector<HTMLButtonElement>(
+        `[data-zone="${zone}"] [data-instance-id="second"] > button`,
+      )!;
+      const modifier = { ctrlKey: true, shiftKey: true };
+      cardIn("sideboard").focus();
+      fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowLeft" });
+      expect(workspaceChanges).not.toHaveBeenCalled();
+      expect(cardIn("sideboard")).toHaveFocus();
 
-    fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowRight" });
-    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("deck");
-    expect(cardIn("deck")).toHaveFocus();
-    fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowRight" });
-    expect(workspaceChanges).toHaveBeenCalledOnce();
-    expect(cardIn("deck")).toHaveFocus();
+      fireEvent.keyDown(cardIn("sideboard"), { ...modifier, key: "ArrowRight" });
+      expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("deck");
+      expect(cardIn("deck")).toHaveFocus();
+      fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowRight" });
+      expect(workspaceChanges).toHaveBeenCalledOnce();
+      expect(cardIn("deck")).toHaveFocus();
 
-    fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowLeft" });
-    expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
-    expect(cardIn("sideboard")).toHaveFocus();
-  });
+      fireEvent.keyDown(cardIn("deck"), { ...modifier, key: "ArrowLeft" });
+      expect(lastWorkspaceChange(workspaceChanges).placements.second.zone).toBe("sideboard");
+      expect(cardIn("sideboard")).toHaveFocus();
+    });
 
   it("drops into the empty Deck and back through registered pointer geometry", () => {
     const workspaceChanges = vi.fn();
@@ -3533,25 +3544,34 @@ describe("editable Pool-first board", () => {
     expect(focusedCopy("sideboard")).toHaveFocus();
   });
 
-  it.each(["tablet-portrait", "tablet-landscape"] as const)("opens and closes the Deck on %s", (responsiveLayout) => {
+  it("keeps the tablet portrait Deck bar available when collapsed or after moving a card", () => {
     const preferenceChanges = vi.fn();
     const { container } = render(<StatefulWorkspace
       cards={cards} initialWorkspace={initialWorkspace}
       initialPreferences={preferences({ explicitView: "compact" })}
       preferenceChanges={preferenceChanges}
-      responsiveLayout={responsiveLayout} responsiveContext="builder" poolFirst
+      responsiveLayout="tablet-portrait" responsiveContext="builder" poolFirst
     />);
-    const toggle = screen.getByRole("button", { name: "Deck (0 cards)" });
+    const toggle = screen.getByRole("button", { name: "Deck 0" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveClass("min-h-11");
+    expect(toggle.parentElement).toHaveClass("shrink-0");
+    expect(container.querySelector('[data-zone="sideboard"]')).toHaveClass("overflow-y-auto");
     expect(container.querySelector('[data-zone="deck"]')).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
-    expect(container.querySelector('[data-zone="deck"]')).toBeVisible();
+    const deck = screen.getByRole("region", { name: "Deck" });
+    expect(deck).toBeVisible();
+    expect(deck.parentElement).toHaveClass("max-h-[45dvh]", "overflow-y-auto");
     expect(screen.queryByRole("button", { name: "Text builder" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Visual builder" })).toBeNull();
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(preferenceChanges).not.toHaveBeenCalled();
     expect(container.querySelector('[data-zone="deck"]')).toBeNull();
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-instance-id="second"] > button')!);
+    expect(toggle).toHaveAccessibleName("Deck 1");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "Deck" }).querySelector('[data-instance-id="second"]')).toBeVisible();
   });
 });

@@ -5,7 +5,7 @@ const SET_NAME = "Proof Set";
 const SPELLS = ["Walking Corpse", "Grizzly Bears", "Wind Drake", "Silvercoat Lion"];
 const NONBASIC = "Evolving Wilds";
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
-/** Each booster of the set: four commons. */
+/** Each booster of the set: one nonbasic land and three creatures. */
 const CARDS_PER_BOOSTER = 4;
 
 /** The set's draft-pools.json entry. */
@@ -25,12 +25,12 @@ function draftPools(): Record<string, unknown> {
       pack_variants_total_weight: 1,
       sheets: {
         land: {
-          cards: [{ name: NONBASIC, set_code: SET_CODE, collector_number: "5", rarity: "common", weight: 1 }],
+          cards: [{ name: NONBASIC, set_code: SET_CODE, collector_number: "5", rarity: "common", weight: 1, type_line: "Land" }],
           total_weight: 1, foil: false, balance_colors: false,
         },
         common: {
           cards: SPELLS.map((name, index) => ({
-            name, set_code: SET_CODE, collector_number: String(index + 1), rarity: "common", weight: 1,
+            name, set_code: SET_CODE, collector_number: String(index + 1), rarity: "common", weight: 1, type_line: "Creature",
           })),
           total_weight: SPELLS.length,
           foil: false,
@@ -106,13 +106,27 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "
 }
 
 async function drag(page: Page, source: Locator, target: Locator) {
-  await source.scrollIntoViewIfNeeded();
-  const from = await source.boundingBox();
-  const to = await target.boundingBox();
-  if (!from || !to) throw new Error("Missing workspace drag geometry");
-  await page.mouse.move(from.x + from.width / 2, from.y + Math.min(from.height / 2, 6));
+  const hitPoint = (locator: Locator, inset: number) => locator.evaluate((element, inset) => {
+    const rect = element.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const top = Math.max(0, rect.top);
+    const bottom = Math.min(window.innerHeight, rect.bottom);
+    if (bottom <= top) return null;
+    const y = top + Math.min((bottom - top) / 2, inset);
+    return element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+  }, inset);
+
+  const activation = source.locator(":scope > button");
+  await activation.scrollIntoViewIfNeeded();
+  if (!await hitPoint(target, 24)) {
+    await target.evaluate((element) => element.scrollIntoView({ block: "nearest", inline: "nearest" }));
+  }
+  const from = await hitPoint(activation, 6);
+  const to = await hitPoint(target, 24);
+  if (!from || !to) throw new Error("Workspace drag requires a visible source and drop point");
+  await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(to.x + to.width / 2, to.y + Math.min(to.height / 2, 24), { steps: 8 });
+  await page.mouse.move(to.x, to.y, { steps: 8 });
   await page.mouse.up();
 }
 
@@ -188,11 +202,12 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
       const addSpell = page.getByRole("button", { name: /^Move (Walking Corpse|Grizzly Bears|Wind Drake|Silvercoat Lion) to Deck$/ }).first();
       await addSpell.tap();
       await deckTab.tap();
+      // The two physical copies contribute one land and one spell.
       await addForests(page, 37);
       const forest = page.locator('[data-land-row="Forest"]');
       const submit = dock.getByRole("button", { name: "Submit Deck" });
       await expect(dock).toContainText("39 / 40 cards");
-      await expect(dock).toContainText("38 lands");
+      await expect(dock).toContainText("1 spell + 38 lands");
       await expect(dock).toContainText("1 more needed");
       await expect(submit).toBeDisabled();
       await forest.getByRole("button", { name: "Add Forest" }).tap();
@@ -205,12 +220,43 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
       await expect(submit).toBeEnabled();
       await forest.getByRole("button", { name: "Remove Forest" }).tap();
       await expect(forest).toContainText("37");
-      await expect(dock).toContainText("38 lands");
+      await expect(dock).toContainText("1 spell + 38 lands");
       await expect(submit).toBeDisabled();
       await forest.getByRole("button", { name: "Add Forest" }).tap();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await submit.tap();
       await expect(page.getByRole("button", { name: /^Full Run/ })).toBeVisible();
+    });
+  });
+}
+
+for (const { orientation, viewport } of [
+  { orientation: "portrait", viewport: { width: 768, height: 1024 } },
+  { orientation: "landscape", viewport: { width: 1024, height: 768 } },
+] as const) {
+  test.describe(`Sealed tablet ${orientation}`, () => {
+    test.use({ viewport, hasTouch: true, isMobile: true });
+    test("shows the updated Deck count without scrolling", async ({ page }) => {
+      await startBuilder(page, "Sealed", "touch");
+      const builder = page.locator(`[data-responsive-builder-layout="tablet-${orientation}"]`);
+      const pool = builder.locator('[data-zone="sideboard"]');
+      const deck = builder.locator('[data-zone="deck"]');
+      const count = (cards: number) => orientation === "portrait"
+        ? builder.getByRole("button", { name: `Deck ${cards}`, exact: true })
+        : builder.getByRole("heading", { name: `Deck (${cards} ${cards === 1 ? "card" : "cards"})`, exact: true });
+
+      await expect(count(0)).toBeInViewport({ ratio: 1 });
+      if (orientation === "portrait") await expect(count(0)).toHaveAttribute("aria-expanded", "false");
+      const card = pool.locator("[data-instance-id]").first();
+      const id = await card.getAttribute("data-instance-id");
+      const activation = card.locator(":scope > button");
+      // Use the exposed top edge of a card in a stack, without scrolling the Pool.
+      const box = await activation.boundingBox();
+      if (!box) throw new Error("Missing tablet Pool card");
+      await page.touchscreen.tap(box.x + 12, box.y + 6);
+      await expect(count(1)).toBeInViewport({ ratio: 1 });
+      if (orientation === "portrait") await expect(count(1)).toHaveAttribute("aria-expanded", "true");
+      await expect(deck.locator(`[data-instance-id="${id}"]`)).toBeVisible();
     });
   });
 }

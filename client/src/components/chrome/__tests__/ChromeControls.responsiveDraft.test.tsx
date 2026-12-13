@@ -16,13 +16,14 @@ describe("ChromeControls responsive draft visibility", () => {
   afterEach(cleanup);
 
   it("hides Volume and Language but retains Account and Settings for phone draft chrome", () => {
-    render(<ChromeControls hideVolume hideLanguage />);
+    render(<ChromeControls hideVolume hideLanguage fullscreenInTopRow />);
 
     expect(screen.queryByTestId("volume-control")).not.toBeInTheDocument();
     expect(screen.queryByTestId("language-flag")).not.toBeInTheDocument();
     expect(screen.getByTestId("account-control")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByTestId("fullscreen-control")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Settings" }).parentElement)
+      .toContainElement(screen.getByTestId("fullscreen-control"));
   });
 
   it("shows Volume and Language by default", () => {

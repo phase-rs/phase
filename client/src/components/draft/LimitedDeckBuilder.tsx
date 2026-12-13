@@ -1163,6 +1163,7 @@ function WorkspaceDeckBuilder({
       {displayedSubmissionError}
     </p>
   );
+  const tabletPortraitDeckBar = poolChangesEnabled && responsiveLayout === "tablet-portrait";
   const workspaceBoard = (
     <DraftWorkspace
       pool={pool}
@@ -1185,8 +1186,11 @@ function WorkspaceDeckBuilder({
           <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} presentation="compact" />
         </aside>
       )}
+      tabletDeckBarStatus={tabletPortraitDeckBar && (
+        <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} compact />
+      )}
       deckSummary={<>
-        <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />
+        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />}
         {deckNames.length === 0 && <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>}
         {clearFeedback}
         {!tabletLayout && desktopSubmitControl}
@@ -1564,26 +1568,39 @@ function WorkspaceDeckBuilder({
 
 // ── Deck status bar ─────────────────────────────────────────────────────
 
-function DeckStatus({ total, lands, min, className }: { total: number; lands?: number; min: number; className?: string }) {
+function DeckStatus({ total, lands, min, className, compact = false }: {
+  total: number;
+  lands?: number;
+  min: number;
+  className?: string;
+  compact?: boolean;
+}) {
   const { t } = useTranslation("draft");
   const valid = total >= min;
   const remaining = Math.max(0, min - total);
   const pct = Math.min(100, (total / min) * 100);
 
+  const count = <>{total} <span className="text-white/40">{t("limitedDeck.cardCount", { min })}</span></>;
+  const breakdown = lands === undefined ? null : (
+    <span>{t("limitedDeck.spellCount", { count: total - lands })} + {t("limitedDeck.landCount", { count: lands })}</span>
+  );
+  const status = valid
+    ? <span className="font-medium text-emerald-300">{t("limitedDeck.readyToSubmit")}</span>
+    : <span className="text-white/55">{t("limitedDeck.moreNeeded", { count: remaining })}</span>;
+
+  if (compact) {
+    return <span data-deck-status className="flex flex-wrap items-baseline gap-x-3">
+      <span className="text-fg">{count}</span>
+      {breakdown}
+      {status}
+    </span>;
+  }
+
   return (
     <div data-deck-status className={`rounded-[16px] border border-white/10 bg-black/18 px-4 py-3 backdrop-blur-md ${className ?? ""}`}>
       <div className="flex items-baseline justify-between">
-        <span className="text-sm font-medium text-white">
-          {total} <span className="text-white/40">{t("limitedDeck.cardCount", { min })}</span>
-        </span>
-        <span className="text-xs text-white/45">
-          {lands !== undefined && <>{t("limitedDeck.spellCount", { count: total - lands })} + {t("limitedDeck.landCount", { count: lands })}</>}
-          {valid ? (
-            <span className="ml-2 font-medium text-emerald-300">{t("limitedDeck.readyToSubmit")}</span>
-          ) : (
-            <span className="ml-2 text-white/55">{t("limitedDeck.moreNeeded", { count: remaining })}</span>
-          )}
-        </span>
+        <span className="text-sm font-medium text-white">{count}</span>
+        <span className="text-xs text-white/45">{breakdown}<span className="ml-2">{status}</span></span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-white/8">
         <div
