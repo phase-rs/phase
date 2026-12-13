@@ -360,8 +360,11 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
       const deadline = performance.now() + 3000;
       const sample = () => {
         const y = el.getBoundingClientRect().y;
-        if (!el.isConnected || y >= homeY - 1 || performance.now() > deadline) return;
-        if (y > lastY + 0.25) {
+        if (!el.isConnected || performance.now() > deadline) return;
+        // The arrival frame is read for the bar too: a slow machine can step straight past the
+        // overlap. The fan is judged only on the way, since later neighbours cover a resting card.
+        const home = y >= homeY - 1;
+        if (home || y > lastY + 0.25) {
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
@@ -381,7 +384,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
                 const handFace = node.closest("[data-hand-card-face]");
                 return handFace !== null && handFace !== face;
               });
-              if (neighbor >= 0) {
+              if (neighbor >= 0 && !home) {
                 seen.overlappingFan = true;
                 if (neighbor < moving) seen.wrongOrder = true;
               }
@@ -389,7 +392,7 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
           }
         }
         lastY = y;
-        requestAnimationFrame(sample);
+        if (!home) requestAnimationFrame(sample);
       };
       requestAnimationFrame(sample);
     }, { capture: true, once: true });
