@@ -50,6 +50,10 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   });
 }
 
+/** Whether a subtree that came or went holds a battlefield card. */
+const holdsCard = (node: Node) =>
+  node instanceof Element && (node.matches("[data-permanent-card]") || node.querySelector("[data-permanent-card]") !== null);
+
 /**
  * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
  * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
@@ -92,8 +96,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a
-        // padded row is decided again only when the rail, the row or its cards have changed.
-        const question = [box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round).join();
+        // padded row is decided again only when the rail, the row, its columns or its cards have changed.
+        const question = [
+          ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
+          ...Array.from(row.querySelectorAll("[data-flex-zone]"), (column) => column.className),
+        ].join();
         if (row.dataset.railPadded === question) continue;
         const before = row.style.paddingRight;
         row.style.paddingRight = "";
@@ -111,7 +118,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         row.style.paddingRight = padding;
         if (padding) row.dataset.railPadded = question;
         else delete row.dataset.railPadded;
-        if (padding !== before) delete row.dataset.railCrowded;
+        // Whatever changed may have left room for the support cards' own width again.
+        delete row.dataset.railCrowded;
       }
       // Where the support cards' own width would push the row's end back under the rail, let them wrap.
       for (const row of rows()) {
@@ -186,14 +194,18 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       return true;
     };
 
-    // A card arriving or leaving need not resize its row.
+    // A card arriving or leaving need not resize its row, nor a column the layout editor realigns.
     let settle = 0;
-    const arrived = new MutationObserver(() => {
+    const arrived = new MutationObserver((records) => {
+      // Flashes and effects mount and leave all game long: only cards and columns matter here.
+      if (!records.some((record) => record.type === "attributes"
+        ? (record.target as Element).matches("[data-flex-zone]")
+        : [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
       schedule();
       window.clearTimeout(settle);
       settle = window.setTimeout(schedule, SETTLE_MS);
     });
-    arrived.observe(area, { childList: true, subtree: true });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
 
     resized.observe(area);
     reserve();
