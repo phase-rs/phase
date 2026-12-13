@@ -1540,6 +1540,8 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
       const seen = await page.evaluate(async ({ seat, attackerIds, peak }) => {
         const area = document.querySelector<HTMLElement>(`[data-testid="player-area-${seat}"]`)!;
         const crossings: string[] = [];
+        const strays: string[] = [];
+        let arrows = 0;
         let corner = 0;
         let turned = 0;
         let slid = 0;
@@ -1570,6 +1572,16 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
             if (angle > 0.01 && Math.abs(angle - 8) > 0.1) crossings.push(`card ${card.dataset.permanentCard}: turned ${angle.toFixed(2)} degrees, not 8`);
           }
           turned = Math.max(turned, tilted);
+        }
+        // The attack chevrons are part of their card: none reaches past it, so none reaches into another seat.
+        for (const arrow of Array.from(area.querySelectorAll<HTMLElement>("[data-attack-arrow]"))) {
+          const own = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
+          const at = arrow.getBoundingClientRect();
+          if (!at.width) continue;
+          arrows++;
+          const seatBox = area.getBoundingClientRect();
+          const past = Math.max(own.left - at.left, own.top - at.top, at.right - own.right, at.bottom - own.bottom, seatBox.top - at.top, at.bottom - seatBox.bottom);
+          if (past > 0.5) strays.push(`${arrow.dataset.attackArrow} chevrons: ${past.toFixed(1)}px past their card or seat`);
         }
         // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
         const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
@@ -1611,8 +1623,10 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
           });
           if (!blocked && Math.abs(step * toward - expected) > 1.5) short.push(`card ${id}: stepped ${(step * toward).toFixed(1)}px of ${expected}px (room ${room.toFixed(1)})`);
         }
-        return { crossings, turned, slid, corner, overlaps, short };
+        return { crossings, turned, slid, corner, overlaps, short, strays, arrows };
       }, { seat: attackingSeat, attackerIds, peak: springPeakMultiplier(PERMANENT_SPRING) });
+      expect(seen.arrows, "each attacker shows its chevrons").toBeGreaterThanOrEqual(3);
+      expect(seen.strays, "the chevrons stay on their own card").toEqual([]);
       // Serra Angel has vigilance and stays upright: the other two attackers turn.
       expect(seen.turned, "the tapped attackers are turned").toBeGreaterThanOrEqual(2);
       expect(seen.crossings.slice(0, 5)).toEqual([]);

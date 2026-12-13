@@ -1835,7 +1835,9 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   );
 });
 
-/** Two sharp chevrons pointing out of the attacking card's leading edge. */
+/** Two sharp chevrons inside the attacking card's leading edge, pointing the way it attacks. Nothing of them reaches past the card:
+ * a front-row card sits against the line between the seats. They lie over the card's face and under its badges, and stay clear of the
+ * corners, where the power and toughness are. */
 function AttackArrow({ upward }: { upward: boolean }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
@@ -1845,13 +1847,13 @@ function AttackArrow({ upward }: { upward: boolean }) {
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[4%] z-0 ${upward ? "-top-[34%] bottom-[94%]" : "-bottom-[34%] top-[94%] rotate-180"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-0 bottom-[76%]" : "bottom-0 top-[76%] rotate-180"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}
       transition={{ duration: 0.2, ease: "easeOut" }}
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="block h-full w-full overflow-visible">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="block h-full w-full">
         <defs>
           <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0" stopColor="#d9fbff" stopOpacity="0.9" />
