@@ -60,11 +60,11 @@ function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: Review
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const onStack = scene === "stack" || scene === "stack-creature";
   const trigger = scene === "stack-creature" ? { ...invasionTrigger, targets: [{ Object: 100 + seats }] } : invasionTrigger;
-  const auraIds = (seat: number) => Array.from({ length: auraCount }, (_, index) => 150 + seat * 10 + index);
+  const auraIds = (seat: number) => Array.from({ length: auraCount }, (_, index) => aura[attachmentZone].idBase + seat * 10 + index);
   const aura = {
-    lands: { card: "wild growth", hostBase: 110 },
-    support: { card: "relic bind", hostBase: 120 },
-    battle: { card: "faith's fetters", hostBase: 130 },
+    lands: { card: "wild growth", hostBase: 110, idBase: 150 },
+    support: { card: "relic bind", hostBase: 120, idBase: 150 },
+    battle: { card: "faith's fetters", hostBase: 130, idBase: 300 },
   } as const;
   const objects = [
     boardObject(scene === "bolt" ? "lightning bolt" : "forest", 1, 0, "Hand"),
@@ -3273,19 +3273,22 @@ async function measureDock(page: Page): Promise<DockMeasure> {
 }
 
 const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
-for (const [seats, anchor, dx, dy] of [
-  [4, "opponentPiles", -240, 0],
-  [4, "multiplayer", 0, -48],
-  [2, "oneVsOne", 84, 0],
+for (const [seats, anchor, dx, dy, width, height] of [
+  [4, "opponentPiles", -240, 0, 1920, 1080],
+  [4, "opponentPiles", -240, 0, 1180, 820],
+  [4, "multiplayer", 0, -48, 1920, 1080],
+  [2, "oneVsOne", 84, 0, 1920, 1080],
 ] as const) {
-  test(`opponent command dock stays inline with a saved ${anchor} offset (${seats} seats)`, async ({ page }) => {
-    // At 1180×820 the old inline dock can graze four-seat tabs even without a
-    // customization. Use the wide desktop where the inline dock clears them.
-    await page.setViewportSize({ width: 1920, height: 1080 });
+  // At 1180×820 the in-area dock grazes the four-seat tabs with or without a saved offset, so
+  // that size asserts only that no permanent is under it.
+  const wide = width === 1920;
+  test(`opponent command dock stays inline with a saved ${anchor} offset (${seats} seats, ${width}x${height})`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     const offset = { dx, dy };
     await loadBoard(page, {
       ...dockScenes, seats, scene: "dock-board",
-      ...(anchor === "opponentPiles" ? { widgets: { opponentPiles: offset } } : { opponentHudByTableSize: { [anchor]: offset } }),
+      ...(anchor === "opponentPiles" ? { widgets: { opponentPiles: offset } }
+        : { opponentHudByTableSize: anchor === "multiplayer" ? { multiplayer: offset } : { oneVsOne: offset } }),
     });
     const area = page.getByTestId("player-area-1");
     const piles = page.locator('[data-flex-zone="opponentPiles"]');
@@ -3303,6 +3306,7 @@ for (const [seats, anchor, dx, dy] of [
       expect(m.docks).toBe(1);
       expect(m.card!.w, "the in-area commander has its old inline width").toBeCloseTo(m.cardWidthAt.old, 0);
       expect(m.stripPadding, "no dock-width reservation on the seat strip").toBe(seats === 4 ? 0 : null);
+      expect(m.rowPadding, "nor on the opponent's middle row").toBe(0);
       return m;
     };
 
@@ -3319,9 +3323,15 @@ for (const [seats, anchor, dx, dy] of [
     expect(y).toBeGreaterThanOrEqual(0);
     expect(x + w).toBeLessThanOrEqual(m.viewport.w);
     expect(y + h).toBeLessThanOrEqual(m.viewport.h);
-    expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
+    if (wide) expect(m.touching, "nothing meets the inline dock's painted box after editing").toEqual([]);
+    const underDock = await page.locator("[data-permanent-card]").evaluateAll((cards, d) => cards.flatMap((card) => {
+      const r = card.getBoundingClientRect();
+      return !card.closest("[data-command-dock]") && r.right > d.x && r.left < d.x + d.w && r.bottom > d.y && r.top < d.y + d.h
+        ? [card.getAttribute("data-permanent-card")] : [];
+    }), m.dock!);
+    expect(underDock, "no permanent is under the inline dock").toEqual([]);
 
-    if (anchor === "opponentPiles") {
+    if (anchor === "opponentPiles" && wide) {
       expect(x + w - (m.piles!.x + m.piles!.w), "the dock's right edge did not follow the piles left").toBeGreaterThan(100);
 
       // Drop the piles on their original anchor. Customize Layout saves a real

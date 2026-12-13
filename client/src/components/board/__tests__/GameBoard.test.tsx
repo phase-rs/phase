@@ -267,13 +267,13 @@ describe("GameBoard multiplayer layout", () => {
       legalActionsByObject: {},
     });
     const props = { effectiveMultiplayerBoardLayout: "focused" as const, oppHud: <div />, playerHud: <div /> };
-    // The reserve rides a box nested inside the painted row, so the row's own inline tap
-    // clearance stays in place and the dock's width is added to it.
+    // The reserve rides a box around the painted row: the row's own inline tap clearance stays
+    // in place with the dock's width added to it, and the row's fit zoom does not shrink it.
     const battleRow = () => {
       const row = screen.getByTestId("player-area-1")
         .querySelector<HTMLElement>('[data-opponent-paint-row="other"]');
       expect(row, "the focused opponent draws a Battle row").not.toBeNull();
-      return row!.firstElementChild as HTMLElement;
+      return row!.parentElement as HTMLElement;
     };
     const { rerender } = render(<GameBoard {...props} />);
     expect(battleRow().style.paddingRight, "no dock reserve, so no extra padding").toBe("");
