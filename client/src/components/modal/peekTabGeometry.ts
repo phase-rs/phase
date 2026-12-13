@@ -112,11 +112,11 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * that middle, with the hand button under the tab. There the tab is 44px tall
  * and placed from the bottom, like the things it has to clear: its top is 200px
  * above the bottom edge (and any bottom safe-area inset), so it ends above the
- * hand button on the row's highest line. From 375px of height it also starts
- * below the collapsed stack's tab; on a shorter screen, or over a home
- * indicator, it covers that tab's lower end and leaves the tab 44px of its own.
- * It never goes above the piles at the top, and a right safe-area inset moves it
+ * hand button on the row's highest line. It never goes above the piles at the
+ * top, and a right safe-area inset moves it
  * inside the safe area. It is 10px in rather than 12px there, so that its added
- * strip stays off an expanded stack's card. */
+ * strip stays off an expanded stack's card. A stack collapsed to its tab on the
+ * right shares that edge at a height the screen's size does not fix, so the
+ * restore tab then steps inward, past it. */
 export const PEEK_RESTORE_TAB =
-  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.625rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;
+  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.625rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [body:has([data-testid=stack-collapsed-tab][data-dock=right])_&]:[@media(max-height:499px)]:right-[calc(3rem_+_env(safe-area-inset-right,0px))] ${HIT_INWARD}`;

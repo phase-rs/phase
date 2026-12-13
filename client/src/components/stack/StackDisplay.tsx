@@ -836,6 +836,8 @@ export function StackDisplay({
               type="button"
               ref={toggleRef}
               data-testid="stack-collapsed-tab"
+              // The restore tab of a moved-aside dialog steps inside this one (`PEEK_RESTORE_TAB`).
+              data-dock={dockedLeft ? "left" : "right"}
               data-collapsed-peek={COLLAPSED_PEEK_PX}
               onClick={(event) => toggleCollapsed(event.currentTarget)}
               className={`pointer-events-auto absolute top-1/2 z-20 flex h-16 w-11 -translate-y-1/2 flex-col items-center justify-center gap-1 border border-white/12 bg-gray-950 text-gray-300 shadow-[0_8px_18px_rgba(0,0,0,0.36)] transition-colors hover:bg-gray-900 hover:text-white ${dockedLeft ? "right-0 rounded-r-[8px]" : "left-0 rounded-l-[8px]"}`}

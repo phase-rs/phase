@@ -8,7 +8,8 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
 // reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
-// On a screen under 500px tall the restore tab is 44px tall and placed from the bottom.
+// On a screen under 500px tall the restore tab is 44px tall and placed from the bottom, and it
+// steps inside the stack's tab while the stack is collapsed.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
 // must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
@@ -385,7 +386,7 @@ for (const inset of [0, 44]) {
       const tab = await probe(page, RESTORE);
       const stack = (await stackTab.boundingBox())!;
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
-      expect(tab.drawn.top, "the restore tab starts below the stack's tab").toBeGreaterThanOrEqual(stack.y + stack.height);
+      expect(tab.drawn.right, "the restore tab stands left of the stack's tab").toBeLessThanOrEqual(stack.x);
       if (inset) expect(tab.reach.right, "the restore tab is inside the safe area").toBeLessThanOrEqual(812 - inset);
       await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
@@ -395,14 +396,15 @@ for (const inset of [0, 44]) {
 }
 
 // A home indicator lifts the action rail, and so the restore tab, by the whole bottom inset, but
-// the stack's tab by only half of it: there, and on a shorter screen, the two share a few pixels.
+// the stack's tab by only half of it, and on a shorter screen the two sit at one height.
 for (const { width, height, right, bottom } of [
   { width: 812, height: 375, right: 44, bottom: 21 }, { width: 640, height: 360, right: 0, bottom: 0 },
+  { width: 640, height: 300, right: 0, bottom: 0 },
 ]) {
   test.describe(`coarse ${width}x${height} insets ${right}/${bottom} restore tab among its neighbours`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-    test("the stack's tab keeps 44px of its own and the wrapped hand button stays clear", async ({ page, context }) => {
+    test("the restore tab stands clear of the stack's tab and of the wrapped hand button", async ({ page, context }) => {
       const panics = await load(page, withStack(discard(2)));
       const cdp = await context.newCDPSession(page);
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right, bottom } });
@@ -419,9 +421,9 @@ for (const { width, height, right, bottom } of [
       const stack = (await stackTab.boundingBox())!;
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
       expect(tab.drawn.h, "the restore tab is 44px tall").toBeCloseTo(44, 0);
-      expect(Math.min(stack.y + stack.height, tab.drawn.top) - stack.y, "the stack's tab keeps 44px clear above it")
-        .toBeGreaterThanOrEqual(44);
-      // Its left edge, which the dialog moved out of the way does not cover.
+      expect(tab.drawn.right, "the restore tab stands left of the stack's tab").toBeLessThanOrEqual(stack.x);
+      expect(tab.stolen, "its added area covers no control").toEqual([]);
+      // Its left end, which the dialog moved out of the way does not cover.
       await page.touchscreen.tap(stack.x + 4, stack.y + 8);
       await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "a touch opens the stack").toBeVisible();
       await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
