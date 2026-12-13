@@ -702,21 +702,6 @@ test("a dense hand hands a low hover from its first card to the second", async (
   expect((await layers())[0]).toBe("resting");
 });
 
-/** The lowest point of hand card `index` at `x`, clear of the bar. */
-async function paintedAtX(page: Page, x: number, index: number) {
-  return page.evaluate(({ x, index }) => {
-    const card = document.querySelectorAll<HTMLElement>("[data-hand-card]")[index];
-    const bar = document.querySelector<HTMLElement>("[data-player-bar-layout]");
-    if (!card || !bar) return null;
-    const bounds = card.getBoundingClientRect();
-    const barTop = bar.getBoundingClientRect().top;
-    for (let y = Math.min(bounds.bottom, barTop) - 4; y > bounds.top + 8; y -= 2) {
-      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
-    }
-    return null;
-  }, { x, index });
-}
-
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
   // With motion on: a reduced-motion readout draws no amount at all.
   await load(page, 1280, 800, "closed", 7, 2, "no-preference");
