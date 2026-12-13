@@ -21,6 +21,7 @@ pub mod oracle_diagnostic;
 pub mod phase;
 pub mod player;
 pub mod replacements;
+pub mod source_zone;
 pub mod statics;
 pub mod stickers;
 pub mod text_grammar;

@@ -22802,6 +22802,27 @@ fn optional_conjunction_head(
             prefix.record_move(departed, destination);
             Some((prefix, ConjunctionHeadFunding::Unfunded))
         }
+        // CR 608.2c + CR 608.2f + CR 118.12: the counted pick head of "you may
+        // exile this spell and four cards named …" (Sphinx's Approach). The
+        // pick gathers the controller's selection first; the committed source
+        // exile is the next step, so the shared walk below judges whether the
+        // source can still be moved when the option is accepted (a spell whose
+        // owner left the game can no longer be exiled, CR 800.4a, so a stale
+        // acceptance resolves declined instead of committing the pick).
+        Effect::ChangeZone {
+            origin: Some(Zone::Graveyard),
+            destination: Zone::Exile,
+            target: TargetFilter::Typed(_),
+            up_to: false,
+            ..
+        } if ability.multi_target.is_some()
+            && ability
+                .sub_ability
+                .as_deref()
+                .is_some_and(change_zone::is_committed_source_exile_continuation) =>
+        {
+            Some((prefix, ConjunctionHeadFunding::Unfunded))
+        }
         // CR 118.12 + CR 119.4: "you may pay N life and <B>" — paying life
         // moves no object.
         Effect::PayCost {
@@ -23068,6 +23089,20 @@ fn conjunct_steps_are_infeasible(
                 target: target @ (TargetFilter::SelfRef | TargetFilter::TriggeringSource),
                 ..
             } => {
+                // CR 800.4a + CR 118.12: the committed self-exile of a spell
+                // ("exile this spell") names the resolving spell itself. Once
+                // its owner leaves the game, the departure sweep keeps the card
+                // only as an exile record — no longer the resolving spell — so
+                // the payment can't be made in full and the option is impossible.
+                if matches!(target, TargetFilter::SelfRef)
+                    && change_zone::is_committed_source_exile_continuation(step)
+                    && !crate::game::stack::resolving_spell_is_still_on_the_stack(
+                        judged,
+                        step.source_id,
+                    )
+                {
+                    return true;
+                }
                 let effective = hydrate_event_context_targets(judged, step);
                 let infeasible = if matches!(target, TargetFilter::SelfRef) {
                     change_zone::optional_self_move_is_infeasible(
@@ -23335,6 +23370,7 @@ fn optional_instruction_is_infeasible(
             let effective = hydrate_event_context_targets(state, ability);
             change_zone::optional_exact_graveyard_exile_is_infeasible(state, effective.as_ref())
                 || change_zone::optional_zone_pick_is_infeasible(state, effective.as_ref())
+                || change_zone::optional_counted_zone_pick_is_infeasible(state, effective.as_ref())
         }
         // CR 608.2d + CR 701.20a: "you may reveal the top card of your library"
         // (Priority Boarding) is impossible when it would reveal no card. Hydrate

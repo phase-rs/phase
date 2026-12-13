@@ -2625,6 +2625,24 @@ pub(super) fn spell_awaiting_final_part(state: &GameState) -> Option<&StackEntry
         })
 }
 
+/// CR 800.4a + CR 118.12: whether `source_id` is the spell being resolved and
+/// that spell is still an object on the stack (a copy qualifies too: CR 112.1a,
+/// a copy of a spell is also a spell). A spell whose card left
+/// the stack during its own resolution — its owner left the game (CR 800.4a),
+/// an earlier instruction moved it (CR 608.2m), or it was cast again
+/// (CR 400.7) — is no longer "this spell", so a self-exile naming it can't be
+/// paid in full.
+pub(crate) fn resolving_spell_is_still_on_the_stack(
+    state: &GameState,
+    source_id: ObjectId,
+) -> bool {
+    state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        entry.id == source_id
+            && matches!(entry.kind, StackEntryKind::Spell { .. })
+            && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
+    })
+}
+
 /// CR 800.4a + CR 608.2n: the instant or sorcery the resolution carrier names,
 /// while it is still an object on the stack — whether its final part is still
 /// owed or already ran and parked a question of its own (a CR 616.1 ordering of

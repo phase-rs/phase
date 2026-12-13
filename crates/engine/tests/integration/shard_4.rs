@@ -233,6 +233,7 @@ mod jolly_balloon_man_copy_token_714;
 mod journey_to_the_lost_city_die_row_reach;
 mod json_smoke_test;
 mod judgment_bolt_where_x_damage_runtime;
+mod kaheera_companion_condition;
 mod kaho_minamo_historian_linked_exile;
 mod kaito_integration;
 mod kamahls_summons_reveal;
