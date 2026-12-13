@@ -4265,7 +4265,17 @@ describe("multiplayerDraftStore", () => {
       }
     });
 
-    it("adopts the saved return mode of a rejoined guest board for its seat", async () => {
+    /** The player changes the mode and changes it back: the value is unchanged. */
+    const pickAndRevert = () => {
+      const { setPriorityPassingMode } = usePreferencesStore.getState();
+      setPriorityPassingMode("SkipLowUseWindows");
+      setPriorityPassingMode("Standard");
+    };
+
+    it.each([
+      ["adopts the saved return mode of a rejoined guest board for its seat", undefined, "FullControl"],
+      ["keeps a mode picked again while a guest rejoins", pickAndRevert, "Standard"],
+    ] as const)("%s", async (_title, duringRejoin, expected) => {
       const hostRoom = frozenRoom("guest-return-mode-pod");
       const binding = hostRoom.roomAdmission.binding;
       const launch: DraftMatchLaunch = {
@@ -4297,9 +4307,12 @@ describe("multiplayerDraftStore", () => {
       const priorSeq = holdPreference();
       useMultiplayerStore.getState().setActivePlayerId(1);
       useMultiplayerDraftStore.setState({ matchPairing: launch, seatIndex: 1, phase: "pairing" });
-      wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
-        priority_passing_modes: { 1: "AutoPass" },
-        priority_passing_returns: { 1: "FullControl" },
+      wasmMatchAdapterMock.adapter.getSnapshot.mockImplementationOnce((async () => {
+        duringRejoin?.();
+        return matchBoard(priorSeq + 1, {
+          priority_passing_modes: { 1: "AutoPass" },
+          priority_passing_returns: { 1: "FullControl" },
+        });
       }) as never);
       const view = renderPreferenceHooks();
       try {
@@ -4307,16 +4320,15 @@ describe("multiplayerDraftStore", () => {
           new AbortController().signal, { seat: session, source: "retainedGuest" },
         )).toEqual({ status: "started", gameId });
         await waitFor(() => expect(view.result.current).toBe("AutoPass"));
-        expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
+        expect(usePreferencesStore.getState().priorityPassingMode).toBe(expected);
 
         act(() => {
           useGameStore.getState().commitEngineSnapshot(matchBoard(priorSeq + 2, {
             priority_passing_modes: { 1: "FullControl" },
           }), {});
         });
-        await waitFor(() => expect(view.result.current).toBe("FullControl"));
-        await waitFor(() => expect(modeSends()).toEqual(["FullControl"]));
-        expect(modeSends()).not.toContain("Standard");
+        await waitFor(() => expect(view.result.current).toBe(expected));
+        await waitFor(() => expect(modeSends()).toEqual([expected]));
       } finally {
         guestRecovery.inspect.mockReturnValue({ type: "absent" });
         guestRecovery.loadSession.mockResolvedValue(null);

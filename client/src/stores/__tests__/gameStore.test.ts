@@ -984,21 +984,40 @@ describe("the mode a loaded Auto-pass gives back", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
-  it("completes the load when the preference cannot be stored", async () => {
-    const stored = usePreferencesStore.getState().setPriorityPassingMode;
-    usePreferencesStore.setState({
-      setPriorityPassingMode: () => { throw new DOMException("full", "QuotaExceededError"); },
+  it("leaves a mode picked again while the game was loading", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const adapter = buildEngineAdapterMock(onAutoPass("FullControl"), {
+      initialize: vi.fn(async () => {
+        // Changed and changed back: the value is the one the load began with.
+        const { setPriorityPassingMode } = usePreferencesStore.getState();
+        setPriorityPassingMode("SkipLowUseWindows");
+        setPriorityPassingMode("Standard");
+      }),
+    });
+    await act(async () => { await useGameStore.getState().resumeNativeSolo("loaded", adapter); });
+
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+  });
+
+  it("completes the load and keeps the mode when the preference cannot be stored", async () => {
+    usePreferencesStore.setState({ priorityPassingMode: "Standard" });
+    const write = localStorage.setItem.bind(localStorage);
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation((key, value) => {
+      if (key === "phase-preferences") throw new DOMException("full", "QuotaExceededError");
+      write(key, value);
     });
     const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       await act(async () => { await loads[1][1](onAutoPass("FullControl")); });
+      expect(warned).toHaveBeenCalled();
     } finally {
-      usePreferencesStore.setState({ setPriorityPassingMode: stored });
+      full.mockRestore();
+      warned.mockRestore();
     }
 
     expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
-    expect(warned).toHaveBeenCalled();
-    warned.mockRestore();
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
   });
 
   it("is not read again from a later board of the same game", async () => {

@@ -1,6 +1,18 @@
 import type { GameState, PlayerId, StandingPriorityMode } from "../adapter/types";
 import { usePreferencesStore } from "./preferencesStore";
 
+/** The player's priority preference as a load began. */
+export interface PriorityModeAtLoad {
+  readonly mode: StandingPriorityMode;
+  /** Picks made so far: a mode changed and changed back is still a newer pick. */
+  readonly picks: number;
+}
+
+export function priorityModeAtLoadStart(): PriorityModeAtLoad {
+  const { priorityPassingMode, priorityPassingModePicks } = usePreferencesStore.getState();
+  return { mode: priorityPassingMode, picks: priorityPassingModePicks };
+}
+
 /**
  * A loaded game can hold a live Auto-pass over a base mode the profile has
  * changed since. The engine gives that mode back when the Auto-pass ends, so it
@@ -16,21 +28,15 @@ import { usePreferencesStore } from "./preferencesStore";
 export function adoptLoadedReturnMode(
   loaded: GameState,
   seat: PlayerId,
-  heldAtStart: StandingPriorityMode,
+  heldAtStart: PriorityModeAtLoad,
   shown: GameState = loaded,
 ): void {
-  const { priorityPassingMode, setPriorityPassingMode } = usePreferencesStore.getState();
-  if (priorityPassingMode !== heldAtStart || shown.waiting_for.type === "GameOver") return;
+  const { priorityPassingMode, priorityPassingModePicks, setPriorityPassingMode } = usePreferencesStore.getState();
+  if (priorityPassingMode !== heldAtStart.mode || priorityPassingModePicks !== heldAtStart.picks) return;
+  if (shown.waiting_for.type === "GameOver") return;
   if (loaded.priority_passing_modes?.[seat] !== "AutoPass") return;
   // Only a standing mode is saved: a remote board's value is not taken on trust.
   const returns = loaded.priority_passing_returns?.[seat];
   const mode = returns === "FullControl" || returns === "SkipLowUseWindows" ? returns : "Standard";
-  if (mode === priorityPassingMode) return;
-  // A full or blocked storage throws from the write, after the value is set. A
-  // load must not fail over it: a failed restore discards the save.
-  try {
-    setPriorityPassingMode(mode);
-  } catch (error) {
-    console.warn("[preferences] could not store the loaded game's priority mode", error);
-  }
+  if (mode !== priorityPassingMode) setPriorityPassingMode(mode);
 }

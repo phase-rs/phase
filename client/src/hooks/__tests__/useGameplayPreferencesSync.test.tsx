@@ -181,6 +181,24 @@ describe("useGameplayPreferencesSync", () => {
     expect(modeSends()).toEqual(["Standard", "AutoPass", "Standard"]);
   });
 
+  it("ends a live Auto-pass on a Normal pick although the preference cannot be stored", async () => {
+    await connect("FullControl");
+    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    await act(async () => {});
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      act(() => selectPriorityMode("Standard"));
+
+      await waitFor(() => expect(modeSends().at(-1)).toBe("Standard"));
+    } finally {
+      full.mockRestore();
+      warned.mockRestore();
+    }
+  });
+
   it("sends the preference again when it moved back while an explicit base pick was in flight", async () => {
     let finish!: () => void;
     vi.mocked(dispatchActionForGameSession).mockImplementation((action) =>

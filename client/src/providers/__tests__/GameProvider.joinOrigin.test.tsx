@@ -179,7 +179,10 @@ vi.mock("../../stores/preferencesStore", () => ({
   }),
 }));
 
-vi.mock("../../stores/loadedReturnMode", () => ({ adoptLoadedReturnMode }));
+vi.mock("../../stores/loadedReturnMode", () => ({
+  adoptLoadedReturnMode,
+  priorityModeAtLoadStart: () => ({ mode: "Standard", picks: 0 }),
+}));
 
 vi.mock("../../services/cedhLock", () => ({
   effectiveAiDifficulty: (difficulty: string) => difficulty,

@@ -43,7 +43,7 @@ import { loadCheckpoints, loadGame, saveAuthoritativeGame, saveAuthoritativeGame
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
-import { adoptLoadedReturnMode } from "./loadedReturnMode";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "./loadedReturnMode";
 import { usePreferencesStore } from "./preferencesStore";
 
 /** Map a LegalActionsResult to the store fields it owns â€” single source of truth. */
@@ -1834,7 +1834,7 @@ async function seedResumedServerGame(
   // one just played; stale churn must not carry across.
   resetStackThroughput();
   claimEngine();
-  const held = usePreferencesStore.getState().priorityPassingMode;
+  const held = priorityModeAtLoadStart();
   await adapter.initialize();
   const resumed = await adapter.resumeRestoredGameState?.() ?? null;
   // P2P host initialization completes its persisted automation before a guest
@@ -2088,7 +2088,7 @@ export const useGameStore = create<GameStore>()(
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
       claimEngine();
-      const held = usePreferencesStore.getState().priorityPassingMode;
+      const held = priorityModeAtLoadStart();
       let initResult: Awaited<ReturnType<EngineAdapter["initializeGame"]>>;
       let snapshot: EngineSnapshot;
       let trusted: TrustedLocalCapture | undefined;
@@ -2171,7 +2171,7 @@ export const useGameStore = create<GameStore>()(
       const admit = () => currentLocalInstall === attempt;
       resetStackThroughput();
       const startupClaim = claimEngine();
-      const held = usePreferencesStore.getState().priorityPassingMode;
+      const held = priorityModeAtLoadStart();
       const resume: LocalSavedResume | undefined = setup && adapter.resumeLocalGame
         ? { claim: attempt, startupClaim, admitted: false }
         : undefined;

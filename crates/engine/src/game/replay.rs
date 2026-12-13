@@ -512,7 +512,9 @@ fn reject_pre_window_combat_recording(
 /// the player a prompt in it waited on conceded. The current engine resumes the
 /// queue, to the next seat's prompt or to the first turn (CR 103.8), so the
 /// replay would reconstruct a game the recording never reached. A concession by
-/// any other seat, or one that ends the game, replays as it was recorded.
+/// any other seat, or one that ends the game (CR 104.1), replays as it was
+/// recorded. `game_end` is the authority for an ended game: a match that goes on
+/// has already replaced `GameOver` with its sideboarding prompt.
 fn reject_pre_expiry_begin_game_concession(
     format_version: Option<u32>,
     begin_game_chooser_before: Option<PlayerId>,
@@ -526,7 +528,7 @@ fn reject_pre_expiry_begin_game_concession(
             recorded.action,
             GameAction::Concede { player_id } if begin_game_chooser_before == Some(player_id)
         )
-        && !matches!(state.waiting_for, WaitingFor::GameOver { .. })
+        && state.game_end.is_none()
     {
         return Err(ReplayError::Desync {
             index: recorded.seq,
@@ -1670,6 +1672,7 @@ mod tests {
         combos: &ComboTable,
         seats: u8,
         leyline: bool,
+        match_type: MatchType,
     ) -> (GameState, ReplayLog) {
         let (p0, p1) = (PlayerId(0), PlayerId(1));
         let forests = || PlayerDeckList {
@@ -1684,6 +1687,10 @@ mod tests {
         }
         let mut header = ReplayHeader {
             format_config: FormatConfig::free_for_all(),
+            match_config: MatchConfig {
+                match_type,
+                ..Default::default()
+            },
             player_count: seats,
             deck_data: Some(DeckList {
                 player: forests(),
@@ -1757,7 +1764,8 @@ mod tests {
     fn only_format_11_replays_the_caverns_chooser_conceding() {
         let db = caverns_replay_db();
         let combos = ComboTable::default();
-        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, false);
+        let (mut live, mut log) =
+            record_until_caverns_exile_prompt(&db, &combos, 3, false, MatchType::Bo1);
         let p1 = PlayerId(1);
         let before_concession = log.actions.len() as u32;
         record(
@@ -1809,7 +1817,8 @@ mod tests {
     fn format_10_replays_a_bystander_conceding_during_the_caverns_prompt() {
         let db = caverns_replay_db();
         let combos = ComboTable::default();
-        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, false);
+        let (mut live, mut log) =
+            record_until_caverns_exile_prompt(&db, &combos, 3, false, MatchType::Bo1);
         let p2 = PlayerId(2);
         record(
             &mut live,
@@ -1839,7 +1848,8 @@ mod tests {
     fn a_format_10_concession_that_moves_on_to_a_second_prompt_is_rejected() {
         let db = caverns_replay_db();
         let combos = ComboTable::default();
-        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 3, true);
+        let (mut live, mut log) =
+            record_until_caverns_exile_prompt(&db, &combos, 3, true, MatchType::Bo1);
         let p1 = PlayerId(1);
         record(
             &mut live,
@@ -1868,31 +1878,41 @@ mod tests {
         ));
     }
 
-    /// In a duel the same concession ends the game, as it did when recorded.
+    /// In a duel the same concession ends the game, as it did when recorded. A
+    /// best-of-three match then waits on sideboarding rather than on `GameOver`.
     #[test]
     fn a_format_10_concession_that_ends_the_game_still_replays() {
         let db = caverns_replay_db();
         let combos = ComboTable::default();
-        let (mut live, mut log) = record_until_caverns_exile_prompt(&db, &combos, 2, false);
-        let p1 = PlayerId(1);
-        record(
-            &mut live,
-            &mut log,
-            p1,
-            GameAction::Concede { player_id: p1 },
-        );
-        assert!(matches!(live.waiting_for, WaitingFor::GameOver { .. }));
+        for match_type in [MatchType::Bo1, MatchType::Bo3] {
+            let (mut live, mut log) =
+                record_until_caverns_exile_prompt(&db, &combos, 2, false, match_type);
+            let p1 = PlayerId(1);
+            record(
+                &mut live,
+                &mut log,
+                p1,
+                GameAction::Concede { player_id: p1 },
+            );
+            assert!(live.game_end.is_some(), "reach guard: the game ended");
+            assert_eq!(
+                matches!(live.waiting_for, WaitingFor::GameOver { .. }),
+                match_type == MatchType::Bo1,
+                "reach guard: only the single game waits on GameOver, got {:?}",
+                live.waiting_for
+            );
 
-        log.format_version = Some(10);
-        let decoded: ReplayLog =
-            serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
-        let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
-        assert_eq!(
-            player
-                .seek(player.len())
-                .expect("the finished game replays"),
-            &live
-        );
+            log.format_version = Some(10);
+            let decoded: ReplayLog =
+                serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+            let mut player = ReplayPlayer::load(decoded, Some(&db), &combos).unwrap();
+            assert_eq!(
+                player
+                    .seek(player.len())
+                    .expect("the finished game replays"),
+                &live
+            );
+        }
     }
 
     #[test]

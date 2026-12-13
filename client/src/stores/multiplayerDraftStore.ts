@@ -27,7 +27,7 @@ import type {
 } from "../adapter/draft-adapter";
 import { draftViewPresentation } from "../adapter/draft-adapter";
 import type {
-  EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, PlayerId, StandingPriorityMode, SubmitResult,
+  EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, PlayerId, SubmitResult,
 } from "../adapter/types";
 import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
 import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
@@ -70,8 +70,7 @@ import { debugLog } from "../game/debugLog";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { useGameStore } from "./gameStore";
-import { adoptLoadedReturnMode } from "./loadedReturnMode";
-import { usePreferencesStore } from "./preferencesStore";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart, type PriorityModeAtLoad } from "./loadedReturnMode";
 import {
   DraftPodHostAdapter,
   preflightDraftPodHostRecovery,
@@ -2108,7 +2107,7 @@ export const DRAFT_BOT_AI_SEAT: AISeatBinding = { playerId: 1, difficulty: "Medi
  */
 interface LoadedReturnModeAdoption {
   readonly seat: PlayerId;
-  readonly held: StandingPriorityMode;
+  readonly held: PriorityModeAtLoad;
 }
 
 /**
@@ -4427,7 +4426,7 @@ export const useMultiplayerDraftStore = create<
     if (!matchPairing) return { status: "unavailable" };
     // Read before this attempt's first await: a mode picked while the load is
     // in flight is newer than the one the saved board carries.
-    const heldPriorityMode = usePreferencesStore.getState().priorityPassingMode;
+    const heldPriorityMode = priorityModeAtLoadStart();
     const gameId = draftMatchGameId(matchPairing);
     const responder = draftCloseResponders.get(gameId);
     if (responder && matchPairing.type !== "Bot"

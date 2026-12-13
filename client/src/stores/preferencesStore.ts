@@ -583,6 +583,8 @@ interface PreferencesActions {
   resetAllPreferences: () => void;
   setPhaseStops: (stops: PhaseStop[]) => void;
   setPriorityPassingMode: (mode: StandingPriorityMode) => void;
+  /** Calls to `setPriorityPassingMode` this session. Not persisted. */
+  priorityPassingModePicks: number;
   setPriorityAlertVisual: (enabled: boolean) => void;
   setPriorityAlertSound: (enabled: boolean) => void;
   setPriorityAlertTitle: (enabled: boolean) => void;
@@ -752,7 +754,17 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         }),
       resetAllPreferences: () => set(buildDefaultPreferences()),
       setPhaseStops: (stops) => set({ phaseStops: stops }),
-      setPriorityPassingMode: (mode) => set({ priorityPassingMode: mode }),
+      priorityPassingModePicks: 0,
+      setPriorityPassingMode: (mode) => {
+        // A full or blocked storage throws from the write, after the value is
+        // set. The pick stands for the session: the caller goes on, to end a live
+        // Auto-pass or to finish a load that would otherwise discard its save.
+        try {
+          set((state) => ({ priorityPassingMode: mode, priorityPassingModePicks: state.priorityPassingModePicks + 1 }));
+        } catch (error) {
+          console.warn("[preferences] could not store the priority mode", error);
+        }
+      },
       setPriorityAlertVisual: (enabled) => set({ priorityAlertVisual: enabled }),
       setPriorityAlertSound: (enabled) => set({ priorityAlertSound: enabled }),
       setPriorityAlertTitle: (enabled) => set({ priorityAlertTitle: enabled }),
@@ -964,6 +976,7 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
     {
       name: "phase-preferences",
       version: 42,
+      partialize: ({ priorityPassingModePicks: _session, ...stored }) => stored,
       // v0 → v1: flat aiDifficulty + aiDeckName become aiSeats[0].
       // v1 → v2: discrete animationSpeed/combatPacing enums become numeric
       //          animationSpeedMultiplier/combatPacingMultiplier.
