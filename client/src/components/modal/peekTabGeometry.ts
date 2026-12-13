@@ -109,9 +109,11 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
 /** The restore tab is `fixed`, 12px in from the right edge of its containing
  * block, vertically centred and 96px tall. Under 500px of height (a phone on
  * its side, `useIsCompactHeight`'s threshold) the status row can wrap up to
- * that middle, with the hand button under the tab, so there it is 64px tall and
- * starts 39.5% down: below where a short stack puts its collapsed tab and above
- * the row's highest chip. A notched phone also moves it inside the right safe-area inset, and 8%
- * lower, clear of the stack's tab there. */
+ * that middle, with the hand button under the tab. There the tab is 44px tall
+ * and placed from the bottom, like the things it has to clear: its top is 200px
+ * above the bottom edge, so it ends above the hand button on the row's highest
+ * line and, from 375px of height up, starts below the collapsed stack's tab. It
+ * never goes above the piles at the top, and a right safe-area inset moves it
+ * inside the safe area. */
 export const PEEK_RESTORE_TAB =
-  `[@media(max-height:499px)]:top-[calc(39.5%_+_min(8%,env(safe-area-inset-right,0px)*8))] [@media(max-height:499px)]:right-[calc(0.75rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-16 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;
+  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.75rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;

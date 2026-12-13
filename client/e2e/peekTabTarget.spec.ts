@@ -8,7 +8,7 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
 // reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
-// On a screen under 500px tall the restore tab is 64px tall and sits higher.
+// On a screen under 500px tall the restore tab is 44px tall and placed from the bottom.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
 // must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
@@ -319,7 +319,7 @@ test.describe("coarse 568x320 choice footer", () => {
 
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
-// the badge is touched at its upper left corner.
+// the badge is touched at its left end.
 test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
@@ -340,7 +340,9 @@ test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
       expect(tab.stolen, "its added area covers no control").toEqual([]);
       const box = (await badge.boundingBox())!;
       expect(tab.drawn.bottom, "the tab ends above the badge").toBeLessThanOrEqual(box.y);
-      await page.touchscreen.tap(box.x + 0.6, box.y + 4);
+      // Inside the strip a centred, 96px restore tab would put over the badge.
+      expect(box.y + box.height / 2, "the badge is level with a centred tab's lower end").toBeLessThan((375 + 96) / 2);
+      await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
       // By name: the dialog moved out of the way is still mounted, with its own Close button.
       await expect(page.getByRole("dialog", { name: /^Hand \(/ }), "the hand opens").toBeVisible();
       await expect(page.getByLabel(RESTORE), "the dialog stays out of the way").toHaveCount(1);
@@ -377,10 +379,11 @@ for (const inset of [0, 44]) {
         return box ? Math.round(box.x + box.width) : 0;
       }, { message: "the stack's tab rests at the safe area's edge" }).toBe(812 - inset);
       await expect.poll(async () => (await probe(page, RESTORE)).drawn.w).toBeCloseTo(36, 0);
+      await page.waitForTimeout(700);
       const tab = await probe(page, RESTORE);
       const stack = (await stackTab.boundingBox())!;
       expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
-      expect(tab.drawn.top >= stack.y + stack.height || tab.drawn.bottom <= stack.y, "the two tabs do not share a height").toBe(true);
+      expect(tab.drawn.top, "the restore tab starts below the stack's tab").toBeGreaterThanOrEqual(stack.y + stack.height);
       if (inset) expect(tab.reach.right, "the restore tab is inside the safe area").toBeLessThanOrEqual(812 - inset);
       await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
@@ -448,7 +451,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
       const m = await probe(page, label);
       // Drawn size is main's: 36 x 96, or the 36px square a narrow viewport draws.
       expect(m.drawn.w, `${at} width`).toBeCloseTo(36, 0);
-      expect(m.drawn.h, `${at} height`).toBeCloseTo(square ? 36 : state === "peeked" && restoreShort ? 64 : 96, 0);
+      expect(m.drawn.h, `${at} height`).toBeCloseTo(square ? 36 : state === "peeked" && restoreShort ? 44 : 96, 0);
       // The whole drawn box is on screen: a screen edge must not clip the tab.
       expect(m.drawn.left, `${at} left edge on screen`).toBeGreaterThanOrEqual(0);
       expect(m.drawn.right, `${at} right edge on screen`).toBeLessThanOrEqual(m.viewportW);
