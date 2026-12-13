@@ -1059,13 +1059,13 @@ const cardSizes = (page: Page) => page.evaluate(() => Array.from(document.queryS
     let zoom = 1;
     for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
     const css = getComputedStyle(card);
-    return [(card.textContent ?? "").slice(0, 8), parseFloat(css.width) * zoom, parseFloat(css.height) * zoom] as const;
+    return [(card.textContent ?? "").slice(0, 8), parseFloat(css.width) * zoom, parseFloat(css.height) * zoom, card.closest('[data-battlefield-row="creatures"]') !== null] as const;
   }),
 })));
 const tableViewports: Record<string, { width: number; height: number }> = { p390: { width: 390, height: 844 }, p768: { width: 768, height: 1024 }, p1440: { width: 1440, height: 900 }, p2560: { width: 2560, height: 1440 } };
 const mainSizes = JSON.parse(readFileSync(new URL("./mainCardSizes.json", import.meta.url), "utf8")) as Record<string, { seat: string; cards: [string, number, number][] }[]>;
 // Boards that give up a little size so a creature row can keep a turned card's corner on its own side of the line: the share of main's
-// size each card keeps at least. Every other board keeps main's size.
+// size each creature card keeps at least. Every other card, and every other board, keeps main's size.
 const ACCEPTED_SHRINK: Record<string, number> = {
   "p1440-2p-full_card-1c-none": 0.955,
   "p1440-2p-full_card-1c-none-split": 0.955,
@@ -1089,7 +1089,7 @@ const ACCEPTED_SHRINK: Record<string, number> = {
   "p390-4p-full_card-1c-none": 0.99,
 };
 for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => entry[0], ["p1440-2p-art_crop-8c-none", "p1440-4p-art_crop-4c-none-split"])) {
-  test(`${name}: a board main already fits keeps cards at least main's size`, async ({ page }) => {
+  test(`${name}: a board main already fits keeps main's card size, or the accepted share of it`, async ({ page }) => {
     const [viewportName, seats, display, creatures, tapped, layout = "focused"] = name.split("-");
     await page.setViewportSize(tableViewports[viewportName]);
     await loadBoard(page, { seats: parseInt(seats, 10), layout: layout as Layout, display: display as Setup["display"], tapRotation: "mtga", creatures: parseInt(creatures, 10), tapped: tapped as "none" | "alternate" });
@@ -1098,7 +1098,7 @@ for (const [name, expected] of sampled(Object.entries(mainSizes), (entry) => ent
     for (const [index, seat] of expected.entries()) {
       expect(actual[index].cards.map((card) => card[0]), `${seat.seat} cards`).toEqual(seat.cards.map((card) => card[0]));
       for (const [position, [label, width, height]] of seat.cards.entries()) {
-        const keep = ACCEPTED_SHRINK[name] ?? 1;
+        const keep = actual[index].cards[position][3] ? ACCEPTED_SHRINK[name] ?? 1 : 1;
         expect(width * keep - actual[index].cards[position][1], `${seat.seat} ${label} narrower than main`).toBeLessThanOrEqual(0.5);
         expect(height * keep - actual[index].cards[position][2], `${seat.seat} ${label} shorter than main`).toBeLessThanOrEqual(0.5);
       }
@@ -1644,7 +1644,7 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
  * from the card's own transform, so a reflow does not count as motion), how far the box passes the seat's edge (`seat`) and how far
  * it reaches into a card in front (`obstacle`, -Infinity when none is). `headroom` pads the viewer's area from the line first: a front
  * row sits a few pixels from it, too few for a lunge that has to shorten mid-run to be told from one that does not. */
-async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0) {
+async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "last", during?: (id: string, rest: Box) => Promise<void>, headroom = 0, every = 40) {
   await page.clock.install();
   await page.clock.resume();
   await loadBoard(page, { ...setup, declare: true });
@@ -1672,10 +1672,11 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
     return { left, top, width };
   });
   await card.evaluate((el) => (el as HTMLElement).click());
-  const frames: { seat: number; obstacle: number; reach: number }[] = [];
-  for (let step = 0; step < 24; step++) {
-    await page.clock.runFor(40);
-    if (step === 3) await during?.(id!, rest);
+  const frames: { seat: number; obstacle: number; resting: number; reach: number }[] = [];
+  // 960 ms in frames of `every`; `during` acts 160 ms after the pick.
+  for (let step = 0; step < 960 / every; step++) {
+    await page.clock.runFor(every);
+    if (step === 160 / every - 1) await during?.(id!, rest);
     frames.push(await page.evaluate((id) => {
       const area = document.querySelector('[data-testid="player-area-0"]')!;
       const self = area.querySelector<HTMLElement>(`[data-permanent-card="${id}"]`)!;
@@ -1690,7 +1691,16 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
-      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach };
+      // The same, against where each card in front rests: its own transform (the slide of a reflow) undone.
+      const resting = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
+        const next = other.getBoundingClientRect();
+        const moved = new DOMMatrixReadOnly(getComputedStyle(other).transform).m42;
+        const centre = next.top + next.height / 2 - moved;
+        const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
+          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && centre < slot - box.height / 2;
+        return ahead ? centre + other.offsetHeight / 2 - box.top : -Infinity;
+      }));
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, resting, reach };
     }, id!));
   }
   return frames;
