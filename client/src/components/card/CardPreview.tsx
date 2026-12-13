@@ -1060,7 +1060,8 @@ function CardPreviewInner({
   // the player can keep their finger down and scrub the stable fan beneath it.
   // A desktop hover that can't fit a zoom still leaves the fan painted and
   // hit-testable, including while the cursor sits still over its source.
-  if ((isMobile && !handPreview) || needsDetailView) {
+  // Alt's parsed-abilities panel is not held to the card's size, so it still opens.
+  if ((isMobile && !handPreview) || (needsDetailView && !showsParsedPanel)) {
     return (
       <MobilePreviewOverlay
         cardName={cardName}
@@ -1069,7 +1070,7 @@ function CardPreviewInner({
         reloadOtherSurfaces={reloadOtherSurfaces}
         onDismiss={onDismiss ?? dismissPreview}
         layout={needsDetailView
-          ? (!isMobile && !altHeld && !previewSticky ? "passive" : "modal")
+          ? (!isMobile && !previewSticky ? "passive" : "modal")
           : mobileLayout === "compact" ? "compact" : "modal"}
         report={reportContext}
       />

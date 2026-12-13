@@ -203,6 +203,29 @@ describe("CardPreview chosen attributes", () => {
     source.remove();
   });
 
+  it("still opens Alt's parsed abilities when the viewport is too short for the hand zoom", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    const object = battlefieldObject({ zone: "Hand", name: "Walking Ballista" });
+    useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
+    useUiStore.setState({ altHeld: true });
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.matches = vi.fn((selector) => selector === ":hover");
+    source.getBoundingClientRect = () => ({
+      bottom: 290, height: 420, left: 200, right: 500, top: -130,
+      width: 300, x: 200, y: -130, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    render(<CardPreview cardName={object.name} objectId={object.id} handSourceObjectId={object.id} />);
+
+    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
+    source.remove();
+    useUiStore.setState({ altHeld: false });
+  });
+
   it("does not claim a hand card when the preview is docked to the side", () => {
     const object = battlefieldObject({ zone: "Hand" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });

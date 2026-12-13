@@ -58,9 +58,9 @@ export function measureSurface(
   el: HTMLElement,
   origin: DOMRectReadOnly,
 ): { pose: CardPose; opacity: number } {
-  // Register and veil the slot, but measure the child that actually carries
-  // the hand face. Its transform already includes the fan angle.
-  const face = el.hasAttribute("data-hand-card") ? carryFace(el) : null;
+  // Register and veil the slot, but measure the child that actually carries the
+  // face of a hand or wing card. Its transform already includes the fan angle.
+  const face = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
   let rect = face?.getBoundingClientRect();
   if (face && rect?.width && rect.height) el = face;
   else rect = el.getBoundingClientRect();

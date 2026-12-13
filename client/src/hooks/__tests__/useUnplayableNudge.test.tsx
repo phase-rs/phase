@@ -31,6 +31,17 @@ describe("useUnplayableNudge", () => {
     await waitFor(() => expect(result.current.rose).toBe(false));
   });
 
+  it("still retires the cue when the card stops painting the edge mid-fade", async () => {
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    const { result } = renderHook(() => useUnplayableNudge());
+    act(() => result.current.nudge(null));
+    const edge = result.current.roseShadow as Exclude<typeof result.current.roseShadow, "">;
+    const stopPainting = edge.on("change", () => {});
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 100)); });
+    stopPainting();
+    await waitFor(() => expect(result.current.rose).toBe(false), { timeout: 2000 });
+  });
+
   it("holds a full static edge until the original 900ms cut at zero speed", () => {
     usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
     vi.useFakeTimers();

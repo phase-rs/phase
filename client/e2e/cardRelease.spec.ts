@@ -382,6 +382,7 @@ for (const seats of [2, 4]) {
       };
 
       await holdAndLift(spell);
+      await expect(page.locator('[data-mobile-held-card-state="refused"]')).toBeVisible();
       await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
       await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
 

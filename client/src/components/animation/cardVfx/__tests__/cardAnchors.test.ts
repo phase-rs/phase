@@ -86,6 +86,20 @@ describe("zone-scoped anchors", () => {
     expect(aim.pose.angleDeg).toBeCloseTo(-13);
   });
 
+  it.each(["Graveyard", "Exile"] as const)("departs a %s wing card from its fanned face", (zone) => {
+    const wing = mount({ "data-zone-fan-card": zone, "data-object-id": String(X) });
+    const face = mount({ "data-card-carry": "" }, { left: 200, top: 90, width: 100, height: 126 }, wing);
+    face.style.width = "63px";
+    face.style.height = "88px";
+    face.style.transform = "rotate(-11deg)";
+
+    const source = sourceElement({ ...CAST, from: zone }, X);
+    expect(source).toBe(wing);
+    const pose = measureCardPose(source!, new DOMRect(10, 20, 1000, 800));
+    expect(pose.angleDeg).toBeCloseTo(-11);
+    expect(pose.w).toBeCloseTo(63);
+  });
+
   it("takes cast departure geometry from the translated, scaled carry face instead of the slot", () => {
     const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
     const face = mount({ "data-card-carry": "" }, { left: 200, top: 90, width: 100, height: 126 }, hand);

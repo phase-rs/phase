@@ -23,7 +23,8 @@ export function CardCarrySurface({ carry, children }: { carry: CardCarry; childr
       <motion.div
         data-card-carry=""
         className="relative h-full w-full rounded-lg"
-        style={carry.enabled ? { transform: carry.transform } : undefined}
+        // "none", not a dropped style: Motion keeps the last value of a key that disappears.
+        style={{ transform: carry.enabled ? carry.transform : "none" }}
       >
         {children}
         {carry.enabled && (

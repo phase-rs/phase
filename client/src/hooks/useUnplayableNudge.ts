@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useMotionValue, useReducedMotion } from "framer-motion";
+import { useMotionValue, useMotionValueEvent, useReducedMotion } from "framer-motion";
 
 import {
   animateUnplayableNudge,
@@ -24,6 +24,10 @@ export function useUnplayableNudge() {
   const [rose, setRose] = useState(false);
   const roseShadow = useMotionValue(UNPLAYABLE_ROSE_SHADOW);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Motion stops a value's animation when its last listener leaves, and a stopped fade never
+  // completes. The card can stop painting the edge mid-fade (the zoom or a refusal takes it),
+  // so the hook listens for as long as it lives and the cue still expires.
+  useMotionValueEvent(roseShadow, "change", () => {});
 
   useEffect(() => {
     return () => {
