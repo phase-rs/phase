@@ -1504,6 +1504,7 @@ fn grant_exile_cast(runner: &mut GameRunner, card: ObjectId) {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
 }
 

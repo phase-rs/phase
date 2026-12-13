@@ -4292,6 +4292,7 @@ mod tests {
                     }),
                     without_paying_mana_cost: false,
                     land_enter_tapped: engine::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         }
 
