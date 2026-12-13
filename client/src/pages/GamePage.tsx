@@ -53,7 +53,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
-import { useDockRoom } from "../hooks/useDockRoom.ts";
+import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
@@ -1305,6 +1305,8 @@ function GamePageContent({
   // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
   // The half's height does not follow its cards, so an empty board does not squeeze the dock.
   const opponentDockRoom = useDockRoom(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"]`, opponentDockPlayerId);
+  // Its creature row lies under the bottom of a tall dock; only then does that row give up the width too.
+  const opponentDockReachesCreatures = useReachesRow(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"] [data-creature-row]`, opponentDockPlayerId);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
@@ -2093,7 +2095,11 @@ function GamePageContent({
             oppHud={oppHud}
             playerHud={slimBar ? undefined : playerHud}
             commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={opponentDockRoom ? { ...opponentDockBox, w: opponentDockBox.w + opponentDockRoom.scrollbar } : opponentDockBox}
+            commandReserve={{
+              ...opponentDockBox,
+              w: opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0),
+              reachesCreatures: opponentDockReachesCreatures,
+            }}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}

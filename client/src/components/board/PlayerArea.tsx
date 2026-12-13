@@ -377,7 +377,7 @@ interface PlayerAreaProps {
   fitSeat?: boolean;
   /** The page draws this opponent's command dock under their piles: the command cell stays empty,
    *  and the rows under the dock keep its measured width clear (0 until it is measured). */
-  commandReserve?: MeasuredBox | null;
+  commandReserve?: (MeasuredBox & { reachesCreatures?: boolean }) | null;
 }
 
 export function PlayerArea({
@@ -838,6 +838,9 @@ export function PlayerArea({
             <div
               className={`flex min-h-0 flex-1 ${mirroredCreatureAlign} px-2`}
               data-debug-label="Opp Creatures"
+              data-creature-row=""
+              // A dock tall enough to hang over this row would cover its right end, regroup button included.
+              style={commandReserve?.reachesCreatures && commandDockReserve > 0 ? { paddingRight: commandDockReserve } : undefined}
             >
               <BattlefieldZoneOverflow
                 groups={creatures}

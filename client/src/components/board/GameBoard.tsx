@@ -40,7 +40,7 @@ interface GameBoardProps {
   /** The seat whose command dock the page draws under that opponent's piles. */
   commandUnderPilesFor?: PlayerId | null;
   /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
-  commandReserve?: MeasuredBox;
+  commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",

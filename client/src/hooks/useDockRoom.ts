@@ -71,3 +71,47 @@ export function useDockRoom(host: HTMLElement | null, boundSelector: string, key
 
   return host ? room : null;
 }
+
+/**
+ * Whether `host`'s first child, as far as the host shows it, extends below the
+ * top of the element `rowSelector` finds on the same board column: the row then
+ * has to leave it room. The row's top does not depend on the room it leaves (it
+ * takes what is left of its column), so reserving cannot flip the answer back.
+ */
+export function useReachesRow(host: HTMLElement | null, rowSelector: string, key?: unknown): boolean {
+  const [reaches, setReaches] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!host) {
+      setReaches(false);
+      return;
+    }
+    const board = host.closest("[data-game-board-column]") ?? host.ownerDocument.body;
+    let resize: ResizeObserver | null = null;
+    let watched: (Element | null)[] = [];
+    const read = () => {
+      const row = board.querySelector(rowSelector);
+      const child = host.firstElementChild;
+      const targets = [host, child, row, row?.parentElement ?? null, host.parentElement, board];
+      if (resize && targets.some((target, index) => target !== watched[index])) {
+        resize.disconnect();
+        for (const target of targets) if (target) resize.observe(target);
+      }
+      watched = targets;
+      setReaches(row != null && child != null
+        && Math.min(child.getBoundingClientRect().bottom, host.getBoundingClientRect().bottom) > row.getBoundingClientRect().top);
+    };
+    if (typeof ResizeObserver !== "undefined") resize = new ResizeObserver(read);
+    read();
+    if (resize) for (const target of watched) if (target) resize.observe(target);
+    // The rows above the creature row come and go with the cards, which moves it without resizing the board.
+    const moved = new MutationObserver(read);
+    moved.observe(board, { childList: true, subtree: true });
+    return () => {
+      resize?.disconnect();
+      moved.disconnect();
+    };
+  }, [host, rowSelector, key]);
+
+  return host != null && reaches;
+}

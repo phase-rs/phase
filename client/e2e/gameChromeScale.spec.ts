@@ -132,6 +132,8 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
       boardObject("sorin, lord of innistrad", 195, 0, "Battlefield", { loyalty: 3, base_loyalty: 3 }),
       boardObject("progenitus", 197, 1, "Battlefield", { is_commander: true, entered_battlefield_turn: 0 }),
     ] : []),
+    // A group of creatures for the focused opponent, under the bottom of the dock.
+    ...(scene === "dock-damage" ? [741, 742, 743].map((id) => boardObject("grizzly bears", id, 1, "Battlefield", { entered_battlefield_turn: 0 })) : []),
     // Ten face-down cards in every opponent's hand, for the dense split fans.
     ...(scene === "opponent-hands" ? opponents.flatMap((seat) =>
       Array.from({ length: 10 }, (_, index) => boardObject("forest", 600 + seat * 10 + index, seat, "Hand"))) : []),
@@ -4009,6 +4011,15 @@ for (const { width, height, touch } of [
         previous = now;
       }
       expect([...missed], "each of the ten badges can be scrolled into view").toEqual([]);
+      // The dock hangs over the focused opponent's creature row, whose regroup button sits at its top right.
+      const creatures = page.locator('[data-play-surface="1"] [data-creature-row]');
+      await creatures.getByRole("button", { name: /^Expand .* group$/ }).first().click();
+      const regroup = creatures.getByRole("button", { name: "Regroup duplicate creature groups" });
+      await expect(regroup).toBeVisible();
+      expect(await host.evaluate((node) => node.getBoundingClientRect().bottom), "the dock reaches down past the regroup button")
+        .toBeGreaterThan((await regroup.boundingBox())!.y);
+      await regroup.click({ timeout: 5_000 });
+      await expect(regroup, "a pointer on the regroup button regroups").toHaveCount(0);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });

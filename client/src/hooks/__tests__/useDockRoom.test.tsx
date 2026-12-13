@@ -2,7 +2,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useDockRoom, type DockRoom } from "../useDockRoom.ts";
+import { useDockRoom, useReachesRow, type DockRoom } from "../useDockRoom.ts";
 
 // jsdom lays nothing out: each element reports the box its data attributes name.
 const original = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect");
@@ -75,5 +75,32 @@ describe("useDockRoom", () => {
     rooms.length = 0;
     rerender(<Probe seat={2} dock={150} onRoom={onRoom} />);
     expect(rooms.filter((room) => room !== null)).toEqual([]);
+  });
+});
+
+/** The same dock over a half whose creature row starts `row` px down. */
+function RowProbe({ dock, row, onReaches }: { dock: number; row: number; onReaches: (reaches: boolean) => void }) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  onReaches(useReachesRow(host, "[data-creature-row]"));
+  return (
+    <div data-game-board-column="">
+      <div data-creature-row="" data-top={row} data-h="80" />
+      <div ref={setHost} data-top="100" data-h="200"><div data-top="100" data-h={dock} /></div>
+    </div>
+  );
+}
+
+describe("useReachesRow", () => {
+  it("is true only while the dock, as far as its host shows it, extends below the row's top", () => {
+    const seen: boolean[] = [];
+    const reaches = (dock: number, row: number) => {
+      cleanup();
+      render(<RowProbe dock={dock} row={row} onReaches={(value) => seen.push(value)} />);
+      return seen.at(-1);
+    };
+    expect(reaches(150, 220), "a dock that fits but hangs over the row").toBe(true);
+    expect(reaches(100, 220), "a dock that ends above the row").toBe(false);
+    // The host ends at 300px: what the child has below that is scrolled out of sight.
+    expect(reaches(500, 320), "a scrolling dock over a row that starts below it").toBe(false);
   });
 });
