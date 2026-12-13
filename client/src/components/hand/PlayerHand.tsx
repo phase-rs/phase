@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useEffect, useMemo, useRef } from "react";
+import { memo, useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform, useReducedMotion } from "framer-motion";
 import type { MotionValue, PanInfo } from "framer-motion";
@@ -48,8 +48,12 @@ import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.t
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { CompanionFanCard } from "./CompanionFanCard.tsx";
 import {
+  HAND_STAGGER_SECONDS,
+  HAND_TWEEN_SECONDS,
   handFanGeometry,
+  handFanReach,
   handFanVerticalMetrics,
+  type HandDemand,
   playerHandFanSizingStyle,
 } from "./handFanPresentation.ts";
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
@@ -102,6 +106,7 @@ function hoverSkirtPx(card: Element, lift: number) {
 }
 
 interface PlayerHandProps {
+  onDemand?: (demand: HandDemand) => void;
   interactionDisabled?: boolean;
   /** The desktop slim bar is docked under this hand: resting cards run on
    *  behind it, and hover/selection lift a card in front of it. Off everywhere
@@ -114,7 +119,7 @@ type PlayPlan =
   | { readonly kind: "dispatch"; readonly action: ObjectAction }
   | { readonly kind: "choose"; readonly objectId: ObjectId; readonly actions: ObjectAction[] };
 
-export function PlayerHand({ interactionDisabled = false, slimBar = false }: PlayerHandProps) {
+export function PlayerHand({ interactionDisabled = false, slimBar = false, onDemand }: PlayerHandProps) {
   const { t } = useTranslation("game");
   const playerId = usePerspectivePlayerId();
   const handContainerRef = useRef<HTMLDivElement | null>(null);
@@ -617,14 +622,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
     leaveInspect(id);
   }, [leaveInspect]);
 
-  if (!player || !objects) return null;
-
   // Displayed hand = the organizer's sorted/filtered order (already excludes the
   // pending cast card via `handCardIds`). A hide-filter shrinks this list, so
   // `handSize` and the fan geometry below resize to the visible cards. The
   // underlying `player.hand` is never touched — organizing is display-only.
   const handObjects = organizer.ordered
-    .map((id) => objects[id])
+    .map((id) => objects?.[id])
     .filter((obj): obj is GameObject => obj != null);
 
   // The hand and its exile (left) / graveyard (right) castable wings render as
@@ -640,6 +643,35 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   const fanSections = [exileCount, handSize, graveyardCards.length, companionCount]
     .filter((count) => count > 0).length;
   const fan = handFanGeometry(totalFanCards, "--hand-card-w", verticalMetrics.arcScale, fanSections);
+
+  const cardProbe = useRef<HTMLDivElement>(null);
+  const inspecting = useUiStore((s) => s.previewSource === "playerHand");
+  const lifted = slimBar && (selectedCardId !== null || inspecting);
+  const organizerVisible = !isMobile && handCardIds.length > 0;
+  const displayed = player && objects ? totalFanCards : 0;
+  useLayoutEffect(() => {
+    if (!onDemand) return;
+    const probe = cardProbe.current;
+    const publish = () => {
+      // This box inherits the exact fan vars, including the inline cap. Unlike
+      // a card rect it never includes layout springs, hover scale or drag.
+      const width = probe?.offsetWidth ?? 0;
+      const height = probe?.offsetHeight ?? 0;
+      onDemand({
+        count: displayed,
+        cardHeight: displayed ? height : 0,
+        reach: Math.ceil(handFanReach(displayed, width, height, isCompactHeight, expanded, lifted)),
+        organizer: organizerVisible,
+      });
+    };
+    publish();
+    if (!probe || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(publish);
+    observer.observe(probe);
+    return () => observer.disconnect();
+  }, [displayed, expanded, lifted, isCompactHeight, organizerVisible, onDemand, fanSections]);
+
+  if (!player || !objects) return null;
 
   return (
     <>
@@ -667,13 +699,16 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         setSelectedCardId(null);
       }}
     >
+      {onDemand && (
+        <div ref={cardProbe} aria-hidden className="invisible pointer-events-none absolute h-[var(--hand-card-h)] w-[var(--hand-card-w)]" />
+      )}
       {/* Hand organizer (desktop): a compact popover to sort / hide-filter the
           player's own hand for DISPLAY only. Gated on the TRUE hand count
           (`handCardIds`, not the post-filter `handObjects`) so a filter that
           hides every card can still be cleared. Hidden on mobile, where the
           drawer carries the same controls. The wrapper stops click propagation
           so opening it never toggles the hand-lift. */}
-      {!isMobile && handCardIds.length > 0 && (
+      {organizerVisible && (
         <div className="absolute right-2 top-0 z-50" onClick={(e) => e.stopPropagation()}>
           <PopoverMenu
             ariaLabel={t("hand.organizeLabel")}
@@ -1211,8 +1246,8 @@ const HandCard = memo(function HandCard({
       whileDrag={{ scale: 1.05, zIndex: dragZ }}
       transition={{
         // The deal-in stagger must not hold back a card the pointer has visited.
-        delay: slimBar && hover.visited.current ? 0 : index * 0.03,
-        duration: 0.25,
+        delay: slimBar && hover.visited.current ? 0 : index * HAND_STAGGER_SECONDS,
+        duration: HAND_TWEEN_SECONDS,
         layout: { duration: 0.15, delay: 0 },
       }}
       {...gesture.surface}

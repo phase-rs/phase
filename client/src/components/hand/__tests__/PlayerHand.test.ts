@@ -14,7 +14,9 @@ import {
   HAND_FAN_HOVER_Y,
   HAND_FAN_RESTING_Y,
   handFanGeometry,
+  handFanReach,
   handFanVerticalMetrics,
+  paintedSpread,
   opponentHandFanSizingStyle,
   playerHandFanSizingStyle,
 } from "../handFanPresentation.ts";
@@ -29,20 +31,27 @@ describe("player hand fan presentation", () => {
     expect(fan.arc(0)).toBeCloseTo(32);
   });
 
-  it("caps a large hand's cards by the same free width as the fan spacing", () => {
-    expect(playerHandFanSizingStyle(20)).toMatchObject({
-      "--hand-card-w":
-        "min(calc(var(--card-w) * var(--hand-card-scale)), calc(var(--hand-fan-width-budget, 92vw) / 5.50))",
-      "--hand-card-h": "calc(var(--hand-card-w) * 1.4)",
-    });
+  it("fits the rotated outer corners, including seams and hover scale", () => {
+    const edge = 1.08 * (Math.cos(Math.PI / 15) + 1.4 * Math.sin(Math.PI / 15));
+    for (const [count, runs] of [[8, 2], [20, 1], [40, 4]]) {
+      const spread = spreadFactor(count, "wide");
+      const seams = (runs - 1) * (1 - (spread - 1) / (count - 1));
+      const style = playerHandFanSizingStyle(count, runs) as Record<string, string>;
+      const cap = Number(/\/ ([\d.]+)/.exec(style["--hand-card-w"])?.[1]);
+      expect(cap).toBeGreaterThanOrEqual(spread + seams + edge - 1);
+      expect(cap - paintedSpread(count, runs)).toBeLessThan(0.001);
+    }
+  });
+
+  it("reserves the highest painted card, including a lifted edge and expanded row", () => {
+    expect(handFanReach(0, 100, 140, false, false, false)).toBe(0);
+    expect(handFanReach(1, 100, 140, true, false, false)).toBe(-24);
+    expect(handFanReach(7, 100, 140, false, false, false)).toBe(-48);
+    const edge = 1.08 * (140 * Math.cos(Math.PI / 15) + 100 * Math.sin(Math.PI / 15));
+    expect(handFanReach(8, 100, 140, false, true, true)).toBeCloseTo(50 + 36 + 32 + (edge - 140) / 2);
   });
 
   it("budgets a whole card at the start of every run in the row", () => {
-    // Seven hand cards and a companion: 5.5 card widths of fan, plus the 0.36
-    // the profile would have overlapped across the one seam.
-    expect(playerHandFanSizingStyle(8, 2)).toMatchObject({
-      "--hand-card-w": expect.stringContaining("/ 5.86)"),
-    });
     expect(String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap))
       .toContain("(var(--hand-fan-width-budget, 92vw) - var(--hand-card-w) * 2) / 6");
     // Every card its own run: nothing left to tighten.

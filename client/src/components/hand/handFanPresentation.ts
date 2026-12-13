@@ -1,17 +1,17 @@
 import type { CSSProperties } from "react";
 
-import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
+import { fanGeometry, rotatedCardSize, spreadFactor } from "../card/fanGeometry.ts";
 
-/** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
- *  desktop, where `--hand-fan-width-budget` is the viewport minus the corner
- *  column's reserve and the pile cluster's reserve (floored so the cards stay
- *  usable). Sharing one variable keeps the fan's card-size cap in step with the
- *  hand row's insets without duplicating the arithmetic here. */
+/** The column publishes the free width between piles and controls. Standalone
+ * hands (gallery, previews) have no dock and use the viewport fallback. */
 const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
 /** The most of one card the next may be tightened to cover. A hand large
  *  enough that the fan's own profile covers more keeps the profile's figure:
  *  the card-width cap below is computed from it. */
 const HAND_MAX_OVERLAP = 0.8;
+
+export const HAND_TWEEN_SECONDS = 0.25;
+export const HAND_STAGGER_SECONDS = 0.03;
 
 /** Resting cards sit mostly below the viewport edge, matching Arena's shallow
  *  bottom ribbon while leaving the battlefield vertically unobstructed. */
@@ -76,12 +76,48 @@ export function handFanGeometry(
   };
 }
 
-/** Preserve the normal responsive hand-card size until the complete wide fan
- *  would exceed the width budget, then shrink cards just enough to fit. */
-export function playerHandFanSizingStyle(totalCards: number, sections = 1): CSSProperties {
-  // Each seam between runs gives back the overlap the profile would have taken.
+/** Include both outside corners, not just the distance between layout boxes.
+ * The edge cards have the largest tilt. A lifted edge grows about its centre. */
+export function paintedSpread(totalCards: number, sections: number): number {
   const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
-  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${spread.toFixed(2)})`;
+  const edge = fanGeometry(totalCards, "--hand-card-w", "wide").rotation(0);
+  return spread + rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
+}
+
+/** Distance above the untransformed top edge (negative when all the cards
+ * sit below it). The card with the most tilt need not be the highest card. */
+export function handFanReach(
+  count: number,
+  width: number,
+  height: number,
+  compact: boolean,
+  expanded: boolean,
+  lifted: boolean,
+): number {
+  if (!count) return 0;
+  const metrics = handFanVerticalMetrics(compact);
+  const fan = handFanGeometry(count, "--hand-card-w", metrics.arcScale);
+  let reach = -Infinity;
+  for (let index = 0; index < count; index++) {
+    const arc = fan.arc(index);
+    const y = lifted ? -arc - 36 : metrics.restingY + arc;
+    const box = rotatedCardSize(width, height, fan.rotation(index), lifted ? 1.08 : 1);
+    reach = Math.max(reach, (box.height - height) / 2 - y);
+  }
+  return reach + (expanded ? 50 : 0);
+}
+
+export interface HandDemand {
+  count: number;
+  cardHeight: number;
+  reach: number;
+  organizer: boolean;
+}
+
+/** Preserve the responsive card size until the painted fan exceeds its slot. */
+export function playerHandFanSizingStyle(totalCards: number, sections = 1): CSSProperties {
+  const spread = paintedSpread(totalCards, sections);
+  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(spread * 1000) / 1000})`;
   return {
     "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap})`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
