@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PlayerArea } from "../PlayerArea.tsx";
 import { useFitSeatZoom } from "../useFitSeatZoom.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -22,7 +23,7 @@ function Seat({ strayLand }: { strayLand: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   useFitSeatZoom(ref, true, "1,2");
   return (
-    <div data-rect="0,0,200,200">
+    <div data-play-surface="0" data-rect="0,0,200,200">
       <div ref={ref} data-testid="content">
         <div data-battlefield-row="creatures" data-rect="0,0,200,100">
           <div data-permanent-card="1" data-rect="0,0,50,50"><button type="button">Grizzly Bears</button></div>
@@ -62,6 +63,36 @@ afterEach(() => {
 });
 
 describe("useFitSeatZoom", () => {
+  it("does not retry a fitted seat for widget writes or absent rows, but refits when its lane changes", async () => {
+    const initial = usePreferencesStore.getState();
+    const stored = localStorage.getItem("phase-preferences");
+    const view = render(<Seat strayLand />);
+    try {
+      await pass(5000);
+      const content = view.getByTestId("content");
+      expect(content.style.zoom).not.toBe("");
+      const measure = vi.mocked(Element.prototype.getBoundingClientRect);
+      measure.mockClear();
+      act(() => {
+        initial.setFlexWidgetOffset("actionRail", { dx: -220, dy: -100 });
+        initial.setFlexScale("actionRail", 1.5);
+        initial.setFlexScale("playerPiles", 1.5);
+        initial.setFlexCellAlign("support", "center");
+        initial.setFlexScale("summaryTile", 1.5);
+      });
+      await pass(2000);
+      expect(measure).not.toHaveBeenCalled();
+      act(() => initial.setFlexLandSupportRatio(0.7));
+      await pass(910);
+      expect(content).toHaveAttribute("data-seat-held");
+    } finally {
+      view.unmount();
+      usePreferencesStore.setState(initial, true);
+      if (stored === null) localStorage.removeItem("phase-preferences");
+      else localStorage.setItem("phase-preferences", stored);
+    }
+  });
+
   it("fits again when a card changes rows and the counts stay the same", async () => {
     const { container, getByTestId } = render(<Seat strayLand={false} />);
     await pass(5000);
@@ -125,6 +156,51 @@ describe("useFitSeatZoom", () => {
     expect(seen).toEqual(["pointerdown", "pointerup", "click"]);
     expect(container.querySelector("[data-seat-hold]")).toBeNull();
   });
+
+  it.each(["seat", "object", "incarnation", "interaction", "control"] as const)(
+    "drops the entire queued click if the %s changes before replay", async (change) => {
+      const { container, getByTestId } = render(<Seat strayLand />);
+      const original = useGameStore.getState().waitingFor;
+      await pass(5000);
+      const content = getByTestId("content");
+      const card = content.querySelector<HTMLElement>('[data-permanent-card="1"]')!;
+      const button = card.querySelector("button")!;
+      const other = document.createElement("div");
+      other.dataset.playSurface = "1";
+      other.innerHTML = '<div data-permanent-card="3"><button type="button">Other seat</button></div>';
+      container.append(other);
+      const otherButton = other.querySelector("button")!;
+      const seen = vi.fn();
+      for (const live of [button, otherButton]) {
+        for (const type of ["pointerdown", "pointerup", "click"]) live.addEventListener(type, seen);
+      }
+      content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      const picture = container.querySelector("[data-seat-hold] button")!;
+      let hit = button;
+      vi.spyOn(document, "elementFromPoint").mockImplementation(() => hit);
+      for (const type of ["pointerdown", "pointerup", "click"]) {
+        picture.dispatchEvent(new MouseEvent(type, { bubbles: true, clientX: 5, clientY: 5 }));
+      }
+      try {
+        // Same screen coordinates, but no longer the pictured action.
+        if (change === "seat") hit = otherButton;
+        if (change === "object") card.dataset.permanentCard = "4";
+        if (change === "incarnation") card.dataset.objectIncarnation = "2";
+        if (change === "interaction") useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        if (change === "control") {
+          card.append(otherButton);
+          hit = otherButton;
+        }
+        await pass(60);
+        expect(seen).not.toHaveBeenCalled();
+        expect(document.activeElement).not.toBe(otherButton);
+        expect(container.querySelector("[data-seat-hold]")).toBeNull();
+      } finally {
+        useGameStore.setState({ waitingFor: original });
+      }
+    },
+  );
 
   it("ends the measurement when Tab is pressed from outside the seat, and when a press captured by the live control is released", async () => {
     const { container } = render(<Seat strayLand />);
@@ -390,15 +466,16 @@ describe("useFitSeatZoom", () => {
       if (now.previewSticky && !before.previewSticky) shown.push(now.inspectedObjectId);
     });
     const mouse = (type: string, to: EventTarget) => to.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true, button: 0, clientX: 5, clientY: 5 }));
-    mouse("pointerdown", hold.firstElementChild!);
+    const picturedCard = hold.querySelector("[data-board-surface]")!;
+    mouse("pointerdown", picturedCard);
     if (seen) mouse("pointerup", window);
     if (later) await pass(60);
-    mouse("pointerdown", hold.firstElementChild!);
+    mouse("pointerdown", picturedCard);
     await pass(100);
     expect(reached).toEqual(["pointerdown", "pointercancel", "pointerdown"]);
     if (!held) {
-      mouse("pointerup", hold.isConnected ? hold.firstElementChild! : card);
-      mouse("click", hold.isConnected ? hold.firstElementChild! : card);
+      mouse("pointerup", hold.isConnected ? picturedCard : card);
+      mouse("click", hold.isConnected ? picturedCard : card);
     }
     await pass(2000);
     unsubscribe();

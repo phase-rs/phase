@@ -1389,11 +1389,16 @@ test.describe("narrow split board", () => {
         window.requestAnimationFrame = real;
       };
     });
-    await page.setViewportSize({ width: 772, height: 1024 });
+    // Seven minimum-width lanes scroll horizontally. Width alone leaves
+    // their geometry unchanged; resize the actual pane via height.
+    await page.setViewportSize({ width: 772, height: 1032 });
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(1);
     // The launcher the player sees is the one in the still copy.
     const box = (await area.locator(`:scope > [data-seat-hold] button[title="${title}"]`).boundingBox())!;
-    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    // The touch-sized launcher can straddle the adjacent lane. Aim inside
+    // the intersection with this seat, not at the neighbouring seat's edge.
+    const seat = (await area.boundingBox())!;
+    await page.touchscreen.tap((box.x + Math.min(box.x + box.width, seat.x + seat.width)) / 2, box.y + box.height / 2);
     await page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     await expect(launcher).toHaveAttribute("aria-expanded", "true");
     await expect(area.locator(":scope > [data-seat-hold]")).toHaveCount(0);
@@ -1431,7 +1436,7 @@ test.describe("narrow split board", () => {
         };
       });
       width = width === 768 ? 772 : 768;
-      await page.setViewportSize({ width, height: 1024 });
+      await page.setViewportSize({ width, height: width === 772 ? 1032 : 1024 });
       await expect(hold).toHaveCount(1);
       const at = (await hold.locator(`button[title="${title}"]`).boundingBox())!;
       // A place of the copy with no card or control under it, so that press opens nothing of its own.
@@ -1444,7 +1449,9 @@ test.describe("narrow split board", () => {
         }
         throw new Error("no empty place on the copy");
       });
-      return { first: { x: at.x + at.width / 2, y: at.y + at.height / 2, id: 1 }, second: { ...other, id: 2 } };
+      const seat = (await area.boundingBox())!;
+      const x = (at.x + Math.min(at.x + at.width, seat.x + seat.width)) / 2;
+      return { first: { x, y: at.y + at.height / 2, id: 1 }, second: { ...other, id: 2 } };
     };
     const frames = () => page.evaluate(() => (window as unknown as { frames_: () => void }).frames_());
     const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);

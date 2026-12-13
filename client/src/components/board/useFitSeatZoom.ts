@@ -1,6 +1,9 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
+import type { ExtractState } from "zustand";
 
-import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
+import { DEFAULT_CELL_ALIGN, DEFAULT_LAND_SUPPORT_RATIO, DEFAULT_MIDDLE_ROW_ORDER, usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
 export const KEEP_TAP_SIZE = { zoom: "calc(1 / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
@@ -67,12 +70,31 @@ function placesFit(content: HTMLElement, countTiltedCorners: boolean): boolean {
     && Math.min(a.rect.bottom, b.rect.bottom) - Math.max(a.rect.top, b.rect.top) > ROW_OVERLAP_PX));
 }
 
-/** Layout preferences: changing one can give a seat its size back. */
-const layoutPreferences = () => {
-  const p = usePreferencesStore.getState();
-  return [p.cardSize, p.battlefieldCardDisplay, p.tapRotation, p.collapseLands, p.collapseSupport, p.showKeywordStrip,
-    JSON.stringify(p.flexLayout)].join("|");
-};
+type Preferences = ExtractState<typeof usePreferencesStore>;
+
+/** Only local track inputs. The pane observer handles the actual effect of
+ * grid bands and docks; moving a widget alone costs no DOM reads or refits. */
+function affectsSeat(content: HTMLElement, next: Preferences, prev: Preferences): boolean {
+  if (next.cardSize !== prev.cardSize || next.battlefieldCardDisplay !== prev.battlefieldCardDisplay
+    || next.showKeywordStrip !== prev.showKeywordStrip) {
+    return content.querySelector("[data-permanent-card]") !== null;
+  }
+  if (next.tapRotation !== prev.tapRotation && content.querySelector("[data-tap-angle]")) return true;
+  if (next.commandZoneDisplay !== prev.commandZoneDisplay && content.querySelector("[data-command-dock]")) return true;
+  const a = next.flexLayout;
+  const b = prev.flexLayout;
+  const order = a.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
+  const before = b.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
+  const tracksChanged = (a.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO) !== (b.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO)
+    || (order !== before && order.some((cell, index) => cell !== before[index]));
+  const lands = tracksChanged || next.collapseLands !== prev.collapseLands
+    || (a.cellAlign?.lands ?? DEFAULT_CELL_ALIGN.lands) !== (b.cellAlign?.lands ?? DEFAULT_CELL_ALIGN.lands);
+  const support = tracksChanged || next.collapseSupport !== prev.collapseSupport
+    || (a.cellAlign?.support ?? DEFAULT_CELL_ALIGN.support) !== (b.cellAlign?.support ?? DEFAULT_CELL_ALIGN.support);
+  if (lands && content.querySelector('[data-battlefield-row="lands"], [data-debug-label="Lands"] [data-zone-summary]')) return true;
+  if (support && content.querySelector('[data-battlefield-row="support"], [data-debug-label="Support"] [data-zone-summary]')) return true;
+  return (a.scales?.summaryTile ?? 1) !== (b.scales?.summaryTile ?? 1) && content.querySelector("[data-zone-summary]") !== null;
+}
 
 /** How long after a change the cards are looked at: the tap and layout springs have stopped by then. */
 const SETTLE_MS = 900;
@@ -81,6 +103,29 @@ const SETTLE_MS = 900;
 const PAINTED_DATA = /^data-(tap-through|battlefield-row|tap-angle|card-foil|foil-motion|state-|pose|opponent-cards|board-surface|zone-summary)/;
 /** Mark copied surfaces without retaining live object IDs or gesture selectors. */
 const COPIED_SURFACES = "[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock]";
+const PRESS_TARGET = `${COPIED_SURFACES}, a, button, input, select, textarea, [tabindex], [role="button"]`;
+
+interface PressIdentity {
+  control: Element;
+  object: HTMLElement | null;
+  id?: string;
+  incarnation?: string;
+  group?: string;
+  occurrences?: string;
+}
+
+/** The picture loses live IDs. Retain their values privately, including for
+ * a button inside a card whose DOM node can be reused for another object. */
+function pressIdentity(control: Element): PressIdentity {
+  const object = control.closest<HTMLElement>(COPIED_SURFACES);
+  return {
+    control, object,
+    id: object?.dataset.objectId ?? object?.dataset.permanentCard,
+    incarnation: object?.dataset.objectIncarnation,
+    group: object?.dataset.groupedIds,
+    occurrences: object?.dataset.groupedOccurrences,
+  };
+}
 
 /**
  * Shrink a seat that does not fit its pane (many seats on a small screen), and only then: a seat that fits keeps its size.
@@ -146,7 +191,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     // Each press of a finger or the mouse is a gesture of its own: what it landed on, and whether it has been let go. The copy
     // stays up until every gesture has ended, so a second touch can neither end the first nor lose its own tap.
-    type Gesture = { id: number; pressed: Element | null; released: boolean };
+    type Gesture = {
+      id: number;
+      origin: PressIdentity | undefined;
+      pressed: Element | null;
+      released: boolean;
+    };
     const gestures = new Set<Gesture>();
     // The gesture each pointer is in, as its events arrive; they are replayed later.
     const current = new Map<number, Gesture>();
@@ -232,6 +282,10 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const seat = content.parentElement;
       if (cover || !seat) return;
       const copy = content.cloneNode(true) as HTMLElement;
+      const seatId = seat.dataset.playSurface;
+      const { gameSessionGeneration, rewindCount, viewerInteraction, waitingFor } = useGameStore.getState();
+      const { activePlayerId, isSpectator } = useMultiplayerStore.getState();
+      const origins = new WeakMap<Element, PressIdentity>();
       // The copy is a picture, not a second board: no lookup of a card may find it.
       for (const node of copy.querySelectorAll(COPIED_SURFACES)) node.setAttribute("data-board-surface", "");
       for (const node of [copy, ...copy.querySelectorAll("*")]) {
@@ -257,8 +311,27 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // A clone starts at the top of every scroller.
       const copies = copy.querySelectorAll("*");
       content.querySelectorAll("*").forEach((node, i) => {
+        if (node.matches(PRESS_TARGET)) origins.set(copies[i], pressIdentity(node));
         if (node.scrollLeft || node.scrollTop) copies[i].scrollTo(node.scrollLeft, node.scrollTop);
       });
+      const stillCurrent = (gesture: Gesture, target: Element | null) => {
+        const game = useGameStore.getState();
+        const viewer = useMultiplayerStore.getState();
+        if (game.gameSessionGeneration !== gameSessionGeneration || game.rewindCount !== rewindCount
+          || game.waitingFor !== waitingFor || game.viewerInteraction !== viewerInteraction || game.pendingUndoId !== null
+          || viewer.activePlayerId !== activePlayerId || viewer.isSpectator !== isSpectator
+          || content.parentElement !== seat || seat.dataset.playSurface !== seatId || !target || !seat.contains(target)) return false;
+        const control = target.closest(PRESS_TARGET);
+        const origin = gesture.origin;
+        // A focus fallback outside the seat is not a seat control. Empty
+        // space must stay empty, never promote it to a card click.
+        if (!origin) return !control || !content.contains(control);
+        if (control !== origin.control || control.closest(COPIED_SURFACES) !== origin.object) return false;
+        const data = origin.object?.dataset;
+        return (data?.objectId ?? data?.permanentCard) === origin.id
+          && data?.objectIncarnation === origin.incarnation && data?.groupedIds === origin.group
+          && data?.groupedOccurrences === origin.occurrences;
+      };
       content.setAttribute("data-seat-held", "");
       window.addEventListener("keydown", onKey, true);
       const held = cover;
@@ -267,22 +340,24 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       // on the real control. The copy stays up until the gesture ends, as the browser aims the click at the press's own target.
       let arming = false;
       const replay = (event: MouseEvent, gesture?: Gesture) => {
+        // A rejected down invalidates its entire queue, not the other fingers.
+        if (!gesture || !gestures.has(gesture)) return;
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
         const hit = document.elementFromPoint(event.clientX, event.clientY);
         held.style.display = "flex";
         const under = hit && !held.contains(hit) ? hit : null;
-        const pressed = gesture?.pressed ?? null;
-        // A press that landed on nothing has nothing to call off.
-        if (event.type === "pointercancel" && gesture && !pressed) {
+        const pressed = gesture.pressed;
+        // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
+        const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
+        const target = follows ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
+        if (!stillCurrent(gesture, target)) {
+          if (pressed) cancelPress(gesture);
           end(gesture);
           rearm();
           return;
         }
-        // A finger stays with what it pressed, and so does the end of any gesture that has nothing else under it.
-        const follows = event.type === "pointercancel" || ((event.type === "pointermove" || event.type === "pointerup") && (event as PointerEvent).pointerType === "touch");
-        const target = follows ? pressed ?? under : under ?? (event.type === "pointerup" ? pressed : null);
-        if (event.type === "pointerdown" && gesture) gesture.pressed = under;
+        if (event.type === "pointerdown") gesture.pressed = under;
         if (target) {
           if (event.type === "pointerdown") target.closest<HTMLElement>("a, button, input, select, textarea, [tabindex]")?.focus({ preventScroll: true });
           replaying = true;
@@ -291,8 +366,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         }
         // What was pressed may have ended the trial itself.
         if (cover !== held) return;
-        if (event.type === "pointerup" && gesture && pressed && target && !reaches(target, pressed)) cancelPress(gesture);
-        if (gesture && (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel")) end(gesture);
+        if (event.type === "pointerup" && pressed && target && !reaches(target, pressed)) cancelPress(gesture);
+        if (event.type === "click" || event.type === "contextmenu" || event.type === "pointercancel") end(gesture);
         if (event.type !== "pointermove") rearm();
       };
       const route = (event: Event) => {
@@ -308,7 +383,12 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
             end(before);
             if (!before.released) cancelPress(before);
           }
-          const gesture = { id, pressed: null, released: false };
+          let origin: Gesture["origin"];
+          for (let node = event.target as Element | null; node && node !== held; node = node.parentElement) {
+            origin = origins.get(node);
+            if (origin) break;
+          }
+          const gesture: Gesture = { id, origin, pressed: null, released: false };
           current.set(id, gesture);
           gestures.add(gesture);
           if (!settled && !arming) {
@@ -456,20 +536,18 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       const before = pane;
       pane = size;
       if (!before || before === size) return;
-      // Keep the seat inside its pane while it is being resized, then try full size once it stops.
+      // While resizing only tighten the current fit. A full-size trial
+      // belongs behind the still copy once the pane stops changing.
       cancelAnimationFrame(resizeFrame);
       resizeFrame = requestAnimationFrame(() => {
-        if (!busy) fit();
+        if (!busy) fit(content.style.zoom);
         schedule("relax");
       });
     });
     if (content.parentElement) resized.observe(content.parentElement);
 
-    let preferences = layoutPreferences();
-    const unsubscribe = usePreferencesStore.subscribe(() => {
-      const now = layoutPreferences();
-      if (now !== preferences) schedule("relax");
-      preferences = now;
+    const unsubscribe = usePreferencesStore.subscribe((next, previous) => {
+      if (affectsSeat(content, next, previous)) schedule("relax");
     });
     relaxRef.current = () => schedule("relax");
 
