@@ -18,7 +18,8 @@ use engine::game::visibility::{
     filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
 };
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{AlternativeCastDecision, GameAction};
+use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{
     AutoPassMode, CastPaymentMode, GameState, PersistedGameState, TrustedGameStateEnvelope,
@@ -31,7 +32,6 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
-use phase_ast::types::object_data::BackFaceData;
 
 /// Chromatic Sphere, verbatim Oracle text (Scryfall).
 const CHROMATIC_SPHERE: &str =
@@ -75,6 +75,9 @@ const SOUL_SUMMONS: &str = "Manifest the top card of your library. (Put it onto 
 
 /// Ashnod's Altar, verbatim Oracle text (Scryfall).
 const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
+
+/// Bitter Triumph, verbatim Oracle text (Scryfall).
+const BITTER_TRIUMPH: &str = "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker.";
 
 fn main_phase() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -1088,77 +1091,192 @@ fn a_face_down_permanent_revealed_as_it_leaves_closes_the_window() {
     );
 }
 
-/// CR 702.37e: turning a face-down permanent face up reveals it
-/// to all players, closing the local Undo window.
+/// CR 605.3a + CR 708.9 + CR 733.1: while paying for Bitter Triumph, P0
+/// sacrifices its manifested target to Ashnod's Altar. The departure reveals
+/// the card to every player, so ordinary Undo cannot step back over it. It is
+/// no library reveal, so canceling the cast still reverses the payment.
 #[test]
-fn a_face_down_permanent_turned_face_up_closes_the_window() {
+fn a_face_down_sacrifice_during_payment_closes_undo_but_not_cast_cancellation() {
     let mut scenario = main_phase();
-    // Add a creature to the battlefield, then make it face-down with morph characteristics.
-    let creature = scenario.add_creature(P0, "Willbender", 1, 2).id();
+    let mountain = scenario.add_land_to_library_top(P0, "Mountain").id();
+    let summons = scenario
+        .add_spell_to_hand_from_oracle(P0, "Soul Summons", false, SOUL_SUMMONS)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    let triumph = scenario
+        .add_spell_to_hand_from_oracle(P0, "Bitter Triumph", true, BITTER_TRIUMPH)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 1,
+        })
+        .id();
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .id();
+    scenario.add_basic_land(P0, ManaColor::Black);
     let mut runner = scenario.build();
-    assert_priority(&runner, P0);
-
-    // Manually set up a face-down permanent with morph characteristics.
-    // This simulates a creature that was cast face-down via morph.
-    {
-        let obj = runner.state_mut().objects.get_mut(&creature).unwrap();
-        obj.face_down = true;
-        // Store the real face in back_face so TurnFaceUp can restore it.
-        obj.back_face = Some(BackFaceData {
-            name: obj.name.clone(),
-            power: obj.power,
-            toughness: obj.toughness,
-            loyalty: None,
-            printed_loyalty: None,
-            defense: None,
-            card_types: obj.card_types.clone(),
-            mana_cost: obj.mana_cost.clone(),
-            keywords: obj.keywords.clone(),
-            abilities: (*obj.abilities).clone(),
-            trigger_definitions: Default::default(),
-            trigger_printed_origins: vec![],
-            replacement_definitions: Default::default(),
-            static_definitions: Default::default(),
-            color: obj.color.clone(),
-            printed_ref: None,
-            modal: None,
-            additional_cost: None,
-            strive_cost: None,
-            casting_restrictions: vec![],
-            casting_options: vec![],
-            parse_warnings: vec![],
-            layout_kind: None,
-            is_swap_snapshot: false,
-        });
-    }
+    add_mana(&mut runner, P0, ManaType::White, 2);
+    cast(&mut runner, summons, Vec::new());
+    runner.advance_until_stack_empty();
     assert!(
-        runner.state().objects[&creature].face_down,
-        "creature is face-down"
+        runner.state().objects[&mountain].face_down,
+        "reach guard: the Mountain was manifested"
     );
 
-    let before_turn_up = runner.state().clone();
-
-    // Turn the creature face up using the TurnFaceUp action.
-    let crossed = act(
+    let card_id = runner.state().objects[&triumph].card_id;
+    act(
         &mut runner,
-        GameAction::TurnFaceUp {
-            object_id: creature,
-            x: 0,
+        GameAction::CastSpell {
+            object_id: triumph,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Manual,
         },
     );
-    assert_priority(&runner, P0);
-
-    // The creature should now be face-up.
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(mountain)),
+            },
+        );
+    }
     assert!(
-        !runner.state().objects[&creature].face_down,
-        "the creature is revealed face-up"
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "reach guard: Bitter Triumph targets the manifest and asks for its additional cost"
+    );
+    act(&mut runner, GameAction::DecideOptionalCost { index: 1 });
+    assert_eq!(runner.life(P0), 17, "the additional cost paid 3 life");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "reach guard: the cast waits for its mana, got {:?}",
+        runner.state().waiting_for
+    );
+    let before_altar = runner.state().clone();
+
+    let sacrifice = tap_for_mana(&runner, altar);
+    act(&mut runner, sacrifice);
+    if !matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        act(
+            &mut runner,
+            GameAction::SelectCards {
+                cards: vec![mountain],
+            },
+        );
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "the Altar is activated during the payment, got {:?}",
+        runner.state().waiting_for
+    );
+    let revealed = &runner.state().objects[&mountain];
+    assert_eq!(revealed.zone, Zone::Graveyard);
+    assert!(!revealed.face_down, "the Mountain is revealed as it leaves");
+    assert_eq!(
+        crossed_boundary(
+            &before_altar,
+            runner.state(),
+            before_altar.resolved_rules_journal.entries().len()
+        ),
+        Some(UndoBoundary::HiddenInformation)
+    );
+    assert_eq!(
+        admit(&runner, &before_altar),
+        Err(UndoCheckpointRefusal::WindowClosed)
     );
 
-    // The public reveal of the face-down permanent's identity closes the Undo window.
+    runner
+        .act(GameAction::CancelCast)
+        .expect("a face-down departure does not bar canceling the cast");
+    assert_eq!(runner.life(P0), 20, "the life payment is refunded");
+    assert_eq!(runner.state().objects[&triumph].zone, Zone::Hand);
+    assert_priority(&runner, P0);
+}
+
+/// CR 702.37a + CR 702.37e: Willbender cast face down for {3} is a 2/2 its
+/// opponent cannot identify. Turning it face up pays its morph cost {1}{U} and
+/// shows it to every player, so the checkpoint from just before the flip is
+/// refused.
+#[test]
+fn a_face_down_permanent_turned_face_up_closes_the_window() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    let willbender = scenario.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Colorless, 3);
+    let card_id = runner.state().objects[&willbender].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: willbender,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Alternative,
+            },
+        );
+    }
+    runner.advance_until_stack_empty();
+    assert_priority(&runner, P0);
+    let face_down = &runner.state().objects[&willbender];
+    assert_eq!(face_down.zone, Zone::Battlefield);
+    assert!(face_down.face_down, "reach guard: cast face down");
+    assert_eq!((face_down.power, face_down.toughness), (Some(2), Some(2)));
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "the face-down cast spent {{3}}"
+    );
+    assert_ne!(
+        filter_state_for_viewer(runner.state(), P1).objects[&willbender].name,
+        "Willbender",
+        "the opponent cannot identify the face-down creature"
+    );
+    add_mana(&mut runner, P0, ManaType::Blue, 1);
+    add_mana(&mut runner, P0, ManaType::Colorless, 1);
+    let before_turn_up = runner.state().clone();
+
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: willbender,
+            x: 0,
+        })
+        .expect("Willbender turns face up for its morph cost");
+    let turned = &runner.state().objects[&willbender];
+    assert!(!turned.face_down, "Willbender is face up");
+    assert!(
+        runner.state().players[0].mana_pool.is_empty(),
+        "turning it up paid {{1}}{{U}}"
+    );
     assert_eq!(
-        crossed,
-        Some(UndoBoundary::HiddenInformation),
-        "turning face-up is a hidden-information boundary"
+        filter_state_for_viewer(runner.state(), P1).objects[&willbender].name,
+        "Willbender",
+        "the opponent can identify it"
+    );
+    assert_eq!(
+        crossed_boundary(
+            &before_turn_up,
+            runner.state(),
+            before_turn_up.resolved_rules_journal.entries().len()
+        ),
+        Some(UndoBoundary::HiddenInformation)
     );
     assert_eq!(
         admit(&runner, &before_turn_up),
@@ -1235,10 +1353,10 @@ fn every_private_look_is_shown_only_to_the_looking_player() {
 
 /// CR 701.23a + CR 701.20e: a scoped group search shows the candidates only
 /// to the searching player. They must never enter the public reveal sets
-/// (opponents and spectators would read them there), and the look journals a
-/// private-look boundary so Undo cannot step back across it.
+/// (opponents and spectators would read them there), and the look is
+/// journaled as a private look, the command the Undo boundary scan reads.
 #[test]
-fn a_scoped_search_look_is_private_and_closes_the_window() {
+fn a_scoped_search_look_is_private_and_journaled() {
     let mut scenario = main_phase();
     let db = crate::support::shared_card_db().expect("printed card fixture");
     let spell = scenario.add_real_card(P0, "Scheming Symmetry", Zone::Hand, db);
@@ -1288,4 +1406,129 @@ fn a_scoped_search_look_is_private_and_closes_the_window() {
         "reach guard: candidates were offered"
     );
     assert_shown_only_to(runner.state(), &candidates, searcher);
+}
+
+/// Ajani's Aid, verbatim Oracle text (Scryfall).
+const AJANIS_AID: &str = "When this enchantment enters, you may search your library and/or graveyard for a card named Ajani, Valiant Protector, reveal it, and put it into your hand. If you search your library this way, shuffle.\nSacrifice this enchantment: Prevent all combat damage a creature of your choice would deal this turn.";
+
+/// Ajani's Aid resolving for P0, stopped at its "you may search" offer. P0's
+/// graveyard holds Ajani, Valiant Protector when `ajani_in_graveyard`, and P1
+/// controls Ashiok, Dream Render ("Spells and abilities your opponents control
+/// can't cause their controller to search their library.") when `ashiok`.
+fn ajanis_aid_offer(ashiok: bool, ajani_in_graveyard: bool) -> (GameRunner, Option<ObjectId>) {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    scenario.with_library_top(P0, &["Island", "Swamp", "Plains"]);
+    if ajani_in_graveyard {
+        scenario.with_graveyard(P0, &["Ajani, Valiant Protector"]);
+    }
+    if ashiok {
+        scenario.add_real_card(P1, "Ashiok, Dream Render", Zone::Battlefield, db);
+    }
+    let aid = scenario
+        .add_enchantment_to_hand_from_oracle(P0, "Ajani's Aid", AJANIS_AID)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::White],
+            generic: 2,
+        })
+        .id();
+    let mut runner = scenario.build();
+    let ajani = runner.state().players[0].graveyard.iter().copied().next();
+    if let Some(ajani) = ajani {
+        let card = runner.state_mut().objects.get_mut(&ajani).unwrap();
+        card.card_types.core_types = vec![CoreType::Planeswalker];
+        card.base_card_types = card.card_types.clone();
+    }
+    add_mana(&mut runner, P0, ManaType::Green, 2);
+    add_mana(&mut runner, P0, ManaType::White, 2);
+    cast(&mut runner, aid, Vec::new());
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::OptionalEffectChoice { .. })
+    });
+    (runner, ajani)
+}
+
+/// CR 400.2 + CR 701.23a: with Ashiok, Dream Render forbidding P0's library,
+/// Ajani's Aid searches only P0's graveyard, a public zone. Accepting the
+/// search shows P0 nothing new, so it records no look and Undo stays open.
+#[test]
+fn a_search_of_public_zones_only_keeps_the_window_open() {
+    let (mut runner, ajani) = ajanis_aid_offer(true, true);
+    let ajani = ajani.expect("reach guard: Ajani is in the graveyard");
+    let offer = runner.state().clone();
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::DecideOptionalEffect { accept: true }
+        ),
+        None,
+        "searching only a graveyard discloses nothing"
+    );
+    let WaitingFor::SearchChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!(
+            "reach guard: the selection opens, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(cards, &vec![ajani]);
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(offer.resolved_rules_journal.entries().len())
+            .iter()
+            .all(|entry| !matches!(entry.command, Some(ResolvedRulesCommand::PrivateLook(_)))),
+        "no private look is journaled"
+    );
+    assert_eq!(admit(&runner, &offer), Ok(()));
+}
+
+/// CR 701.23a + CR 701.20e: without Ashiok, accepting Ajani's Aid's search
+/// shows P0 the whole library, matching card or not. The look is journaled
+/// for P0 alone and closes the window, before the selection opens and when
+/// nothing in the library matches.
+#[test]
+fn a_library_search_looks_at_the_whole_library_and_closes_the_window() {
+    for ajani_in_graveyard in [true, false] {
+        let (mut runner, _) = ajanis_aid_offer(false, ajani_in_graveyard);
+        let offer = runner.state().clone();
+        let mut library = library_top(&runner, 3);
+
+        assert!(
+            act(
+                &mut runner,
+                GameAction::DecideOptionalEffect { accept: true }
+            )
+            .is_some(),
+            "the library search is irreversible"
+        );
+        let mut looked = last_private_look(runner.state(), P0);
+        looked.sort();
+        library.sort();
+        assert_eq!(looked, library, "P0 looked at every library card");
+        let state = runner.state();
+        for card in &library {
+            assert!(
+                !state.revealed_cards.contains(card) && !state.public_revealed_cards.contains(card),
+                "a searched library card is not publicly revealed"
+            );
+            for view in [
+                filter_state_for_viewer(state, P1),
+                filter_state_for_unseated_viewer(state),
+            ] {
+                assert_eq!(view.objects[card].name, HIDDEN_CARD_NAME);
+            }
+        }
+        assert_eq!(
+            admit(&runner, &offer),
+            Err(UndoCheckpointRefusal::WindowClosed)
+        );
+        if ajani_in_graveyard {
+            assert!(
+                matches!(runner.state().waiting_for, WaitingFor::SearchChoice { .. }),
+                "reach guard: the look precedes the selection"
+            );
+        }
+    }
 }
