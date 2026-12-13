@@ -23,6 +23,9 @@ export function mockLocalPosition(state: GameState, installation = "test-engine"
   const turnNumber = state.turn_number;
   const playable = (state.match_phase ?? "InGame") === "InGame"
     && !["GameOver", "BetweenGamesSideboard", "BetweenGamesChoosePlayDraw"].includes(state.waiting_for.type);
+  // Prefer explicit undoWindow property on the state object (set by tests via setMockUndoWindow),
+  // falling back to the WeakMap for backward compatibility.
+  const undoWindow = "undoWindow" in state ? (state as any).undoWindow : mockUndoWindows.get(state) ?? 0;
   return {
     installation,
     gameNumber,
@@ -30,7 +33,7 @@ export function mockLocalPosition(state: GameState, installation = "test-engine"
     position: [installation, gameNumber, turnNumber, state.derived?.state_revision ?? 0].join(":"),
     scope: playable ? installation + ":" + gameNumber : null,
     resumable: state.match_phase !== "Completed" && state.waiting_for.type !== "GameOver",
-    undoWindow: mockUndoWindows.get(state) ?? 0,
+    undoWindow,
   };
 }
 
@@ -74,7 +77,9 @@ export const buildEngineAdapterMock = (
       const exported = await ref.current!.exportPersistenceState?.();
       if (!exported) return { kind: "stale" };
       const state = JSON.parse(exported) as PersistedGameState;
-      const context = mockLocalPosition(persistedGameStateView(state));
+      // Use the live state for undoWindow metadata, since serialization loses it.
+      const live = await ref.current!.getState();
+      const context = mockLocalPosition(live);
       return expected !== undefined && context.position !== expected
         ? { kind: "stale" }
         : { kind: "captured", context, state };

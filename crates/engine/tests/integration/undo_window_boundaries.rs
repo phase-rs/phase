@@ -31,6 +31,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
+use phase_ast::types::object_data::BackFaceData;
 
 /// Chromatic Sphere, verbatim Oracle text (Scryfall).
 const CHROMATIC_SPHERE: &str =
@@ -1083,6 +1084,81 @@ fn a_face_down_permanent_revealed_as_it_leaves_closes_the_window() {
     );
     assert_eq!(
         admit(&runner, &before_altar),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 701.40b + CR 708.9: turning a face-down permanent face up reveals it
+/// to all players, closing the local Undo window.
+#[test]
+fn a_face_down_permanent_turned_face_up_closes_the_window() {
+    let mut scenario = main_phase();
+    // Add a creature to the battlefield, then make it face-down with morph characteristics.
+    let creature = scenario.add_creature(P0, "Willbender", 1, 2).id();
+    let mut runner = scenario.build();
+    assert_priority(&runner, P0);
+
+    // Manually set up a face-down permanent with morph characteristics.
+    // This simulates a creature that was cast face-down via morph.
+    {
+        let obj = runner.state_mut().objects.get_mut(&creature).unwrap();
+        obj.face_down = true;
+        // Store the real face in back_face so TurnFaceUp can restore it.
+        obj.back_face = Some(BackFaceData {
+            name: obj.name.clone(),
+            power: obj.power,
+            toughness: obj.toughness,
+            loyalty: None,
+            printed_loyalty: None,
+            defense: None,
+            card_types: obj.card_types.clone(),
+            mana_cost: obj.mana_cost.clone(),
+            keywords: obj.keywords.clone(),
+            abilities: (*obj.abilities).clone(),
+            trigger_definitions: Default::default(),
+            trigger_printed_origins: vec![],
+            replacement_definitions: Default::default(),
+            static_definitions: Default::default(),
+            color: obj.color.clone(),
+            printed_ref: None,
+            modal: None,
+            additional_cost: None,
+            strive_cost: None,
+            casting_restrictions: vec![],
+            casting_options: vec![],
+            parse_warnings: vec![],
+            layout_kind: None,
+            is_swap_snapshot: false,
+        });
+    }
+    assert!(runner.state().objects[&creature].face_down, "creature is face-down");
+
+    let before_turn_up = runner.state().clone();
+
+    // Turn the creature face up using the TurnFaceUp action.
+    let crossed = act(
+        &mut runner,
+        GameAction::TurnFaceUp {
+            object_id: creature,
+            x: 0,
+        },
+    );
+    assert_priority(&runner, P0);
+
+    // The creature should now be face-up.
+    assert!(
+        !runner.state().objects[&creature].face_down,
+        "the creature is revealed face-up"
+    );
+
+    // The public reveal of the face-down permanent's identity closes the Undo window.
+    assert_eq!(
+        crossed,
+        Some(UndoBoundary::HiddenInformation),
+        "turning face-up is a hidden-information boundary"
+    );
+    assert_eq!(
+        admit(&runner, &before_turn_up),
         Err(UndoCheckpointRefusal::WindowClosed)
     );
 }

@@ -21,7 +21,7 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildEngineAdapterMock } from "../../test/factories/engineAdapterFactory";
+import { buildEngineAdapterMock, setMockUndoWindow } from "../../test/factories/engineAdapterFactory";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import {
   abandonPendingDispatches,
@@ -51,18 +51,21 @@ function humanToAct(turn: number): GameState {
     .build();
 }
 
-const BEFORE_FIRST_PASS = humanToAct(3);
-const AFTER_FIRST_PASS = humanToAct(4);
-const AFTER_SECOND_PASS = humanToAct(5);
+const BEFORE_FIRST_PASS = setMockUndoWindow(humanToAct(3), 0);
+const AFTER_FIRST_PASS = setMockUndoWindow(humanToAct(4), 1);
+const AFTER_SECOND_PASS = setMockUndoWindow(humanToAct(5), 2);
 /** A game a standing preference has changed; the turn number marks it. */
-const WITH_NEW_STOPS = humanToAct(6);
+const WITH_NEW_STOPS = setMockUndoWindow(humanToAct(6), 3);
 /** The second pass let Lightning Bolt resolve at the AI seat's 3 life: the human won. */
-const GAME_WON = gameStateFactory
-  .withPlayers(HUMAN, AI_SEAT)
-  .onTurn(4)
-  .activePlayer(HUMAN)
-  .gameOver(HUMAN)
-  .build();
+const GAME_WON = setMockUndoWindow(
+  gameStateFactory
+    .withPlayers(HUMAN, AI_SEAT)
+    .onTurn(4)
+    .activePlayer(HUMAN)
+    .gameOver(HUMAN)
+    .build(),
+  4,
+);
 
 function logEntry(text: string): GameLogEntry {
   return {
@@ -704,7 +707,7 @@ describe("work in flight when Undo is pressed", () => {
     expect(useGameStore.getState().gameState).toBeNull();
   });
 
-  it.skip("sends a passing mode queued behind an animation onto the game the undo restored, and drops a queued pass", async () => {
+  it("sends a passing mode queued behind an animation onto the game the undo restored, and drops a queued pass", async () => {
     const { adapter, answersByKind, restoresSlowly } = await startGame();
     const engine = answersByKind();
     usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard", unCardActionsEnabled: false });
