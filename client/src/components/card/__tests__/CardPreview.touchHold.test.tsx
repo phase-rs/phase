@@ -1,5 +1,4 @@
 import { act, cleanup, render } from "@testing-library/react";
-import { AnimatePresence } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
@@ -188,16 +187,16 @@ describe("CardPreview touch hold", () => {
     loadCard(object);
     useUiStore.getState().beginTouchHold(object.id);
 
-    const view = (shown: boolean) => (
-      <AnimatePresence>
-        {shown && <CardPreview key="zoom" cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />}
-      </AnimatePresence>
-    );
-    const { container, rerender } = render(view(true));
+    useUiStore.setState({ inspectedObjectId: object.id });
+    // Like GameCardPreview: the one store update that lifts the finger also takes the card away.
+    function Host() {
+      const id = useUiStore((s) => s.inspectedObjectId);
+      return <CardPreview cardName={id == null ? null : "Pithing Needle"} objectId={id} handSourceObjectId={id} />;
+    }
+    const { container } = render(<Host />);
     const held = faceBox(container).width;
 
     act(() => useUiStore.getState().dismissPreview());
-    rerender(view(false));
 
     const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
     expect(preview.style.left).toContain("calc(50%");
