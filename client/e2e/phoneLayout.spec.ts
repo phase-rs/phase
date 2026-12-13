@@ -261,8 +261,11 @@ for (const { width, height } of PHONES) {
       await expectOnScreen(page, confirm, "Confirm Selection");
       // At 812x375 main's cards already leave room, and keep their size.
       if (width === 812) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
-      // By touch: pick a card, then confirm.
-      await page.locator(".mulligan-card-bottom").first().tap();
+      // By touch: the card tapped is the one picked (the small cards overlap), then confirm.
+      const picked = page.locator("button:has(.mulligan-card-bottom)").nth(2);
+      await picked.tap();
+      await expect(picked).toHaveClass(/ring-cyan-300/);
+      await expect(page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)")).toHaveCount(1);
       await expect(confirm).toBeEnabled();
       await confirm.tap();
       await expect(confirm).toBeHidden();
