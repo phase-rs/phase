@@ -110,18 +110,21 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * 36x96. Under 500px of height (a phone on its side, `useIsCompactHeight`'s
  * threshold) the right edge is crowded at that height: the status row wraps the
  * hand button up into it, the stack collapses to a tab there, and the board's
- * last cards end beside it. So there the tab is on the left edge instead, 4px
- * inside the safe area, 44px tall with its top 200px above the bottom edge (and
+ * last cards end beside it. So there the tab is on the left edge instead, 2px
+ * inside the safe area (so that its added area ends before a full row's first card on a 640px
+ * screen), 44px tall with its top 200px above the bottom edge (and
  * any bottom safe-area inset), never above the piles at the top, its chevron
- * turned into the board. A stack docked and collapsed on the left takes that
- * edge, so the tab then steps inward, past it.
+ * turned into the board. A stack docked and collapsed on the left has its tab on
+ * that edge at mid-height, so the restore tab then stands above it: its top 72px
+ * over the middle of the screen. Beside an open left-docked stack it lies over
+ * the panel's empty margin.
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
   `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))]`,
-  `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[calc(0.25rem_+_env(safe-area-inset-left,0px))]`,
+  `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[calc(0.125rem_+_env(safe-area-inset-left,0px))]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
-  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
+  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[calc(50%_-_4.5rem)]`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media(min-height:500px)]:pointer-coarse:before:-left-[9px] [@media(min-height:500px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,

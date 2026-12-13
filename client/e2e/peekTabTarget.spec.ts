@@ -455,6 +455,102 @@ for (const { width, height, side, bottom } of [
   });
 }
 
+/** Every seat with six creatures and four basic lands, and a spell on the stack. */
+function fullBoard(seats: number): Scene {
+  const scene = withStack(discard(seats));
+  const state = JSON.parse(scene.save) as { objects: Record<string, unknown>; battlefield: number[] };
+  state.battlefield = [...(state.battlefield ?? [])];
+  for (let seat = 0; seat < seats; seat += 1) {
+    for (let index = 0; index < 6; index += 1) {
+      const id = 700 + seat * 20 + index;
+      state.objects[id] = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(seat).named(`Fixture Creature ${index + 1}`).withId(id)
+        .params({ card_id: id, card_types: { supertypes: [], core_types: ["Creature"], subtypes: [] } }).build();
+      state.battlefield.push(id);
+    }
+    BASICS.slice(0, 4).forEach((name, index) => {
+      const id = 710 + seat * 20 + index;
+      state.objects[id] = gameObjectFactory.land().onBattlefield().ownedBy(seat).named(name).withId(id)
+        .params({ card_id: index + 1, card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] } }).build();
+      state.battlefield.push(id);
+    });
+  }
+  return { ...scene, save: JSON.stringify(state) };
+}
+
+/** What lies under the whole touch target (drawn box and added area), with the tab out of the
+ * way: the controls other than cards, and for each card the tab overlaps, a point on the card
+ * just past the target's right end. */
+async function beneath(page: Page) {
+  return page.getByLabel(RESTORE).evaluate((tab) => {
+    const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
+    const px = (value: string) => parseFloat(value) || 0;
+    const right = rect.right - px(own.borderRightWidth) - px(area.right);
+    const controls = new Set<string>();
+    (tab as HTMLElement).style.pointerEvents = "none";
+    for (let y = rect.top + 1; y < rect.bottom; y += 3) {
+      for (let x = rect.left + 0.5; x < right; x += 3) {
+        const under = document.elementFromPoint(x, y)?.closest("button, a[href], input, select, textarea, summary, [role=button], [role=checkbox], [role=radio], [data-object-id]");
+        if (under && !under.closest("[data-permanent-card]") && !under.querySelector("[data-permanent-card]")) {
+          controls.add(under.getAttribute("aria-label") ?? under.textContent?.trim().slice(0, 24) ?? under.tagName);
+        }
+      }
+    }
+    const beside = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
+      const box = card.getBoundingClientRect();
+      const top = Math.max(box.top, rect.top), bottom = Math.min(box.bottom, rect.bottom);
+      if (box.left >= right || box.right <= rect.left || bottom - top < 8) return [];
+      const x = right + 3, y = (top + bottom) / 2;
+      const lands = document.elementFromPoint(x, y)?.closest("[data-permanent-card]") === card;
+      return [{ id: card.getAttribute("data-permanent-card"), x, y, lands, room: box.right - right }];
+    });
+    (tab as HTMLElement).style.pointerEvents = "";
+    return { controls: [...controls], beside };
+  });
+}
+
+for (const seats of [2, 4]) {
+  for (const { width, height, side, bottom } of [{ width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 300, side: 0, bottom: 0 }]) {
+    for (const stack of ["right collapsed", "left collapsed", "left open"] as const) {
+      test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats, full board, stack ${stack}`, () => {
+        test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+        test("the restore tab takes no control, and the cards beside it still take touches", async ({ page, context }) => {
+          const panics = await load(page, fullBoard(seats));
+          const cdp = await context.newCDPSession(page);
+          await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom } });
+          await page.getByLabel(PEEK).click();
+          await expect(page.getByLabel(RESTORE)).toBeVisible();
+          await page.waitForTimeout(700);
+          if (stack !== "right collapsed") await page.getByRole("button", { name: "Dock stack on the left", exact: true }).tap();
+          await page.waitForTimeout(700);
+          if (stack !== "left open") await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+          await page.waitForTimeout(1500);
+          const tab = await probe(page, RESTORE);
+          expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+          expect(tab.drawn.left, "it stays at the left edge, inside the safe area").toBeCloseTo(side + 2, 0);
+          if (stack === "left collapsed") {
+            const stackTab = (await page.getByTestId("stack-collapsed-tab").boundingBox())!;
+            expect(tab.drawn.bottom, "it stands above the stack's tab").toBeLessThanOrEqual(stackTab.y);
+          }
+          const under = await beneath(page);
+          expect(under.controls, "no control lies under it").toEqual([]);
+          for (const card of under.beside) {
+            expect(card.lands, `card ${card.id} takes a touch just past the tab`).toBe(true);
+          }
+          for (const card of under.beside) {
+            await page.touchscreen.tap(card.x, card.y);
+            await page.waitForTimeout(300);
+            await expect(page.getByLabel(RESTORE), `a touch on card ${card.id} leaves the dialog out of the way`).toHaveCount(1);
+          }
+          await page.touchscreen.tap(tab.reach.right - 1, tab.drawn.top + tab.drawn.h / 2);
+          await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);
+          expect(panics, "the engine accepts the scene's state").toEqual([]);
+        });
+      });
+    }
+  }
+}
+
 // A notched phone on its side: `viewport-fit=cover` runs a full-width choice under the cutout, so
 // its tab has to keep inside the right safe-area inset, and its choices clear of the tab.
 test.describe("coarse 812x375 with a right safe-area inset", () => {
@@ -545,7 +641,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
         const towardBoard = state === "peeked" && restoreShort ? { left: 0, right: 8 } : { left: 8, right: 0 };
         expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? towardBoard : { left: 4, right: 4 });
-        if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(4, 0);
+        if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(2, 0);
         expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
         expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
         expect(m.reach.right, `${at} reach right on screen`).toBeLessThanOrEqual(m.viewportW);
