@@ -325,7 +325,7 @@ fn filter_zone_truth(filter: &TargetFilter, zone: Option<Zone>) -> SourceZoneTru
             acc.or(filter_zone_truth(f, zone))
         }),
         TargetFilter::Not { filter } => filter_zone_truth(filter, zone).negate(),
-        // CR 109.2: a stack spell/ability reference denotes an object on the stack.
+        // CR 405.1: spells and activated or triggered abilities go on the stack.
         TargetFilter::StackSpell | TargetFilter::StackAbility { .. } => {
             unless_required(zone == Some(Zone::Stack))
         }
