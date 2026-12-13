@@ -2306,3 +2306,757 @@ fn yurlok_pre_entry_mana_loss_joins_combat_damage_batch() {
         "Intermediate Chirography must put exactly 1 +1/+1 counter on Inkling"
     );
 }
+
+/// Advance from the current priority window through turns until `target_player`
+/// holds priority in `Phase::PreCombatMain` on their own turn (submitting empty
+/// attacker declarations whenever prompted).
+fn advance_to_precombat_main(runner: &mut GameRunner, target_player: PlayerId) {
+    let start_turn = runner.state().turn_number;
+    for _ in 0..80 {
+        if runner.state().active_player == target_player
+            && runner.state().phase == Phase::PreCombatMain
+            && runner.state().turn_number > start_turn
+            && runner.state().waiting_for
+                == (WaitingFor::Priority {
+                    player: target_player,
+                })
+        {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: Vec::new(),
+                        bands: Vec::new(),
+                    })
+                    .expect("declare no attackers");
+            }
+            other => panic!("unexpected prompt while advancing to PreCombatMain: {other:?}"),
+        }
+    }
+    panic!("failed to reach {target_player:?}'s PreCombatMain");
+}
+
+/// Build a two-player game at P0's `PreCombatMain` where P0 controls an
+/// attack-ready `Scroll Thief` and P1 (the non-active defending player)
+/// controls `Yurlok of Scorch Thrash`, a Level-2 `Intermediate Chirography`
+/// (cast and leveled through public actions on P1's own turn), the `Inkling`
+/// token its ETB created, and an untapped basic Forest ready to float mana.
+fn setup_p1_yurlok_chirography_on_p0_turn() -> (GameRunner, ObjectId, ObjectId, ObjectId, ObjectId)
+{
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let p1_swamp1 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp2 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp3 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp4 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_forest = scenario.add_basic_land(P1, ManaColor::Green);
+    for _ in 0..4 {
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.add_card_to_library_top(P1, "Forest");
+    }
+    let mut runner = scenario.build();
+
+    let thief = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Battlefield,
+        &scroll_thief_face(),
+    );
+    let _yurlok = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &yurlok_face());
+    let chirography = add_face_object(
+        runner.state_mut(),
+        P1,
+        Zone::Hand,
+        &intermediate_chirography_face(),
+    );
+
+    // Advance to P1's PreCombatMain so P1 casts Intermediate Chirography and
+    // levels it to Level 2 through public sorcery-speed actions.
+    advance_to_precombat_main(&mut runner, P1);
+
+    tap_land_for_mana(&mut runner, P1, p1_swamp1);
+    tap_land_for_mana(&mut runner, P1, p1_swamp2);
+    let card_id = runner.state().objects[&chirography].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: chirography,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Intermediate Chirography");
+    pass_both(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1);
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+
+    let inkling =
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| {
+                runner.state().objects.get(id).is_some_and(|obj| {
+                    obj.controller == P1 && obj.is_token && obj.name == "Inkling"
+                })
+            })
+            .expect("Intermediate Chirography ETB must create a 2/1 Inkling token for P1");
+
+    tap_land_for_mana(&mut runner, P1, p1_swamp3);
+    tap_land_for_mana(&mut runner, P1, p1_swamp4);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: chirography,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 levels Intermediate Chirography to Level 2");
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&chirography].class_level, Some(2));
+
+    // Advance back to P0's PreCombatMain so Scroll Thief is free of summoning
+    // sickness and all of P1's lands are untapped.
+    advance_to_precombat_main(&mut runner, P0);
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().players[P1.0 as usize].mana_pool.total(), 0);
+
+    (runner, thief, chirography, inkling, p1_forest)
+}
+
+/// Regression for PR #12110 review F1 (CR 117.3a + CR 509.2 + CR 603.3b + CR 603.3d):
+/// P0 attacks with Scroll Thief while P1 controls Yurlok and a level-2
+/// Intermediate Chirography with its Inkling. During DeclareAttackers priority,
+/// P1 floats mana and leaves it unspent so P1 loses life as the step ends.
+/// After P1 declares no blockers, P1 chooses the Inkling for Intermediate
+/// Chirography's joined trigger, and P0 (the active player) must receive the
+/// first ordinary priority in DeclareBlockers before the trigger resolves once.
+#[test]
+fn non_active_yurlok_mana_loss_in_declare_blockers_returns_priority_to_active_player() {
+    let (mut runner, thief, chirography, inkling, p1_forest) =
+        setup_p1_yurlok_chirography_on_p0_turn();
+
+    // PreCombatMain -> BeginCombat -> DeclareAttackers.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(thief, engine::game::combat::AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("P0 attacks with Scroll Thief");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    // P0 passes in DeclareAttackers; P1 taps a basic land and leaves {G} unspent.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    let p1_life_before = runner.state().players[P1.0 as usize].life;
+    tap_land_for_mana(&mut runner, P1, p1_forest);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_life_before - 1,
+        "Yurlok must cause P1 to lose 1 life as DeclareAttackers ends"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareBlockers { player, .. } if player == P1
+        ),
+        "CR 509.1: P1 must declare blockers first, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 declares no blockers -> held Intermediate Chirography prompts P1 for target.
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        })
+        .expect("P1 declares no blockers");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Intermediate Chirography, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P1 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 509.2: active player P0 must receive first ordinary priority in DeclareBlockers"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // Resolve Intermediate Chirography once.
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Intermediate Chirography must put exactly 1 +1/+1 counter on P1's Inkling"
+    );
+}
+
+/// Regression for PR #12110 review F1 (CR 117.3a + CR 510.3 + CR 603.3b + CR 603.3d):
+/// P0 attacks unblocked with Scroll Thief while P1 controls Yurlok and a level-2
+/// Intermediate Chirography with its Inkling. During DeclareBlockers priority,
+/// P1 floats mana and leaves it unspent so P1 loses life as the step ends.
+/// In CombatDamage, Scroll Thief deals damage (placing its draw trigger) and
+/// Intermediate Chirography prompts P1 for a target. After P1 chooses Inkling,
+/// P0 (the active player) must receive the first ordinary priority in
+/// CombatDamage, and both the Class trigger and Scroll Thief's draw resolve once.
+#[test]
+fn non_active_yurlok_mana_loss_in_combat_damage_returns_priority_to_active_player() {
+    let (mut runner, thief, chirography, inkling, p1_forest) =
+        setup_p1_yurlok_chirography_on_p0_turn();
+
+    // PreCombatMain -> BeginCombat -> DeclareAttackers -> DeclareBlockers.
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(thief, engine::game::combat::AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("P0 attacks with Scroll Thief");
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::DeclareBlockers);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: Vec::new(),
+        })
+        .expect("P1 declares no blockers");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    // P0 passes in DeclareBlockers; P1 floats {G} and passes into CombatDamage.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    let p1_life_before = runner.state().players[P1.0 as usize].life;
+    let p0_hand_before = runner.state().players[P0.0 as usize].hand.len();
+    tap_land_for_mana(&mut runner, P1, p1_forest);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    // P1 lost 1 life to Yurlok as DeclareBlockers ended and 1 combat damage to Scroll Thief.
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_life_before - 2
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Intermediate Chirography in CombatDamage, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+    // CR 603.3b + CR 603.3d: Scroll Thief (APNAP bottom) and Intermediate Chirography's
+    // pending entry (top, awaiting target selection) are both on the stack.
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(runner.state().stack[0].source_id, thief);
+    assert_eq!(runner.state().stack[1].source_id, chirography);
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P1 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 510.3: active player P0 must receive first ordinary priority in CombatDamage"
+    );
+    assert_eq!(runner.state().stack.len(), 2);
+
+    // Resolve Intermediate Chirography (top) then Scroll Thief (bottom).
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Intermediate Chirography must put exactly 1 +1/+1 counter on P1's Inkling"
+    );
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        p0_hand_before + 1,
+        "Scroll Thief must draw exactly 1 card for P0"
+    );
+}
+
+/// Sibling path (CR 117.3a + CR 508.2 + CR 603.3b + CR 603.3d):
+/// P1 floats mana during BeginCombat so Yurlok causes P1's first life loss as
+/// BeginCombat ends into DeclareAttackers. After P0 declares Scroll Thief as
+/// an attacker, Intermediate Chirography prompts P1 for a target, and P0 must
+/// receive first ordinary priority in DeclareAttackers.
+#[test]
+fn non_active_yurlok_mana_loss_in_declare_attackers_returns_priority_to_active_player() {
+    let (mut runner, thief, chirography, inkling, p1_forest) =
+        setup_p1_yurlok_chirography_on_p0_turn();
+
+    // PreCombatMain -> BeginCombat.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+
+    // P0 passes in BeginCombat; P1 floats {G} and passes into DeclareAttackers.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    let p1_life_before = runner.state().players[P1.0 as usize].life;
+    tap_land_for_mana(&mut runner, P1, p1_forest);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_life_before - 1
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { player, .. } if player == P0
+        ),
+        "CR 508.1: P0 must declare attackers first, got {:?}",
+        runner.state().waiting_for
+    );
+
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(thief, engine::game::combat::AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("P0 attacks with Scroll Thief");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Intermediate Chirography, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P1 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 508.2: active player P0 must receive first ordinary priority in DeclareAttackers"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+}
+
+/// Sibling path (CR 117.3a + CR 514.3a + CR 603.3b + CR 603.3d):
+/// P1 floats mana during P0's End step so Yurlok causes P1's first life loss as
+/// End ends into Cleanup. Cleanup's settlement prompts P1 for Intermediate
+/// Chirography's target, and P0 (the active player) must receive first ordinary
+/// priority in Cleanup.
+#[test]
+fn non_active_yurlok_mana_loss_in_cleanup_returns_priority_to_active_player() {
+    let (mut runner, _thief, chirography, inkling, p1_forest) =
+        setup_p1_yurlok_chirography_on_p0_turn();
+
+    // Advance P0's turn to Phase::End without declaring attackers.
+    pass_both(&mut runner); // BeginCombat
+    pass_both(&mut runner); // DeclareAttackers
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: Vec::new(),
+            bands: Vec::new(),
+        })
+        .expect("no attackers");
+    pass_both(&mut runner); // EndCombat -> PostCombatMain
+    pass_both(&mut runner); // PostCombatMain -> End
+    assert_eq!(runner.state().phase, Phase::End);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+
+    // P0 passes in End; P1 floats {G} and passes into Cleanup.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    let p1_life_before = runner.state().players[P1.0 as usize].life;
+    tap_land_for_mana(&mut runner, P1, p1_forest);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_life_before - 1
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Intermediate Chirography in Cleanup, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P1 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 514.3a: active player P0 must receive first ordinary priority in Cleanup"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+}
+
+/// Sibling path (CR 117.3a + CR 117.5 + CR 514.2 + CR 514.3a + CR 704.5f +
+/// CR 903.9a): When a Cleanup SBA pause (`CommanderZoneChoice` after `Giant
+/// Growth` expires on P1's twice-`Scar`red 2/2 commander `Isamaru, Hound of
+/// Konda`) precedes a non-active player's held `Intermediate Chirography`
+/// trigger from Yurlok's End-step mana drain, `settle_cleanup` must preserve
+/// the active player's priority seat across BOTH the SBA pause and the
+/// subsequent `TriggerTargetSelection` so P0 receives first ordinary priority
+/// in Cleanup.
+#[test]
+fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_active_player() {
+    let mut scenario =
+        GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_forest = scenario.add_basic_land(P0, ManaColor::Green);
+    let p0_swamp1 = scenario.add_basic_land(P0, ManaColor::Black);
+    let p0_swamp2 = scenario.add_basic_land(P0, ManaColor::Black);
+    let p1_swamp1 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp2 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp3 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp4 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_forest = scenario.add_basic_land(P1, ManaColor::Green);
+    for _ in 0..4 {
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.add_card_to_library_top(P1, "Forest");
+    }
+    let mut runner = scenario.build();
+
+    let isamaru_face = build_real_face(
+        "Isamaru, Hound of Konda",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dog".to_string()],
+        },
+        Some((2, 2)),
+        &[],
+        "",
+    );
+    let giant_growth_face = build_real_face(
+        "Giant Growth",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Instant],
+            subtypes: Vec::new(),
+        },
+        None,
+        &[],
+        "Target creature gets +3/+3 until end of turn.",
+    );
+    let scar_face = build_real_face(
+        "Scar",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::BlackRed],
+            generic: 0,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Instant],
+            subtypes: Vec::new(),
+        },
+        None,
+        &[],
+        "Put a -1/-1 counter on target creature.",
+    );
+
+    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &isamaru_face);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&isamaru)
+        .unwrap()
+        .is_commander = true;
+    let _yurlok = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &yurlok_face());
+    let chirography = add_face_object(
+        runner.state_mut(),
+        P1,
+        Zone::Hand,
+        &intermediate_chirography_face(),
+    );
+    let growth = add_face_object(runner.state_mut(), P0, Zone::Hand, &giant_growth_face);
+    let scar1 = add_face_object(runner.state_mut(), P0, Zone::Hand, &scar_face);
+    let scar2 = add_face_object(runner.state_mut(), P0, Zone::Hand, &scar_face);
+
+    // Advance to P1's PreCombatMain so P1 casts Intermediate Chirography and levels it to 2.
+    advance_to_precombat_main(&mut runner, P1);
+    tap_land_for_mana(&mut runner, P1, p1_swamp1);
+    tap_land_for_mana(&mut runner, P1, p1_swamp2);
+    let card_id = runner.state().objects[&chirography].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: chirography,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 casts Intermediate Chirography");
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    let inkling =
+        runner
+            .state()
+            .battlefield
+            .iter()
+            .copied()
+            .find(|id| {
+                runner.state().objects.get(id).is_some_and(|obj| {
+                    obj.controller == P1 && obj.is_token && obj.name == "Inkling"
+                })
+            })
+            .expect("Intermediate Chirography ETB must create P1's Inkling token");
+    tap_land_for_mana(&mut runner, P1, p1_swamp3);
+    tap_land_for_mana(&mut runner, P1, p1_swamp4);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: chirography,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 levels Intermediate Chirography to Level 2");
+    pass_both(&mut runner);
+    assert_eq!(runner.state().objects[&chirography].class_level, Some(2));
+
+    // Advance to P0's PreCombatMain. P0 pumps P1's commander Isamaru with Giant Growth
+    // (+3/+3 until EOT -> 5/5) and puts two -1/-1 counters on it with two Scars (3/3 until EOT,
+    // becoming 0/0 when Giant Growth expires in Cleanup).
+    advance_to_precombat_main(&mut runner, P0);
+
+    for (land, spell) in [(p0_forest, growth), (p0_swamp1, scar1), (p0_swamp2, scar2)] {
+        tap_land_for_mana(&mut runner, P0, land);
+        let spell_card_id = runner.state().objects[&spell].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: spell_card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P0 casts targeted instant");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(isamaru)),
+            })
+            .expect("P0 targets Isamaru");
+        pass_both(&mut runner);
+    }
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&isamaru].zone, Zone::Battlefield);
+
+    // Advance to P0's End step.
+    for _ in 0..20 {
+        if runner.state().phase == Phase::End
+            && runner.state().waiting_for == (WaitingFor::Priority { player: P0 })
+        {
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: Vec::new(),
+                        bands: Vec::new(),
+                    })
+                    .expect("no attackers");
+            }
+            other => panic!("unexpected prompt while advancing to End step: {other:?}"),
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::End);
+
+    // P0 passes in End; P1 floats {G} and passes into Cleanup.
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    tap_land_for_mana(&mut runner, P1, p1_forest);
+    runner.act(GameAction::PassPriority).expect("P1 passes");
+
+    assert_eq!(runner.state().phase, Phase::Cleanup);
+    // CR 514.2 + CR 704.5f + CR 903.9a: Giant Growth expired, Isamaru died as a 0/0,
+    // opening P1's CommanderZoneChoice ahead of Intermediate Chirography's placement.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                ..
+            } if player == P1 && commander_id == isamaru
+        ),
+        "expected CommanderZoneChoice for P1's Isamaru in Cleanup, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 leaves Isamaru in the graveyard -> held Intermediate Chirography opens P1's target prompt.
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 answers CommanderZoneChoice");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Intermediate Chirography after SBA answer, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(chirography)
+    );
+
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(inkling)),
+        })
+        .expect("P1 chooses Inkling");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 514.3a: active player P0 must receive first ordinary priority in Cleanup after SBA + trigger target selection"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&inkling]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1
+    );
+}

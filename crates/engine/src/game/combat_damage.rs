@@ -63,7 +63,7 @@ fn process_combat_damage_triggers(
     damage_events: &[GameEvent],
     all_events: &mut Vec<GameEvent>,
     include_phase_event: bool,
-) {
+) -> Option<WaitingFor> {
     // Step 1: Collect triggers from damage events while creatures are still alive.
     // CR 603.2: Triggers fire at the moment the event occurs — process_triggers
     // scans state.battlefield, so this must run before SBAs remove dying objects.
@@ -139,19 +139,26 @@ fn process_combat_damage_triggers(
         state.waiting_for,
         crate::types::game_state::WaitingFor::GameOver { .. }
     ) {
-        return;
+        return Some(state.waiting_for.clone());
     }
     // CR 800.4a: If combat-damage SBAs eliminated a player before this
     // collect-only batch is put on the stack, drop triggers controlled by that
     // player before constructing the APNAP ordering pass.
     pending.retain(|ctx| crate::game::players::is_alive(state, ctx.pending.controller));
 
-    triggers::process_collected_triggers_with_delayed_events(
+    let outcome = triggers::process_collected_triggers_with_delayed_events(
         state,
         pending,
         &before_priority_events,
         all_events,
     );
+    let prompt = outcome
+        .prompt
+        .filter(|wf| !matches!(wf, WaitingFor::Priority { .. }));
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
 }
 
 /// Resolve combat damage with first strike / double strike support (CR 510.1).
@@ -352,16 +359,16 @@ fn finish_combat_damage_sub_step(
             }
 
             // CR 510.4: SBAs and triggers run between first-strike and regular damage sub-steps.
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-
-            // CR 510.4 + CR 603.3b: if the first-strike sub-step produced a same-
-            // controller trigger-ordering prompt, surface it now — before the regular
-            // sub-step's own trigger processing clobbers/orphans it. Returning here
-            // leaves `regular_damage_done == false`; the mandatory second (regular)
+            // CR 510.4 + CR 603.3b + CR 603.3d: surface any trigger-ordering,
+            // trigger-construction, or game-over wait produced by the first-strike
+            // batch before the regular sub-step runs. Returning here leaves
+            // `regular_damage_done == false`; the mandatory second (regular)
             // combat-damage sub-step is resumed by the priority-pass completeness gate
-            // in priority.rs, which re-enters this function once the order is submitted
-            // and the resulting triggers resolve.
-            if let Some(waiting_for) = pending_combat_damage_waiting(state) {
+            // in priority.rs once the prompt and resulting triggers resolve.
+            if let Some(waiting_for) =
+                process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                    .or_else(|| pending_combat_damage_waiting(state))
+            {
                 return Some(waiting_for);
             }
 
@@ -394,8 +401,8 @@ fn finish_combat_damage_sub_step(
                 c.damage_step_index = None;
             }
 
-            process_combat_damage_triggers(state, damage_events, events, include_phase_event);
-            pending_combat_damage_waiting(state)
+            process_combat_damage_triggers(state, damage_events, events, include_phase_event)
+                .or_else(|| pending_combat_damage_waiting(state))
         }
     }
 }

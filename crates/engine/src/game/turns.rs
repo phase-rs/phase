@@ -4628,7 +4628,9 @@ fn settle_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<
         let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
         super::triggers::stamp_deferred_triggers_from(state, first_queued, origin);
         super::triggers::stamp_priority_boundary_batch(state, origin);
-        return Some(state.waiting_for.clone());
+        let wf = state.waiting_for.clone();
+        super::triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Some(wf);
     }
     let waiting = !state.deferred_triggers.is_empty();
     if let Some(prompt) = super::triggers::drain_on_action_buffer(
@@ -4636,6 +4638,7 @@ fn settle_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<
         events,
         super::triggers::drain_deferred_trigger_queue,
     ) {
+        super::triggers::publish_step_entry_settlement_prompt(state, &prompt);
         return Some(prompt);
     }
     (performed || waiting || !state.stack.is_empty()).then(|| active_player_priority(state))
@@ -5496,6 +5499,7 @@ fn process_phase_triggers(
     events_out: &mut Vec<GameEvent>,
 ) -> (bool, Option<WaitingFor>) {
     if let Some(prompt) = check_state_based_actions_before_step_batch(state, events, events_out) {
+        super::triggers::publish_step_entry_settlement_prompt(state, &prompt);
         return (false, Some(prompt));
     }
     let (normal_pending, delayed_events) = step_entry_trigger_batch(state, events);
@@ -5569,15 +5573,7 @@ fn process_phase_triggers(
     // non-active player's step-entry prompt still hands priority to the active
     // player (or next living seat in turn order).
     if let Some(ref wf) = prompt {
-        if !matches!(wf, WaitingFor::Priority { .. }) {
-            if super::triggers::is_settlement_continuation_prompt(wf) {
-                super::triggers::preserve_trigger_construction_priority_recipient(
-                    state,
-                    super::engine::living_priority_seat(state),
-                );
-            }
-            super::public_state::sync_waiting_for(state, wf);
-        }
+        super::triggers::publish_step_entry_settlement_prompt(state, wf);
     }
     (outcome.fired, prompt)
 }
@@ -6014,9 +6010,14 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     super::combat::build_declare_blockers_waiting_for(state, defending),
                 );
             }
-            // CR 508.8 + CR 509.2: a creature attacked this combat, so the step happens
-            // even with every attacker gone; nobody declares blockers and the active
-            // player receives priority.
+            // CR 508.8 + CR 509.2 + CR 603.3: a creature attacked this combat, so the
+            // step happens even with every attacker gone; nobody declares blockers,
+            // any held step-entry triggers go on the stack first, and the active player
+            // receives priority.
+            let event_snapshot = events.clone();
+            if let (_, Some(prompt)) = process_phase_triggers(state, &event_snapshot, events) {
+                return AutoAdvanceStep::waiting(prompt);
+            }
             return AutoAdvanceStep::waiting(active_player_priority(state));
         }
         Phase::CombatDamage => {
