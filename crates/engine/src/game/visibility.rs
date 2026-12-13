@@ -2528,6 +2528,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 duration: _,
                 affected: _,
                 affected_recipient: _,
+                fixed_affected_set: _,
                 modifications: _,
                 condition: _,
                 duration_subject: _,
@@ -5607,6 +5608,7 @@ fn redact_ability_payment(
     // Cleared on every prompt-held carrier, including resolving abilities,
     // before the trigger-source payment entries below.
     ability.announced_usage_key = None;
+    ability.context.granted_activation_mana_spending = None;
     ability.activation_record = None;
     if let Some(context) = ability.trigger_source.as_mut() {
         redact_source_context_hidden_members(context, hidden_ids);
@@ -5679,6 +5681,7 @@ fn redact_pending_mana_ability_payment(
     // key is engine authority — never shown to a viewer. The single
     // choke point: every owner call site routes through here.
     pending.announced_usage_key = None;
+    pending.granted_activation_payment = None;
     pending.selected_taps_for_mana.clear();
     // CR 400.2 + CR 613.1f: the activation-time definition snapshot is a
     // stamped clone like the TCE grant payloads — a mana ability a hidden-zone
@@ -6520,6 +6523,7 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
 }
 
 fn hide_card(state: &mut GameState, obj_id: ObjectId) {
+    state.attribution.remove(&obj_id);
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         // CR 400.2: library and hand are hidden zones — a viewer without
         // look-permission may not see the card's face or any printed-card
@@ -6531,6 +6535,8 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         // because a face-down permanent's or spell's base values are its public characteristics.
         obj.base_power = None;
         obj.base_toughness = None;
+        obj.layer_base_power = None;
+        obj.layer_base_toughness = None;
         obj.base_loyalty = None;
         obj.base_printed_loyalty = None;
         obj.base_defense = None;
@@ -7745,6 +7751,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,
@@ -8625,6 +8632,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,
@@ -10404,6 +10412,7 @@ mod tests {
             ability_index: None,
             rules_execution_node: None,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             color_override: None,
@@ -15472,6 +15481,7 @@ mod tests {
                     crate::types::game_state::PendingLifelinkGain {
                         controller: PlayerId(0),
                         amount: 3,
+                        damage_source: Default::default(),
                     },
                 ]),
                 staged_gains: Vec::new(),
@@ -15641,6 +15651,7 @@ mod tests {
                 ability_index: None,
                 rules_execution_node: None,
                 ability_snapshot: None,
+                granted_activation_payment: None,
                 announced_source_incarnation: None,
                 announced_usage_key: None,
                 color_override: None,

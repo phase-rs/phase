@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Load .env if present (for PHASE_FORGE_PATH, etc.)
+# Load .env if present
 if [ -f ".env" ]; then
   set -a; source .env; set +a
 fi
@@ -141,12 +141,7 @@ fi
 echo "Generating card data from MTGJSON via Oracle text parser..."
 mkdir -p "$(dirname "$OUTPUT")"
 
-# Enable Forge bridge when cardsfolder is available
 FEATURES="cli"
-if [ -n "${PHASE_FORGE_PATH:-}" ] || [ -d "$DATA_DIR/forge-cardsfolder" ]; then
-  FEATURES="cli,forge"
-  echo "Forge bridge enabled"
-fi
 
 # Write to a .tmp sibling first, and only promote to the final path on success.
 # Groups that validate are promoted eagerly, so a failure in one pipeline

@@ -10,8 +10,8 @@ use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
-    CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
+    AdditionalCostOrigin, AdditionalCostPaymentSource, AttackDefenderMatch, BlockPairDirection,
+    ChooseOneOfKind, CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
     SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
@@ -10103,6 +10103,101 @@ fn serum_powder_mulligan_ability_classifies_as_mulligan_kind() {
         "mulligan ability must not be Unimplemented, got {:?}",
         mulligan.effect
     );
+}
+
+/// The first node of `def`'s `effect` → `sub_ability` chain that exiles a whole
+/// population (`ChangeZoneAll` into exile).
+fn first_change_zone_all_to_exile(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).find(|d| {
+        matches!(
+            &*d.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    })
+}
+
+/// Asserts `node` exiles every card in the controller's `zone` (CR 400.1 +
+/// CR 406.2): origin `zone`, target the controller-scoped population of `zone`.
+fn assert_exiles_controllers_whole_zone(node: &AbilityDefinition, zone: Zone) {
+    let Effect::ChangeZoneAll { origin, target, .. } = &*node.effect else {
+        panic!("expected ChangeZoneAll, got {:?}", node.effect);
+    };
+    assert_eq!(*origin, Some(zone));
+    let TargetFilter::Typed(TypedFilter {
+        controller: Some(ControllerRef::You),
+        properties,
+        ..
+    }) = target
+    else {
+        panic!("expected the controller's whole {zone:?}, got {target:?}");
+    };
+    assert!(
+        properties.contains(&FilterProp::InZone { zone }),
+        "expected InZone {{ {zone:?} }}, got {properties:?}"
+    );
+}
+
+/// CR 103.5b + CR 406.2 + CR 400.1: Serum Powder's full verbatim Oracle text,
+/// reminder text included. Its mulligan-time ability exiles every card in the
+/// controller's hand ("all the cards from your hand"), not an anaphoric parent
+/// target.
+#[test]
+fn serum_powder_verbatim_mulligan_ability_exiles_whole_hand() {
+    let r = parse(
+        "{T}: Add {C}.\nAny time you could mulligan and this card is in your hand, you may exile all the cards from your hand, then draw that many cards. (You can do this in addition to taking mulligans.)",
+        "Serum Powder",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+
+    assert_eq!(r.abilities.len(), 2);
+    // The `{T}: Add {C}.` sibling is not the mulligan-time ability.
+    assert_eq!(
+        r.abilities
+            .iter()
+            .filter(|a| a.kind == AbilityKind::Mulligan)
+            .count(),
+        1
+    );
+    // structural: not dispatch — iterator search over parsed ability list in test
+    let mulligan = r
+        .abilities
+        .iter()
+        .find(|a| a.kind == AbilityKind::Mulligan)
+        .expect("mulligan-time ability should be classified as AbilityKind::Mulligan");
+    assert!(mulligan.optional);
+    let exile = first_change_zone_all_to_exile(mulligan)
+        .unwrap_or_else(|| panic!("mulligan ability must exile a population: {mulligan:?}"));
+    assert_exiles_controllers_whole_zone(exile, Zone::Hand);
+}
+
+/// CR 406.2 + CR 400.1: Mirror of Fate's full verbatim Oracle text. Its
+/// activated ability's "Exile all the cards from your library" exiles every
+/// card in the controller's library, across the preceding "Choose up to seven
+/// …" sentence and the ", then put the chosen cards …" continuation.
+#[test]
+fn mirror_of_fate_verbatim_activated_ability_exiles_whole_library() {
+    let r = parse(
+        "{T}, Sacrifice this artifact: Choose up to seven face-up exiled cards you own. Exile all the cards from your library, then put the chosen cards on top of your library.",
+        "Mirror of Fate",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+
+    // structural: not dispatch — iterator search over parsed ability list in test
+    let activated = r
+        .abilities
+        .iter()
+        .find(|a| a.kind == AbilityKind::Activated)
+        .expect("Mirror of Fate should have an activated ability");
+    let exile = first_change_zone_all_to_exile(activated)
+        .unwrap_or_else(|| panic!("activated ability must exile a population: {activated:?}"));
+    assert_exiles_controllers_whole_zone(exile, Zone::Library);
 }
 
 #[test]
@@ -20608,7 +20703,8 @@ fn ancient_brass_dragon_reflexive_graveyard_reanimation() {
     // CR 202.3: TotalManaValue cap bound to the die result.
     assert_eq!(
         cz_def.target_constraints,
-        vec![TargetSelectionConstraint::TotalManaValue {
+        vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: crate::types::ability::Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -35152,6 +35248,10 @@ fn target_filter_has_attacked_player_anaphor(filter: &TargetFilter) -> bool {
 /// V2 — Namor's effect body must scope the pump to the co-attackers on the
 /// attacked player, not to `TargetFilter::Any`.
 ///
+/// CR 506.3 + CR 508.1b + CR 802.4a: the filter has direct-player scope — a
+/// creature attacking a planeswalker Namor's defender controls is not
+/// attacking that player.
+///
 /// Revert-failing: without `parse_attacking_defender_anaphor`,
 /// `parse_type_phrase_folding` leaves "attacking that player" unconsumed,
 /// `parse_subject_application`'s rest-empty gate fails, and the clause falls
@@ -35202,12 +35302,13 @@ fn namor_pump_scopes_to_other_attackers_of_the_attacked_player() {
     );
     assert!(
         typed.properties.contains(&FilterProp::Attacking {
-            scope: Default::default(),
+            scope: AttackDefenderMatch::DirectPlayer,
             defender: Some(ControllerRef::DefendingPlayer {
                 reading: AttackRelationReading::AsDeclared
             }),
         }),
-        "pump filter must carry the CR 508.7a attacked-player anaphor, got {:?}",
+        "Namor's pump filter must carry the CR 508.7a attacked-player anaphor with \
+         direct-player scope (CR 506.3 + CR 508.1b + CR 802.4a), got {:?}",
         typed.properties
     );
     assert!(
@@ -43446,4 +43547,88 @@ fn player_scoped_combat_caps_preserve_printed_controls() {
     assert!(sivitri.abilities.iter().any(|ability| matches!(
         ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
     )), "{:?}", sivitri.abilities);
+}
+
+#[test]
+fn opening_hand_delay_phrase_works_before_and_after_the_effect() {
+    let for_controller = |phase| DelayedTriggerCondition::AtNextPhaseForPlayer {
+        phase,
+        player: PlayerId(0),
+        gate: crate::types::ability::TurnGate::None,
+        binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
+    };
+    for (phrase, expected) in [
+        (
+            "at the beginning of your first upkeep",
+            for_controller(Phase::Upkeep),
+        ),
+        (
+            "at the beginning of the first upkeep",
+            DelayedTriggerCondition::AtNextPhase {
+                phase: Phase::Upkeep,
+            },
+        ),
+        (
+            "at the beginning of your first main phase of the game",
+            for_controller(Phase::PreCombatMain),
+        ),
+    ] {
+        for clause in [
+            format!("{phrase}, scry 3."),
+            format!("scry 3 {phrase}."),
+            format!("scry 3 {phrase}"),
+        ] {
+            let line =
+                format!("You may reveal this card from your opening hand. If you do, {clause}");
+            let ability =
+                try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                    .unwrap_or_else(|| panic!("failed to parse {clause}"))
+                    .value;
+            assert_eq!(ability.kind, AbilityKind::BeginGame);
+            assert!(ability.optional);
+            assert!(matches!(
+                *ability.effect,
+                Effect::Reveal {
+                    target: TargetFilter::SelfRef
+                }
+            ));
+            let delayed = ability
+                .sub_ability
+                .expect("reveal must create a delayed trigger");
+            let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = *delayed.effect
+            else {
+                panic!("expected delayed trigger for {clause}");
+            };
+            assert_eq!(condition, expected, "{clause}");
+            assert!(
+                matches!(
+                    *effect.effect,
+                    Effect::Scry {
+                        count: QuantityExpr::Fixed { value: 3 },
+                        ..
+                    }
+                ),
+                "{clause}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_hand_delay_phrase_requires_the_complete_terminal_rider() {
+    for clause in [
+        "scry 3 at the beginning of your first upkeep, then draw a card.",
+        "scry 3 at the beginning of your first upkeep of the game.",
+        "at the beginning of the first upkeep of the game, scry 3.",
+        "scry 3 at the beginning of your first main phase.",
+    ] {
+        let line = format!("You may reveal this card from your opening hand. If you do, {clause}");
+        assert!(
+            try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                .is_none(),
+            "{clause}"
+        );
+    }
 }

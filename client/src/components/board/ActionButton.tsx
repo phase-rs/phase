@@ -131,6 +131,9 @@ export function ActionButton() {
 
   // Attack target picker visibility (multiplayer)
   const [showTargetPicker, setShowTargetPicker] = useState(false);
+  // The picker returns focus here on Cancel even when Safari's pointer
+  // activation left the button unfocused.
+  const confirmAttackersRef = useRef<HTMLButtonElement>(null);
   const isMultiTarget = hasMultipleAttackTargets(gameState);
   const validAttackTargets = getValidAttackTargets(gameState);
   const validAttackTargetsByAttacker = getValidAttackTargetsByAttacker(gameState);
@@ -395,6 +398,7 @@ export function ActionButton() {
             </button>
             {selectedAttackers.length > 0 ? (
               <button
+                ref={confirmAttackersRef}
                 disabled={actionBlocked}
                 onClick={handleConfirmAttackers}
                 className={gameButtonClass({ tone: "emerald", size: "md", disabled: actionBlocked, className: primaryButtonClass })}
@@ -617,6 +621,7 @@ export function ActionButton() {
           validTargets={validAttackTargets}
           validTargetsByAttacker={validAttackTargetsByAttacker}
           selectedAttackers={selectedAttackers}
+          openerRef={confirmAttackersRef}
           onConfirm={handleTargetPickerConfirm}
           onCancel={() => setShowTargetPicker(false)}
         />

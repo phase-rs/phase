@@ -10,11 +10,19 @@
 //!
 //! Ainok Strike Leader: "Whenever you attack with this creature and/or your
 //! commander, ..." used to fire on any attack. It now fires only when Ainok or
-//! the commander is declared as an attacker.
+//! the commander is declared as an attacker. Its census row was stale after
+//! that fix and is retired: the exported face carries no `confirmed_misparse`
+//! marker and reports supported.
 
+use std::collections::BTreeMap;
+
+use engine::database::CardDatabase;
 use engine::game::combat::AttackTarget;
+use engine::game::coverage::{analyze_coverage, card_face_gaps};
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
+use engine::types::ability::TargetFilter;
+use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
@@ -63,6 +71,71 @@ fn ainok_triggers_when_it_or_your_commander_attacks() {
             .count();
         assert_eq!(fired, expected, "{case}");
     }
+}
+
+/// The census row that marked Ainok `trigger_wrong` described the pre-#11099
+/// parse; the fixed head (pinned by `ainok_triggers_when_it_or_your_commander_attacks` above) makes it stale. With the row retired, the
+/// production stamper leaves the exported face unmarked and both coverage
+/// authorities report it supported. Positive control: a one-row registry naming
+/// this key marks the same face `Misparse:trigger_wrong`.
+#[test]
+fn ainok_strike_leader_census_row_is_retired_and_the_face_is_supported() {
+    const KEY: &str = "ainok strike leader";
+    let committed = ConfirmedMisparses::committed();
+    assert!(
+        !committed.is_empty(),
+        "reach guard: the committed registry loaded"
+    );
+    assert_eq!(
+        committed.class_of(KEY),
+        None,
+        "the stale census row is retired"
+    );
+
+    let fixture = CardDatabase::from_integration_fixture_cached().expect("integration fixture");
+    let mut face = fixture.get_face_by_name(KEY).expect("fixture face").clone();
+    assert_eq!(
+        face.metadata.confirmed_misparse, None,
+        "the committed fixture record is refreshed"
+    );
+    assert_eq!(face.triggers.len(), 1, "reach guard: one printed trigger");
+    assert_eq!(face.triggers[0].mode, TriggerMode::YouAttack);
+    assert!(
+        matches!(&face.triggers[0].valid_card, Some(TargetFilter::Or { filters })
+            if filters.first() == Some(&TargetFilter::SelfRef)),
+        "reach guard: the fixture carries the fixed self-or-commander head: {:?}",
+        face.triggers[0].valid_card
+    );
+
+    // Positive control: the instrument flags this face when a row names it.
+    let marked = ConfirmedMisparses::parse(
+        r#"face = [{ key = "ainok strike leader", class = "trigger_wrong", clauses = ["census-cited clause"] }]"#,
+    )
+    .expect("one-row registry");
+    assert_eq!(marked.stamp_all([(KEY, &mut face)]).marked, 1);
+    assert_eq!(card_face_gaps(&face), ["Misparse:trigger_wrong"]);
+
+    // Production stamp with the committed registry clears it.
+    assert_eq!(committed.stamp_all([(KEY, &mut face)]).marked, 0);
+    assert_eq!(face.metadata.confirmed_misparse, None);
+    assert!(
+        card_face_gaps(&face).is_empty(),
+        "{:?}",
+        card_face_gaps(&face)
+    );
+
+    let db = CardDatabase::from_json_str(
+        &serde_json::to_string(&BTreeMap::from([(KEY, face)])).unwrap(),
+    )
+    .unwrap();
+    let report = analyze_coverage(&db);
+    assert_eq!(report.cards.len(), 1);
+    assert!(
+        report.cards[0].supported,
+        "{:?}",
+        report.cards[0].gap_details
+    );
+    assert!(report.cards[0].gap_details.is_empty());
 }
 
 /// Reach guard: both Teamwork legs parse, and both fail closed.

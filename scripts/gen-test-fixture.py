@@ -59,9 +59,11 @@ CORPUS_FIXTURE_DIR = REPO_ROOT / "crates/engine/tests/fixtures/bracket_corpus"
 MTGJSON_CORPUS_PATH = REPO_ROOT / "data/mtgjson/AtomicCards.json"
 PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 
-# These tests exercise printed cards through the raw-MTGJSON parser. Every
-# other referenced card is selected from the production export below.
+# These tests exercise printed cards by parsing their Oracle text at runtime.
+# Every other referenced card is selected from the production export below.
 PARSER_BACKED_FIXTURE_CARDS = {
+    "chancellor of the dross",
+    "chancellor of the tangle",
     "colfenor's urn",
     "dawnhand dissident",
     "lion umbra",
@@ -69,6 +71,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "prowl, stoic strategist",
     "rona, disciple of gix",
     "sakashima of a thousand faces",
+    "sphinx of foresight",
     "voltaic visionary",
     "witherbloom apprentice",
 }
