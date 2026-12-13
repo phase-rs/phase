@@ -23022,6 +23022,20 @@ fn conjunct_steps_are_infeasible(
                 target: target @ (TargetFilter::SelfRef | TargetFilter::TriggeringSource),
                 ..
             } => {
+                // CR 800.4a + CR 118.12: the committed self-exile of a spell
+                // ("exile this spell") names the resolving spell itself. Once
+                // its owner leaves the game, the departure sweep keeps the card
+                // only as an exile record — no longer the resolving spell — so
+                // the payment can't be made in full and the option is impossible.
+                if matches!(target, TargetFilter::SelfRef)
+                    && change_zone::is_committed_source_exile_continuation(step)
+                    && !crate::game::stack::resolving_spell_is_still_on_the_stack(
+                        judged,
+                        step.source_id,
+                    )
+                {
+                    return true;
+                }
                 let effective = hydrate_event_context_targets(judged, step);
                 let infeasible = if matches!(target, TargetFilter::SelfRef) {
                     change_zone::optional_self_move_is_infeasible(

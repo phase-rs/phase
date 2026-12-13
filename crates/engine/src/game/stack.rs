@@ -2545,6 +2545,23 @@ pub(super) fn spell_awaiting_final_part(state: &GameState) -> Option<&StackEntry
 /// CR 724.2b) ask for it here. A card that is again a
 /// live stack entry is a new cast of it, not this resolution. Permanent spells
 /// (CR 608.3) keep their own paused-entry carrier and are not included.
+/// CR 800.4a + CR 118.12: whether `source_id` is the spell being resolved and
+/// that spell's card is still physically on the stack. A spell whose card left
+/// the stack during its own resolution — its owner left the game (CR 800.4a),
+/// an earlier instruction moved it (CR 608.2m), or it was cast again
+/// (CR 400.7) — is no longer "this spell", so a self-exile naming it can't be
+/// paid in full.
+pub(crate) fn resolving_spell_is_still_on_the_stack(
+    state: &GameState,
+    source_id: ObjectId,
+) -> bool {
+    state.resolving_stack_entry.as_ref().is_some_and(|entry| {
+        entry.id == source_id
+            && matches!(entry.kind, StackEntryKind::Spell { .. })
+            && resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack
+    })
+}
+
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
     state.resolving_stack_entry.as_ref().filter(|entry| {
         matches!(entry.kind, StackEntryKind::Spell { .. })

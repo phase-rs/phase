@@ -22,13 +22,15 @@
 //!     authority; CR 608.2d turns that shortfall into an impossible option.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::types::ability::TargetRef;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::ManaCost;
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 /// Verbatim MTGJSON Oracle text (FRA #41 / #442; the same card as STX).
@@ -44,6 +46,14 @@ const WAR_DOCTOR: &str =
 other cards are put into exile from anywhere, put a time counter on The War Doctor.\nWhenever The \
 War Doctor attacks, it deals damage equal to the number of time counters on it to any target. If a \
 creature dealt damage this way would die this turn, exile it instead.";
+
+/// Verbatim MTGJSON Oracle text: the borrowed-spell fixture. Gonti casts a card
+/// the OTHER seat owns, which is what makes an owner departure possible while
+/// the borrowed spell is mid-resolution.
+const GONTI_ORACLE: &str = "Deathtouch\nWhen Gonti enters, look at the top four cards of target \
+opponent's library, exile one of them face down, then put the rest on the bottom of that library \
+in a random order. You may cast that card for as long as it remains exiled, and mana of any type \
+can be spent to cast that spell.";
 
 /// A printed Sphinx with no enters-the-battlefield trigger, so the empty-stack
 /// completion boundary is not disturbed by the searched card.
@@ -611,4 +621,194 @@ fn stale_acceptance_after_the_spell_left_exiles_nothing_and_opens_no_search() {
         "the 'If you do' search never opens"
     );
     assert!(!shuffled(&events), "no search means no shuffle");
+}
+
+/// Casts Gonti (free), answers its ETB target and dig prompts, and returns the
+/// exiled card the controller chose.
+fn cast_gonti_and_choose(runner: &mut GameRunner, gonti: ObjectId, opponent: PlayerId) -> ObjectId {
+    let card_id = runner.state().objects[&gonti].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: gonti,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("CastSpell (Gonti) accepted");
+
+    let mut dug = None;
+    for _ in 0..128 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            }
+            | WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                let slot = &target_slots[selection.current_slot];
+                let choice = slot
+                    .legal_targets
+                    .iter()
+                    .find(|target| **target == TargetRef::Player(opponent))
+                    .cloned()
+                    .expect("the opponent is a legal Gonti target");
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(choice),
+                    })
+                    .expect("ChooseTarget accepted");
+            }
+            // Gonti's "you may cast that card" rider.
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Gonti's may-cast rider");
+            }
+            WaitingFor::DigChoice { cards, .. } => {
+                let chosen = cards
+                    .iter()
+                    .copied()
+                    .find(|id| runner.state().objects[id].name == "Sphinx's Approach")
+                    .expect("the borrowed Approach is among the looked-at cards");
+                dug = Some(chosen);
+                runner
+                    .act(GameAction::SelectCards {
+                        cards: vec![chosen],
+                    })
+                    .expect("SelectCards (dig keep) accepted");
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    return dug.expect("Gonti's dig exiled the borrowed Approach");
+                }
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("PassPriority accepted");
+            }
+            other => panic!("unexpected prompt while casting Gonti: {other:?}"),
+        }
+    }
+    panic!("Gonti's ETB did not finish within 128 steps");
+}
+
+/// Casts the borrowed spell from exile and drives it to its optional prompt.
+fn cast_borrowed_to_optional(runner: &mut GameRunner, spell: ObjectId) {
+    runner.cast(spell).commit();
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("passing priority must succeed");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => return,
+            other => panic!("unexpected prompt while resolving the borrowed spell: {other:?}"),
+        }
+    }
+    panic!("the borrowed spell did not reach its optional prompt");
+}
+
+/// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.
+/// P0 casts P1's Sphinx's Approach with Gonti. At the "you may" offer, P1 (the
+/// spell's owner) concedes through the production action; CR 800.4a removes the
+/// spell from the game, and CR 608.2m lets the resolution continue. The answer
+/// must still be able to pay the whole cost: accepting exiles none of the four
+/// copies and opens no graveyard pick or search.
+#[test]
+fn owner_conceding_at_the_optional_offer_declines_the_whole_payment() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+
+    // Deep cards first (insert-at-top order makes the later additions the top).
+    for player in [P0, P1, P2] {
+        for index in 0..6 {
+            scenario.add_card_to_library_top(player, &format!("Deep {index}"));
+        }
+    }
+    // P0's draw fuel: the trigger draws two before the optional package.
+    scenario.add_card_to_library_top(P0, "P0 Filler B");
+    scenario.add_card_to_library_top(P0, "P0 Filler A");
+    // P1's top four: the borrowed Approach plus three unrelated cards.
+    for name in ["P1 Filler C", "P1 Filler B", "P1 Filler A"] {
+        scenario.add_card_to_library_top(P1, name);
+    }
+    let borrowed = scenario
+        .add_spell_to_library_top(P1, "Sphinx's Approach", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text(SPHINX_APPROACH)
+        .id();
+    let copies: Vec<ObjectId> = (0..4)
+        .map(|_| {
+            scenario
+                .add_spell_to_graveyard(P0, "Sphinx's Approach", true)
+                .id()
+        })
+        .collect();
+    let gonti = scenario
+        .add_creature_to_hand_from_oracle(P0, "Gonti, Lord of Luxury", 2, 3, GONTI_ORACLE)
+        .as_legendary()
+        .with_mana_cost(ManaCost::default())
+        .id();
+    let mut runner = scenario.build();
+
+    let dug = cast_gonti_and_choose(&mut runner, gonti, P1);
+    assert_eq!(dug, borrowed, "Gonti exiles the borrowed Approach");
+    assert_eq!(
+        runner.state().objects[&borrowed].owner,
+        P1,
+        "the fixture must be owner != caster (the Gonti class)"
+    );
+
+    cast_borrowed_to_optional(&mut runner, borrowed);
+    let WaitingFor::OptionalEffectChoice { player, .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "the borrowed spell's 'you may' must be offered; got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "the caster answers the borrowed spell's option");
+    let hand_before = runner.state().players[P0.0 as usize].hand.len();
+
+    // CR 800.4a: the spell's owner leaves the game through the production
+    // action while the answer is still pending.
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes at the open may prompt");
+    assert!(
+        runner.state().players[P1.0 as usize].is_eliminated,
+        "P1 has left the game"
+    );
+    assert!(!runner.state().players[P0.0 as usize].is_eliminated);
+
+    // CR 118.12 + CR 608.2d: answer against the state it is given. The spell is
+    // no longer the resolving spell, so "exile this spell" can't be paid.
+    let events = runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the stale acceptance must resolve as a decline")
+        .events;
+
+    assert_priority(&runner);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].hand.len(),
+        hand_before,
+        "no search resolution adds cards at the answer"
+    );
+    for copy in &copies {
+        assert_eq!(
+            zone(&runner, *copy),
+            Zone::Graveyard,
+            "an unpayable option exiles none of the four copies"
+        );
+    }
+    assert!(!shuffled(&events), "no search means no library shuffle");
+    assert_eq!(
+        runner.state().objects[&borrowed].zone,
+        Zone::Exile,
+        "the leaver-owned spell left the game (its departure record is exile)"
+    );
 }
