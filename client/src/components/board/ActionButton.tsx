@@ -43,6 +43,26 @@ function getActionButtonMode(
   return "hidden";
 }
 
+// The declaration owns the selection, not a particular mount of the rail.
+// Observe the prompt edge even if the rail is absent between two mounts.
+const unsubscribeCombat = useGameStore.subscribe((state, previous) => {
+  const before = previous.waitingFor;
+  if (before?.type !== "DeclareAttackers" && before?.type !== "DeclareBlockers") return;
+  const next = state.waitingFor;
+  const replaced = state.gameSessionGeneration !== previous.gameSessionGeneration
+    || state.rewindCount !== previous.rewindCount;
+  if (!replaced && next === before) return;
+  const ui = useUiStore.getState();
+  if (ui.combatMode === null) return;
+  if (replaced || next?.type !== before.type || next.data.player !== before.data.player) {
+    ui.clearCombatSelection();
+  } else if (next.type === "DeclareBlockers" && ui.pendingBlocker !== null) {
+    // A fresh prompt invalidates the unfinished second click, not committed pairs.
+    ui.setPendingBlocker(null);
+  }
+});
+if (import.meta.hot) import.meta.hot.dispose(unsubscribeCombat);
+
 // The corner's priority controls are solid and stacked: what a press arms or
 // resolves in bulk sits above, the pass itself is the large button below. Their
 // colours are local so the shared game-button tones stay as they are.
@@ -105,6 +125,7 @@ export function ActionButton() {
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const assignBlocker = useUiStore((s) => s.assignBlocker);
   const removeBlockerAssignment = useUiStore((s) => s.removeBlockerAssignment);
+  const combatMode = useUiStore((s) => s.combatMode);
   const clearCombatSelection = useUiStore((s) => s.clearCombatSelection);
   const setCombatMode = useUiStore((s) => s.setCombatMode);
   const setCombatClickHandler = useUiStore((s) => s.setCombatClickHandler);
@@ -171,19 +192,14 @@ export function ActionButton() {
     }
   }, [mode]);
 
-  // Set combat mode and register click handlers
+  // Local authorization can change without a new engine prompt. Only the
+  // click handler below needs to be detached when the widget unmounts.
   useEffect(() => {
-    if (mode === "combat-attackers") {
-      setCombatMode("attackers");
-    } else if (mode === "combat-blockers") {
-      setCombatMode("blockers");
-    }
-    return () => {
-      if (mode === "combat-attackers" || mode === "combat-blockers") {
-        clearCombatSelection();
-      }
-    };
-  }, [mode, setCombatMode, clearCombatSelection]);
+    const next = mode === "combat-attackers" ? "attackers" : mode === "combat-blockers" ? "blockers" : null;
+    if (combatMode === next) return;
+    if (combatMode !== null) clearCombatSelection();
+    if (next !== null) setCombatMode(next);
+  }, [mode, combatMode, setCombatMode, clearCombatSelection]);
 
   // Valid blocker IDs from engine
   const validBlockerIds = useMemo(
@@ -202,13 +218,6 @@ export function ActionButton() {
         : {},
     [waitingFor],
   );
-
-  // A new declaration prompt invalidates a partially selected blocker from the
-  // prior prompt, even though both prompts share the same combat mode.
-  const blockerPrompt = waitingFor?.type === "DeclareBlockers" ? waitingFor : null;
-  useEffect(() => {
-    setPendingBlocker(null);
-  }, [blockerPrompt, setPendingBlocker]);
 
   // Blocker click handler
   const handleBlockerClick = useCallback(
@@ -245,11 +254,6 @@ export function ActionButton() {
       }
     };
   }, [mode, handleBlockerClick, setCombatClickHandler]);
-
-  // Reset pending blocker on mode change
-  useEffect(() => {
-    setPendingBlocker(null);
-  }, [mode, setPendingBlocker]);
 
   // Valid attacker IDs from engine
   const validAttackerIds =

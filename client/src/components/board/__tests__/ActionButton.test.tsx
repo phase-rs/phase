@@ -677,6 +677,41 @@ describe("ActionButton", () => {
     });
   });
 
+  it("keeps a selected attack through a rail remount and clears it when the declaration ends", () => {
+    const waitingFor = attackerPrompt();
+    useGameStore.setState({
+      gameState: { ...createGameState(waitingFor), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+      waitingFor,
+    });
+    const rail = render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Attack with All" }));
+    rail.unmount();
+    expect(useUiStore.getState().selectedAttackers).toEqual([100]);
+    const relocated = render(<ActionButton />);
+    expect(screen.getByRole("button", { name: "Confirm Attackers (1)" })).toBeEnabled();
+    relocated.unmount();
+    act(() => useGameStore.setState({ waitingFor: priorityPrompt() }));
+    expect(useUiStore.getState().selectedAttackers).toEqual([]);
+    expect(useUiStore.getState().combatMode).toBeNull();
+  });
+
+  it("resumes the second blocker click and retains assigned pairs across rail remounts", () => {
+    const rail = render(<ActionButton />);
+    act(() => useUiStore.getState().combatClickHandler?.(100));
+    rail.unmount();
+    expect(useUiStore.getState().combatClickHandler).toBeNull();
+    const relocated = render(<ActionButton />);
+    expect(screen.getByText("Select the attacker this blocker should defend against")).toBeInTheDocument();
+    act(() => useUiStore.getState().combatClickHandler?.(200));
+    relocated.unmount();
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
+    expect(dispatchAction).toHaveBeenCalledWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
+    act(() => useGameStore.setState({ waitingFor: priorityPrompt() }));
+    expect(useUiStore.getState().blockerAssignments.size).toBe(0);
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
   it("clears a pending blocker when the engine supplies a new declaration prompt", () => {
     render(<ActionButton />);
 
