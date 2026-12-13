@@ -445,7 +445,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       // height, so the arrow and the drop test can never disagree about a point
       // above the peek.
       const insideHand = insideHandDropZone(
-        handDropZone(bounds, slimBar, peekMetrics.peek, -fanRaise),
+        handDropZone(
+          bounds, slimBar, peekMetrics.peek, -fanRaise,
+          info.offset.y >= HAND_PLAY_THRESHOLD_PX ? info.point.y : undefined,
+        ),
         info.point.x,
         info.point.y,
       );
@@ -483,7 +486,10 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       const insideHand =
         bounds != null
         && insideHandDropZone(
-          handDropZone(bounds, slimBar, peekMetrics.peek, -fanRaise),
+          handDropZone(
+            bounds, slimBar, peekMetrics.peek, -fanRaise,
+            offset.y >= HAND_PLAY_THRESHOLD_PX ? point.y : undefined,
+          ),
           point.x,
           point.y,
         );
@@ -1166,14 +1172,14 @@ const HandCard = memo(function HandCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   // A hold this card owns cannot outlive it: a cast, a hide-filter or a
   // breakpoint change unmounts the card while the finger is still down, and the
-  // centred view would stay up with no owner left to clear it. A `slimBar` flip
+  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
   // re-targets the layer's hold surface, so the hold ends then too rather than
   // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     if (useUiStore.getState().touchHoldObjectId === objectId) {
       useUiStore.getState().dismissPreview();
     }
-  }, [objectId, slimBar]);
+  }, [objectId, slimBar, isMobile]);
   // Touch tablets at the slim-bar breakpoint use this generic long press (the
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
   // centred view as that hook and closes when it lifts; a mouse hold keeps
@@ -1558,14 +1564,14 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const dismissPreview = useUiStore((s) => s.dismissPreview);
   // A hold this card owns cannot outlive it: a cast, a hide-filter or a
   // breakpoint change unmounts the card while the finger is still down, and the
-  // centred view would stay up with no owner left to clear it. A `slimBar` flip
+  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
   // re-targets the layer's hold surface, so the hold ends then too rather than
   // waiting for a gesture the old surface no longer receives.
   useEffect(() => () => {
     if (useUiStore.getState().touchHoldObjectId === objectId) {
       useUiStore.getState().dismissPreview();
     }
-  }, [objectId, slimBar]);
+  }, [objectId, slimBar, isMobile]);
   // A touch hold on a castable exile/graveyard wing gets the same centred view
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(

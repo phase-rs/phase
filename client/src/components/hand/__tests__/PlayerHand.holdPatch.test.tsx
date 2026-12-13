@@ -179,6 +179,27 @@ describe("PlayerHand slim hold patch", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND_IDS[14]);
   });
 
+  it("ends a finger hold when a short window crosses into the phone layout", () => {
+    vi.useFakeTimers();
+    const width = window.innerWidth;
+    const resize = (to: number) => act(() => {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: to });
+      window.dispatchEvent(new Event("resize"));
+    });
+    resize(1100);
+    setFifteenCardHand();
+    const { container } = render(<PlayerHand />);
+    const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND_IDS[14]}"]`)!;
+
+    fireEvent.pointerDown(card, { pointerType: "touch", button: 0, isPrimary: true, pointerId: 1, clientX: 970, clientY: 400 });
+    act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(HAND_IDS[14]);
+
+    resize(1000);
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    resize(width);
+  });
+
   it("hovers again on the first mouse move where the mouseenter beat it", () => {
     vi.useFakeTimers();
     setFifteenCardHand();

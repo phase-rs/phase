@@ -246,6 +246,10 @@ export function handDropZone(
   peek: number,
   /** How far an expanded slim hand lifts its cards above their resting spot. */
   raise = 0,
+  /** Where a drag that has not risen far enough to play is now. The card was
+   *  grabbed on its face, which a hover or selection lifts above the band, so
+   *  a sideways drag up there is still inside the hand. */
+  heldAt = Infinity,
 ): { left: number; right: number; top: number; bottom: number } {
   return {
     left: bounds.left,
@@ -254,7 +258,7 @@ export function handDropZone(
     // box instead of letting the band start above it. The raise is applied
     // after that clamp, so the band reaches the lifted cards even when the
     // resting peek already covers the whole box.
-    top: slimBar ? Math.max(bounds.top, bounds.bottom - peek) - raise : bounds.top,
+    top: slimBar ? Math.min(heldAt, Math.max(bounds.top, bounds.bottom - peek) - raise) : bounds.top,
     bottom: bounds.bottom,
   };
 }

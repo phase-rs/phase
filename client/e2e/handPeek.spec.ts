@@ -220,6 +220,28 @@ test("a hovered slim hand card straightens upright and stays there", async ({ pa
   expect(Math.abs(await angle()), "the card stays upright under a still pointer").toBeLessThan(0.5);
 });
 
+test("a sideways drag grabbed high on a lifted card reorders the hand", async ({ page }) => {
+  await load(page, 1440, 900, 2);
+  const order = () => page.locator(hand).evaluateAll(
+    (nodes) => nodes.map((node) => Number(node.getAttribute("data-object-id"))),
+  );
+  const middle = page.locator(hand).nth(1).locator(face);
+  const resting = (await middle.boundingBox())!;
+  await page.mouse.move(resting.x + resting.width / 2, resting.y + 12);
+  // The lifted face reaches well above the resting peek.
+  await expect.poll(async () => (await middle.boundingBox())!.y).toBeLessThan(resting.y - 40);
+  await page.waitForTimeout(300);
+  const lifted = (await middle.boundingBox())!;
+  const next = (await page.locator(hand).nth(2).locator(face).boundingBox())!;
+  const x = lifted.x + lifted.width / 2;
+  const y = lifted.y + 10;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(next.x + next.width * 0.75, y, { steps: 20 });
+  await page.mouse.up();
+  await expect.poll(order, { message: "the dragged card moved one slot right" }).toEqual([1, 3, 2]);
+});
+
 test("a 15-card slim hand keeps the 5-card width and stays inside the viewport", async ({ page }) => {
   const cardWidth = async (count: number) => {
     await load(page, 1024, 768, 2, count);

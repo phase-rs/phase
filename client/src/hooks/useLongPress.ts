@@ -54,6 +54,11 @@ export function useLongPress(
   const onPointerDown = useCallback(
     (e: React.PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return;
+      // A press that takes over a fired one (a mouse beside a held finger) would
+      // swallow that finger's lift, so end the earlier hold here.
+      if (firedRef.current && pointerIdRef.current !== null && pointerIdRef.current !== e.pointerId) {
+        onRelease?.(pointerTypeRef.current);
+      }
       firedRef.current = false;
       // A second contact before the first ended takes over: the first press's timer must not fire.
       if (timerRef.current) clearTimeout(timerRef.current);
@@ -82,7 +87,7 @@ export function useLongPress(
         callback(pointerTypeRef.current);
       }, delay);
     },
-    [callback, delay],
+    [callback, delay, onRelease],
   );
 
   const onPointerMove = useCallback(

@@ -166,6 +166,20 @@ describe("slim hand drag band", () => {
     );
   });
 
+  it("reorders a sideways drag grabbed on a lifted card, above the collapsed band", () => {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+
+    // Level with the grab point: no play, wherever the band's top edge is.
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, 0));
+
+    expect(dispatchAction).toHaveBeenCalledWith(
+      { type: "ReorderHand", data: { order: [HAND[1], HAND[2], HAND[0]] } },
+      0,
+    );
+  });
+
   it("still casts a release above the resting peek while the hand is collapsed", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);
