@@ -2863,6 +2863,36 @@ fn a_defender_run_resumed_at_its_stop_reaches_what_its_run_from_the_frame_reache
     assert_eq!(offer_of(runner.state()).1, IterationCount::Fixed(32));
 }
 
+/// CR 732.2a: the board above's defender walk keeps where its candidates' repetitions started, and
+/// taking the offer, which nothing resumes from, keeps none.
+#[test]
+fn a_take_keeps_no_repetition_start() {
+    use engine::game::period_batch::repetition_starts_kept;
+
+    let db = shared_card_db().expect("card db");
+    let before = repetition_starts_kept();
+    let mut runner = four_seat_altar_offer(
+        db,
+        &["Blood Artist", "Spiteful Prankster"],
+        &[(P1, "Palisade Giant")],
+        None,
+        &[],
+        P1,
+    );
+    let offered = repetition_starts_kept();
+    assert!(offered > before, "reach: the defender walk keeps starts");
+    let batched = perf_counters::period_batch_counters();
+    take(&mut runner, 32);
+    assert!(
+        perf_counters::period_batch_counters()
+            .since(batched)
+            .performed
+            > 0,
+        "reach: the take performs repetitions"
+    );
+    assert_eq!(repetition_starts_kept(), offered, "the take keeps no start");
+}
+
 /// Each CR 616.1 replacement-order pin among `pins`, as its effect source's name and place, and each
 /// published `Order` point among `points`, as its source's name, place and number of places.
 #[allow(clippy::type_complexity)]

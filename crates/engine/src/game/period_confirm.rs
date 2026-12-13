@@ -4449,6 +4449,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 declared: None,
                 frame: Frame::HolderView,
                 charge: count.charge.map(|charge| (charge.seat, charge.charged)),
+                starts: crate::game::period_batch::Starts::Dropped,
             };
             let mut on = replay.clone();
             let counted = crate::game::period_batch::perform(
@@ -4471,7 +4472,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         let points = pinned_decisions_to_points(&choices, frame, holder)
             .ok_or(OfferRefusal::UnanswerablePrompt)?;
         // CR 508.1b + CR 732.2a: a defender the record cannot name is the proposal's; each
-        // candidate's declaration is performed from the offer frame under the counting replay's
+        // candidate's declaration is performed under the counting replay's
         // charge, and the one reaching furthest is published with its record.
         let recorded_run = DefenderRun {
             declared: choices.to_vec(),
@@ -5944,6 +5945,7 @@ pub(crate) struct Repetition<'a> {
     pub(crate) declared: Option<&'a DecisionTemplate>,
     pub(crate) frame: Frame,
     pub(crate) charge: Option<(PlayerId, i64)>,
+    pub(crate) starts: crate::game::period_batch::Starts,
 }
 
 impl<'a> Repetition<'a> {
@@ -5960,6 +5962,7 @@ impl<'a> Repetition<'a> {
             declared,
             frame,
             charge: None,
+            starts: crate::game::period_batch::Starts::Dropped,
         }
     }
 
@@ -6052,7 +6055,8 @@ impl TakeRun {
 /// last repetition ended and the repetitions it counted. A performance ends at the first
 /// repetition that does not come round, so at a `Departed` or `Refused` ending the replay is where
 /// that repetition stopped. It performs from `start`, or from `from`, where an earlier performance
-/// answering alike stood; `until` bounds what is performed from where it starts.
+/// answering alike stood; `until` bounds what is performed from where it starts. Only under
+/// `Starts::KeepLast` does it return where its last attempted repetition started.
 #[allow(clippy::too_many_arguments)]
 fn perform_declared_to(
     start: &GameState,
@@ -6063,6 +6067,7 @@ fn perform_declared_to(
     declared: Option<&DecisionTemplate>,
     until: crate::game::period_batch::Until,
     charge: Option<PlayerId>,
+    starts: crate::game::period_batch::Starts,
 ) -> DeclaredRun {
     let _probe = SimulationProbeGuard::enter();
     let run = TakeRun(FrameEnd::of(start, holder, reach));
@@ -6086,6 +6091,7 @@ fn perform_declared_to(
         declared,
         frame: Frame::HolderView,
         charge: charge.map(|seat| (seat, charged)),
+        starts,
     };
     let performed = crate::game::period_batch::perform(&mut replay, &repetition, at, until, None);
     departures.extend(performed.departures);
@@ -6179,6 +6185,7 @@ pub(crate) fn perform_declared_on(
         Some(declared),
         crate::game::period_batch::Until::PastDepartures(n),
         (!period.counted_by.is_threshold()).then_some(holder),
+        crate::game::period_batch::Starts::Dropped,
     )
     .record
 }
@@ -6770,6 +6777,7 @@ impl<'a> Performances<'a> {
                     declared,
                     bound,
                     self.charge,
+                    crate::game::period_batch::Starts::KeepLast,
                 );
                 #[cfg(any(test, feature = "test-support"))]
                 check_resumed(&resumed, || {
@@ -6782,6 +6790,7 @@ impl<'a> Performances<'a> {
                         declared,
                         until,
                         self.charge,
+                        crate::game::period_batch::Starts::Dropped,
                     )
                 });
                 resumed
@@ -6798,6 +6807,7 @@ impl<'a> Performances<'a> {
                     declared,
                     until,
                     self.charge,
+                    crate::game::period_batch::Starts::KeepLast,
                 )
             }
         };
@@ -6866,7 +6876,7 @@ fn check_resumed(resumed: &DeclaredRun, whole: impl FnOnce() -> DeclaredRun) {
 }
 
 /// CR 732.2a: performs the offer's own declaration and its suggestion — of two witnesses, the one
-/// that reaches further — from the offer frame to the count the threshold authority published,
+/// that reaches further — to the count the threshold authority published,
 /// publishes the suggestion's reach (the own's without one; the recorded answers' without either),
 /// withdraws a suggestion that reaches no further than the own, and returns the declarations'
 /// records with the defender stop of the record it publishes and those of the other declarations

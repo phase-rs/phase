@@ -530,6 +530,38 @@ impl Until {
             }
         }
     }
+
+    /// The repetitions this bound lets a performance that starts after `start` of them perform,
+    /// `departed` being the departures it has counted; the cap counts every repetition.
+    pub(crate) fn allows(self, start: u32, departed: &[PredictedDeparture]) -> u32 {
+        let cap = MAX_SHORTCUT_CYCLES.saturating_sub(start);
+        match (self, departed.first()) {
+            (Self::Count(n), _) => n,
+            (Self::PastDepartures(n), None) => n.min(cap),
+            // CR 800.4a: past a departure the bound is the cap in all.
+            (Self::PastDepartures(_), Some(_)) => cap,
+        }
+    }
+}
+
+/// Whether a performance keeps where its last attempted repetition started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Starts {
+    /// Nothing resumes from the performance, so no start is kept.
+    Dropped,
+    /// A later performance may resume where its last attempted repetition started.
+    KeepLast,
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    static STARTS_KEPT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The repetition starts performances on this thread have kept.
+#[cfg(feature = "test-support")]
+pub fn repetition_starts_kept() -> u64 {
+    STARTS_KEPT.with(std::cell::Cell::get)
 }
 
 /// Where a performance's last attempted repetition started: its state, 0-based index, trigger
@@ -682,13 +714,20 @@ impl Performing<'_, '_> {
         }
         let before = seats(state);
         let library = self.count.charge.map(|_| library_ids(state));
-        self.started = Some(RepetitionStart {
-            state: state.clone(),
-            index,
-            orders: self.repetition.orders_applied(),
-            departed: self.count.departures.len(),
-            charged: self.count.charge.map(|charge| charge.charged),
-        });
+        match self.repetition.starts {
+            Starts::Dropped => {}
+            Starts::KeepLast => {
+                #[cfg(feature = "test-support")]
+                STARTS_KEPT.with(|kept| kept.set(kept.get() + 1));
+                self.started = Some(RepetitionStart {
+                    state: state.clone(),
+                    index,
+                    orders: self.repetition.orders_applied(),
+                    departed: self.count.departures.len(),
+                    charged: self.count.charge.map(|charge| charge.charged),
+                });
+            }
+        }
         self.last = self
             .repetition
             .perform_one(state, index, &mut self.last_events);
@@ -855,15 +894,10 @@ pub(crate) fn perform_observed<'p>(
             .as_ref()
             .is_none_or(|set| set.contains(&(next + 1)) || set.contains(&(next + 2)))
     };
-    // The cap counts every repetition, wherever the performance starts.
-    let cap = MAX_SHORTCUT_CYCLES.saturating_sub(start);
     let left = |count: &Count| {
-        let target = match until {
-            Until::Count(n) => n,
-            Until::PastDepartures(n) if count.departures.is_empty() => n.min(cap),
-            Until::PastDepartures(_) => cap,
-        };
-        target.saturating_sub(count.repetitions - start)
+        until
+            .allows(start, &count.departures)
+            .saturating_sub(count.repetitions - start)
     };
     let mut run = Performing {
         repetition,
@@ -1128,6 +1162,33 @@ mod tests {
         ];
         for (until, at, departed, resumed) in rows {
             assert_eq!(until.resumed(at, departed), resumed, "{until:?} at {at}");
+        }
+    }
+
+    #[test]
+    fn a_resumed_bound_allows_what_the_whole_bound_allows_past_its_start() {
+        let departure = |repetition| {
+            PredictedDeparture::new(repetition, std::collections::BTreeSet::from([PlayerId(1)]))
+                .expect("a departure")
+        };
+        let (before, after) = ([departure(3)], [departure(7)]);
+        let rows: [(Until, u32, &[PredictedDeparture], &[PredictedDeparture]); 6] = [
+            (Until::Count(10), 4, &[], &after),
+            (Until::PastDepartures(10), 4, &[], &[]),
+            (Until::PastDepartures(10), 4, &[], &after),
+            (Until::PastDepartures(MAX_SHORTCUT_CYCLES + 5), 4, &[], &[]),
+            (Until::PastDepartures(3), 5, &before, &[]),
+            (Until::PastDepartures(3), 5, &before, &after),
+        ];
+        for (until, at, before, after) in rows {
+            let resumed = until.resumed(at, before).expect("the bound reaches `at`");
+            let counted: Vec<_> = before.iter().chain(after).cloned().collect();
+            assert_eq!(
+                at + resumed.allows(at, after),
+                until.allows(0, &counted),
+                "{until:?} at {at} with {} departed after",
+                after.len()
+            );
         }
     }
 }
