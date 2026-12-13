@@ -66,8 +66,11 @@ function appendBar() {
   return bar;
 }
 
+const TEST_WIDTH = window.innerWidth;
+
 afterEach(() => {
   cleanup();
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: TEST_WIDTH });
   vi.useRealTimers();
   vi.restoreAllMocks();
   document.querySelectorAll("[data-player-bar-layout]").forEach((node) => node.remove());
@@ -181,7 +184,6 @@ describe("PlayerHand slim hold patch", () => {
 
   it("ends a finger hold when a short window crosses into the phone layout", () => {
     vi.useFakeTimers();
-    const width = window.innerWidth;
     const resize = (to: number) => act(() => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: to });
       window.dispatchEvent(new Event("resize"));
@@ -197,12 +199,10 @@ describe("PlayerHand slim hold patch", () => {
 
     resize(1000);
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
-    resize(width);
   });
 
   it("opens no hold from a press still waiting when the layout flips", () => {
     vi.useFakeTimers();
-    const width = window.innerWidth;
     const resize = (to: number) => act(() => {
       Object.defineProperty(window, "innerWidth", { configurable: true, value: to });
       window.dispatchEvent(new Event("resize"));
@@ -217,7 +217,6 @@ describe("PlayerHand slim hold patch", () => {
     resize(1000);
     act(() => vi.advanceTimersByTime(1000));
     expect(useUiStore.getState().touchHoldObjectId).toBeNull();
-    resize(width);
   });
 
   it("keeps another card's hold when an earlier finger lifts", () => {
@@ -249,6 +248,7 @@ describe("PlayerHand slim hold patch", () => {
 
     fireEvent.pointerDown(card, finger);
     act(() => vi.advanceTimersByTime(1000));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(HAND_IDS[3]);
     // A mouse moved over another card since: its preview replaced the held one.
     act(() => useUiStore.getState().inspectObject(HAND_IDS[9], 0, "immediate"));
     fireEvent.pointerUp(card, finger);
