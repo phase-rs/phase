@@ -18,8 +18,9 @@
 //!   * CR 121.2 — "Draw two cards" is two individual card draws.
 //!   * CR 701.23 — the search itself is a `SearchChoice`, and its shuffle
 //!     emits `PlayerActionKind::ShuffledLibrary`.
-//!   * CR 609.3 — a shortfall is read by the counted-pick cardinality
-//!     authority; CR 608.2d turns that shortfall into an impossible option.
+//!   * CR 118.12 + CR 118.3 + CR 608.2d — a shortfall is read by the
+//!     counted-pick cardinality authority; the exile can't be paid in full
+//!     (CR 118.3), so the option is impossible and can't be chosen (CR 608.2d).
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
@@ -216,7 +217,7 @@ fn sphinx_approach_exiles_the_spell_and_four_named_copies_then_searches() {
     let (mut runner, board) = board(4, 2, false);
     cast_to_optional(&mut runner, board.spell);
 
-    // CR 121.1: "Draw two cards" resolves before the optional instruction.
+    // CR 608.2c: "Draw two cards" resolves before the optional instruction.
     assert_eq!(
         runner.state().players[P0.0 as usize].hand.len(),
         2,
@@ -507,7 +508,8 @@ fn sphinx_approach_declining_exiles_nothing_and_does_not_search() {
     assert!(!shuffled(&events), "declining must not shuffle the library");
 }
 
-/// CR 608.2d + CR 609.3 — fewer eligible named copies than the printed count.
+/// CR 118.12 + CR 118.3 + CR 608.2d — fewer eligible named copies than the
+/// printed count.
 ///
 /// The graveyard holds four cards but only two named copies, so the whole
 /// package is impossible and is never offered: a feasibility check that counted

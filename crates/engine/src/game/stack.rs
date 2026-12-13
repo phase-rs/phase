@@ -2536,17 +2536,9 @@ pub(super) fn spell_awaiting_final_part(state: &GameState) -> Option<&StackEntry
         })
 }
 
-/// CR 800.4a + CR 608.2n: the instant or sorcery the resolution carrier names,
-/// while it is still an object on the stack — whether its final part is still
-/// owed or already ran and parked a question of its own (a CR 616.1 ordering of
-/// its own move). `resolve_top` popped it from `state.stack` as it began
-/// resolving, so `targeting::zone_object_ids(Zone::Stack)` cannot list it; the
-/// player-leaves-the-game procedure and the end procedures (CR 724.1b /
-/// CR 724.2b) ask for it here. A card that is again a
-/// live stack entry is a new cast of it, not this resolution. Permanent spells
-/// (CR 608.3) keep their own paused-entry carrier and are not included.
 /// CR 800.4a + CR 118.12: whether `source_id` is the spell being resolved and
-/// that spell's card is still physically on the stack. A spell whose card left
+/// that spell is still an object on the stack (a copy qualifies too: CR 112.1a,
+/// a copy of a spell is also a spell). A spell whose card left
 /// the stack during its own resolution — its owner left the game (CR 800.4a),
 /// an earlier instruction moved it (CR 608.2m), or it was cast again
 /// (CR 400.7) — is no longer "this spell", so a self-exile naming it can't be
@@ -2562,6 +2554,15 @@ pub(crate) fn resolving_spell_is_still_on_the_stack(
     })
 }
 
+/// CR 800.4a + CR 608.2n: the instant or sorcery the resolution carrier names,
+/// while it is still an object on the stack — whether its final part is still
+/// owed or already ran and parked a question of its own (a CR 616.1 ordering of
+/// its own move). `resolve_top` popped it from `state.stack` as it began
+/// resolving, so `targeting::zone_object_ids(Zone::Stack)` cannot list it; the
+/// player-leaves-the-game procedure and the end procedures (CR 724.1b /
+/// CR 724.2b) ask for it here. A card that is again a
+/// live stack entry is a new cast of it, not this resolution. Permanent spells
+/// (CR 608.3) keep their own paused-entry carrier and are not included.
 pub(super) fn resolving_instant_or_sorcery_on_stack(state: &GameState) -> Option<&StackEntry> {
     state.resolving_stack_entry.as_ref().filter(|entry| {
         matches!(entry.kind, StackEntryKind::Spell { .. })

@@ -1045,9 +1045,9 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
     candidates.is_empty()
 }
 
-/// CR 608.2d + CR 609.3: whether an optional counted untargeted zone pick ("you
-/// may exile this spell and four cards named Sphinx's Approach from your
-/// graveyard") cannot be performed from the zone it reads. `multi_target`
+/// CR 118.12 + CR 118.3 + CR 608.2d: whether an optional counted untargeted
+/// zone pick ("you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard") cannot be performed from the zone it reads. `multi_target`
 /// carries the printed count and [`resolution_pick_required_min`] resolves its
 /// minimum; an unresolved dynamic count, a zero minimum, an `up_to` pick, a
 /// repeated step, and a pick that announces targets are all outside the proof
