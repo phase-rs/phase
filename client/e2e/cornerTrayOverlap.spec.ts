@@ -283,13 +283,13 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
-  // On the narrow rail the enlargement stops below the battlefield, and at this size the
-  // two-row panel leaves almost no room above it, so the grip's 2x barely grows the rail.
+  // On the narrow rail the enlargement stops short of the battlefield, and at this size the
+  // two-row panel leaves little room above it, so the grip's 2x barely grows the rail.
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
     // Never shrunk, and held well under the 2x the grip asked for.
-    return [a >= 1 && a < 1.05, e, f];
+    return [a >= 1 && a < 1.2, e, f];
   })).toEqual([true, 0, 0]);
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {
@@ -350,7 +350,7 @@ test("1366x1024 with the log open: the enlarged rail follows a row the layout ed
   // movement should give the rail any other reason to look again.
   const alignSupport = (side: "left" | "right") =>
     ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().dispatchEvent("click");
-  for (const [side, low, high] of [["left", 1.3, 2], ["right", 1, 1.15], ["left", 1.3, 2]] as const) {
+  for (const [side, low, high] of [["left", 1.5, 2], ["right", 1, 1.35], ["left", 1.5, 2]] as const) {
     // Let the page's own delayed second look (500ms) pass, so only the alignment can cause one.
     await page.waitForTimeout(1500);
     await alignSupport(side);

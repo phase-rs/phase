@@ -1034,9 +1034,11 @@ function railScaleClearingBoard(rail: HTMLElement, playerId: number): number {
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   const bottom = box.bottom - f;
   const right = box.right - e;
-  // The offer list stands for its buttons: scrolled-out offers are not on screen.
+  // The offer list stands for its buttons: scrolled-out offers are not on screen. The status line
+  // and the panel's own box reach further than the buttons do.
   const controls = Array.from(
-    rail.querySelectorAll("[data-mobile-action-right] button:not(.corner-action-offers button), [data-mobile-action-right] .corner-action-offers"),
+    rail.querySelectorAll("[data-mobile-action-right] button:not(.corner-action-offers button), [data-mobile-action-right] .corner-action-offers, " +
+      "[data-mobile-action-right] .corner-action-panel, [data-mobile-action-right] [data-testid='turn-status-line']"),
     (control) => control.getBoundingClientRect(),
   )
     .filter((control) => control.height > 0)

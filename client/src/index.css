@@ -2241,8 +2241,9 @@ select.select-dark option {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
 }
 
-/* A battlefield row narrowed for the action rail (useRailFootprintReserve) shares its width by
-   content, so a nearly empty lands column cannot make the support column wrap. */
-[data-rail-padded] :is([data-flex-zone="lands-col"], [data-flex-zone="support-col"]) {
-  flex-basis: auto;
+/* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
+   keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
+   The split's ratio still applies wherever both fit. */
+[data-rail-padded] [data-flex-zone="support-col"] {
+  min-width: fit-content;
 }
