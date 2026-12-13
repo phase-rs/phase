@@ -3920,7 +3920,7 @@ for (const { width, height, touch } of [
   }
 }
 
-// A dock taller than the room above the bottom of the opponent's rows scrolls inside it. The first
+// A dock taller than what is left of the opponent's half of the board scrolls inside it. The first
 // board is a six-player table where the focused seat has taken one hit from each partner of the
 // other five seats (ten damage badges); the second gives the focused seat two commanders of its own.
 for (const { width, height, touch, scene, seats, badges } of [
@@ -3930,7 +3930,7 @@ for (const { width, height, touch, scene, seats, badges } of [
 ] as const) {
   test.describe(`opponent command dock ${scene} ${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
-    test("scrolls inside the opponent's rows so its last entry stays reachable", async ({ page, context }) => {
+    test("scrolls inside the opponent's half so its last entry stays reachable", async ({ page, context }) => {
       const panics: string[] = [];
       page.on("console", (message) => { if (message.text().startsWith("panicked at")) panics.push(message.text()); });
       await loadBoard(page, { seats, layout: "focused", scene, dismissedHints: ["flow", "sandbox", "report"] });
@@ -3952,9 +3952,9 @@ for (const { width, height, touch, scene, seats, badges } of [
       });
       const bounds = await host.evaluate((node) => ({
         bottom: node.getBoundingClientRect().bottom,
-        rows: document.querySelector("[data-opponent-rows-scroller]")!.getBoundingClientRect().bottom,
+        half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
-      expect(bounds.bottom, "the dock stops at the bottom of the opponent's rows").toBeLessThanOrEqual(bounds.rows + 1);
+      expect(bounds.bottom, "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(bounds.half + 1);
       expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
       const box = (await host.boundingBox())!;
       if (touch) {

@@ -1301,9 +1301,10 @@ function GamePageContent({
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
   const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
   const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
-  // A dock taller than what is left above the bottom of the opponent's rows (many commander-damage
-  // badges, a short window) scrolls inside that room instead of running off the board.
-  const opponentDockRoom = useDockRoom(opponentDockHost, "[data-opponent-rows-scroller]", opponentDockPlayerId);
+  // A dock taller than what is left of the opponent's half (many commander-damage badges, a short
+  // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
+  // The half's height does not follow its cards, so an empty board does not squeeze the dock.
+  const opponentDockRoom = useDockRoom(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"]`, opponentDockPlayerId);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
