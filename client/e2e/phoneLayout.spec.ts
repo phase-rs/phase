@@ -334,10 +334,10 @@ for (const width of [320, 360]) {
       await expect(sponsor).toBeVisible();
       await expect.poll(async () => { const box = (await sponsor.boundingBox())!; return box.x + box.width; })
         .toBeLessThanOrEqual(width - 184);
-      // A finger just inside either edge of a link's face lands on that link.
+      // A finger just inside either edge of a link's face lands on that link, once the loading splash has gone.
       const links = page.getByRole("link", { name: /^(GitHub|Discord|Ko-fi|Sponsor)$/ });
       await expect(links).toHaveCount(4);
-      expect(await links.evaluateAll((all) => all.map((link) => {
+      await expect.poll(() => links.evaluateAll((all) => all.map((link) => {
         const { left, right, top, height } = link.getBoundingClientRect();
         return [left + 1, right - 1].every((x) => link.contains(document.elementFromPoint(x, top + height / 2)));
       }))).toEqual([true, true, true, true]);
