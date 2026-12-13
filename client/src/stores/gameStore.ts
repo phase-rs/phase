@@ -23,6 +23,8 @@ import type {
   ObjectId,
   PlayerId,
   PersistedGameState,
+  PriorityPassingMode,
+  StandingPriorityMode,
   RewindOption,
   RestoredStackAutomationPresentation,
   StuckDecisionDiagnostic,
@@ -31,16 +33,17 @@ import type {
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
 import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
+import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
 import { reportStructuredActionRejection } from "../game/actionRejectionReporter";
 import { getPlayerId } from "../hooks/usePlayerId";
 import i18n from "../i18n";
 import { loadCheckpoints, loadGame, saveAuthoritativeGame, saveAuthoritativeGameStrict, saveCheckpoints, saveOwnedLocalGame } from "../services/gamePersistence";
-import { effectivePriorityPassingMode } from "./effectivePriorityPassingMode";
 import { claimEngine, currentEngineClaim, isEngineRecovering, isStateLostError, recoverIfStateLost } from "./engineRecoveryGate";
 import { resetStackThroughput } from "../utils/stackThroughput";
 import { useAppNotificationStore } from "./appToastStore";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "./loadedReturnMode";
 import { usePreferencesStore } from "./preferencesStore";
 
 /** Map a LegalActionsResult to the store fields it owns â€” single source of truth. */
@@ -225,6 +228,45 @@ export interface UndoCheckpoint extends LocalCheckpoint {
   logSeq: number;
 }
 
+/**
+ * The player's newest explicit pick of a priority mode in a game, of any mode.
+ * It outlives the one-shot request that carried it and a same-game recovery
+ * (which starts a new session generation), so a base-mode pick that the engine
+ * never took, because the send was lost or refused, can still be made good: a live
+ * Auto-pass the engine shows after a base-mode pick is one the player has left.
+ * Another game does not inherit it.
+ */
+export interface PriorityPick {
+  mode: PriorityPassingMode;
+  gameId: string | null;
+  /** The match game it was made in (`game_number`, 1 when the state has none). */
+  gameNumber: number;
+}
+
+/** A priority mode the player just picked that the engine is to be told. */
+export interface PriorityModeRequest {
+  mode: PriorityPassingMode;
+  /** The `gameSessionGeneration` it was picked in; another session drops it. */
+  generation: number;
+  /** Set when the send is handed off. A handed-off request is never sent again. */
+  sent: boolean;
+  /**
+   * An Auto-pass pick: the viewer's expiry boundary (`Player.auto_pass_boundary`) on the
+   * board the pick was made on. The pick lasts until its owner's next boundary, so
+   * one that arrives after another began is dropped unsent, and the engine checks
+   * the same number when it takes the pick.
+   */
+  boundary?: number;
+  /**
+   * An Auto-pass pick: the base mode that was saved when it was picked. The
+   * engine is given it first, so a base mode chosen just before the pick is the
+   * one it returns to even when the preference sync was still holding that write.
+   */
+  base?: StandingPriorityMode;
+  /** Set on a base pick an Undo took off the queue and the sync put back: it is put back once. */
+  putBack?: true;
+}
+
 interface GameStoreState {
   gameId: string | null;
   gameMode: GameMode | null;
@@ -307,6 +349,12 @@ interface GameStoreState {
    * takeback), so a presentation still waiting on an earlier play can drop it.
    * Transient. */
   rewindCount: number;
+  /** The one-shot priority-mode pick the preference sync still has to send, or
+   * has in flight (see `effectivePriorityPassingMode.ts`). Transient: `reset`
+   * clears it. */
+  priorityModeRequest: PriorityModeRequest | null;
+  /** The newest explicit priority-mode pick of this game (see `PriorityPick`). */
+  priorityPick: PriorityPick | null;
   /** Debug rewind targets: trusted envelopes for the same reason. */
   turnCheckpoints: LocalCheckpoint[];
   localPosition?: LocalGamePosition;
@@ -1352,10 +1400,8 @@ export type LocalGameRecovery =
   | { kind: "superseded" | "failed" | "refused" };
 
 function readLocalResumePreferences(): LocalResumePreferences {
-  return {
-    priorityPassingMode: effectivePriorityPassingMode(),
-    phaseStops: usePreferencesStore.getState().phaseStops,
-  };
+  const { priorityPassingMode, phaseStops } = usePreferencesStore.getState();
+  return { priorityPassingMode, phaseStops };
 }
 
 interface LocalRecoveryAdmission {
@@ -1747,12 +1793,12 @@ export async function resumeWithGameplayPreferences(
   try {
     for (;;) {
       if (!stillOwnsEngine()) return null;
-      // The engine's mode is the effective one: Full Control wins over the
-      // saved preference, or a restored Resolve All session would pass for a
-      // player who holds priority on purpose.
-      const priorityPassingMode = effectivePriorityPassingMode();
-      const { phaseStops } = usePreferencesStore.getState();
-      if (installedMode !== priorityPassingMode) {
+      // The saved base mode goes in first: with a saved Full Control, a restored
+      // Resolve All session must not pass for a player who holds priority on
+      // purpose. A live Auto-pass the game holds stays; the preference is only
+      // the base mode it gives way to.
+      const { priorityPassingMode, phaseStops } = usePreferencesStore.getState();
+      if (installedMode !== "AutoPass" && installedMode !== priorityPassingMode) {
         await adapter.submitAction({ type: "SetPriorityPassingMode", data: { mode: priorityPassingMode } }, actor);
         installedMode = priorityPassingMode;
       } else if (installedStops.length !== phaseStops.length || installedStops.some((s, i) =>
@@ -1788,12 +1834,13 @@ async function seedResumedServerGame(
   // one just played; stale churn must not carry across.
   resetStackThroughput();
   claimEngine();
+  const held = priorityModeAtLoadStart();
   await adapter.initialize();
   const resumed = await adapter.resumeRestoredGameState?.() ?? null;
   // P2P host initialization completes its persisted automation before a guest
   // reconnects. Consume that exact pair rather than making a second read.
   const snapshot = resumed?.snapshot ?? await adapter.getSnapshot();
-  get().commitEngineSnapshot(snapshot, {
+  const accepted = get().commitEngineSnapshot(snapshot, {
     extraState: {
       gameId,
       adapter,
@@ -1808,6 +1855,7 @@ async function seedResumedServerGame(
       restoredStackAutomation: resumed?.presentation ?? null,
     },
   });
+  if (accepted) adoptLoadedReturnMode(snapshot.state, getPlayerId(), held);
 }
 
 const initialState: GameStoreState = {
@@ -1838,6 +1886,8 @@ const initialState: GameStoreState = {
   engineRecoverySession: null,
   engineRecoveryClaim: null,
   rewindCount: 0,
+  priorityModeRequest: null,
+  priorityPick: null,
   turnCheckpoints: [],
   localPosition: undefined,
   rewindTargets: [],
@@ -1944,6 +1994,9 @@ export const useGameStore = create<GameStore>()(
       if (accepted && installation) {
         retireLocalGameBinding();
         installation.claim.importing = false;
+        // A recovery claim that installed a board has recovered: left set, it
+        // refuses every later commit.
+        installation.claim.recovering = false;
         installation.claim.origin = undefined;
         localBinding = installation;
       }
@@ -2005,6 +2058,14 @@ export const useGameStore = create<GameStore>()(
       });
       if (batch?.count && binding) {
         for (const receipt of batch.receipts) binding.publicationWaiters.get(receipt)?.(true);
+        // Each delivered receipt's rolls, scry and Un-card gestures show once the
+        // board they produced is committed, whichever route submitted it: a
+        // modal's `dispatch` reaches the engine without `runAction`, which shows
+        // its own receipts as it animates them (`presentBatchOnce` keeps one).
+        for (const receipt of batch.receipts) {
+          const sidecar = localMutationSidecars(receipt);
+          if (sidecar) presentBatchOnce(receipt, sidecar.events);
+        }
         if (!opts?.localRecovery && !pendingRead && ownsCapture) void finishLocalDeliveryCapture(binding, snapshot, batch, turnCheckpoint);
       }
       if (accepted && binding && !installation && pendingLocalReplacementSave(binding)) releaseLocalAttempt(binding);
@@ -2027,6 +2088,7 @@ export const useGameStore = create<GameStore>()(
       // pacing (rematch started within the throughput window).
       resetStackThroughput();
       claimEngine();
+      const held = priorityModeAtLoadStart();
       let initResult: Awaited<ReturnType<EngineAdapter["initializeGame"]>>;
       let snapshot: EngineSnapshot;
       let trusted: TrustedLocalCapture | undefined;
@@ -2092,6 +2154,8 @@ export const useGameStore = create<GameStore>()(
         },
       }, admit, trusted);
       if (!accepted || (admit && !admit())) return "superseded";
+      // Joining a game already under way loads it, too.
+      adoptLoadedReturnMode(snapshot.state, getPlayerId(), held);
       if (initialSave === "best-effort") {
         if (binding && snapshot.localPosition) {
           void captureOwnedLocalPosition(binding, snapshot.localPosition, true);
@@ -2107,6 +2171,7 @@ export const useGameStore = create<GameStore>()(
       const admit = () => currentLocalInstall === attempt;
       resetStackThroughput();
       const startupClaim = claimEngine();
+      const held = priorityModeAtLoadStart();
       const resume: LocalSavedResume | undefined = setup && adapter.resumeLocalGame
         ? { claim: attempt, startupClaim, admitted: false }
         : undefined;
@@ -2134,6 +2199,7 @@ export const useGameStore = create<GameStore>()(
             },
           });
           if (!accepted) return "superseded";
+          adoptLoadedReturnMode(persistedGameStateView(savedState), PLAYER_ID, held, snapshot.state);
           await saveAuthoritativeGame(gameId, adapter, snapshot.state);
           return admit() ? "installed" : "superseded";
         }
@@ -2169,6 +2235,8 @@ export const useGameStore = create<GameStore>()(
           },
         }, admit, captured);
         if (!accepted || !admit()) return "superseded";
+        // From the saved game: its own automation may have run past the boundary.
+        adoptLoadedReturnMode(persistedGameStateView(savedState), PLAYER_ID, held, snapshot.state);
         if (captured && binding) {
           const pruned = turnCheckpoints.length !== savedCheckpoints.length
             ? turnCheckpoints.map(({ state }) => state)
@@ -2355,12 +2423,18 @@ export const useGameStore = create<GameStore>()(
       // that finishes while it runs would publish a board and history the
       // recovery then resets, or leaves behind if it is refused.
       if (!sessionCurrent() || isEngineRecovering(get())) return [];
-      get().commitEngineSnapshot(snapshot, {
+      const accepted = get().commitEngineSnapshot(snapshot, {
         events: result.events,
         logEntries: result.log_entries ?? [],
         undoCheckpoint: checkpoint ?? undefined,
         extraState: { restoredStackAutomation: null },
       });
+      // A reply that settles this dispatch reaches no remote-update listener
+      // (a P2P host's own roll, a WebSocket reply to a pending action), and a
+      // modal answers through here without `runAction`. Show the batch's rolls
+      // and scry once its board is committed; `result.events` is also what
+      // `runAction` presents, so the board's own dispatch still shows it once.
+      if (accepted && !result.stale) presentBatchOnce(result.events, result.events);
 
       if (gameId) void saveAuthoritativeGame(gameId, adapter, snapshot.state);
 

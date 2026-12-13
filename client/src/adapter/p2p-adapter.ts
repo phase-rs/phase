@@ -1,3 +1,4 @@
+import { draftRoomCredentialVerifier, draftRoomHostProof, isDraftRoomHostEndpoint, type DraftRoomHostAdmission, type DraftRoomBinding } from "../network/draftProtocol";
 import type {
   AiActionProposal,
   AiDecisionDiagnosticReceipt,
@@ -54,7 +55,7 @@ import {
   type NativeAiSeat,
   type NativeSessionAttachment,
 } from "./ws-adapter";
-import { dialPeer, RECONNECT_DIAL_TIMEOUT_MS } from "../network/connection";
+import { dialPeer, peerIdForRoom, RECONNECT_DIAL_TIMEOUT_MS, type BufferedGuestFrame, type GuestConnectionHandler } from "../network/connection";
 import { ContestClickBuffer, isContestSequence } from "../network/contestClickBuffer";
 import { createPeerSession, type PeerSession } from "../network/peer";
 import type { TransportConnection, TransportPeer } from "../network/transport";
@@ -91,6 +92,10 @@ import {
   type NativeP2PServerSession,
   type PersistedP2PHostSession,
   saveGame,
+  saveDraftRoomHostStrict,
+  loadDraftRoomHostStartStrict,
+  retainDraftRoomClosure,
+  hasRetainedDraftRoomClosure,
   saveResumableGameStrict,
   saveP2PHostSession,
 } from "../services/gamePersistence";
@@ -103,6 +108,8 @@ import {
   releaseP2PHostLease,
   clearP2PSession,
   saveP2PSession,
+  saveP2PSessionStrict,
+  P2P_SESSION_TTL_MS,
   type P2PAuthorityStamp,
   type P2PSessionKey,
 } from "../services/p2pSession";
@@ -131,7 +138,7 @@ export type P2PAdapterEvent =
   | { type: "waitingForGuest" }
   | { type: "guestConnected" }
   | { type: "opponentDisconnected"; reason: string }
-  | { type: "gameOver"; winner: PlayerId | null; reason: string }
+  | { type: "gameOver"; winner: PlayerId | null; reason: string; roomClosed?: true }
   | { type: "terminalResult"; result: P2PTerminalResult }
   | { type: "terminalUnavailable"; message: string }
   | { type: "error"; message: string }
@@ -199,6 +206,7 @@ function reconnectRejectionReason(
       });
     case "malformed_authority":
       return i18n.t("multiplayer:reconnectRejected.malformedAuthority");
+    case "draft_reconnect_retryable":
     case undefined:
       return message.reason;
   }
@@ -1823,18 +1831,31 @@ export class P2PHostAdapter implements EngineAdapter {
   /** Bare 5-char room code without PEER_ID_PREFIX — persisted in the session record. */
   private readonly roomCode: string | null;
   /** Stable identity is retained on resume; the incarnation fences old hosts. */
-  private readonly sessionKey: P2PSessionKey;
-  private readonly authority: P2PAuthorityStamp;
-  /** True when the adapter was constructed from a persisted session (resume flow). */
-  private readonly isResume: boolean;
+  private sessionKey: P2PSessionKey;
+  private authority: P2PAuthorityStamp;
+  private readonly draftGameLease: P2PAuthorityStamp | null;
+  private readonly prepareDraftHostDeck?: () => Promise<unknown>;
+  private readonly draftRoomClock?: Readonly<{ monotonic: number; wall: number }>;
+  private isResume: boolean;
+  private draftRoomUnavailable = false;
+  /** A closed reservation can answer first contact without claiming the engine. */
+  private draftCloseHandoff: {
+    guestTokens: ReadonlySet<string>;
+    acceptUntil: number;
+    admissions: Map<PeerSession, { timeout: ReturnType<typeof setTimeout>; holdsResponder: () => boolean }>;
+    finished: Promise<void>;
+    finish: () => void;
+  } | null = null;
   /**
    * Pending GameState snapshot to hand to `wasm.resumeMultiplayerHostState`
-   * during `initialize()`. Set in the constructor from `resumeData.state`;
-   * nulled after the WASM call consumes it. Held on the adapter rather
-   * than threaded through `initialize()` so the EngineAdapter interface
-   * stays uniform across fresh/resume flows.
+   * during `initialize()`. Reserved rooms load it under their game lease;
+   * other hosts receive it from their caller. Cleared after WASM consumes it.
    */
   private resumeGameState: PersistedGameState | null = null;
+  private draftRoomDeadline: number;
+  private draftRoomTokenAuthenticated = false;
+  private draftRoomClosed = false;
+  private draftRoomClosing = false;
   /** The exactly-once result produced while installing a persisted host. */
   private resumedAutomation: RestoredGameStateResult | null = null;
 
@@ -1849,7 +1870,7 @@ export class P2PHostAdapter implements EngineAdapter {
      * adapter was still under construction.
      */
     private readonly onGuestConnected: (
-      handler: (conn: TransportConnection) => void,
+      handler: GuestConnectionHandler,
     ) => () => void,
     private readonly playerCount: number,
     private readonly formatConfig?: FormatConfig,
@@ -1884,6 +1905,8 @@ export class P2PHostAdapter implements EngineAdapter {
       gameId: string;
       roomCode: string;
       hostDisplayName?: string;
+      prepareDraftHostDeck?: () => Promise<unknown>;
+      draftRoomClock?: P2PHostAdapter["draftRoomClock"];
       resumeData?: {
         state?: PersistedGameState;
         session: PersistedP2PHostSession;
@@ -1892,6 +1915,7 @@ export class P2PHostAdapter implements EngineAdapter {
     },
     native?: NativeP2PHostOptions,
     private readonly boundMatchConcede?: BoundP2PMatchConcede,
+    private readonly draftRoom?: DraftRoomHostAdmission,
   ) {
     this.supportsMatchConcede = boundMatchConcede ? true : undefined;
     if (playerCount < 2 || playerCount > 6) {
@@ -1912,18 +1936,31 @@ export class P2PHostAdapter implements EngineAdapter {
     this.pregameSeatView = seatStateToView(this.pregameSeatState);
     this.gameId = persistence?.gameId ?? null;
     this.roomCode = persistence?.roomCode ?? null;
-    this.sessionKey = persistence?.resumeData?.session.sessionKey ?? createP2PSessionKey();
-    this.authority = claimP2PHostLease(this.sessionKey);
+    if (persistence?.resumeData?.session.draftRoom && !this.draftRoom) {
+      throw new AdapterError("P2P_ERROR", "Reserved draft rooms require their private launch", false);
+    }
+    const resumeData = this.draftRoom ? undefined : persistence?.resumeData;
+    this.sessionKey = resumeData?.session.sessionKey ?? createP2PSessionKey();
+    // A reserved room can have no session row yet. Its lease must be keyed
+    // by the durable game ID, which is known before reading persistence.
+    this.draftGameLease = this.draftRoom && this.gameId
+      ? claimP2PHostLease(`draft-game:${this.gameId}`)
+      : null;
+    this.authority = this.draftGameLease ?? claimP2PHostLease(this.sessionKey);
+    this.prepareDraftHostDeck = persistence?.prepareDraftHostDeck;
+    this.draftRoomClock = persistence?.draftRoomClock;
     this.hostDisplayName = persistence?.hostDisplayName ?? null;
-    this.isResume = persistence?.resumeData !== undefined;
+    this.isResume = resumeData !== undefined;
+    this.draftRoomDeadline = Date.now() + P2P_SESSION_TTL_MS;
 
-    if (persistence?.resumeData) {
-      this.resumeGameState = persistence.resumeData.state ?? null;
-      this.resumeTerminalResult = persistence.resumeData.terminalResult ?? null;
-      this.rehydrateFromPersistedSession(persistence.resumeData.session);
+    if (resumeData) {
+      this.resumeTerminalResult = resumeData.terminalResult ?? null;
+      this.resumeGameState = resumeData.state ?? null;
+      this.rehydrateFromPersistedSession(resumeData.session);
       this.pregameSeatView = seatStateToView(this.pregameSeatState);
     }
-    const nativeResume = persistence?.resumeData?.session.nativeSession;
+    const nativeOptions = this.draftRoom ? undefined : native;
+    const nativeResume = resumeData?.session.nativeSession;
     if (this.resumeTerminalResult && !nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
@@ -1931,28 +1968,28 @@ export class P2PHostAdapter implements EngineAdapter {
         false,
       );
     }
-    if (native && persistence?.resumeData && !nativeResume) {
+    if (nativeOptions && persistence?.resumeData && !nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
         "Native P2P sessions cannot resume through a persisted WASM snapshot",
         false,
       );
     }
-    if (!native && nativeResume) {
+    if (!nativeOptions && nativeResume) {
       throw new AdapterError(
         "P2P_ERROR",
         "This hosted game must reconnect to its local native engine",
         false,
       );
     }
-    if (native) {
+    if (nativeOptions) {
       this.nativeBridge = new NativeP2PBridge(
         hostDeckData as DeckListPayload,
         this.hostDisplayName ?? "Host",
         playerCount,
         formatConfig,
         matchConfig,
-        native,
+        nativeOptions,
         (revision, reports) => this.enqueueDelivery(
           () => this.handleNativeRevision(revision, reports),
         ),
@@ -1994,8 +2031,8 @@ export class P2PHostAdapter implements EngineAdapter {
   /**
    * Restore in-memory adapter maps from a persisted session so the
    * resumed host agrees with its guests about seat assignments,
-   * kicked tokens, and eliminated players. Called from the constructor
-   * when `resumeData` is provided.
+   * kicked tokens, and eliminated players. Reserved rooms call this during
+   * initialization with the record read under the newly claimed lease.
    *
    * Engine state is restored separately via
    * `wasm.resumeMultiplayerHostState` in `initialize()` — this method
@@ -2143,6 +2180,12 @@ export class P2PHostAdapter implements EngineAdapter {
       hostDeckData: this.hostDeckData,
       gameStarted: this.gameStarted,
       seatState: this.pregameSeatState,
+      ...(this.draftRoom ? { draftRoom: {
+        admission: this.draftRoom,
+        recoverUntil: this.draftRoomDeadline,
+        ...(this.draftRoomTokenAuthenticated ? { tokenAuthenticated: true as const } : {}),
+        ...(this.draftRoomClosed ? { closed: true as const } : {}),
+      } } : {}),
       ...(this.nativeAiDriverFault ? { nativeAiDriverFault: this.nativeAiDriverFault } : {}),
       ...(nativeSession ? { nativeSession } : {}),
     };
@@ -2200,6 +2243,10 @@ export class P2PHostAdapter implements EngineAdapter {
    * snapshot, not a crash.
    */
   private saveSession(): void {
+    // Admission, engine start, and reservation closure each commit the draft
+    // room under the pregame queue. A best-effort write could roll back one
+    // of those transitions with a snapshot taken while its commit was pending.
+    if (this.draftRoom) return;
     if (!this.ownsAuthority()) return;
     if (!this.gameId) return;
     if (this.nativeTerminalPersistenceClearing || this.nativeTerminalPersistenceCleared) return;
@@ -2251,7 +2298,7 @@ export class P2PHostAdapter implements EngineAdapter {
     }
     if (sharedEngineHost === this.engineClaim) sharedEngineHost = null;
     if (owner) await this.wasm.releaseHostSession(true, owner);
-    releaseP2PHostLease(this.authority);
+    this.releaseHostLeases();
     try {
       this.hostPeer.destroy();
     } catch {
@@ -2265,9 +2312,21 @@ export class P2PHostAdapter implements EngineAdapter {
    * has already superseded this adapter and its delayed work must become inert.
    */
   private ownsAuthority(): boolean {
-    const owns = ownsP2PHostLease(this.authority);
+    return !this.draftRoomUnavailable && this.ownsHostLeases();
+  }
+
+  private ownsHostLeases(): boolean {
+    const owns = (!this.draftGameLease || ownsP2PHostLease(this.draftGameLease))
+      && ownsP2PHostLease(this.authority);
     if (!owns) traceAdapter("Host", "lease-fenced", { sessionKey: this.sessionKey });
     return owns;
+  }
+
+  private releaseHostLeases(): void {
+    if (this.draftGameLease && this.draftGameLease !== this.authority) {
+      releaseP2PHostLease(this.draftGameLease);
+    }
+    releaseP2PHostLease(this.authority);
   }
 
   /** Engine entry-point guard — see `hostDisposedError`. */
@@ -2308,6 +2367,12 @@ export class P2PHostAdapter implements EngineAdapter {
   private send(session: PeerSession, message: P2PMessage): Promise<boolean> {
     if (!this.ownsAuthority()) return Promise.resolve(false);
     return session.send({ ...message, authority: this.authority });
+  }
+
+  private ownsConnectionAuthority(): boolean {
+    return this.draftCloseHandoff
+      ? !this.disposed && this.ownsHostLeases()
+      : this.ownsAuthority();
   }
 
   /** Keep state fan-out, terminal delivery, and reconnect acknowledgement /
@@ -2389,7 +2454,10 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private rejectSuperseded(session: PeerSession): void {
-    void session.send({ type: "reconnect_rejected", reason: "Host session superseded" });
+    void session.send({
+      type: "reconnect_rejected", reason: "Host session superseded",
+      ...(this.draftRoom ? { reasonCode: "draft_reconnect_retryable" } : {}),
+    });
     session.close("Host session superseded");
   }
 
@@ -2679,22 +2747,69 @@ export class P2PHostAdapter implements EngineAdapter {
   }
 
   private async initializeInner(): Promise<void> {
+    if (this.draftRoom) {
+      if (!this.gameId || !this.roomCode) throw new Error("Draft room has no persistence binding");
+      const clock = this.draftRoomClock ?? { monotonic: performance.now(), wall: Date.now() };
+      const start = await loadDraftRoomHostStartStrict(
+        this.gameId, this.draftRoom, this.roomCode, () => this.ownsAuthority() && !this.disposed,
+      );
+      this.assertNotDisposed();
+      if (!this.ownsAuthority()) throw new Error("Draft room authority is no longer current");
+      if (start.type === "unavailable") {
+        this.draftRoomUnavailable = true;
+        this.resolvePregameReady();
+        this.initialized = true;
+        return;
+      }
+      if (start.type === "closed") {
+        this.draftRoomUnavailable = true;
+        if (start.session) this.sessionKey = start.session.sessionKey;
+        const recoverUntil = start.recoverUntil ?? -Infinity;
+        let finish!: () => void;
+        const finished = new Promise<void>((resolve) => { finish = resolve; });
+        const guestTokens = new Set<string>();
+        for (const [seat, token] of Object.entries(start.session?.playerTokens ?? {})) {
+          if (seat !== "0") guestTokens.add(token);
+        }
+        const acceptUntil = clock.monotonic + (recoverUntil - clock.wall);
+        this.draftCloseHandoff = { guestTokens, acceptUntil, admissions: new Map(), finished, finish };
+      } else if (start.type === "resume") {
+        const { session, state } = start;
+        this.isResume = true;
+        this.sessionKey = session.sessionKey;
+        this.hostDeckData = session.hostDeckData;
+        this.draftRoomDeadline = session.draftRoom?.recoverUntil ?? this.draftRoomDeadline;
+        this.draftRoomTokenAuthenticated = session.draftRoom?.tokenAuthenticated === true;
+        this.resumeGameState = state;
+        this.rehydrateFromPersistedSession(session);
+        this.pregameSeatView = seatStateToView(this.pregameSeatState);
+      } else if (this.prepareDraftHostDeck) {
+        this.hostDeckData = await this.prepareDraftHostDeck();
+        this.assertNotDisposed();
+        if (!this.ownsAuthority()) throw new Error("Draft room authority is no longer current");
+      }
+      // Keep fencing hosts that used the session-key lease before reserved
+      // rooms also had a game-ID lease. The wire authority remains session-bound.
+      this.authority = claimP2PHostLease(this.sessionKey);
+    }
     traceAdapter("Host", "initialize-start", { isResume: this.isResume });
-    // Subscribe SYNCHRONOUSLY before any `await`. `hostRoom()` buffers
-    // inbound guest connections that arrived between peer-open and the
-    // first `onGuestConnected` subscribe, and flushes them into this
-    // handler on subscribe — so no guest is dropped, even if the broker
-    // registration + adapter construction held this call off for hundreds
-    // of ms while `wasm.initialize()` was cold-loading.
-    this.hostConnectionUnsub = this.onGuestConnected((conn) => {
-      if (!this.ownsAuthority()) {
+    // The endpoint buffers inbound connections until the host subscribes.
+    // Reserved rooms subscribe after installing the durable admission.
+    this.hostConnectionUnsub = this.onGuestConnected((conn, firstFrame) => {
+      if (!this.ownsConnectionAuthority()) {
         const session = createPeerSession(conn, {});
         this.rejectSuperseded(session);
         return;
       }
       traceAdapter("Host", "handle-connection-event", { connOpen: conn.open });
-      this.handleNewConnection(conn);
+      this.handleNewConnection(conn, firstFrame);
     });
+
+    if (this.draftCloseHandoff) {
+      this.resolvePregameReady();
+      this.initialized = true;
+      return;
+    }
 
     try {
       await this.wasm.initialize();
@@ -2831,6 +2946,11 @@ export class P2PHostAdapter implements EngineAdapter {
           gameStarted: this.gameStarted,
         });
       }
+      if (this.draftRoom && !this.isResume) {
+        const snapshot = this.buildPersistedSession();
+        if (!snapshot) throw new Error("Draft room has no persistence binding");
+        await saveDraftRoomHostStrict(snapshot, () => this.ownsAuthority() && !this.disposed);
+      }
       this.resolvePregameReady();
     } catch (err) {
       if (this.isResume && sharedEngineHost === this.engineClaim) {
@@ -2870,10 +2990,16 @@ export class P2PHostAdapter implements EngineAdapter {
     }
   }
 
-  private handleNewConnection(conn: TransportConnection): void {
-    if (!this.ownsAuthority()) {
+  private handleNewConnection(conn: TransportConnection, firstFrame?: BufferedGuestFrame): void {
+    if (!this.ownsConnectionAuthority()) {
       const session = createPeerSession(conn, {});
       this.rejectSuperseded(session);
+      return;
+    }
+    const handoff = this.draftCloseHandoff;
+    const isPastCutoff = (receivedAtMonotonic: number) => handoff && receivedAtMonotonic >= handoff.acceptUntil;
+    if (isPastCutoff(firstFrame?.receivedAtMonotonic ?? performance.now())) {
+      conn.close();
       return;
     }
     traceAdapter("Host", "handle-new-connection", { connOpen: conn.open });
@@ -2881,7 +3007,17 @@ export class P2PHostAdapter implements EngineAdapter {
     // join or a reconnect. We attach a one-shot pre-handler to peek at the
     // first message before wrapping in a PeerSession with full handlers.
     let identified = false;
+    let pendingOnTimeFrames = 0;
+    let challengeAdmitted = false;
     const session = createPeerSession(conn, {
+      onFrameReceived: handoff ? (receivedAtMonotonic) => {
+        if (isPastCutoff(receivedAtMonotonic)) return;
+        pendingOnTimeFrames += 1;
+        return () => {
+          pendingOnTimeFrames -= 1;
+          this.maybeFinishDraftRoomCloseDelivery();
+        };
+      } : undefined,
       onStateAck: (msg) => {
         if (!identified) return false;
         this.handleGuestStateAck(session, msg);
@@ -2894,6 +3030,11 @@ export class P2PHostAdapter implements EngineAdapter {
       },
       onTransportClosed: () => {
         this.closedPregameSessions.add(session);
+        if (handoff) {
+          clearTimeout(handoff.admissions.get(session)?.timeout);
+          handoff.admissions.delete(session);
+          this.maybeFinishDraftRoomCloseDelivery();
+        }
         // Admission/liveness must not wait for this session's game handler.
         // A late drained session end must never remove its replacement.
         // Find which seat this session belonged to (if any) and route to the
@@ -2921,14 +3062,53 @@ export class P2PHostAdapter implements EngineAdapter {
         });
         session.close("Undecodable first message");
       },
-    });
+    }, firstFrame);
 
-    const unsub = session.onMessage(async (msg) => {
+    const armAdmissionTimeout = () => {
+      if (!handoff) return;
+      clearTimeout(handoff.admissions.get(session)?.timeout);
+      handoff.admissions.set(session, {
+        timeout: setTimeout(() => session.close("Draft room admission timed out"), RECONNECT_DIAL_TIMEOUT_MS),
+        holdsResponder: () => challengeAdmitted || pendingOnTimeFrames > 0,
+      });
+    };
+    armAdmissionTimeout();
+    let endpointProved = false;
+    const unsub = session.onMessage(async (msg, receivedAtMonotonic) => {
       if (identified) return;
+      if (!challengeAdmitted && isPastCutoff(receivedAtMonotonic)) {
+        conn.close();
+        return;
+      }
+      if (msg.type === "draft_room_challenge" && this.draftRoom && !endpointProved) {
+        if (typeof msg.challenge !== "string" || !/^[0-9a-f-]{36}$/.test(msg.challenge)) {
+          session.close("Invalid draft host challenge");
+          return;
+        }
+        // Give the admitted challenge its own proof window even if the room
+        // stops accepting new connections during the exchange.
+        challengeAdmitted = true;
+        armAdmissionTimeout();
+        try {
+          await this.pregameReady;
+          const proof = await draftRoomHostProof(this.draftRoom.binding, msg.challenge, conn.peer);
+          if (this.closedPregameSessions.has(session) || !this.ownsConnectionAuthority()) {
+            session.close("Draft host authority changed");
+            return;
+          }
+          endpointProved = await session.send({
+            type: "draft_room_proof", challenge: msg.challenge, proof, authority: this.authority,
+          });
+          if (!endpointProved) session.close("Draft host proof could not be delivered");
+        } catch {
+          session.close("Draft host proof unavailable");
+        }
+        return;
+      }
       identified = true;
       unsub();
 
-      if (msg.type !== "guest_deck" && msg.type !== "reconnect") {
+      if ((this.draftRoom && !endpointProved) || (msg.type !== "guest_deck" && msg.type !== "reconnect")) {
         traceAdapter("Host", "first-message", { type: msg.type });
         void session.send({
           type: "reconnect_rejected",
@@ -2975,8 +3155,40 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
       if (this.closedPregameSessions.has(session)) return;
-      if (!this.ownsAuthority()) {
+      if (!this.ownsConnectionAuthority()) {
         this.rejectSuperseded(session);
+        return;
+      }
+
+      if (handoff && this.draftRoom) {
+        if (msg.type === "reconnect") {
+          const authenticated = handoff.guestTokens.has(msg.playerToken)
+            && (msg.sessionKey === undefined || msg.sessionKey === this.sessionKey)
+            && (msg.authority === undefined || (isP2PAuthorityStamp(msg.authority)
+              && msg.authority.sessionKey === this.sessionKey));
+          const reason = authenticated ? "Draft room is closed" : "Unknown token";
+          // A locally accepted write can still be buffered by the transport.
+          // Give the guest time to consume the close before ending the channel.
+          if (authenticated) armAdmissionTimeout();
+          await session.send({
+            type: "reconnect_rejected", reason, authority: this.authority,
+            ...(authenticated ? { roomClosed: true } : {}),
+          });
+          if (!authenticated) session.close(reason);
+        } else {
+          const verifier = msg.reservationToken?.length === 36
+            ? await draftRoomCredentialVerifier(this.draftRoom.binding, msg.reservationToken)
+            : undefined;
+          if (!this.ownsConnectionAuthority() || this.closedPregameSessions.has(session)) return;
+          const authenticated = verifier === this.draftRoom.guestVerifier;
+          const reason = authenticated ? "Draft room is closed" : "Invalid draft room credential";
+          if (authenticated) armAdmissionTimeout();
+          await session.send({
+            type: "kick", reason, authority: this.authority,
+            ...(authenticated ? { roomClosed: true } : {}),
+          });
+          if (!authenticated) session.close(reason);
+        }
         return;
       }
 
@@ -2991,7 +3203,13 @@ export class P2PHostAdapter implements EngineAdapter {
           session.close("Malformed P2P authority");
           return;
         }
-        this.handleReconnect(session, msg.playerToken, msg.sessionKey, msg.authority);
+        if (this.draftRoom) {
+          void this.enqueuePregameOp(() =>
+            this.handleReconnect(session, msg.playerToken, msg.sessionKey, msg.authority),
+          ).catch(() => session.close("Draft token authentication could not be saved"));
+        } else {
+          void this.handleReconnect(session, msg.playerToken, msg.sessionKey, msg.authority);
+        }
       } else if (msg.type === "guest_deck") {
         traceAdapter("Host", "first-message", { type: msg.type });
         void this.handleNewGuest(
@@ -3003,7 +3221,9 @@ export class P2PHostAdapter implements EngineAdapter {
           traceAdapter("Host", "new-guest-error", {
             error: err instanceof Error ? err.message : String(err),
           });
-          void this.send(session, { type: "kick", reason: "Host failed to add player" });
+          if (!this.draftRoom) {
+            void this.send(session, { type: "kick", reason: "Host failed to add player" });
+          }
           session.close("Host failed to add player");
         });
       }
@@ -3027,13 +3247,47 @@ export class P2PHostAdapter implements EngineAdapter {
         return;
       }
       if (this.closedPregameSessions.has(session)) return;
+      const draftRoom = this.draftRoom;
+      if (draftRoom) {
+        const verifier = reservationToken?.length === 36
+          ? await draftRoomCredentialVerifier(draftRoom.binding, reservationToken)
+          : undefined;
+        if (!this.ownsAuthority()) {
+          this.rejectSuperseded(session);
+          return;
+        }
+        if (this.closedPregameSessions.has(session)) return;
+        if (this.gameId) this.draftRoomClosed ||= hasRetainedDraftRoomClosure(this.gameId, draftRoom.binding.lifetime);
+        if (!verifier || verifier !== draftRoom.guestVerifier || this.draftRoomTokenAuthenticated || this.draftRoomClosed || this.draftRoomClosing
+          || Date.now() >= this.draftRoomDeadline || this.gameRunState === "terminal") {
+          void this.send(session, {
+            type: "kick", reason: "Invalid draft room credential",
+            ...(verifier === draftRoom.guestVerifier && this.draftRoomClosed ? { roomClosed: true } : {}),
+          });
+          session.close("Invalid draft room credential");
+          return;
+        }
+        const seat = draftRoom.binding.podToGame[draftRoom.binding.gameToPod[1]];
+        const token = seat === undefined ? undefined : this.playerTokens.get(seat);
+        if (seat !== undefined && token) {
+          if (this.kickedTokens.has(token) || this.eliminatedSeats.has(seat) || this.concedingSeats.has(seat)) {
+            void this.send(session, { type: "kick", reason: "Draft room seat is no longer available" });
+            session.close("Draft room seat is no longer available");
+            return;
+          }
+          await this.attachReservedDraftGuest(seat, session, token);
+          return;
+        }
+      }
       if (this.gameStarted) {
         void this.send(session, { type: "kick", reason: "Game already in progress" });
         session.close("Game in progress");
         return;
       }
-      const pid = this.firstWaitingSeat();
-      if (pid === null) {
+      const pid = draftRoom
+        ? draftRoom.binding.podToGame[draftRoom.binding.gameToPod[1]]
+        : this.firstWaitingSeat();
+      if (pid == null || this.pregameSeatState.seats[pid]?.type !== "WaitingHuman") {
         void this.send(session, { type: "kick", reason: "Lobby full" });
         session.close("Lobby full");
         return;
@@ -3053,6 +3307,11 @@ export class P2PHostAdapter implements EngineAdapter {
       )
         ? guestDeckRaw
         : { main_deck: [], sideboard: [], commander: [], planar_deck: [], scheme_deck: [] };
+
+      if (draftRoom) {
+        const { sleeve } = guestDeck;
+        guestDeck = { ...(this.hostDeckData as DeckListPayload).opponent, sleeve };
+      }
 
       // The engine shares the printing bounds and sleeve decoder with server ingress.
       // A refusal kicks before the deck is stored, persisted, or forwarded to native
@@ -3115,6 +3374,27 @@ export class P2PHostAdapter implements EngineAdapter {
       }
 
       const token = crypto.randomUUID();
+      if (draftRoom) {
+        const snapshot = this.buildPersistedSession();
+        if (!snapshot) throw new Error("Draft room has no persistence binding");
+        const seatState = structuredClone(this.pregameSeatState);
+        seatState.seats[pid] = { type: "JoinedHuman" };
+        seatState.tokens[pid] = token;
+        await saveDraftRoomHostStrict({
+          ...snapshot, seatState,
+          playerTokens: { ...snapshot.playerTokens, [pid]: token },
+          guestDecks: { ...snapshot.guestDecks, [pid]: guestDeck },
+          guestNames: displayName ? { ...snapshot.guestNames, [pid]: displayName } : snapshot.guestNames,
+        }, () => !this.disposed && this.ownsAuthority() && !this.closedPregameSessions.has(session));
+        if (!this.ownsAuthority()) return;
+        this.playerTokens.set(pid, token);
+        this.guestDecks.set(pid, guestDeck);
+        if (displayName) this.guestNames.set(pid, displayName);
+        this.pregameSeatState = seatState;
+        await this.refreshPregameSeatView();
+        await this.attachReservedDraftGuest(pid, session, token);
+        return;
+      }
       this.playerTokens.set(pid, token);
       this.guestSessions.set(pid, session);
       this.guestDecks.set(pid, guestDeck);
@@ -3123,12 +3403,17 @@ export class P2PHostAdapter implements EngineAdapter {
       this.pregameSeatState.seats[pid] = { type: "JoinedHuman" };
       this.pregameSeatState.tokens[pid] = token;
       await this.refreshPregameSeatView();
+      if (!this.ownsAuthority()) {
+        this.rejectSuperseded(session);
+        return;
+      }
+      if (this.closedPregameSessions.has(session)) return;
       this.saveSession();
 
       session.onMessage((msg) => this.handleGuestMessage(session, msg));
 
       this.broadcastSeatSnapshot();
-      this.syncLobbyMetadata(reservationToken ? [reservationToken] : []);
+      this.syncLobbyMetadata(!draftRoom && reservationToken ? [reservationToken] : []);
 
       if (this.formatConfig) {
         void this.validateGuestDeck(pid, guestDeck);
@@ -3137,6 +3422,70 @@ export class P2PHostAdapter implements EngineAdapter {
       if (this.firstWaitingSeat() === null) {
         this.emit({ type: "roomFull" });
       }
+    });
+  }
+
+  private async attachReservedDraftGuest(pid: PlayerId, session: PeerSession, token: string): Promise<void> {
+    if (this.disposed || !this.ownsAuthority() || this.closedPregameSessions.has(session)) return;
+    const previous = this.guestSessions.get(pid);
+    if (previous) {
+      this.handleGuestDisconnect(pid);
+      previous.close("Draft room guest transport replaced");
+    }
+    if (!this.gameStarted) {
+      this.guestSessions.set(pid, session);
+      session.onMessage((msg) => this.handleGuestMessage(session, msg));
+      this.publishPlayerLatencies();
+      const grace = this.disconnectedSeats.get(pid);
+      if (grace?.timer != null) clearTimeout(grace.timer);
+      this.disconnectedSeats.delete(pid);
+      this.broadcastSeatSnapshot();
+      this.syncLobbyMetadata();
+      this.emit({ type: "roomFull" });
+      return;
+    }
+    await this.enqueueDelivery(async () => {
+      const { revision, snapshot } = await this.reconnectHandoff(pid);
+      if (this.closedPregameSessions.has(session) || !this.ownsAuthority() || this.gameRunState === "terminal") {
+        session.close("Draft room is unavailable");
+        return;
+      }
+      const sent = await this.sendGameSetup(session, pid, token, revision, snapshot.state, snapshot.legalResult, []);
+      if (!sent || this.closedPregameSessions.has(session) || !this.ownsAuthority()) {
+        session.close("Draft room setup could not be delivered");
+        return;
+      }
+      this.guestSessions.set(pid, session);
+      session.onMessage((msg) => this.handleGuestMessage(session, msg));
+      this.publishPlayerLatencies();
+      this.seedGuestEntry(pid, revision);
+      const grace = this.disconnectedSeats.get(pid);
+      if (grace?.timer != null) clearTimeout(grace.timer);
+      this.disconnectedSeats.delete(pid);
+      this.emit({ type: "playerReconnected", playerId: pid });
+      this.resumeIfUnblocked();
+    });
+  }
+
+  private sendGameSetup(
+    session: PeerSession,
+    pid: PlayerId,
+    token: string,
+    revision: number,
+    state: GameState,
+    legal: LegalActionsResult,
+    events: GameEvent[],
+  ): Promise<boolean> {
+    return this.send(session, {
+      type: "game_setup",
+      wireProtocolVersion: WIRE_PROTOCOL_VERSION,
+      assignedPlayerId: pid,
+      playerToken: token,
+      revision,
+      state,
+      events,
+      playerNames: this.playerNamesForSeats(),
+      ...legalActionsToWire(legal),
     });
   }
 
@@ -3405,6 +3754,8 @@ export class P2PHostAdapter implements EngineAdapter {
           this.matchConfig,
           undefined,
           owner,
+          undefined,
+          this.draftRoom?.registrations,
         ));
       } catch (err) {
         // Nothing to compensate. The engine claims itself only on a successful
@@ -3436,8 +3787,22 @@ export class P2PHostAdapter implements EngineAdapter {
         throw new AdapterError("P2P_ERROR", "Host session superseded", true);
       }
       sharedEngineHost = this.engineClaim;
+      if (this.draftRoom) {
+        const snapshot = this.buildPersistedSession();
+        if (!snapshot) throw new Error("Draft room has no persistence binding");
+        const state = JSON.parse(await this.wasm.exportPersistenceState()) as PersistedGameState;
+        await saveDraftRoomHostStrict({
+          ...snapshot, gameStarted: true,
+          seatState: { ...this.pregameSeatState, gameStarted: true },
+        }, () => this.ownsAuthority() && !this.disposed, state);
+      }
       this.gameStarted = true;
       this.pregameSeatState.gameStarted = true;
+      if (this.draftRoom && !this.guestSessions.has(1)) {
+        this.armResumeGrace(1);
+        this.gameRunState = "paused-disconnect";
+        this.announceSeatAway(1);
+      }
       await this.refreshPregameSeatView();
       this.saveSession();
 
@@ -3461,20 +3826,14 @@ export class P2PHostAdapter implements EngineAdapter {
               transition.result.events,
               transition.generation,
             );
-            const accepted = await this.send(session, {
-              type: "game_setup",
-              wireProtocolVersion: WIRE_PROTOCOL_VERSION,
-              assignedPlayerId: pid,
-              playerToken: token,
-              revision,
-              state: projected.snapshot.state,
-              events: projected.events,
-              playerNames: allNames,
-              ...legalActionsToWire(projected.snapshot),
-            });
+            const accepted = await this.sendGameSetup(
+              session, pid, token, revision, projected.snapshot.state, projected.snapshot, projected.events,
+            );
             if (accepted) this.seedGuestEntry(pid, revision);
+            else if (this.draftRoom) session.close("Draft room setup could not be delivered");
           } catch (err) {
             console.error(`[P2PHost] game_setup for seat ${pid} failed:`, err);
+            if (this.draftRoom) session.close("Draft room setup could not be delivered");
             setupFailure ??= err;
           }
         }
@@ -3484,7 +3843,7 @@ export class P2PHostAdapter implements EngineAdapter {
       // `game_setup` waits on a promise that never settles (the guest's
       // `initializeGame` resolves only on `game_setup`/`reconnect_ack`), so the
       // host is the only party that can learn of it — keep the throw.
-      if (setupFailure !== null) throw setupFailure;
+      if (setupFailure !== null && !this.draftRoom) throw setupFailure;
 
       await this.runAiLoop();
       return transition.result;
@@ -4774,6 +5133,38 @@ export class P2PHostAdapter implements EngineAdapter {
     return this.wasm.getSnapshot();
   }
 
+  isDraftRoomUnavailable(): boolean {
+    return this.draftRoomUnavailable;
+  }
+
+  isDraftRoomClosed(): boolean {
+    return this.draftCloseHandoff !== null;
+  }
+
+  async waitForDraftRoomCloseDelivery(): Promise<void> {
+    const handoff = this.draftCloseHandoff;
+    if (!handoff) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const checkDeadline = () => {
+      const remaining = handoff.acceptUntil - performance.now();
+      if (remaining > 0) timer = setTimeout(checkDeadline, Math.ceil(remaining));
+      else this.maybeFinishDraftRoomCloseDelivery();
+    };
+    try {
+      checkDeadline();
+      await handoff.finished;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private maybeFinishDraftRoomCloseDelivery(): void {
+    const handoff = this.draftCloseHandoff;
+    if (!handoff || performance.now() < handoff.acceptUntil) return;
+    if ([...handoff.admissions.values()].some(({ holdsResponder }) => holdsResponder())) return;
+    handoff.finish();
+  }
+
   /**
    * Returns the already-completed host-resume transition once. The transition
    * itself happens inside `initialize()` before this adapter exposes a state
@@ -4979,8 +5370,21 @@ export class P2PHostAdapter implements EngineAdapter {
     if (!this.boundMatchConcede || this.matchConcedeSent || !this.ownsAuthority()) return;
     if (!this.gameStarted || this.gameRunState !== "running") return;
     this.matchConcedeSent = true;
-    void Promise.resolve(this.boundMatchConcede.onConcede(concedingPlayer)).catch(() => {
-      this.matchConcedeSent = false;
+    void Promise.resolve(this.boundMatchConcede.onConcede(concedingPlayer))
+      .then(() => this.closeDraftRoomReservation())
+      .catch(() => {
+        this.matchConcedeSent = false;
+      });
+  }
+
+  private async closeDraftRoomReservation(): Promise<void> {
+    if (!this.draftRoom) return;
+    await this.enqueuePregameOp(async () => {
+      const snapshot = this.buildPersistedSession();
+      if (!snapshot?.draftRoom || !this.ownsAuthority() || this.draftRoomClosed) return;
+      snapshot.draftRoom.closed = true;
+      await saveDraftRoomHostStrict(snapshot, () => this.ownsAuthority());
+      this.draftRoomClosed = true;
     });
   }
 
@@ -4999,6 +5403,11 @@ export class P2PHostAdapter implements EngineAdapter {
     if (this.terminalDisposal !== null) return;
     // Fence public engine calls immediately, including during the receipt drain.
     this.disposed = true;
+    const handoff = this.draftCloseHandoff;
+    if (handoff) {
+      for (const session of handoff.admissions.keys()) session.close("Draft room responder disposed");
+      handoff.finish();
+    }
     this.unsubscribeHostConnections();
     this.listeners = [];
     this.disarmHostPublicationRetry();
@@ -5120,7 +5529,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // intentionally not an abandonment: a remount/reload reconnects with the
     // stored local tokens. Explicit termination below sends AbandonGame.
     this.nativeBridge?.dispose();
-    releaseP2PHostLease(this.authority);
+    this.releaseHostLeases();
     // Close the broker only when the adapter owns it. When the multiplayer
     // store owns the broker (externally managed), it survives adapter disposal
     // so the lobby entry stays alive across page navigations.
@@ -5145,12 +5554,48 @@ export class P2PHostAdapter implements EngineAdapter {
       this.dispose();
       return;
     }
+    if (this.draftRoom) this.draftRoomClosing = true;
+    let retainedCloseIntent = false;
+    try {
+      try {
+        if (this.draftRoom) {
+          // Record the lifetime intent in the same turn as the authority
+          // check, before yielding to the authority-bound close write.
+          let intentFailure: { error: unknown } | undefined;
+          if (this.gameId) {
+            try {
+              retainDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime, this.draftRoomDeadline);
+              retainedCloseIntent = true;
+            } catch (error) {
+              intentFailure = { error };
+            }
+          }
+          try {
+            await this.closeDraftRoomReservation();
+          } catch (error) {
+            if (intentFailure) {
+              throw new AggregateError([error, intentFailure.error], "Draft room closure could not be retained");
+            }
+            throw error;
+          }
+          if (intentFailure && !this.draftRoomClosed) throw intentFailure.error;
+        }
+      } catch (error) {
+        await this.releaseGameRoom(true, retainedCloseIntent);
+        throw error;
+      }
+      await this.releaseGameRoom(false, retainedCloseIntent);
+    } finally {
+      this.dispose();
+    }
+  }
+
+  private async releaseGameRoom(forceFarewell = false, retainedCloseIntent = false): Promise<void> {
     // Prefer the committed result and its receipt. Only an explicit release
     // that exhausts the drain deadline falls back to the permanent farewell.
-    if (!this.nativeBridge && this.terminalResult !== null) {
+    if (!forceFarewell && !this.nativeBridge && this.terminalResult !== null) {
       this.roomReleased = true;
-      if (this.gameId) void clearP2PHostSession(this.gameId);
-      this.dispose();
+      if (this.gameId && !this.draftRoom) void clearP2PHostSession(this.gameId);
       return;
     }
     // Notify every live guest session BEFORE dispose tears the sessions down.
@@ -5167,18 +5612,21 @@ export class P2PHostAdapter implements EngineAdapter {
     // sessions, so any not-yet-flushed bytes would race the close. Adapter
     // contract: `await terminateGame()` returns once every guest has
     // received the farewell (or the channel was already gone).
+    // A retained close intent authorizes only this farewell on the departing
+    // host's existing sessions, even after the lease has changed hands.
     await Promise.all(
       [...this.guestSessions.values()].map((s) =>
-        this.send(s, { type: "host_left", reason: "Host left the game" }),
+        retainedCloseIntent
+          ? s.send({ type: "host_left", reason: "Host left the game", authority: this.authority })
+          : this.send(s, { type: "host_left", reason: "Host left the game" }),
       ),
     );
     await this.nativeBridge?.abandon().catch(() => {
       /* best-effort teardown: persisted tombstone is cleared below */
     });
-    if (this.gameId) {
+    if (this.gameId && !this.draftRoom) {
       void clearP2PHostSession(this.gameId);
     }
-    this.dispose();
   }
 
   private guestPlayerIdForSession(sourceSession: PeerSession): PlayerId | null {
@@ -5549,6 +5997,7 @@ export class P2PHostAdapter implements EngineAdapter {
     this.publishPlayerLatencies();
 
     if (!this.gameStarted) {
+      if (this.draftRoom) return;
       void this.enqueuePregameOp(async () => {
         if (!this.ownsAuthority()) return;
         if (this.gameStarted) return;
@@ -5602,6 +6051,14 @@ export class P2PHostAdapter implements EngineAdapter {
     this.announceSeatAway(pid);
   }
 
+  publishPendingDisconnect(listener: P2PAdapterEventListener): void {
+    if (this.gameRunState !== "paused-disconnect") return;
+    // The host board translates the disconnect reason from the seat event.
+    for (const playerId of this.disconnectedSeats.keys()) {
+      listener({ type: "opponentDisconnectedWithChoice", playerId, gracePeriodMs: this.gracePeriodMs });
+    }
+  }
+
   /** Tell every other seat and the host that `pid` is away mid-game, offering the host its choice. */
   private announceSeatAway(pid: PlayerId): void {
     // Notify remaining guests.
@@ -5616,7 +6073,6 @@ export class P2PHostAdapter implements EngineAdapter {
       playerId: pid,
       gracePeriodMs: this.gracePeriodMs,
     });
-    this.emit({ type: "gamePaused", reason: "Player disconnected" });
   }
 
   private restoreRewoundSeats(snapshot: EngineSnapshot): void {
@@ -5642,12 +6098,30 @@ export class P2PHostAdapter implements EngineAdapter {
     if (restored) this.saveSession();
   }
 
-  private handleReconnect(
+  private async handleReconnect(
     session: PeerSession,
     playerToken: string,
     sessionKey?: P2PSessionKey,
     authority?: P2PAuthorityStamp,
-  ): void {
+  ): Promise<void> {
+    if (!this.ownsAuthority() || this.closedPregameSessions.has(session)) return;
+    if (this.gameId && this.draftRoom) {
+      this.draftRoomClosed ||= hasRetainedDraftRoomClosure(this.gameId, this.draftRoom.binding.lifetime);
+    }
+    if (this.draftRoomClosing && !this.draftRoomClosed) {
+      await this.send(session, {
+        type: "reconnect_rejected", reason: "Draft room closure is pending", reasonCode: "draft_reconnect_retryable",
+      });
+      session.close("Draft room closure is pending");
+      return;
+    }
+    if (this.draftRoomClosed) {
+      await this.send(session, {
+        type: "reconnect_rejected", reason: "Draft room is closed", roomClosed: true,
+      });
+      session.close("Draft room is closed");
+      return;
+    }
     if (
       (sessionKey !== undefined && sessionKey !== this.sessionKey)
       || (authority !== undefined && authority.sessionKey !== this.sessionKey)
@@ -5673,7 +6147,7 @@ export class P2PHostAdapter implements EngineAdapter {
       session.close("Unknown token");
       return;
     }
-    if (!this.disconnectedSeats.has(pid)) {
+    if (!this.disconnectedSeats.has(pid) && !(this.draftRoom && this.guestSessions.has(pid))) {
       void session.send({
         type: "reconnect_rejected",
         reason: "No grace window active for this seat",
@@ -5689,9 +6163,30 @@ export class P2PHostAdapter implements EngineAdapter {
     }
 
     if (this.pendingReconnectSessions.has(pid)) {
-      void this.send(session, { type: "reconnect_rejected", reason: "Reconnect already in progress" });
+      void this.send(session, { type: "reconnect_rejected", reason: "Reconnect already in progress",
+        ...(this.draftRoom ? { reasonCode: "draft_reconnect_retryable" } : {}),
+      });
       session.close("Reconnect already in progress");
       return;
+    }
+    if (this.draftRoom && !this.draftRoomTokenAuthenticated) {
+      const snapshot = this.buildPersistedSession();
+      if (!snapshot?.draftRoom || !this.gameStarted) {
+        session.close("Draft match is not ready to reconnect");
+        return;
+      }
+      snapshot.draftRoom.tokenAuthenticated = true;
+      await saveDraftRoomHostStrict(snapshot, () => this.ownsAuthority() && !this.closedPregameSessions.has(session));
+      if (!this.ownsAuthority()) return;
+      this.draftRoomTokenAuthenticated = true;
+    }
+    if (this.draftRoom) {
+      if (this.closedPregameSessions.has(session)) return;
+      const previous = this.guestSessions.get(pid);
+      if (previous) {
+        this.handleGuestDisconnect(pid);
+        previous.close("Draft room guest transport replaced");
+      }
     }
 
     // Consume every pre-ACK frame. If a channel sends action/concede/control
@@ -6157,6 +6652,7 @@ export class P2PHostAdapter implements EngineAdapter {
   async kickPlayer(pid: PlayerId, reason: string = "Kicked by host"): Promise<void> {
     if (!this.ownsAuthority()) return;
     if (this.concedingSeats.has(pid) && !this.uncertainConcedeSeats.has(pid)) return;
+    if (this.draftRoom) await this.closeDraftRoomReservation();
     const token = this.playerTokens.get(pid);
     if (token) this.kickedTokens.add(token);
     this.closePendingReconnect(pid, "Kicked");
@@ -6169,7 +6665,7 @@ export class P2PHostAdapter implements EngineAdapter {
     // for an already-removed seat.
     const session = this.guestSessions.get(pid);
     if (session) {
-      void this.send(session, { type: "kick", reason });
+      void this.send(session, { type: "kick", reason, ...(this.draftRoom ? { roomClosed: true } : {}) });
       try { session.close("Kicked"); } catch { /* best-effort */ }
       this.guestSessions.delete(pid);
     }
@@ -6349,6 +6845,7 @@ export class P2PGuestAdapter implements EngineAdapter {
     private readonly sessionKey?: string,
     existingAuthority?: P2PAuthorityStamp,
     matchConcedeBound: boolean = false,
+    private readonly draftRoomGuest?: { playerId: PlayerId; binding: DraftRoomBinding },
   ) {
     if (existingPlayerToken) {
       this.playerToken = existingPlayerToken;
@@ -6377,6 +6874,48 @@ export class P2PGuestAdapter implements EngineAdapter {
   async initialize(): Promise<void> {
     traceAdapter("Guest", "initialize-start", { hasPlayerToken: Boolean(this.playerToken) });
     this.attachSession(this.initialConn);
+    this.beginGuestAdmission(this.initialConn);
+  }
+
+  private draftProof: { session: PeerSession; challenge: string; timeout: ReturnType<typeof setTimeout> } | null = null;
+  private verifiedDraftSession: PeerSession | null = null;
+
+  private beginGuestAdmission(conn: TransportConnection): void {
+    if (!this.draftRoomGuest) {
+      this.sendGuestAdmission();
+      return;
+    }
+    const session = this.session;
+    if (!session) return;
+    const endpoint = this.draftRoomGuest.binding.hostEndpoint;
+    if (!isDraftRoomHostEndpoint(endpoint) || conn.peer !== peerIdForRoom(endpoint.roomId)) {
+      this.failDraftHostProof(session);
+      return;
+    }
+    const challenge = crypto.randomUUID();
+    const timeout = setTimeout(() => {
+      if (this.draftProof?.session === session) session.close("Draft host proof timed out");
+    }, RECONNECT_DIAL_TIMEOUT_MS);
+    this.draftProof = { session, challenge, timeout };
+    void session.send({ type: "draft_room_challenge", challenge }).then((sent) => {
+      if (!sent && this.draftProof?.session === session) session.close("Draft host challenge could not be delivered");
+    });
+  }
+
+  private clearDraftProof(): void {
+    if (this.draftProof) clearTimeout(this.draftProof.timeout);
+    this.draftProof = null;
+  }
+
+  private failDraftHostProof(session: PeerSession): void {
+    if (this.session !== session) return;
+    const reason = "Draft room host proof could not be verified";
+    this.terminate();
+    this.rejectGameSetup(reason);
+    this.emit({ type: "reconnectFailed", reason });
+  }
+
+  private sendGuestAdmission(): void {
     if (this.playerToken) {
       traceAdapter("Guest", "send-reconnect", { hostPeerId: this.hostPeerId });
       this.send({
@@ -6723,9 +7262,30 @@ export class P2PGuestAdapter implements EngineAdapter {
     this.listeners = [];
   }
 
-  private handleHostMessage(session: PeerSession, msg: P2PMessage): void {
+  private async handleHostMessage(session: PeerSession, msg: P2PMessage): Promise<void> {
     if (session !== this.session) return;
     if (this.terminated) return;
+    if (this.draftRoomGuest && this.verifiedDraftSession !== session) {
+      const pending = this.draftProof;
+      if (msg.type !== "draft_room_proof" || pending?.session !== session || pending.challenge !== msg.challenge) {
+        this.failDraftHostProof(session);
+        return;
+      }
+      try {
+        const expected = await draftRoomHostProof(this.draftRoomGuest.binding, pending.challenge, this.hostPeer.id);
+        if (this.session !== session || this.draftProof !== pending) return;
+        if (msg.proof !== expected) {
+          this.failDraftHostProof(session);
+          return;
+        }
+        this.clearDraftProof();
+        this.verifiedDraftSession = session;
+        this.sendGuestAdmission();
+      } catch {
+        this.failDraftHostProof(session);
+      }
+      return;
+    }
     if (
       this.authenticatedSession !== session
       && msg.type !== "game_setup"
@@ -6800,12 +7360,30 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "game_setup": {
+        if (this.draftRoomGuest) {
+          try {
+            if (msg.assignedPlayerId !== this.draftRoomGuest.playerId || !isP2PAuthorityStamp(msg.authority)) {
+              throw new Error("Draft setup did not match the reserved seat");
+            }
+            await saveP2PSessionStrict(this.sessionKey ?? this.hostPeerId, {
+              playerToken: msg.playerToken,
+              playerId: msg.assignedPlayerId,
+              authority: msg.authority,
+            });
+          } catch (err) {
+            if (this.session !== session || this.terminated) return;
+            this.rejectGameSetup(err instanceof Error ? err.message : String(err));
+            this.terminate();
+            return;
+          }
+          if (this.session !== session || this.terminated) return;
+        }
         this.authenticatedSession = session;
         this.assignedPlayerId = msg.assignedPlayerId;
         this.playerToken = msg.playerToken;
         if (isP2PAuthorityStamp(msg.authority)) {
           this.authority = msg.authority;
-          void saveP2PSession(this.sessionKey ?? this.hostPeerId, {
+          if (!this.draftRoomGuest) void saveP2PSession(this.sessionKey ?? this.hostPeerId, {
             playerToken: msg.playerToken,
             playerId: msg.assignedPlayerId,
             authority: this.authority,
@@ -6821,6 +7399,13 @@ export class P2PGuestAdapter implements EngineAdapter {
         break;
       }
       case "reconnect_ack": {
+        if (this.draftRoomGuest && (
+          msg.assignedPlayerId !== this.draftRoomGuest.playerId || !isP2PAuthorityStamp(msg.authority)
+        )) {
+          this.rejectGameSetup("Draft reconnect did not match the reserved seat");
+          this.terminate();
+          return;
+        }
         this.authenticatedSession = session;
         this.assignedPlayerId = msg.assignedPlayerId;
         if (this.playerToken && isP2PAuthorityStamp(msg.authority)) {
@@ -6856,7 +7441,14 @@ export class P2PGuestAdapter implements EngineAdapter {
         this.terminate();
         this.rejectGameSetup(reason);
         this.emit({ type: "reconnectFailed", reason });
-        this.emit({ type: "gameOver", winner: null, reason });
+        const closed = msg.reasonCode !== "draft_reconnect_retryable"
+          && (msg.roomClosed === true || msg.reason === "Draft room is closed");
+        if (!this.draftRoomGuest || closed) {
+          this.emit({
+            type: "gameOver", winner: null, reason,
+            ...(this.draftRoomGuest ? { roomClosed: true } : {}),
+          });
+        }
         break;
       }
       case "kick": {
@@ -6867,14 +7459,20 @@ export class P2PGuestAdapter implements EngineAdapter {
           kickFormat ? `${msg.reason}||format:${kickFormat}` : msg.reason,
         );
         if (!isDeckRejection) {
-          this.emit({ type: "gameOver", winner: null, reason: msg.reason });
+          this.emit({
+            type: "gameOver", winner: null, reason: msg.reason,
+            ...(this.draftRoomGuest && msg.roomClosed ? { roomClosed: true } : {}),
+          });
         }
         break;
       }
       case "host_left": {
         this.terminate();
         this.rejectGameSetup(msg.reason);
-        this.emit({ type: "gameOver", winner: null, reason: msg.reason });
+        this.emit({
+          type: "gameOver", winner: null, reason: msg.reason,
+          ...(this.draftRoomGuest ? { roomClosed: true } : {}),
+        });
         break;
       }
       case "terminal_result": {
@@ -7204,6 +7802,9 @@ export class P2PGuestAdapter implements EngineAdapter {
       return true;
     }
     if (this.authority === null) return true;
+    if (this.draftRoomGuest && msg.type === "reconnect_rejected") {
+      return msg.authority.sessionKey === this.authority.sessionKey;
+    }
     if (msg.type === "reconnect_ack") {
       // A legitimate same-key resume intentionally has a new incarnation.
       if (this.authority && msg.authority.sessionKey !== this.authority.sessionKey) {
@@ -7256,10 +7857,12 @@ export class P2PGuestAdapter implements EngineAdapter {
     this.rejectPendingInteractionPreviews(
       new AdapterError("P2P_ERROR", "Host disconnected during interaction preview", true),
     );
+    this.clearDraftProof();
+    this.verifiedDraftSession = null;
     this.authenticatedSession = null;
     this.matchConcedeSent = false;
     this.session = null;
-    if (!this.playerToken && !this.gameSetupSettled) {
+    if (!this.playerToken && !this.gameSetupSettled && !this.draftRoomGuest) {
       // A fresh guest has no token with which a new connection could identify
       // itself. Retrying the transport would reopen an unauthenticated channel
       // that sends nothing, leaving initializeGame() pending forever.
@@ -7279,6 +7882,8 @@ export class P2PGuestAdapter implements EngineAdapter {
 
   private terminate(error = new AdapterError("P2P_ERROR", "Host session terminated", true)): void {
     this.terminated = true;
+    this.clearDraftProof();
+    this.verifiedDraftSession = null;
     this.authenticatedSession = null;
     this.rejectPendingSubmission(error);
     this.rejectPendingManaPaymentPreviews(error);
@@ -7309,7 +7914,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       // downstream assumes ordered delivery. The initial `joinRoom` dial has
       // always carried them; this one did not.
       const conn = dialPeer(this.hostPeer, this.hostPeerId, RECONNECT_DIAL_TIMEOUT_MS);
-      await new Promise<void>((resolve, reject) => {
+      if (!this.draftRoomGuest || !conn.open) await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(
           () => reject(new Error("connect timed out")),
           RECONNECT_DIAL_TIMEOUT_MS,
@@ -7329,14 +7934,7 @@ export class P2PGuestAdapter implements EngineAdapter {
       }
       this.attachSession(conn);
       if (this.terminated) return;
-      if (this.playerToken) {
-        this.send({
-          type: "reconnect",
-          playerToken: this.playerToken,
-          wireProtocolVersion: WIRE_PROTOCOL_VERSION,
-          ...(this.authority ? { sessionKey: this.authority.sessionKey } : {}),
-        });
-      }
+      if (this.playerToken || this.draftRoomGuest) this.beginGuestAdmission(conn);
     } catch (err) {
       if (this.terminated) return;
       console.warn(

@@ -1016,6 +1016,10 @@ export interface PhaseStop {
 /** Standing engine preference for ordinary priority recommendations. */
 export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
+/** The modes a player keeps as a saved preference. Auto-pass is not one: the
+ *  engine ends it when its owner's next turn begins. */
+export type StandingPriorityMode = Exclude<PriorityPassingMode, "AutoPass">;
+
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
  *  can never be blocked by another seat. `Shared` opens the table-wide consent
@@ -1667,11 +1671,20 @@ export type CounterCostChoice = {
   count: number;
 };
 
-// CR 107.1c: one per-type entry of a "remove any number of counters" selection.
-export type CounterRemoveChoice = {
-  counter_type: CounterType;
-  count: number;
+export interface AmountAssignmentControls {
+  remaining: number | null;
+  confirmable: boolean;
+  rows: { canIncrement: boolean; canDecrement: boolean }[];
+}
+
+export type CounterRemovalBudget = {
+  object_id: ObjectId;
+  counters: [CounterType, number][];
 };
+
+export type CounterRemovalResponse =
+  | { type: "Decline" }
+  | { type: "Remove"; rows: CounterCostChoice[] };
 
 export type PlayerCounterKind =
   | "Poison"
@@ -1966,6 +1979,7 @@ export interface SerializedAbility {
 
 export type ChooseFromZoneConstraint =
   | { type: "DistinctCardTypes"; categories: string[] }
+  | { type: "SharesQualities"; qualities: string[]; relation: SharedQualityRelation }
   | { type: "TotalManaValue"; comparator: string; value: number };
 
 // Mirrors Rust `SharedQualityRelation` (relation among the chosen cards).
@@ -2463,6 +2477,13 @@ export interface Player {
   lands_played_this_turn: number;
   /** CR 500: per-player turn count, excluding skipped turns. */
   turns_taken: number;
+  /**
+   * How many times this seat's standing Auto-pass has been given its expiry
+   * boundary (its owner's turn began, or the opening mulligans or begin-game
+   * abilities ended, or a game of the match ended). Absent means none. An
+   * Auto-pass pick names the viewer's own count.
+   */
+  auto_pass_boundary?: number;
   can_look_at_top_of_library?: boolean;
   is_eliminated?: boolean;
   companion?: CompanionInfo;
@@ -2853,12 +2874,15 @@ export type TargetSelectionConstraint =
   // CR 115.1 + CR 601.2c + CR 400.1: object targets must come from the same
   // player-owned zone of the given kind.
   | { type: "SameZoneOwner"; zone: Zone }
-  // CR 202.3 + CR 601.2c: the chosen target set's combined mana value must satisfy
-  // `comparator` against `value`. `value` is an engine `QuantityExpr` (internally
-  // tagged); the frontend never evaluates it — legality is delivered via
-  // `current_legal_targets` — so the value shape is left structural.
+  // CR 601.2c: the engine checks the chosen targets' property total against
+  // `value` with `comparator`. Mana value follows CR 202.3; power follows
+  // CR 208.1, with negative values summed as CR 107.1b allows. `value` is an
+  // engine `QuantityExpr` (internally tagged); the frontend never evaluates it —
+  // legality is delivered via `current_legal_targets` — so the value shape is
+  // left structural.
   | {
-      type: "TotalManaValue";
+      type: "Total";
+      property: "Power" | "Toughness" | "ManaValue" | { ManaSymbolCount: ManaColor };
       comparator: "GT" | "LT" | "GE" | "LE" | "EQ" | "NE";
       value: { type: string; [key: string]: unknown };
     };
@@ -3306,7 +3330,7 @@ export type WaitingFor =
         ignore_count: number;
       };
     }
-  | { type: "DigChoice"; data: { player: PlayerId; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null } }
+  | { type: "DigChoice"; data: { player: PlayerId; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null; constraint?: ChooseFromZoneConstraint | null } }
   | { type: "DigRestSplitChoice"; data: { player: PlayerId; library_owner: PlayerId; cards: ObjectId[]; top_count: number; bottom_count: number; scope: DigRestSplitScope; source_id?: ObjectId | null } }
   | { type: "SurveilChoice"; data: { player: PlayerId; cards: ObjectId[] } }
   | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
@@ -3426,7 +3450,7 @@ export type WaitingFor =
   | { type: "AssignBlockerDamage"; data: { player: PlayerId; blocker_id: ObjectId; total_damage: number; attackers: ObjectId[] } }
   | { type: "DistributeAmong"; data: { player: PlayerId; total: number; targets: TargetRef[]; unit: DistributionUnit; scope?: DistributionScope } }
   | { type: "MoveCountersDistribution"; data: { player: PlayerId; source_id: ObjectId; counter_type?: CounterType | null; available: [CounterType, number][]; destinations: ObjectId[]; pending_effect: unknown } }
-  | { type: "RemoveCountersChoice"; data: { player: PlayerId; source_id: ObjectId; counter_type?: CounterType | null; available: [CounterType, number][]; max_total?: number | null; pending_effect: unknown } }
+  | { type: "RemoveCountersChoice"; data: { player: PlayerId; available: CounterRemovalBudget[]; optionality?: "Optional" | "Mandatory"; max_total?: number | null; result_producer?: [number, number]; pending_effect: unknown } }
   | { type: "ChooseFromZoneChoice"; data: { player: PlayerId; prior_choices?: PublicZoneChoice[]; cards: ObjectId[]; count: number; up_to?: boolean; constraint?: ChooseFromZoneConstraint | null; source_id: ObjectId; reciprocal_role?: "Produce" | "Consume" | null } }
   | { type: "BeholdChoice"; data: { player: PlayerId; choices: ObjectId[] } }
   | { type: "EmpowerJaceChoice"; data: { player: PlayerId; source_id: ObjectId; choices: ObjectId[]; count: number } }
@@ -4020,7 +4044,10 @@ export type GameAction =
     }
   | { type: "CancelAutoPass" }
   | { type: "SetPhaseStops"; data: { stops: PhaseStop[] } }
-  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode } }
+  // An Auto-pass pick names the expiry boundary of the board it was made on
+  // (`Player.auto_pass_boundary`); the engine drops one that crossed a boundary and
+  // refuses one that names none. No other mode names one.
+  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode; boundary?: number } }
   | { type: "SetPriorityYield"; data: { op: PriorityYieldOp } }
   | { type: "SetMayTriggerAutoChoice"; data: { op: MayTriggerAutoChoiceOp } }
   // Un-card actions (no CR entry): opt-in toggle, menu gestures, and "Gotcha!".
@@ -4033,7 +4060,7 @@ export type GameAction =
   | { type: "DistributeAmong"; data: { distribution: [TargetRef, number][] } }
   | { type: "ChooseRemoveCounterCostDistribution"; data: { distribution: CounterCostChoice[] } }
   | { type: "ChooseCounterMoveDistribution"; data: { selections: CounterMoveChoice[] } }
-  | { type: "ChooseCountersToRemove"; data: { selections: CounterRemoveChoice[] } }
+  | { type: "ChooseCountersToRemove"; data: { response: CounterRemovalResponse } }
   | { type: "RetargetSpell"; data: { new_targets: (TargetRef | null)[] } }
   | { type: "LearnDecision"; data: { choice: LearnOption } }
   | { type: "ChooseDungeon"; data: { dungeon: DungeonId } }
@@ -4178,8 +4205,10 @@ export type GameEvent =
   // life for a pooled seat, otherwise individual life. `player_id`/`amount`
   // remain individual. Supplied by the engine; absent on old events, which
   // retain snapshot fallback.
-  // CR 120.3a: `damage_source` is set only on the loss a hit's damage causes; that hit's
-  // `DamageDealt` is reported after it.
+  // CR 120.3a: `damage_source` names the source whose damage a loss is the result of; that
+  // hit's `DamageDealt` is reported after the loss. The engine may also name a lifelink gain's
+  // source (CR 120.3f + CR 702.15b), on a change with `amount > 0`; an unnamed gain is one the
+  // engine did not attribute. Every other named change is a loss.
   | { type: "LifeChanged"; data: { player_id: PlayerId; amount: number; new_total?: ReportedLife; damage_source?: ObjectId } }
   | { type: "ManaAdded"; data: { player_id: PlayerId; mana_type: ManaType; source_id: ObjectId; tapped_for_mana?: boolean } }
   | { type: "PermanentTapped"; data: { object_id: ObjectId } }
@@ -4802,6 +4831,18 @@ export type TargetChoiceKind =
   | { type: "Objects"; data: { category: TargetObjectCategory } }
   | { type: "ObjectsAndPlayers"; data: { category: TargetObjectCategory } };
 
+export type CopyRetargetKeepLabel = "Remaining" | "CurrentAndContinue" | "Current";
+
+export type CopyRetargetKeepAction =
+  | (Extract<GameAction, { type: "ChooseTarget" }> & { data: { target: null } })
+  | Extract<GameAction, { type: "KeepAllCopyTargets" }>;
+
+/** A keep button and its exact reducer action, authored by the engine. */
+export interface CopyRetargetKeepControl {
+  label: CopyRetargetKeepLabel;
+  action: CopyRetargetKeepAction;
+}
+
 export interface SharedPilesView {
   /** The seat whose `Player.library` stores the shared library. */
   library?: PlayerId;
@@ -4988,6 +5029,8 @@ export interface DerivedViews {
    * Face-down permanents are excluded per CR 708.2. Absent when empty.
    */
   copied_permanents?: ObjectId[];
+  /** Removable counter budgets for the current from-among cost. */
+  counter_removal_cost_budgets?: CounterRemovalBudget[];
   /**
    * CR 704.5j + CR 707.2 / CR 708.2: identity for every current legend-rule
    * candidate. The choice modal renders this engine-authored map directly.
@@ -5002,6 +5045,8 @@ export interface DerivedViews {
    * this and never re-derives it from `objects` (issue #7692).
    */
   current_target_kind?: TargetChoiceKind;
+  /** Ordered keep buttons available to the viewer at the current copy-target prompt. */
+  copy_retarget_keep_controls?: CopyRetargetKeepControl[];
   /** Keyed by attacking commander's current controller (PlayerId as string). */
   commander_damage_by_attacker?: Record<string, CommanderDamageView[]>;
   /**
@@ -5487,6 +5532,9 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
+  /** Viewer-private: the mode the engine gives back when that seat's Auto-pass
+   * ends. Sparse: no entry means Standard. */
+  priority_passing_returns?: Record<number, PriorityPassingMode>;
   /** Legacy viewer-private AutoPass interruption restored from older saves; new stack activity never sets it. */
   priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
@@ -5731,7 +5779,7 @@ export interface LocalRecoveryIntent {
 }
 
 export interface LocalResumePreferences {
-  priorityPassingMode: PriorityPassingMode;
+  priorityPassingMode: StandingPriorityMode;
   phaseStops: readonly PhaseStop[];
 }
 
@@ -5783,7 +5831,9 @@ function installLocalResumePreferences(
   const installed = unwrapClientGameState(snapshot.state);
   const mode = installed.priority_passing_modes?.[viewerId] ?? "Standard";
   const stops = installed.phase_stops?.[viewerId] ?? [];
-  const modeMatches = mode === preferences.priorityPassingMode;
+  // A live Auto-pass the save holds stays: the preference is only the base mode
+  // it gives way to, and an installed Auto-pass is never replaced on resume.
+  const modeMatches = mode === "AutoPass" || mode === preferences.priorityPassingMode;
   const stopsMatch = stops.length === preferences.phaseStops.length
     && stops.every(({ phase, scope }, index) =>
       phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);
@@ -6375,6 +6425,13 @@ export interface SubmitResult {
    * or a later frame that also acknowledged it), not the board this command produced.
    */
   delivery?: "withheld" | "no-op" | "advanced";
+  /**
+   * The reply is a stale correlated completion: its events belong to a board
+   * older than the one this client already shows, so presenting them (dice, a
+   * scry notice) would play an old effect over the newer board. Distinct from
+   * `advanced`, which a valid host result followed by an AI follow-up also carries.
+   */
+  stale?: true;
 }
 
 /** The `SubmitResult` of an applied `submit_action` outcome. */
@@ -7147,6 +7204,13 @@ export interface TournamentPairingView {
    * when it is `undefined`.
    */
   report_gate?: ReportGate;
+  /**
+   * Code of the live server-hosted game serving this pairing (hosted-matches
+   * 2c). It is absent when no game hosts the pairing, and every pre-2c server
+   * omits it. Not a secret: the seat credential comes only from
+   * `claimHostedSeatOver`'s point reply.
+   */
+  game_code?: string;
 }
 
 /**

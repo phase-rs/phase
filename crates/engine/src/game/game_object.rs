@@ -3072,22 +3072,29 @@ impl GameObject {
     /// CR 709.4. `room_unlocks` is populated on any Room card regardless of zone
     /// (see `apply_card_face_to_object`), so the gate keys on the actual zone —
     /// a Room card in hand/graveyard/exile has `zone != Battlefield` and combines.
-    fn split_half_to_combine(&self) -> Option<&BackFaceData> {
+    fn split_half_to_combine(&self, zone: Zone) -> Option<&BackFaceData> {
         let bf = self.back_face.as_ref()?;
         if bf.layout_kind != Some(LayoutKind::Split) {
             return None;
         }
         // CR 709.5c: a Room on the battlefield is characterized by its unlocked
         // halves, not a naive combine.
-        let is_battlefield_room = self.zone == Zone::Battlefield && self.room_unlocks.is_some();
+        let is_battlefield_room = zone == Zone::Battlefield && self.room_unlocks.is_some();
         if is_battlefield_room {
             return None;
         }
         // CR 202.3d + CR 709.4d: combine off the stack, or on the stack when this
         // is a fused split spell. A non-fused split spell on the stack keeps the
         // chosen half only.
-        let combine = self.zone != Zone::Stack || self.fused_split_spell;
+        let combine = zone != Zone::Stack || self.fused_split_spell;
         combine.then_some(bf)
+    }
+
+    /// CR 709.3a + CR 709.4b: An elected split half may lose the other
+    /// half's mana value and colors as it moves to the stack.
+    pub(super) fn cast_changes_own_targeting_characteristics(&self) -> bool {
+        self.split_half_to_combine(self.zone).is_some()
+            != self.split_half_to_combine(Zone::Stack).is_some()
     }
 
     /// CR 202.3d + CR 709.4b: This object's mana value accounting for the split
@@ -3113,7 +3120,7 @@ impl GameObject {
                 return front.mana_cost.mana_value();
             }
         }
-        match self.split_half_to_combine() {
+        match self.split_half_to_combine(self.zone) {
             // CR 202.3e: X = 0 off the stack, so `mana_value()` (X treated as 0)
             // on each half is the correct combined off-stack mana value. A fused
             // split spell on the stack also reaches this arm; no printed Fuse card
@@ -3131,14 +3138,22 @@ impl GameObject {
     /// colors. The union is de-duplicated in canonical WUBRG order
     /// (`ManaColor::ALL`) so the result is deterministic and order-stable.
     pub fn effective_colors(&self) -> Vec<ManaColor> {
-        match self.split_half_to_combine() {
+        match self.split_half_to_combine(self.zone) {
             Some(half) => self.combined_split_colors(half).collect(),
             None => self.color.clone(),
         }
     }
 
     pub(crate) fn with_effective_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
-        match self.split_half_to_combine() {
+        self.with_effective_colors_in_zone(self.zone, read)
+    }
+
+    pub(super) fn with_effective_colors_in_zone<T>(
+        &self,
+        zone: Zone,
+        read: impl FnOnce(&[ManaColor]) -> T,
+    ) -> T {
+        match self.split_half_to_combine(zone) {
             Some(bf) => {
                 let colors: smallvec::SmallVec<[ManaColor; 5]> =
                     self.combined_split_colors(bf).collect();

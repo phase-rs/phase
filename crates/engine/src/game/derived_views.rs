@@ -35,9 +35,10 @@ use crate::game::stack::{
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
-    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityCost, ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction,
+    KeywordAction, ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
+use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
 use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_printing::SharedPrinting;
@@ -47,9 +48,9 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
-    MemberOrderPurpose, PendingManaAbility, StackEntry, StackEntryKind, StackPaidSnapshot,
-    SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
+    CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
+    DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
+    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
@@ -642,6 +643,49 @@ pub enum TargetObjectCategory {
     Object,
 }
 
+/// A copy-target keep control with its label and reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyRetargetKeepControl {
+    pub label: CopyRetargetKeepLabel,
+    pub action: CopyRetargetKeepAction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CopyRetargetKeepLabel {
+    Remaining,
+    CurrentAndContinue,
+    Current,
+}
+
+/// A copy-target keep intent encoded as its reducer action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "GameAction", try_from = "GameAction")]
+pub enum CopyRetargetKeepAction {
+    KeepCurrentTarget,
+    KeepRemainingTargets,
+}
+
+impl From<CopyRetargetKeepAction> for GameAction {
+    fn from(action: CopyRetargetKeepAction) -> Self {
+        match action {
+            CopyRetargetKeepAction::KeepCurrentTarget => Self::ChooseTarget { target: None },
+            CopyRetargetKeepAction::KeepRemainingTargets => Self::KeepAllCopyTargets,
+        }
+    }
+}
+
+impl TryFrom<GameAction> for CopyRetargetKeepAction {
+    type Error = &'static str;
+
+    fn try_from(action: GameAction) -> Result<Self, Self::Error> {
+        match action {
+            GameAction::ChooseTarget { target: None } => Ok(Self::KeepCurrentTarget),
+            GameAction::KeepAllCopyTargets => Ok(Self::KeepRemainingTargets),
+            _ => Err("expected ChooseTarget with a null target or KeepAllCopyTargets"),
+        }
+    }
+}
+
 /// CR 309.4a-c: Where one player's venture marker currently sits, named.
 ///
 /// `state.dungeon_progress` carries only `(DungeonId, room index)`; the room's
@@ -972,6 +1016,10 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copied_permanents: Vec<ObjectId>,
 
+    /// CR 601.2h + CR 101.2: Only removable counters are offered for a distribution cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub counter_removal_cost_budgets: Vec<CounterRemovalBudget>,
+
     /// The engine-classified identity for every current legend-rule candidate.
     /// This is intentionally scoped to the active choice so the client can
     /// label each option without deriving copy status from raw object fields.
@@ -994,6 +1042,11 @@ pub struct DerivedViews {
     /// answering confidently from the subset of the offer it can still resolve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_target_kind: Option<TargetChoiceKind>,
+
+    /// Ordered keep controls and their reducer actions for the copy-target
+    /// prompt's authorized submitter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_retarget_keep_controls: Vec<CopyRetargetKeepControl>,
 
     /// Commander damage grouped by the attacking commander's current
     /// controller. Each inner entry preserves per-commander identity so
@@ -1582,16 +1635,20 @@ pub struct ClientGameState {
 /// Uses the payment's typed mana-spend permission when matching pinned units to
 /// colored or colorless requirements. This projection subtracts only pinned
 /// mana units; it does not subtract life payments.
-fn pending_payment_remaining(state: &GameState, viewer: PlayerId) -> Option<ManaCost> {
-    if let Some(pending) = manual_mana_ability_payment(state, viewer) {
-        let cost = crate::game::mana_abilities::pending_mana_sub_cost(state, pending).ok()??;
-        let activation_context = crate::game::casting::activation_payment_context(
-            state,
-            pending.source_id,
-            pending.ability_index,
-        );
+fn pending_payment_remaining(
+    state: &GameState,
+    authority: &GameState,
+    viewer: PlayerId,
+) -> Option<ManaCost> {
+    if let Some(pending) = manual_mana_ability_payment(authority, viewer) {
+        let cost =
+            crate::game::mana_abilities::pending_mana_sub_cost(authority, pending).ok()??;
+        // CR 602.2a + CR 609.4b: use the announced grant for the residual,
+        // just as confirmation does. Viewer filtering clears that snapshot.
+        let activation_context =
+            crate::game::casting::pending_mana_ability_payment_context(authority, pending);
         return remaining_after_pins(
-            state,
+            authority,
             viewer,
             pending.source_id,
             &pending.pinned_pool_units,
@@ -1806,6 +1863,60 @@ fn current_target_kind(state: &GameState) -> Option<TargetChoiceKind> {
     // constraint validation (CR 115.3) and completion feasibility, and it is
     // the narrowed array the client turns into clickable controls.
     target_choice_kind(state, &selection.current_legal_targets)
+}
+
+/// CR 707.10c + CR 723.5: project the retarget walk's keep permissions for
+/// its authorized submitter. At the final position, either accepted keep
+/// action completes the walk, so the view offers at most one control.
+fn copy_retarget_keep_controls(
+    state: &GameState,
+    authority: &GameState,
+    viewer: Option<PlayerId>,
+) -> Vec<CopyRetargetKeepControl> {
+    let (
+        Some(viewer),
+        WaitingFor::CopyRetarget {
+            player,
+            target_slots,
+            current_slot,
+            can_keep_rest,
+            announcer_election: None,
+            ..
+        },
+    ) = (viewer, &state.waiting_for)
+    else {
+        return Vec::new();
+    };
+    if super::interaction::interaction_submitter_for_owner(authority, *player) != viewer {
+        return Vec::new();
+    }
+    let Some(slot) = target_slots.get(*current_slot) else {
+        return Vec::new();
+    };
+
+    let has_later_slot = *current_slot + 1 < target_slots.len();
+    let mut controls = Vec::new();
+    if *can_keep_rest && (has_later_slot || !slot.can_keep) {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::Remaining
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepRemainingTargets,
+        });
+    }
+    if slot.can_keep {
+        controls.push(CopyRetargetKeepControl {
+            label: if has_later_slot {
+                CopyRetargetKeepLabel::CurrentAndContinue
+            } else {
+                CopyRetargetKeepLabel::Current
+            },
+            action: CopyRetargetKeepAction::KeepCurrentTarget,
+        });
+    }
+    controls
 }
 
 /// CR 115.1: fold one announcement's offered choice set onto the object/player
@@ -2120,8 +2231,8 @@ pub fn derive_views(state: &GameState, viewer: Option<PlayerId>) -> DerivedViews
     derive_views_with_authority(state, state, viewer)
 }
 
-/// `authority` is the unfiltered state: viewer projections clear interaction
-/// slots, so the pass window is derived from it, not from `state`.
+/// `authority` is the unfiltered state. Viewer projections can clear the
+/// interaction slots and control records used to authorize decisions.
 fn derive_views_with_authority(
     state: &GameState,
     authority: &GameState,
@@ -2129,7 +2240,29 @@ fn derive_views_with_authority(
 ) -> DerivedViews {
     let (priority_decision_bindings, pass_destination) = priority_window_view(authority, viewer);
     let (starting_life, shared_life) = life_views(state);
+    let counter_removal_cost_budgets = if let WaitingFor::PayCost {
+        kind:
+            PayCostKind::RemoveCounter {
+                counter_type,
+                selection: CounterCostSelection::AmongObjects,
+                ..
+            },
+        choices,
+        ..
+    } = &state.waiting_for
+    {
+        // The filtered board includes the payer's staged changes, just as
+        // it does for the opaque counter-distribution interaction.
+        super::effects::counters::counter_removal_budgets(
+            state,
+            choices.iter().copied(),
+            counter_type,
+        )
+    } else {
+        Vec::new()
+    };
     let mut views = DerivedViews {
+        counter_removal_cost_budgets,
         starting_life,
         shared_life,
         turn: turn_view(state),
@@ -2152,6 +2285,7 @@ fn derive_views_with_authority(
         shared_piles: shared_piles(state),
         unless_draw_cost: unless_draw_cost(state),
         current_target_kind: current_target_kind(state),
+        copy_retarget_keep_controls: copy_retarget_keep_controls(state, authority, viewer),
         dungeon_rooms: dungeon_rooms(state),
         poison_loss: poison_loss(state),
         storm_count: storm_count(state),
@@ -2398,7 +2532,7 @@ fn derive_views_with_authority(
     // CR 118.3a + CR 601.2g: viewer-scoped remaining cost after the caster's
     // pinned (selected) pool mana — drives the payment UI's live-shrinking cost.
     if let Some(viewer) = viewer {
-        views.pending_payment_remaining = pending_payment_remaining(state, viewer);
+        views.pending_payment_remaining = pending_payment_remaining(state, authority, viewer);
         views.mana_ability_payment = mana_ability_payment_view(state, viewer);
         views.undoable_mana_taps =
             crate::game::interaction::undoable_mana_taps_for_submitter(state, viewer);
@@ -6332,6 +6466,7 @@ mod tests {
                         ),
                     ),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");
@@ -8889,6 +9024,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         }
 

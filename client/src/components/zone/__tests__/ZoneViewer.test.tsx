@@ -281,6 +281,30 @@ describe("ZoneViewer", () => {
     expect(document.body).not.toHaveFocus();
   });
 
+  it("closes a held-back preview request with the viewer and does not bring it back when the refusal ends", () => {
+    vi.useFakeTimers();
+    try {
+      render(<ActionCloseFocusHarness />);
+      fireEvent.click(screen.getByRole("button", { name: "Graveyard pile" }));
+      // Another surface's refusal holds previews back; the pointer rests on the viewer's card.
+      act(() => {
+        useUiStore.getState().suppressCardReturnPreview("other-surface-refusal");
+        useUiStore.getState().requestInspect(7, 0, "hover", "cursor");
+      });
+      expect(useUiStore.getState().deliberateInspection).toMatchObject({ id: 7 });
+
+      fireEvent.click(screen.getByTestId("card-image"));
+      expect(screen.queryByRole("dialog", { name: /Graveyard/ })).not.toBeInTheDocument();
+
+      act(() => useUiStore.getState().releaseCardReturnPreview("other-surface-refusal"));
+      act(() => vi.advanceTimersByTime(500));
+      expect(useUiStore.getState().inspectedObjectId).toBeNull();
+      expect(useUiStore.getState().deliberateInspection).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("identifies visible zone cards for contextual errors", () => {
     render(<ZoneViewer zone="graveyard" playerId={0} onClose={vi.fn()} />);
 

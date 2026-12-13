@@ -239,6 +239,8 @@
     "priorityTooltip": "Passe a prioridade. Se a pilha estiver vazia, isso avança pela janela de prioridade atual. Atalho: Espaço.",
     "pass": "Passar turno",
     "stopPassing": "Parar de passar",
+    "passHint": "Passar prioridade",
+    "spaceKey": "Espaço",
     "passToEndTooltip": "Passe automaticamente até a etapa final, a menos que uma escolha, parada ou o Controle Total interrompa. Atalho: Enter.",
     "autoPassing": "Passando Automaticamente até a Etapa Final...",
     "resolvingStack": "Resolvendo a Pilha..."
@@ -770,6 +772,7 @@
     "fillHint": "(shift+clique para adicionar todos de uma fonte)"
   },
   "hand": {
+    "reorderCard": "Arraste {{card}} para mudar a ordem",
     "viewFullHand_one": "Ver mão completa ({{count}} carta)",
     "viewFullHand_other": "Ver mão completa ({{count}} cartas)",
     "handLabel": "Mão {{count}}",
@@ -964,8 +967,9 @@
       "orPlayer": "{{noun}} ou um jogador"
     },
     "confirmTap": "Confirmar Virar ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Manter Alvos Atuais",
+    "keepRemainingCopyTargets": "Manter todos os alvos restantes",
     "keepCurrentTarget": "Manter Este Alvo",
+    "keepCurrentTargetAndContinue": "Manter este alvo e continuar",
     "skip": "Pular",
     "opponentChoice": "(à escolha do oponente)",
     "chooseNewTarget": "Escolha o novo alvo da mágica",
@@ -1555,6 +1559,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Arraste para reordenar · a primeira carta é comprada primeiro",
+    "moveCardEarlier": "Mover {{card}} para antes",
+    "moveCardLater": "Mover {{card}} para depois",
     "scry": {
       "title": "Vidência",
       "subtitle_one": "Olhe a {{count}} carta do topo de seu grimório",
@@ -1568,6 +1574,8 @@
       "subtitleExact_other": "Selecione {{count}} cartas para colocar {{destination}}",
       "subtitleUpTo_one": "Selecione até {{count}} carta para colocar {{destination}}",
       "subtitleUpTo_other": "Selecione até {{count}} cartas para colocar {{destination}}",
+      "subtitleManaValueUpTo_one": "Selecione até {{count}} carta com valor de mana total {{value}} ou menos para colocar {{destination}}",
+      "subtitleManaValueUpTo_other": "Selecione até {{count}} cartas com valor de mana total {{value}} ou menos para colocar {{destination}}",
       "destinationTop": "no topo de seu grimório",
       "destinationBattlefield": "no campo de batalha",
       "destinationHand": "em sua mão",
@@ -2820,9 +2828,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Remover marcadores",
+    "remaining": "Restantes: {{remaining}}",
+    "decline": "Recusar",
+    "removeLabel": "Remover"
   },
   "coinFlip": {
     "keep": {
@@ -2922,6 +2931,7 @@
     "close": "Fechar sobreposição da decisão da IA"
   },
   "status": {
+    "chooseAttackers": "Escolha atacantes",
     "yourPriority": "Sua prioridade",
     "yourPriorityReason": "Sua prioridade — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3193,8 +3203,8 @@
     "description": {
       "FullControl": "Para sempre que você recebe prioridade.",
       "Standard": "Para quando você pode agir e nas paradas que marcou.",
-      "SkipLowUseWindows": "Também passa manutenção, compra e etapa final com a pilha vazia em todo turno, mesmo com uma mágica instantânea ou habilidade para usar. Suas paradas continuam valendo.",
-      "AutoPass": "Passa em todas as janelas de prioridade, inclusive em resposta a mágicas e habilidades dos oponentes. Só para em decisões que o jogo exige de você ou até você desativar este modo."
+      "SkipLowUseWindows": "Passa manutenção, compra e etapa final vazias, mesmo que você pudesse agir. Suas paradas continuam valendo.",
+      "AutoPass": "Passa até o início do seu próximo turno, depois o modo anterior volta."
     }
   },
   "playerBar": {

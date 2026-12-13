@@ -2,18 +2,20 @@ import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay.tsx";
 import { AbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
 import { useCallback, useMemo, useRef } from "react";
 import { motion } from "framer-motion";
-import type { PanInfo } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import type { GameObject, PlayerId } from "../../adapter/types.ts";
-import { dispatchAction } from "../../game/dispatch.ts";
+import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
+import { decideCardRelease } from "../../game/cardGesture/release.ts";
 import { previewAutomaticManaPayment } from "../../game/manaPaymentPreview.ts";
+import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
+import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useCardHover } from "../../hooks/useCardHover.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useLocalizedCardName } from "../../hooks/useEngineCardData.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
-import { getPlayerId, useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
-import { useDragToCast } from "../../hooks/useDragToCast.ts";
+import { getPlayerId, useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { objectImageProps } from "../../services/cardImageLookup.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
@@ -166,7 +168,6 @@ function CommanderCard({
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
-  const dragCast = useDragToCast({ castAction, hasPriority: canCast, useDistanceThreshold: true });
   const manaPaymentPreviewRequestId = useRef(0);
   const startManaPaymentPreview = useCallback(() => {
     const requestId = ++manaPaymentPreviewRequestId.current;
@@ -195,27 +196,46 @@ function CommanderCard({
     manaPaymentPreviewRequestId.current += 1;
     useGameStore.getState().clearManaPaymentPreview();
   }, []);
-  // Framer Motion does not suppress the synthetic click that follows a
-  // drag gesture on a <motion.button>. Without this guard, a successful
-  // drag-cast would immediately trigger the click handler and open the
-  // inspector on top of the newly-cast spell. Set the flag when drag-cast
-  // fires and read-reset it on the next click.
-  const dragCastedRef = useRef(false);
-  const onDragEnd = (event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
-    stopManaPaymentPreview();
-    const fired = dragCast(event, info);
-    if (fired) dragCastedRef.current = true;
-  };
+  const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
+  // One gesture: upward and vertically dominant only (80 px), re-read at
+  // release, so a drag that returns below the band casts nothing. The click
+  // path (inspect / ninjutsu) and double-click cast are untouched.
+  // Only the viewer's own command zone answers a refused drag or click; an
+  // opponent's commander is there to be inspected.
+  const ownCommander = commander.owner === usePerspectivePlayerId();
+  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const nudgeRef = useRef<HTMLDivElement>(null);
+  const gesture = useCardGesture<HTMLButtonElement>({
+    source: "commander",
+    draggable: canCast || (ownCommander && !interactionDisabled),
+    playable: canCast,
+    disabled: interactionDisabled,
+    restY: () => 0,
+    decide: ({ offset }) => decideCardRelease({
+      source: "commander",
+      offset,
+      insideHand: false,
+      reorderAllowed: false,
+      eligible: canCast,
+      disabled: interactionDisabled,
+    }),
+    commitPlay: () => castAction
+      ? dispatchActionWithOutcome(castAction)
+      : Promise.resolve({ status: "superseded", cause: "abandoned" } as const),
+    onLift: startManaPaymentPreview,
+    onRelease: stopManaPaymentPreview,
+    onCancel: stopManaPaymentPreview,
+  });
+  const roseEdge = ownCommander && (
+    gesture.refusing || (!(canCast || canNinjutsu) && (gesture.armed || refusalRose))
+  );
 
   return (
     <motion.button
+      ref={gesture.scope}
       {...hoverHandlers}
       onClick={(e: React.MouseEvent) => {
-        if (dragCastedRef.current) {
-          dragCastedRef.current = false;
-          return;
-        }
-        if (firedRef.current) return;
+        if (e.detail !== 0 && firedRef.current) return;
         if (useUiStore.getState().debugInteractionMode) {
           e.stopPropagation();
           useUiStore.getState().openDebugContextMenu({
@@ -232,13 +252,11 @@ function CommanderCard({
           activateNinjutsu();
           return;
         }
+        if (ownCommander && !canCast) nudge(nudgeRef.current);
         inspectObject(commander.id);
       }}
       onDoubleClick={canCast ? () => dispatchAction(castAction) : undefined}
-      drag={canCast || false}
-      dragSnapToOrigin
-      onDragStart={startManaPaymentPreview}
-      onDragEnd={onDragEnd}
+      {...gesture.surface}
       whileDrag={{ cursor: "grabbing", scale: 1.04 }}
       data-object-id={commander.id}
       className={`group relative ${
@@ -267,7 +285,10 @@ function CommanderCard({
     >
       <AbilityChoiceRing objectId={commander.id} />
       {/* Card image */}
-      <div className="relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md">
+      <div
+        ref={nudgeRef}
+        className={`relative h-full w-full overflow-hidden rounded-lg border border-amber-400/60 shadow-md ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+      >
         {/* Three-state art contract, mirroring StackEntry: a pulsing skeleton
             while resolution is in flight, the shared name tile only once we know
             there is no art, then the image. Collapsing the first two — the bare
@@ -307,13 +328,13 @@ function CommanderCard({
       {/* Commander badge — omitted in split panes where it would blanket the
           card and hide the cost pips. */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-700 px-1.5 py-px text-[8px] font-bold text-amber-100 shadow">
           {isSignatureSpell ? t("zone.signatureSpell") : t("zone.commander")}
         </div>
       )}
 
       {/* Actionable glow ring — castable or commander-ninjutsu available */}
-      {(canCast || canNinjutsu) && priorityPauseLit && (
+      {(canCast || canNinjutsu) && priorityPauseLit && !gesture.refusing && (
         <div className={`absolute inset-0 rounded-lg ${CASTABLE_AFFORDANCE_ACTIVE}`} />
       )}
 
@@ -322,7 +343,7 @@ function CommanderCard({
           into two lines; centered overhang beats a wrapped pill. */}
       {tax > 0 && (
         <div
-          className={`absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
+          className={`game-scaled-chrome absolute -bottom-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-amber-900 py-px font-bold text-amber-200 shadow ${
             splitOverview ? "px-1 text-[7px]" : "px-1.5 text-[8px]"
           }`}
         >
@@ -336,7 +357,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className="absolute right-[4%] top-[2%]"
+          className="game-scaled-chrome absolute right-[4%] top-[2%]"
         />
       )}
     </motion.button>
@@ -477,7 +498,7 @@ function ConspiracyCard({
 
       {/* Conspiracy badge */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-purple-800 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-purple-800 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
           {t("zone.conspiracy")}
         </div>
       )}
@@ -593,7 +614,7 @@ function BossCard({
 
       {/* Boss badge */}
       {!splitOverview && (
-        <div className="absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-rose-800 px-1.5 py-px text-[8px] font-bold text-rose-100 shadow">
+        <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-sm bg-rose-800 px-1.5 py-px text-[8px] font-bold text-rose-100 shadow">
           {t("zone.boss")}
         </div>
       )}

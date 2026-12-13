@@ -1,3 +1,4 @@
+import type { ViewerInteraction } from "../adapter/generated/interaction";
 import type {
   GameAction,
   GameObject,
@@ -21,6 +22,32 @@ import {
 import { getSeatCount } from "./seatCount";
 
 export { getSeatCount };
+
+/** Preserve the engine's choice identity and bounds for each amount row. */
+export function getAmountAssignmentView(interaction: ViewerInteraction | null) {
+  const opportunity = interaction?.opportunities.find(({ response }) =>
+    response.type === "schema" && response.data.spec.type === "assignAmounts",
+  );
+  if (opportunity?.response.type !== "schema") return null;
+  const { spec, candidates } = opportunity.response.data;
+  if (spec.type !== "assignAmounts") return null;
+
+  return {
+    interactionId: opportunity.interactionId,
+    ...spec.data,
+    rows: candidates.flatMap(({ id, surfaces, status }) => {
+      const amount = surfaces.find((surface) => surface.type === "amount")?.data;
+      if (status.type !== "available" || !amount) return [];
+      return [{
+        choiceId: id,
+        min: amount.min,
+        max: amount.max,
+        object: surfaces.find((surface) => surface.type === "object")?.data,
+        counter: surfaces.find((surface) => surface.type === "counter")?.data,
+      }];
+    }),
+  };
+}
 
 export interface PlayerBattlefieldView {
   creatures: GroupedPermanent[];

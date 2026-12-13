@@ -1,4 +1,7 @@
-import { Component, Suspense, type ComponentProps, useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  Component, Suspense, type ComponentProps, useCallback, useEffect,
+  useLayoutEffect, useRef, useState, type ReactNode,
+} from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
@@ -102,6 +105,11 @@ function hasWebGL(): boolean {
  * Its side gutters bound the captions that name a player (the roll winner, a
  * coin flip's outcome): each sits in a row as wide as the overlay inside them,
  * and fits itself to that row (`bannerTitle`).
+ *
+ * The backdrop dims the whole screen, but the roll centres horizontally on the
+ * board column through the page's published board edges (`game-board-x`; the
+ * whole window where none are published), so a game log docked beside the
+ * board does not push it off the board's centre.
  */
 export function DiceRollOverlay() {
   const diceRoll = useUiStore((s) => s.diceRoll);
@@ -191,6 +199,12 @@ export function DiceRollOverlay() {
               className="absolute inset-0 cursor-pointer bg-[radial-gradient(circle_at_center,rgba(2,6,23,0.55),rgba(2,6,23,0.86)_70%)] backdrop-blur-[2px] pointer-events-auto"
             />
           )}
+          <div
+            data-testid="dice-roll-board-box"
+            className={`game-board-x absolute inset-y-0 flex justify-center ${
+              yieldsToPrompt ? `items-start ${tightHeight ? "pt-2" : "pt-16"}` : "items-center"
+            } ${BANNER_TITLE_GUTTERS}`}
+          >
           <div className={`relative flex w-full flex-col items-center ${tightHeight ? "gap-2" : "gap-6"}`}>
           {/* Keyed by payload identity so each roll the FIFO advances to gets a
               fresh component instance (resets settle state, re-runs the 3D mount),
@@ -212,6 +226,7 @@ export function DiceRollOverlay() {
               {dismissHint}
             </motion.span>
           )}
+          </div>
           </div>
         </motion.div>
       )}
@@ -472,6 +487,7 @@ function ContestDice({
         : t("diceRoll.playerWonRoll", { name: getOpponentDisplayName(winner) })
       : null;
   const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
+  const { rowRef, size } = useFittedDieSize(currentRolls.length, CONTEST_DIE_GAP);
 
   return (
     <div className="relative flex w-full flex-col items-center gap-8 select-none">
@@ -485,7 +501,12 @@ function ContestDice({
         {roundIndex === 0 ? t("diceRoll.rollingForFirst") : t("diceRoll.tieReroll")}
       </motion.span>
 
-      <div className="flex items-center justify-center gap-8">
+      <div ref={rowRef} className="flex w-full justify-center">
+      <div
+        data-testid="dice-row"
+        className="flex flex-wrap items-center justify-center"
+        style={{ gap: CONTEST_DIE_GAP }}
+      >
         {currentRolls.map((roll) => {
           const isWinner = roll.playerId === winner;
           return (
@@ -513,27 +534,29 @@ function ContestDice({
                 accent={revealed && isWinner ? GOLD : NEUTRAL}
                 emphasize={revealed && isWinner}
                 value={roll.value}
+                size={size}
                 onSettle={onDieSettle}
               >
                 {(handleSettle) =>
                   animate ? (
-                    <Suspense fallback={<DiePlaceholder label={String(roll.value)} />}>
+                    <Suspense fallback={<DiePlaceholder label={String(roll.value)} size={size} />}>
                       <Dice3D
                         sides={payload.sides}
                         result={roll.value}
                         speedMultiplier={speedMultiplier}
-                        size={DIE_SIZE}
+                        size={size}
                         onSettle={handleSettle}
                       />
                     </Suspense>
                   ) : (
-                    <DiePlaceholder label={String(roll.value)} />
+                    <DiePlaceholder label={String(roll.value)} size={size} />
                   )
                 }
               </DieFace>
             </motion.div>
           );
         })}
+      </div>
       </div>
 
       {/* Holds a one-line caption's height so the dice don't shift when it
@@ -583,41 +606,85 @@ function InGameDice({
   const [settledCount, setSettledCount] = useState(0);
   const onDieSettle = useCallback(() => setSettledCount((count) => count + 1), []);
   const landed = settledCount >= payload.rolls.length;
+  const { rowRef, size } = useFittedDieSize(payload.rolls.length, IN_GAME_DIE_GAP);
 
   useEffect(() => {
     if (landed) onLanded();
   }, [landed, onLanded]);
 
   return (
-    <div className="relative flex items-end justify-center gap-10 select-none">
-      {payload.rolls.map((roll, i) => (
-        <DieFace
-          key={i}
-          animate={animate}
-          accent={roll.ignored ? IGNORED : NEUTRAL}
-          ignored={roll.ignored}
-          value={roll.value}
-          onSettle={onDieSettle}
-        >
-          {(handleSettle) =>
-            animate ? (
-              <Suspense fallback={<DiePlaceholder label={String(roll.value)} />}>
-                <Dice3D
-                  sides={roll.sides ?? payload.sides}
-                  result={roll.value}
-                  speedMultiplier={speedMultiplier}
-                  size={DIE_SIZE}
-                  onSettle={handleSettle}
-                />
-              </Suspense>
-            ) : (
-              <DiePlaceholder label={String(roll.value)} />
-            )
-          }
-        </DieFace>
-      ))}
+    <div ref={rowRef} className="flex w-full justify-center">
+      <div
+        data-testid="dice-row"
+        className="relative flex flex-wrap items-end justify-center select-none"
+        style={{ gap: IN_GAME_DIE_GAP }}
+      >
+        {payload.rolls.map((roll, i) => (
+          <DieFace
+            key={i}
+            animate={animate}
+            accent={roll.ignored ? IGNORED : NEUTRAL}
+            ignored={roll.ignored}
+            value={roll.value}
+            size={size}
+            onSettle={onDieSettle}
+          >
+            {(handleSettle) =>
+              animate ? (
+                <Suspense fallback={<DiePlaceholder label={String(roll.value)} size={size} />}>
+                  <Dice3D
+                    sides={roll.sides ?? payload.sides}
+                    result={roll.value}
+                    speedMultiplier={speedMultiplier}
+                    size={size}
+                    onSettle={handleSettle}
+                  />
+                </Suspense>
+              ) : (
+                <DiePlaceholder label={String(roll.value)} size={size} />
+              )
+            }
+          </DieFace>
+        ))}
+      </div>
     </div>
   );
+}
+
+/** Space between in-game dice (Tailwind `gap-10`) and contest dice (`gap-8`). */
+const IN_GAME_DIE_GAP = 40;
+const CONTEST_DIE_GAP = 32;
+/** The smallest a die shrinks to; a row narrower than that many dice wraps. */
+const MIN_FITTED_DIE_SIZE = 56;
+
+/**
+ * The edge length for `count` dice set `gap` px apart in a row as wide as the
+ * element `rowRef` names (the roll's column, inside the board's edges). The
+ * dice keep their full size whenever the row fits, and shrink only as far as
+ * the row needs to fit, never below `MIN_FITTED_DIE_SIZE` (past that the row
+ * wraps). Before the row is measured, and where layout reports no width, the
+ * dice keep their full size.
+ */
+function useFittedDieSize(count: number, gap: number) {
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    const measure = () => setWidth(row.clientWidth > 0 ? row.clientWidth : null);
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(row);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+  const fitted = width === null || count === 0
+    ? DIE_SIZE
+    : Math.floor((width - gap * (count - 1)) / count);
+  return { rowRef, size: Math.max(MIN_FITTED_DIE_SIZE, Math.min(DIE_SIZE, fitted)) };
 }
 
 /**

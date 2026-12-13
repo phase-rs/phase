@@ -14,11 +14,11 @@ use crate::types::ability::{
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActionResult, BatchCompletion, CastOfferKind, ChosenDamageSource, ContinuationXAnnouncement,
-    CopyChosenSelection, CostResume, GameState, LibraryPlacementContinuation,
-    ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
-    PendingContinuation, PendingPlayerScopeSacrificeCompletion, PersistentAxisMaterialization,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
+    ContinuationXAnnouncement, CopyChosenSelection, CostResume, GameState,
+    LibraryPlacementContinuation, ManaAmountComposition, OutsideGameChoiceSource, PayCostKind,
+    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion,
+    PersistentAxisMaterialization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -1991,6 +1991,7 @@ pub(crate) fn grant_search_found_permission_after_delivery(
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: crate::types::ability::TargetFilter::ParentTarget,
             grantee: crate::types::ability::PermissionGrantee::ParentTargetController,
@@ -2804,6 +2805,7 @@ fn raise_second_dig_keep_choice(
         enter_with_counters: pending.enter_with_counters,
         second_keep: None,
         prior_kept: pending.prior_kept,
+        constraint: None,
     };
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
@@ -6384,6 +6386,7 @@ pub(super) fn handle_resolution_choice(
                 second_keep,
                 prior_kept,
                 source_id: dig_source_id,
+                constraint,
                 ..
             },
             GameAction::SelectCards { cards: kept },
@@ -6423,6 +6426,18 @@ pub(super) fn handle_resolution_choice(
             // at validation entirely whenever `selectable_cards` was empty, so a
             // filtered dig that matched nothing accepted arbitrary object ids.
             validate_dig_selection(&kept, &cards, &selectable_cards)?;
+            // CR 608.2d + CR 202.3: the player can't choose an illegal set. A
+            // whole-set constraint (a total mana value budget; X is 0 in the library,
+            // CR 202.3e) is checked against the whole selection before any card moves.
+            if !effects::choose_from_zone::selection_satisfies_constraint(
+                state,
+                &kept,
+                constraint.as_ref(),
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "dig selection does not satisfy the kept set's constraint".to_string(),
+                ));
+            }
 
             let mut unkept: Vec<_> = cards
                 .iter()
@@ -6613,9 +6628,18 @@ pub(super) fn handle_resolution_choice(
                         // CR 608.2c: on a second prompt the kept tracked set is
                         // the UNION of both keeps (disjoint by construction:
                         // the second prompt selects from the remainder).
+                        // CR 701.20e + CR 608.2c: a single keep names its
+                        // producer action by the kept destination, so "the
+                        // exiled card" (Feral Encounter) finds a card this
+                        // keep exiled. A union of two keeps stays unstamped:
+                        // its keeps may name different destinations.
+                        let cause = prior_kept
+                            .is_empty()
+                            .then(|| effects::this_way_cause_for_zone(kept_zone))
+                            .flatten();
                         let mut set = prior_kept.clone();
                         set.extend(kept.iter().copied());
-                        (set, None)
+                        (set, cause)
                     };
                 let defer_rest_routing = state.active_ability_continuation().is_some_and(|cont| {
                     dig_continuation_needs_full_looked_at_tracked_set(&cont.chain)
@@ -9139,7 +9163,7 @@ pub(super) fn handle_resolution_choice(
                 EffectKind::Sacrifice => {
                     let completion = PendingPlayerScopeSacrificeCompletion {
                         effect_kind: Some(EffectKind::Sacrifice),
-                        publish_fresh_tracked_set: state.active_ability_continuation().is_some(),
+                        publish_tracked_set: state.active_ability_continuation().is_some(),
                         propagate_parent_context: true,
                         ..Default::default()
                     };
@@ -9220,7 +9244,29 @@ pub(super) fn handle_resolution_choice(
                     // staged batch and on the member loop alike.
                     let enter_attached_to =
                         effects::change_zone::take_paused_pick_attach_host(state, source_id);
-                    let chosen_ids: Vec<_> = chosen.to_vec();
+                    // CR 608.2c + CR 603.2c: "you may exile this spell and four
+                    // cards named …" is ONE simultaneous action (CR 608.2f). The
+                    // counted pick owns the instruction; its committed
+                    // source-exile continuation joins this replacement-aware
+                    // batch so both halves settle as one logical zone-change
+                    // event (one batched trigger occurrence, not two), and the
+                    // consumed continuation is skipped on resume.
+                    let mut chosen_ids: Vec<_> = chosen.to_vec();
+                    let absorbed_source = state.active_ability_continuation().and_then(|pending| {
+                        effects::change_zone::absorbed_self_move_member(&pending.chain)
+                    });
+                    if let Some(source) = absorbed_source {
+                        if !chosen_ids.contains(&source) {
+                            chosen_ids.push(source);
+                        }
+                        // The source-exile instruction is consumed into this
+                        // batch; resume the chain at the instruction after it.
+                        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                            if let Some(next) = frame.pending.chain.sub_ability.clone() {
+                                frame.pending.chain = next;
+                            }
+                        }
+                    }
                     if dest_zone == Zone::Battlefield {
                         let selected = chosen_ids
                             .iter()
@@ -13351,8 +13397,9 @@ pub(crate) fn run_batch_completion(
                 // class — `dig_continuation_wants_rest_pile_for_count`), every
                 // member carries the cause this completion was handed, so its
                 // `QuantityRef::FilteredTrackedSetSize { caused_by: Some(_), .. }`
-                // finds them. Every other publish (including the unchanged
-                // kept-pile default) carries `None`.
+                // finds them. A single keep's kept pile carries the cause of
+                // its kept destination (CR 701.20e); every other publish,
+                // including a two-keep union, carries `None`.
                 effects::publish_fresh_tracked_set_with_causes(
                     state,
                     published.clone(),
@@ -13716,7 +13763,22 @@ pub(crate) fn run_batch_completion(
             // CR 608.2c + CR 400.7j: retire the structural parent first so the
             // resolving continuation is the stack top for the stamp below.
             let _ = state.take_change_zone_batch_marker(tail.group_id);
-            state.last_effect_count = Some(settled.policy_count);
+            match &tail.count {
+                // CR 608.2c + CR 614.6: an in-leg or single-chain "that many" reads this
+                // population's own arrivals per owner; a member put elsewhere instead never
+                // arrived.
+                ChangeZoneCountPolicy::MassAllMembers => {
+                    effects::publish_paused_change_zone_all_counts(
+                        state,
+                        tail.destination,
+                        &settled.records,
+                    )
+                }
+                ChangeZoneCountPolicy::TargetedArrivals { .. }
+                | ChangeZoneCountPolicy::ChoiceSelected { .. } => {
+                    state.last_effect_count = Some(settled.policy_count)
+                }
+            }
             if let Some(cause) = effects::this_way_cause_for_zone(tail.destination) {
                 effects::stamp_active_player_action_completion(
                     state,
@@ -15975,6 +16037,7 @@ mod tests {
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     invalidation: None,
+                    play_window: None,
                 },
                 target: TargetFilter::ParentTarget,
                 grantee: PermissionGrantee::AbilityController,
@@ -17682,6 +17745,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -17771,6 +17835,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -17817,6 +17882,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18592,6 +18658,7 @@ mod tests {
                     enter_with_counters: vec![],
                     second_keep: None,
                     prior_kept: vec![],
+                    constraint: None,
                 },
                 GameAction::SelectCards {
                     cards: if keep_first { vec![first] } else { Vec::new() },

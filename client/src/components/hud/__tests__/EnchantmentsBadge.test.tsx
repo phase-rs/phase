@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { dispatchAction } from "../../../game/dispatch.ts";
+import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -12,6 +13,7 @@ import {
   buildCopyTargetChoiceWaitingFor,
   buildGameState,
   buildPlayers,
+  buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { EnchantmentsBadge } from "../EnchantmentsBadge.tsx";
 import { OpponentHud } from "../OpponentHud.tsx";
@@ -25,6 +27,11 @@ vi.mock("../../../game/dispatch.ts", () => ({
 vi.mock("../../card/CardImage.tsx", () => ({
   CardImage: ({ cardName }: { cardName: string }) => <img alt={cardName} />,
 }));
+
+function ShortcutHarness() {
+  useKeyboardShortcuts();
+  return null;
+}
 
 const AURA_ID = 101;
 const initialPreferences = {
@@ -194,6 +201,34 @@ describe("EnchantmentsBadge", () => {
     expect(dispatchAction).not.toHaveBeenCalled();
     expect(screen.getByRole("dialog")).toBe(dialog);
   });
+
+  it.each([["Enter", "{Enter}"], ["Space", " "]])(
+    "opens the Aura dialog on %s with the game shortcuts mounted, without toggling auto-pass",
+    async (_name, key) => {
+      // Priority is where Enter arms auto-pass and cancels the key's default, which
+      // is what would stop the focused badge from being activated.
+      seedControlledAuraChoice(0);
+      const waitingFor = buildPriorityWaitingFor({ data: { player: 0 } });
+      useGameStore.setState((state) => ({
+        waitingFor,
+        gameState: state.gameState ? { ...state.gameState, waiting_for: waitingFor } : null,
+      }));
+      const user = userEvent.setup();
+      render(
+        <>
+          <ShortcutHarness />
+          <EnchantmentsBadge playerId={0} />
+          <PlayerEnchantmentsDialog />
+        </>,
+      );
+
+      screen.getByRole("button").focus();
+      await user.keyboard(key);
+
+      expect(screen.queryByRole("dialog")).not.toBeNull();
+      expect(dispatchAction).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not cue or submit an Aura outside the engine's legal copy sources", () => {
     seedControlledAuraChoice(0, false, []);

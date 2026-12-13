@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useLocation, useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useNavigationType, useSearchParams } from "react-router";
 
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
 import { MenuSelect } from "../components/ui/MenuSelect";
@@ -69,6 +69,10 @@ import { DialogShell } from "../components/modal/DialogShell";
 import { menuButtonClass } from "../components/menu/buttonStyles";
 import { MenuPanel, MenuShell } from "../components/menu/MenuShell";
 import {
+  presentRedirectedHostDeparture,
+  takeRedirectedHostDeparture,
+  scopeDraftPodTerminalPresentation,
+  type DraftRoomLeaveReference,
   COMMANDER_P2P_SEAT_CEILING,
   currentDraftOwnerGeneration,
   draftPodScreen,
@@ -1830,6 +1834,18 @@ function DraftPodPageContent() {
   const enterKindForEntry = useDraftPodStore((s) => s.enterKindForEntry);
   const navigate = useNavigate();
   const location = useLocation();
+  const navigationType = useNavigationType();
+  const routeState = location.state as {
+    draftRoomCleanup?: DraftRoomLeaveReference;
+    draftDestinationVisit?: string;
+    joinedDraftPodVisit?: string;
+  } | null;
+  const cleanup = routeState?.draftRoomCleanup;
+  const guestCapabilityId = cleanup?.capabilityId;
+  const joinedVisit = navigationType === "POP" ? undefined : routeState?.joinedDraftPodVisit;
+  const destinationVisit = navigationType === "POP" ? undefined : routeState?.draftDestinationVisit;
+  const visitController = useRef<AbortController | null>(null);
+  const departureForVisit = useRef<{ visit: string; reason?: string } | null>(null);
   const [searchParams] = useSearchParams();
   const entryGeneration = useRef(0);
   const retryController = useRef<AbortController | null>(null);
@@ -1838,9 +1854,11 @@ function DraftPodPageContent() {
   // the fifth kind adds a map entry in `draftKind.ts` and nothing here.
   const requestedKind = draftKindForEntry(searchParams.get("kind"));
   const resumeRequested = searchParams.get("resume") === "1";
-  const entryMode = entry === "host" || entry === "guest" || entry === "auto" || entry === "native"
+  const requestedEntry = entry === "host" || entry === "guest" || entry === "auto" || entry === "native"
     ? entry
     : resumeRequested ? "host" : "auto";
+  // A closed match's room reference names the guest capability to recover.
+  const entryMode = guestCapabilityId ? "guest" : requestedEntry;
   // The URL names no server: a native setup has authority only when this
   // navigation's history state names the setup the pod store admitted.
   const routeSetupGeneration = entryMode === "native" ? nativeDraftSetupRouteGeneration(location.state) : null;
@@ -1982,8 +2000,16 @@ function DraftPodPageContent() {
     const generation = entryGeneration;
     const routeToken = ++generation.current;
     const controller = new AbortController();
+    visitController.current = controller;
+    scopeDraftPodTerminalPresentation(controller.signal, joinedVisit);
 
     void (async () => {
+      if (destinationVisit && departureForVisit.current?.visit !== destinationVisit) {
+        departureForVisit.current = { visit: destinationVisit, reason: takeRedirectedHostDeparture(destinationVisit) };
+      }
+      const departure = departureForVisit.current;
+      if (departure?.visit === destinationVisit && departure?.reason !== undefined
+        && presentRedirectedHostDeparture(departure.reason, controller.signal)) return;
       if (entryMode === "native") {
         // The tab's own native seat, if it holds one. This entry starts no pod
         // operation; only an admitted setup's forms create or join.
@@ -2019,6 +2045,7 @@ function DraftPodPageContent() {
         const guestOutcome: GuestDraftResumeOutcome = await resumeDraft({
           routeToken,
           signal: controller.signal,
+          capabilityId: guestCapabilityId,
         });
         if (generation.current !== routeToken || guestOutcome === "superseded") return;
         return;
@@ -2026,11 +2053,12 @@ function DraftPodPageContent() {
     })();
     return () => {
       controller.abort();
+      visitController.current = null;
       retryController.current?.abort();
       retryController.current = null;
       if (generation.current === routeToken) generation.current++;
     };
-  }, [entryMode, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
+  }, [destinationVisit, entryMode, guestCapabilityId, joinedVisit, location.key, location.pathname, location.search, resumeDraft, resumeHostedPod, resumeNativeDraftPod, retireHostedPodRecoveryFailure]);
 
   const retryGuestRecovery = useCallback(() => {
     retryController.current?.abort();
@@ -2040,10 +2068,10 @@ function DraftPodPageContent() {
     // The explicit retry supersedes a pending automatic entry recovery, the
     // pod store's own steps included, and clears the failure it would leave.
     retireHostedPodRecoveryFailure();
-    void resumeDraft({ routeToken, signal: controller.signal }).finally(() => {
+    void resumeDraft({ routeToken, signal: controller.signal, ownerSignal: visitController.current?.signal, capabilityId: guestCapabilityId }).finally(() => {
       if (retryController.current === controller) retryController.current = null;
     });
-  }, [resumeDraft, retireHostedPodRecoveryFailure]);
+  }, [guestCapabilityId, resumeDraft, retireHostedPodRecoveryFailure]);
 
   const retryHostedRecovery = useCallback((failure: HostedPodRecoveryFailure | null) => {
     if (!failure || !isHostedPodRecoveryFailureCurrent(failure, entryGeneration.current)) return;
@@ -2074,10 +2102,15 @@ function DraftPodPageContent() {
   // An exit whose owner changed while it waited leaves the pod store and the
   // route to that successor.
   const handleLeave = useCallback(async () => {
-    if (!(await exitLeaveIsCurrent(leave(false)))) return;
+    const leaving = exitLeaveIsCurrent(cleanup ? leave(false, cleanup) : leave(false));
+    const exited = await (cleanup ? leaving.catch((error: unknown) => {
+      console.warn("[DraftPodPage] Could not leave the draft:", error);
+      return false;
+    }) : leaving);
+    if (!exited) return;
     resetPod();
     navigate("/");
-  }, [leave, resetPod, navigate]);
+  }, [cleanup, leave, resetPod, navigate]);
 
   // A host recovery failure is about a saved pod this tab is not running, so
   // its exit gives up nothing: a held session keeps running, with its recovery

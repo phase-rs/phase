@@ -2496,6 +2496,9 @@ pub enum StaticMode {
     /// `AnyColor` (the default, omitted on the wire), "type" → `AnyTypeOrColor`
     /// (Vizier of the Menagerie).
     SpendManaAsAnyColor {
+        /// CR 609.4b: The actual mana type covered by the concession. None covers every type.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_type: Option<crate::types::mana::ManaType>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spell_filter: Option<TargetFilter>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5988,6 +5991,7 @@ mod tests {
         let board_wide = StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         };
         let json = serde_json::to_string(&board_wide).unwrap();
@@ -6003,6 +6007,7 @@ mod tests {
         let filtered = StaticMode::SpendManaAsAnyColor {
             spell_filter: Some(TargetFilter::Typed(TypedFilter::creature())),
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyTypeOrColor,
         };
         let json = serde_json::to_string(&filtered).unwrap();
@@ -6023,9 +6028,21 @@ mod tests {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: Some(TargetFilter::Typed(TypedFilter::creature())),
                 activation_source_filter: None,
+                input_type: None,
                 concession: crate::types::ability::ManaSpendPermission::AnyColor,
             }
         );
+
+        let input_filtered = StaticMode::SpendManaAsAnyColor {
+            spell_filter: None,
+            activation_source_filter: Some(TargetFilter::SelfRef),
+            input_type: Some(crate::types::mana::ManaType::Blue),
+            concession: crate::types::ability::ManaSpendPermission::AnyColor,
+        };
+        let json = serde_json::to_string(&input_filtered).unwrap();
+        assert!(json.contains(r#""input_type":"Blue""#));
+        let back: StaticMode = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, input_filtered);
 
         // (c) legacy bare string downgrades to Other through the fwd-compat path.
         #[derive(serde::Deserialize, PartialEq, Debug)]

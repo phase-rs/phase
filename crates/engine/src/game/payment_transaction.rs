@@ -916,6 +916,11 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     // checkpoint snapshot.
     shadow.debug_mode = live.debug_mode;
     shadow.debug_permitted = live.debug_permitted.clone();
+    // A priority-passing preference belongs to its player, not to the accepted
+    // payment: a checkpoint cut before the player chose (or before a rewind
+    // carried the live choice) must not bring its older modes, return memory
+    // or interruption latch back when the payment settles.
+    shadow.carry_priority_preferences_from(live);
     shadow.format_config = live.format_config.clone();
     // The ingress window belongs to the live action: a player-resource change
     // the shadow cannot represent is recorded where this action's boundary

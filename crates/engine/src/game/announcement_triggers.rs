@@ -660,6 +660,7 @@ mod tests {
             player: PlayerId(0),
             source_id,
             ability_snapshot: None,
+            granted_activation_payment: None,
             announced_source_incarnation: None,
             announced_usage_key: None,
             ability_index: Some(0),

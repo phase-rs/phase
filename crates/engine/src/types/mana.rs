@@ -46,6 +46,78 @@ impl FromIterator<ManaColor> for LifePaymentColors {
     }
 }
 
+/// CR 609.4b: The physical mana types that can substitute for a colored
+/// requirement or for any requirement, including colorless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ManaSpendPolicy {
+    any_color: ManaTypeSet,
+    any_type: ManaTypeSet,
+}
+
+impl ManaSpendPolicy {
+    pub fn from_concession(
+        concession: super::ability::ManaSpendPermission,
+        input_type: Option<ManaType>,
+    ) -> Self {
+        use super::ability::ManaSpendPermission;
+        let inputs =
+            input_type.map_or_else(|| ManaType::ALL.into_iter().collect(), ManaTypeSet::of);
+        match concession {
+            ManaSpendPermission::AnyColor => Self {
+                any_color: inputs,
+                ..Self::default()
+            },
+            ManaSpendPermission::AnyTypeOrColor => Self {
+                any_type: inputs,
+                ..Self::default()
+            },
+        }
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            any_color: self.any_color.union(other.any_color),
+            any_type: self.any_type.union(other.any_type),
+        }
+    }
+
+    pub fn substitution_types(self, required: ManaType) -> ManaTypeSet {
+        match required {
+            ManaType::Colorless => self.any_type,
+            ManaType::White
+            | ManaType::Blue
+            | ManaType::Black
+            | ManaType::Red
+            | ManaType::Green => self.any_color.union(self.any_type),
+        }
+    }
+
+    pub(crate) fn substitutions_for(self, required: &[ManaType]) -> ManaTypeSet {
+        required
+            .iter()
+            .fold(ManaTypeSet::EMPTY, |types, &required| {
+                types.union(self.substitution_types(required))
+            })
+    }
+
+    pub(crate) fn has_filtered_inputs(self) -> bool {
+        let all: ManaTypeSet = ManaType::ALL.into_iter().collect();
+        [self.any_color.union(self.any_type), self.any_type]
+            .into_iter()
+            .any(|inputs| !inputs.is_empty() && inputs != all)
+    }
+
+    pub fn accepts(self, actual: ManaType, required: ManaType) -> bool {
+        actual == required || self.substitution_types(required).contains(actual)
+    }
+}
+
+impl From<super::ability::ManaSpendPermission> for ManaSpendPolicy {
+    fn from(concession: super::ability::ManaSpendPermission) -> Self {
+        Self::from_concession(concession, None)
+    }
+}
+
 /// CR 118.1: Payment-time permission bundle for the player paying a cost.
 ///
 /// Computed once per cost-payment entry (cast or activate) and threaded
@@ -57,7 +129,7 @@ impl FromIterator<ManaColor> for LifePaymentColors {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CostPermissionContext {
     /// CR 118.14 + CR 609.4b: preserve whether the concession also covers {C}.
-    pub mana_spend_permission: Option<super::ability::ManaSpendPermission>,
+    pub mana_spend_permission: Option<ManaSpendPolicy>,
     /// CR 119.8 budget: maximum number of 2-life payments this player can
     /// afford for Phyrexian-shape shards in this payment (respects
     /// CantLoseLife → 0). `life_costs::max_phyrexian_life_payments` owns the
@@ -1610,6 +1682,7 @@ mod tests {
             source_types: &source_types,
             source_subtypes: &source_subtypes,
             ability_tag: None,
+            granted_mana_spending: None,
             mana_color_constraint: ActivationManaColorConstraint::Only(ManaColor::Red),
         };
         let mut pool = ManaPool::from_units(vec![

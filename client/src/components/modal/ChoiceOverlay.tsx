@@ -85,7 +85,7 @@ type ChoiceOverlayProps = {
   maxWidthClassName?: string;
 } & (
   | {
-      subtitle: string;
+      subtitle?: string;
       footer?: React.ReactNode;
       headerActions?: never;
     }
@@ -163,9 +163,11 @@ export function ChoiceOverlay({
                   <h2 id={titleId} className="shrink-0 font-semibold text-white">
                     {title}
                   </h2>
-                  <p className="modal-subtitle text-slate-400 lg:mt-0">
-                    {subtitle}
-                  </p>
+                  {subtitle !== undefined && (
+                    <p className="modal-subtitle text-slate-400 lg:mt-0">
+                      {subtitle}
+                    </p>
+                  )}
                 </div>
               </>
             )}

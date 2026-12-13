@@ -1138,7 +1138,7 @@ fn departed_identity_components(
 /// battlefield departure landed on, read from the producer's recorded origin.
 /// `Some` only for a member that departed the battlefield: a component can be
 /// found only through a merged permanent's battlefield departure.
-fn member_departure_successor(
+pub(crate) fn member_departure_successor(
     state: &GameState,
     set_id: TrackedSetId,
     member: ObjectId,

@@ -83,4 +83,6 @@ pub use spectator_wire_guard::{
 pub use takeback::{
     RewindOption, RewindTarget, TakebackOutcome, MAX_TAKEBACK_HISTORY, MAX_TURN_REWIND_HISTORY,
 };
-pub use tournament_hosting::{TournamentHostingManager, TournamentMatchSeat, TournamentMatchSpawn};
+pub use tournament_hosting::{
+    HostedSeat, TournamentHostingManager, TournamentMatchSeat, TournamentMatchSpawn,
+};

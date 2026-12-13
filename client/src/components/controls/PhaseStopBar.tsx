@@ -400,6 +400,9 @@ export function PhaseTick() {
       for (const tile of document.querySelectorAll<HTMLElement>(
         '[data-phase-current="true"]',
       )) {
+        // A seat being measured at another size (useFitSeatZoom) lays its tiles out unpainted behind a still copy: the tick stays
+        // where the player sees it until the seat is back.
+        if (tile.closest("[data-seat-held]")) return;
         const candidate = tile.getBoundingClientRect();
         if (candidate.width > 0 && candidate.height > 0) {
           rect = candidate;
