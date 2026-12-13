@@ -30,6 +30,8 @@ pub struct NodeReach<'a> {
     pub node: &'a ResolvedAbility,
     /// What the node's resolver acts on (see [`stack_entry_node_reach`]).
     pub acted_on: Vec<TargetRef>,
+    /// The dealer identified by the bound damage instruction, if known.
+    pub damage_source: Option<ObjectId>,
 }
 
 /// CR 608.2c: each node of `entry`'s chain (the node, then its `sub_ability`
@@ -242,6 +244,9 @@ impl Walk<'_> {
             }
             _ => Vec::new(),
         };
+        let damage_source = board
+            .filter(|_| !acted_on.is_empty())
+            .and_then(|board| super::deal_damage::bound_stack_damage_source(board, &performed));
         let written = board.and_then(|board| {
             instruction_writes(board, &performed, &acted_on, &before.written)
                 .map(|own| before.written.clone().and(own))
@@ -254,6 +259,7 @@ impl Walk<'_> {
         };
         reaches.push(NodeReach {
             node,
+            damage_source: if swapped { None } else { damage_source },
             acted_on: own,
         });
         for (edge, child) in node.child_links() {
@@ -278,6 +284,7 @@ impl Walk<'_> {
                 reaches.push(NodeReach {
                     node: child,
                     acted_on: instead_answer.clone(),
+                    damage_source,
                 });
                 push_unanswered_below(child, reaches);
                 continue;
@@ -291,6 +298,7 @@ impl Walk<'_> {
                 reaches.push(NodeReach {
                     node: child,
                     acted_on: Vec::new(),
+                    damage_source: None,
                 });
                 push_unanswered_below(child, reaches);
                 continue;
@@ -403,6 +411,7 @@ fn push_unanswered_below<'a>(node: &'a ResolvedAbility, reaches: &mut Vec<NodeRe
         reaches.push(NodeReach {
             node: child,
             acted_on: Vec::new(),
+            damage_source: None,
         });
         push_unanswered_below(child, reaches);
     }

@@ -2092,7 +2092,7 @@ fn pump_can_save_from_hostile_stack(
                 RemovalStep::Bounce | RemovalStep::ChangeZone { .. } => break,
                 // Damage whose amount is not fixed is not judged.
                 RemovalStep::Damage => {
-                    dealt.extend(node_damage(state, reach.node, object));
+                    dealt.extend(node_damage(state, &reach, object));
                 }
                 // CR 702.12b: a Destroy that cannot destroy the creature; the
                 // read goes on.

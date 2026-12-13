@@ -1,9 +1,9 @@
-use engine::game::effects::deal_damage::damage_would_result_in_counters;
+use engine::game::effects::deal_damage::stack_damage_would_result_in_counters;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::protection_prevents_from;
-use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetRef};
+use engine::types::ability::{Effect, QuantityExpr, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, StackEntry, StackEntryKind};
@@ -478,7 +478,7 @@ pub(crate) fn will_target_die_from_stack(state: &GameState, target_id: ObjectId)
             } => {
                 return true;
             }
-            RemovalStep::Damage => dealt.extend(node_damage(state, reach.node, object)),
+            RemovalStep::Damage => dealt.extend(node_damage(state, &reach, object)),
             // An indestructible object, a spell that can't be countered and a
             // move to another zone: the read goes on.
             RemovalStep::Destroy | RemovalStep::Counter | RemovalStep::ChangeZone { .. } => {}
@@ -521,13 +521,14 @@ pub(crate) fn nodes_acting_on(
 /// The damage of a node that names no other source (`damage_source: None`) is
 /// dealt by the node's own source: its deathtouch (CR 702.2b), wither and
 /// infect (CR 120.3d) are read, and `object`'s protection from it prevents the
-/// damage (CR 702.16e). Damage a node attributes to another source is counted
-/// as marked damage.
+/// damage (CR 702.16e). The engine classifies whether the damage produces
+/// counters, including damage attributed to an explicit source.
 pub(crate) fn node_damage(
     state: &GameState,
-    node: &ResolvedAbility,
+    reach: &NodeReach<'_>,
     object: &GameObject,
 ) -> Option<DamageOutcome> {
+    let node = reach.node;
     let Effect::DealDamage {
         amount: QuantityExpr::Fixed { value },
         damage_source,
@@ -546,13 +547,11 @@ pub(crate) fn node_damage(
         return Some(DamageOutcome::default());
     }
     // CR 120.3d: wither and infect damage is dealt to a creature as counters.
-    let as_counters = damage_source.is_none()
-        && damage_would_result_in_counters(
-            state,
-            node.source_id,
-            &TargetRef::Object(object.id),
-            None,
-        );
+    let as_counters = stack_damage_would_result_in_counters(
+        state,
+        reach.damage_source,
+        &TargetRef::Object(object.id),
+    );
     Some(DamageOutcome {
         marked: if as_counters { 0 } else { amount },
         minus_counters: if as_counters { amount } else { 0 },
@@ -1846,6 +1845,96 @@ mod tests {
         );
         let (state, victim) = ping_at(Some(Keyword::Wither), 1, &[Keyword::Indestructible]);
         assert!(will_target_die_from_stack(&state, victim));
+    }
+
+    #[test]
+    fn torment_makes_asmo_self_damage_lethal_to_darksteel_myr() {
+        use engine::game::ability_utils::build_resolved_from_def_with_targets;
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        for torment in [false, true] {
+            let mut scenario = GameScenario::new();
+            let myr = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Darksteel Myr",
+                    0,
+                    1,
+                    r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
+                )
+                .with_keyword(Keyword::Indestructible)
+                .id();
+            let asmo = scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Asmoranomardicadaistinaculdacar",
+                    3,
+                    3,
+                    "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell.\nWhen Asmoranomardicadaistinaculdacar enters, you may search your library for a card named The Underworld Cookbook, reveal it, put it into your hand, then shuffle.\nSacrifice two Foods: Target creature deals 6 damage to itself.",
+                )
+                .id();
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    P1,
+                    "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            engine::game::layers::evaluate_layers(state);
+            let activation = state.objects[&asmo]
+                .abilities
+                .iter()
+                .find(|ability| ability.kind == engine::types::ability::AbilityKind::Activated)
+                .expect("Asmo has an activated ability");
+            let ability = build_resolved_from_def_with_targets(
+                activation,
+                asmo,
+                P1,
+                vec![TargetRef::Object(myr)],
+            );
+            let id = ObjectId(state.next_object_id);
+            state.next_object_id += 1;
+            state.stack.push_back(StackEntry {
+                id,
+                source_id: asmo,
+                controller: P1,
+                kind: StackEntryKind::ActivatedAbility {
+                    source_id: asmo,
+                    ability: Box::new(ability),
+                },
+            });
+            let reach =
+                stack_entry_node_reach(state, state.stack.back().expect("Asmo's activation"));
+            let hit = reach
+                .iter()
+                .find(|step| {
+                    acts_on(step, myr)
+                        && matches!(
+                            step.node.effect,
+                            Effect::DealDamage {
+                                amount: QuantityExpr::Fixed { value: 6 },
+                                damage_source: Some(engine::types::ability::DamageSource::Target),
+                                ..
+                            }
+                        )
+                })
+                .expect("Asmo's activation makes the Myr deal 6 damage to itself");
+            // CR 120.3d + CR 702.12b + CR 704.5f: marked damage cannot destroy
+            // the Myr, but the counters reduce its toughness to zero or less.
+            assert_eq!(
+                will_target_die_from_stack(state, myr),
+                torment,
+                "Torment present: {torment}"
+            );
+            assert_eq!(hit.damage_source, Some(myr));
+            assert_eq!(
+                stack_damage_would_result_in_counters(state, None, &TargetRef::Object(myr)),
+                torment,
+                "recipient-wide classification with an unknown dealer"
+            );
+        }
     }
 
     #[test]

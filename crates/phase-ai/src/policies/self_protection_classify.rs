@@ -477,7 +477,7 @@ fn any_stack_harmful_answerable_by_grants(
                 // damage node's amount is not fixed.
                 let lethal = nodes_acting_on(state, *obj_id, is_damage)
                     .iter()
-                    .map(|other| node_damage(state, other.node, obj))
+                    .map(|other| node_damage(state, other, obj))
                     .collect::<Option<Vec<_>>>()
                     .map(|dealt| damage_kills(obj, &dealt, 0));
                 harmful_effect_answerable_by_grants(

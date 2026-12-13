@@ -337,35 +337,37 @@ fn resolve_effect_recipients(
 /// creatures, neither of them fights or deals damage"). A one-sided fight is
 /// half a fight and must gate identically.
 fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<DamageContext> {
-    let bound_id = match ability.context.target_damage_source {
+    match ability.context.target_damage_source {
         // CR 608.2b: the chain descent saw the declared subject pruned.
-        Some(TargetDamageSourceBinding::Illegal) => return None,
-        // The descent prepended the subject, so the positional contract holds:
-        // `targets[0]` IS the subject.
-        Some(TargetDamageSourceBinding::Bound) => match ability.targets.first() {
-            Some(TargetRef::Object(id)) => *id,
-            _ => return None,
-        },
+        Some(TargetDamageSourceBinding::Illegal) => None,
+        Some(TargetDamageSourceBinding::Bound) => {
+            DamageContext::from_source(state, bound_damage_source_id(state, ability)?)
+        }
         // No binding means this clause's target subject is local to the node,
         // rather than inherited from an earlier effect. It is not subject to
         // the battlefield-creature precondition used for a source bound through
         // chain descent; this arm keeps the local-target lookup — first object
         // anywhere in the list, ability source as the last resort — unchanged.
-        None => {
-            return Some(
-                ability
-                    .targets
-                    .iter()
-                    .find_map(|t| match t {
-                        TargetRef::Object(id) => DamageContext::from_source(state, *id),
-                        _ => None,
-                    })
-                    .unwrap_or_else(|| {
-                        DamageContext::fallback(ability.source_id, ability.controller)
-                    }),
-            )
-        }
+        None => Some(
+            ability
+                .targets
+                .iter()
+                .find_map(|target| match target {
+                    TargetRef::Object(id) => DamageContext::from_source(state, *id),
+                    TargetRef::Player(_) => None,
+                })
+                .unwrap_or_else(|| DamageContext::fallback(ability.source_id, ability.controller)),
+        ),
+    }
+}
+
+fn bound_damage_source_id(state: &GameState, ability: &ResolvedAbility) -> Option<ObjectId> {
+    // The descent prepended the subject, so targets[0] is the subject.
+    let Some(TargetRef::Object(bound_id)) = ability.targets.first() else {
+        return None;
     };
+
+    let bound_id = *bound_id;
 
     // CR 400.7 + CR 608.2b: a pinned referent that became a new object is not
     // the object that was chosen, so it deals nothing.
@@ -382,7 +384,7 @@ fn target_damage_source(state: &GameState, ability: &ResolvedAbility) -> Option<
         return None;
     }
 
-    DamageContext::from_source(state, bound_id)
+    Some(bound_id)
 }
 
 /// CR 120.1 + CR 701.14b + CR 702.26b: whether an object named as the SUBJECT of
@@ -1352,6 +1354,56 @@ pub fn damage_would_result_in_counters(
             |object| keywords::has_keyword_kind(object, kind),
         )
     })
+}
+
+/// CR 120.2b: identify the single dealer from a pending node's bound targets.
+pub(super) fn bound_stack_damage_source(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectId> {
+    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+        return None;
+    };
+    match damage_source {
+        None => Some(ability.source_id),
+        Some(DamageSource::Target) => match ability.context.target_damage_source {
+            Some(TargetDamageSourceBinding::Illegal) => None,
+            Some(TargetDamageSourceBinding::Bound) => bound_damage_source_id(state, ability),
+            None => ability
+                .targets
+                .iter()
+                .enumerate()
+                .find_map(|(index, target)| match *target {
+                    TargetRef::Object(id) => Some((index, id)),
+                    TargetRef::Player(_) => None,
+                })
+                .filter(|&(index, id)| {
+                    state.objects.contains_key(&id)
+                        && ability.target_pin_is_current(id, state)
+                        && ability.target_occurrence_is_current(index, state)
+                })
+                .map(|(_, id)| id),
+        },
+        Some(
+            DamageSource::TriggeringSource
+            | DamageSource::EventTarget
+            | DamageSource::Referent { .. }
+            | DamageSource::EachTarget,
+        ) => None,
+    }
+}
+
+/// CR 120.3d: classify pending damage. An unknown dealer supplies no source
+/// keywords, but statics can still change the result for the recipient.
+pub fn stack_damage_would_result_in_counters(
+    state: &GameState,
+    source: Option<ObjectId>,
+    target: &TargetRef,
+) -> bool {
+    source.map_or_else(
+        || classify_damage_result(state, target, None, |_| false),
+        |id| damage_would_result_in_counters(state, id, target, None),
+    )
 }
 
 pub(crate) fn damage_results_in_counters(
