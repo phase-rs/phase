@@ -1316,20 +1316,11 @@ pub(super) fn resume_phase_transition_after_post_replacement(
     drain_pending_phase_transition_progress(state, events);
 }
 
-/// CR 703.4q + CR 616.1: Per-phase APNAP-queue drain. Pops players one at a
-/// time, expires reached retention markers first so those durations
-/// become eligible for ordinary emptying, scans active
-/// step-end mana handlers for that player, builds and dispatches a
-/// `ProposedEvent::EmptyManaPool` through `replace_event`. On `Execute`,
-/// applies decisions and continues. On `NeedsChoice`, sets `state.waiting_for`
-/// and returns — `pending_phase_transition_progress` retains the rest of the
-/// queue so the resume arm can pick up where this paused. When the queue
-/// empties, calls `finish_enter_phase` to complete priority/LKI/PhaseChanged.
 /// CR 106.4 + CR 500.5 + CR 514.3a + CR 603.3b + CR 703.4q: collect and claim
 /// observers of step-end mana-drain events (e.g. Yurlok of Scorch Thrash or
-/// mana burn) at the phase-transition boundary so they join the incoming step's
-/// first batch instead of escaping as unclaimed events into the post-action
-/// pipeline after step-entry trigger placement has already begun.
+/// mana burn) emitted from `start` onward, routing them to the cleanup
+/// deferral queue when entering cleanup and to the turn-based-action trigger
+/// hold otherwise, so they join the incoming step's first batch.
 fn hold_phase_transition_observers(
     state: &mut GameState,
     events: &[GameEvent],
@@ -1361,6 +1352,15 @@ pub(super) fn hold_resumed_phase_transition_observers(
     }
 }
 
+/// CR 703.4q + CR 616.1: Per-phase APNAP-queue drain. Pops players one at a
+/// time, expires reached retention markers first so those durations
+/// become eligible for ordinary emptying, scans active
+/// step-end mana handlers for that player, builds and dispatches a
+/// `ProposedEvent::EmptyManaPool` through `replace_event`. On `Execute`,
+/// applies decisions and continues. On `NeedsChoice`, sets `state.waiting_for`
+/// and returns — `pending_phase_transition_progress` retains the rest of the
+/// queue so the resume arm can pick up where this paused. When the queue
+/// empties, calls `finish_enter_phase` to complete priority/LKI/PhaseChanged.
 pub(super) fn drain_pending_phase_transition_progress(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
