@@ -5576,6 +5576,9 @@ export interface PendingPlayerScopeUnlessPunishmentView {
 export interface TrustedGameStateEnvelope {
   state: GameState;
   precast_shortcut_runtime?: unknown;
+  /** The engine's Undo window the bytes were captured in, omitted while 0. Only
+   *  the engine reads it; the client takes the window from the capture's context. */
+  undo_window?: number;
 }
 
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */

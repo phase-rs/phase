@@ -428,7 +428,16 @@ it("preserves ordinary keyboard Undo in game one, up to the pass that closes its
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 0 } });
   expect(trusted().state.game_number ?? 1).toBe(1);
 
-  // A priority pass closes the window: nothing before it is an Undo step.
+  // The Forest tapped again is the ring's newest step, in the live window.
+  await tapForest(forest);
+  const beforePass = useGameStore.getState();
+  const tapStep = beforePass.stateHistory.at(-1);
+  if (!tapStep) throw new Error("Expected the tap's checkpoint");
+  expect(tapStep.undoWindow).toBe(beforePass.localPosition?.undoWindow);
+  expect(persistedGameStateView(tapStep.state).objects[forest].tapped).toBe(false);
+
+  // A priority pass closes the window: the tap's checkpoint goes with every
+  // older one, and nothing before the pass is an Undo step.
   await act(async () => { await useGameStore.getState().dispatch(pass); });
   expect(trusted().state.waiting_for).toMatchObject({ type: "Priority", data: { player: 1 } });
   expect(useGameStore.getState().stateHistory).toEqual([]);

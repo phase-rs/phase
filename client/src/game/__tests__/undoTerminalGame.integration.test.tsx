@@ -530,10 +530,12 @@ it("does not send a lost Auto-pass pick again once recovery restored the engine"
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.setState({ gameMode: "local" });
   await expect(useGameStore.getState().resumeGame("autopass-recovery-pick", adapter, checkpoint)).resolves.toBe("installed");
-  const scope = useGameStore.getState().localPosition?.scope;
-  if (!scope) throw new Error("Expected a playable local checkpoint scope");
+  const position = useGameStore.getState().localPosition;
+  const scope = position?.scope;
+  if (!position || !scope) throw new Error("Expected a playable local checkpoint scope");
+  // The checkpoint is the installed game, so it is in the engine's live Undo window.
   useGameStore.setState({
-    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    stateHistory: [{ state: checkpoint, scope, undoWindow: position.undoWindow, logSeq: 0 }],
     turnCheckpoints: [{ state: checkpoint, scope }],
   });
   await waitFor(async () => {
@@ -602,10 +604,12 @@ it("settles one Normal pick on Normal after a real recovery restores the Auto-pa
   usePreferencesStore.setState({ animationSpeedMultiplier: 0 });
   useGameStore.setState({ gameMode: "local" });
   await expect(useGameStore.getState().resumeGame("autopass-normal-recovery", adapter, checkpoint)).resolves.toBe("installed");
-  const scope = useGameStore.getState().localPosition?.scope;
-  if (!scope) throw new Error("Expected a playable local checkpoint scope");
+  const position = useGameStore.getState().localPosition;
+  const scope = position?.scope;
+  if (!position || !scope) throw new Error("Expected a playable local checkpoint scope");
+  // The checkpoint is the installed game, so it is in the engine's live Undo window.
   useGameStore.setState({
-    stateHistory: [{ state: checkpoint, scope, logSeq: 0 }],
+    stateHistory: [{ state: checkpoint, scope, undoWindow: position.undoWindow, logSeq: 0 }],
     turnCheckpoints: [{ state: checkpoint, scope }],
   });
   await waitFor(async () => {

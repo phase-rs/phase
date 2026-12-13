@@ -9,10 +9,11 @@ import type {
   GameState,
   InteractionSubmission,
   LocalCheckpoint,
+  PersistedGameState,
   SubmitResult,
   UndoOutcome,
 } from "../../adapter/types";
-import { AdapterError, AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
+import { AdapterError, AdapterErrorCode } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { ChoiceModal } from "../../components/modal/ChoiceModal";
 import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
@@ -21,7 +22,13 @@ import { useAppNotificationStore } from "../../stores/appToastStore";
 import { useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
-import { buildEngineAdapterMock, setMockUndoWindow } from "../../test/factories/engineAdapterFactory";
+import {
+  buildEngineAdapterMock,
+  mockLocalPosition,
+  mockRestoredState,
+  mockTrustedExport,
+  setMockUndoWindow,
+} from "../../test/factories/engineAdapterFactory";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 import {
   abandonPendingDispatches,
@@ -41,31 +48,56 @@ vi.mock("../debugLog", () => ({ debugLog: vi.fn() }));
 const HUMAN = 0;
 const AI_SEAT = 1;
 
-/** The human holds priority throughout; the turn number tells the states apart. */
-function humanToAct(turn: number): GameState {
-  return gameStateFactory
+/** `seat` holds priority on turn 3; the engine's state revision tells the states apart. */
+function seatToAct(seat: number, revision: number): GameState {
+  const state = gameStateFactory
     .withPlayers(HUMAN, AI_SEAT)
-    .onTurn(turn)
+    .onTurn(3)
     .activePlayer(HUMAN)
-    .priority(HUMAN)
+    .priority(seat)
     .build();
+  return { ...state, derived: { ...state.derived, state_revision: revision } };
 }
 
-const BEFORE_FIRST_PASS = setMockUndoWindow(humanToAct(3), 0);
-const AFTER_FIRST_PASS = setMockUndoWindow(humanToAct(4), 1);
-const AFTER_SECOND_PASS = setMockUndoWindow(humanToAct(5), 2);
-/** A game a standing preference has changed; the turn number marks it. */
-const WITH_NEW_STOPS = setMockUndoWindow(humanToAct(6), 3);
-/** The second pass let Lightning Bolt resolve at the AI seat's 3 life: the human won. */
+/**
+ * The human taps a Forest, then Battlefield Forge, for mana (CR 605.3a):
+ * reversible steps, so the engine keeps all three states in one Undo window.
+ */
+const BEFORE_FIRST_TAP = seatToAct(HUMAN, 1);
+const AFTER_FIRST_TAP = seatToAct(HUMAN, 2);
+const AFTER_SECOND_TAP = seatToAct(HUMAN, 3);
+/** A game a standing preference has changed; a preference closes no window. */
+const WITH_NEW_STOPS = seatToAct(HUMAN, 4);
+/** CR 117.3d: the human's pass hands the AI seat priority and closes the window. */
+const AFTER_PASS = setMockUndoWindow(seatToAct(AI_SEAT, 5), 1);
+/** The AI seat's play hands the human priority back, which closes it again. */
+const AFTER_AI_PLAY = setMockUndoWindow(seatToAct(HUMAN, 6), 2);
+/** The human's pass let Lightning Bolt resolve at the AI seat's 3 life: the human won. */
 const GAME_WON = setMockUndoWindow(
   gameStateFactory
     .withPlayers(HUMAN, AI_SEAT)
-    .onTurn(4)
+    .onTurn(3)
     .activePlayer(HUMAN)
     .gameOver(HUMAN)
     .build(),
-  4,
+  1,
 );
+
+/** The engine-authored mana activation of the human's land `objectId`. */
+function tapFor(objectId: number, mana: "Green" | "Red"): GameAction {
+  return {
+    type: "TapLandForMana",
+    data: { selection: {
+      source: { object_id: objectId, incarnation: 1 }, ability_index: null, mana_type: mana,
+      output: { type: "Concrete", data: mana }, atomic_combination: null,
+      restrictions: [], penalty: "None", taps_for_mana: [],
+    } },
+  };
+}
+const FOREST_TAP = tapFor(21, "Green");
+/** Battlefield Forge's {R} deals 1 damage to the human: a life change that animates. */
+const FORGE_TAP = tapFor(22, "Red");
+const PASS: GameAction = { type: "PassPriority" };
 
 function logEntry(text: string): GameLogEntry {
   return {
@@ -80,8 +112,9 @@ function logEntry(text: string): GameLogEntry {
 
 const EARLIER_PLAYS = [logEntry("Player 1 casts Sensei's Divining Top"), logEntry("Player 2 casts Sol Ring")];
 const EARLIER_LINES = ["Player 1 casts Sensei's Divining Top", "Player 2 casts Sol Ring"];
-const FIRST_PASS = logEntry("Player 1 passes for the first time");
-const SECOND_PASS = logEntry("Player 1 passes for the second time");
+const FIRST_TAP = logEntry("Player 1 taps Forest for {G}");
+const SECOND_TAP = logEntry("Player 1 taps Battlefield Forge for {R}");
+const PASSED = logEntry("Player 1 passes priority");
 const AI_PLAY = logEntry("Player 2 casts Lightning Bolt");
 const AI_PROPOSAL: AiActionProposal = {
   token: "bolt",
@@ -97,7 +130,7 @@ const INTERACTION: InteractionSubmission = {
   response: { type: "number", data: { value: 1 } },
 };
 /** Normalizes to an animation step, so the action that carries it waits out a real animation. */
-const LIFE_LOSS: GameEvent = { type: "LifeChanged", data: { player_id: HUMAN, amount: -3 } };
+const LIFE_LOSS: GameEvent = { type: "LifeChanged", data: { player_id: HUMAN, amount: -1 } };
 
 /** The store's log as text, oldest first. */
 function loggedLines(): string[] {
@@ -112,7 +145,7 @@ function loggedLines(): string[] {
  * they were made.
  */
 async function startGame() {
-  let live: GameState = BEFORE_FIRST_PASS;
+  let live: GameState = BEFORE_FIRST_TAP;
   let lastRequest: Promise<unknown> = Promise.resolve();
   function inOrder<Answer>(request: () => Answer | Promise<Answer>): Promise<Answer> {
     const answer = lastRequest.then(request);
@@ -120,17 +153,26 @@ async function startGame() {
     return answer;
   }
 
-  const adapter = buildEngineAdapterMock(BEFORE_FIRST_PASS, {
+  /** The engine's Undo window of `state`. */
+  const windowOf = (state: GameState) => mockLocalPosition(state).undoWindow;
+  /**
+   * The engine's `undo_to_checkpoint` admission, which reads the game it would
+   * replace: an ended game is kept, and so is one whose Undo window an
+   * irreversible action closed after the checkpoint.
+   */
+  const refusal = (restored: PersistedGameState): UndoOutcome | null => {
+    if (live.waiting_for.type === "GameOver") return { status: "gameEnded" };
+    return windowOf(mockRestoredState(restored)) === windowOf(live) ? null : { status: "windowClosed" };
+  };
+
+  const adapter = buildEngineAdapterMock(BEFORE_FIRST_TAP, {
     getState: vi.fn(() => inOrder(() => live)),
-    exportPersistenceState: vi.fn(() =>
-      inOrder(() => JSON.stringify({ state: live, precast_shortcut_runtime: null })),
-    ),
-    // One request that reads the game it would replace, as the engine's
-    // `undo_to_checkpoint` does: an ended game is kept.
+    exportPersistenceState: vi.fn(() => inOrder(() => mockTrustedExport(live))),
     undoToCheckpoint: vi.fn(({ state: restored }: LocalCheckpoint) =>
       inOrder((): UndoOutcome => {
-        if (live.waiting_for.type === "GameOver") return { status: "gameEnded" };
-        live = persistedGameStateView(restored);
+        const refused = refusal(restored);
+        if (refused) return refused;
+        live = mockRestoredState(restored);
         return { status: "restored" };
       }),
     ),
@@ -171,21 +213,23 @@ async function startGame() {
   const aiPlays = (events: GameEvent[]) => {
     adapter.submitAiActionProposal.mockImplementationOnce(() =>
       inOrder(() => {
-        live = AFTER_FIRST_PASS;
+        live = AFTER_AI_PLAY;
         return { status: "applied", result: { events, log_entries: [AI_PLAY] } };
       }),
     );
   };
-  /** The next restore is still running until the test finishes it, or fails it. */
+  /** The next undo request is still running until the test finishes it, or fails it. */
   const restoresSlowly = () => {
     let settle!: { finish: () => void; fail: (error: Error) => void };
     adapter.undoToCheckpoint.mockImplementationOnce(({ state: restored }: LocalCheckpoint) =>
       inOrder(
         () =>
           new Promise<UndoOutcome>((resolve, reject) => {
+            const refused = refusal(restored);
             settle = {
               finish: () => {
-                live = persistedGameStateView(restored);
+                if (refused) return resolve(refused);
+                live = mockRestoredState(restored);
                 resolve({ status: "restored" });
               },
               fail: reject,
@@ -209,27 +253,26 @@ async function startGame() {
 
   /**
    * The engine answers by what is asked rather than in call order: a passing
-   * mode sent by the gameplay preferences sync is held in the live game (so a
-   * restore puts back the mode of its checkpoint), a pass moves the game to the
-   * next scripted state, and so does the AI seat's play. Either keeps the modes.
+   * mode sent by the gameplay preferences sync is held in the live game, the
+   * sync's other preferences change nothing scripted, and a tap or a pass moves
+   * the game to the next scripted state, as the AI seat's play does. Each keeps
+   * the modes, and each state keeps its scripted Undo window.
    */
   const answersByKind = () => {
-    const passes: { next: GameState; entry: GameLogEntry; events: GameEvent[] }[] = [];
+    const steps: { next: GameState; entry: GameLogEntry; events: GameEvent[] }[] = [];
     const aiPlays: { next: GameState; events: GameEvent[] }[] = [];
-    const keepingModes = (next: GameState): GameState => ({
-      ...next,
-      priority_passing_modes: live.priority_passing_modes,
-    });
+    const keepingModes = (next: GameState, modes = live.priority_passing_modes): GameState =>
+      setMockUndoWindow({ ...next, priority_passing_modes: modes }, windowOf(next));
     adapter.submitAction.mockImplementation((action: GameAction, actor: number) =>
       inOrder((): SubmitResult => {
         if (action.type === "SetPriorityPassingMode") {
-          live = { ...live, priority_passing_modes: { ...live.priority_passing_modes, [actor]: action.data.mode } };
+          live = keepingModes(live, { ...live.priority_passing_modes, [actor]: action.data.mode });
           return { events: [] };
         }
-        if (action.type !== "PassPriority") return { events: [] };
-        const pass = passes.shift()!;
-        live = keepingModes(pass.next);
-        return { events: pass.events, log_entries: [pass.entry] };
+        if (action.type !== "TapLandForMana" && action.type !== "PassPriority") return { events: [] };
+        const step = steps.shift()!;
+        live = keepingModes(step.next);
+        return { events: step.events, log_entries: [step.entry] };
       }),
     );
     adapter.submitAiActionProposal.mockImplementation(() =>
@@ -240,15 +283,16 @@ async function startGame() {
       }),
     );
     return {
-      pass: (next: GameState, entry: GameLogEntry, events: GameEvent[] = []) => {
-        passes.push({ next, entry, events });
+      step: (next: GameState, entry: GameLogEntry, events: GameEvent[] = []) => {
+        steps.push({ next, entry, events });
       },
       aiPlay: (next: GameState, events: GameEvent[]) => {
         aiPlays.push({ next, events });
       },
       /** The passing mode the engine holds for `seat` now. */
       passingMode: (seat: number) => live.priority_passing_modes?.[seat],
-      turn: () => live.turn_number,
+      /** The engine's state revision, which tells the scripted states apart. */
+      revision: () => live.derived?.state_revision,
     };
   };
 
@@ -295,45 +339,45 @@ describe("work in flight when Undo is pressed", () => {
     vi.useRealTimers();
   });
 
-  it("adds no log lines or checkpoint for a pass still animating when Undo is clicked", async () => {
+  it("adds no log lines or checkpoint for a tap still animating when Undo is clicked", async () => {
     const { adapter, applies } = await startGame();
 
-    // The first pass is checkpointed and commits at once: it plays no animation.
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The first tap is checkpointed and commits at once: it plays no animation.
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The second pass reaches the engine and waits out its animation. It is
-    // checkpointed too, but its checkpoint lands only when it commits.
-    applies(AFTER_SECOND_PASS, SECOND_PASS, [LIFE_LOSS]);
-    const secondPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The second tap reaches the engine and waits out its damage animation. It
+    // is checkpointed too, but its checkpoint lands only when it commits.
+    applies(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
+    const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
 
-    // Undo takes back the first pass, the one on the ring.
+    // Undo takes back to the checkpoint on the ring, the first tap's.
     render(<UndoButton />);
     fireEvent.click(screen.getByRole("button", { name: /undo/i }));
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
 
-    // The second pass's animation ends after the undo.
+    // The second tap's animation ends after the undo.
     await vi.runAllTimersAsync();
-    await secondPass;
+    await secondTap;
 
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
   });
 
-  it("tells an outcome caller its pass was taken back, at the undo and not when the animation ends", async () => {
+  it("tells an outcome caller its tap was taken back, at the undo and not when the animation ends", async () => {
     const { adapter, applies } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
-    applies(AFTER_SECOND_PASS, SECOND_PASS, [LIFE_LOSS]);
+    applies(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
     const settled: string[] = [];
-    const inFlight = dispatchActionWithOutcome({ type: "PassPriority" }, HUMAN)
+    const inFlight = dispatchActionWithOutcome(FORGE_TAP, HUMAN)
       .then((outcome) => { settled.push("in-flight"); return outcome; });
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
@@ -350,14 +394,19 @@ describe("work in flight when Undo is pressed", () => {
     await vi.runAllTimersAsync();
     expect(settled).toEqual(["queued", "in-flight"]);
     expect(adapter.submitAction).toHaveBeenCalledTimes(2);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
     expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
-  it("adds no log lines for an AI play still animating when Z is pressed", async () => {
-    const { applies, aiPlays } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+  it("leaves an AI play to commit when Z is pressed after the pass that closed the window", async () => {
+    const { adapter, applies, aiPlays } = await startGame();
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+    // CR 117.3d: the pass hands the decision on, which closes the Undo window.
+    applies(AFTER_PASS, PASSED);
+    await dispatchAction(PASS, HUMAN);
+    expect(useGameStore.getState().stateHistory).toEqual([]);
 
     aiPlays([LIFE_LOSS]);
     const play = dispatchAiActionProposal(AI_PROPOSAL);
@@ -367,28 +416,56 @@ describe("work in flight when Undo is pressed", () => {
     render(<KeyboardHarness />);
     pressZ();
     await vi.advanceTimersByTimeAsync(0);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(adapter.undoToCheckpoint).not.toHaveBeenCalled();
 
-    // The play's animation ends after the undo.
     await vi.runAllTimersAsync();
     await play;
+    expect(loggedLines()).toEqual([
+      ...EARLIER_LINES,
+      "Player 1 taps Forest for {G}",
+      "Player 1 passes priority",
+      "Player 2 casts Lightning Bolt",
+    ]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_AI_PLAY);
+  });
 
-    expect(loggedLines()).toEqual(EARLIER_LINES);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+  it("refuses an Undo across an AI play still animating, and lets the play commit", async () => {
+    const { adapter, applies, aiPlays } = await startGame();
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
+
+    // The AI seat's play has closed the engine's window, but its board is not
+    // presented yet: the first tap's checkpoint still looks current.
+    aiPlays([LIFE_LOSS]);
+    const play = dispatchAiActionProposal(AI_PROPOSAL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isDispatchIdle()).toBe(false);
+
+    render(<KeyboardHarness />);
+    pressZ();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
+    await expect(adapter.undoToCheckpoint.mock.results[0].value).resolves.toEqual({ status: "windowClosed" });
+    expect(useGameStore.getState().stateHistory).toEqual([]);
+
+    await vi.runAllTimersAsync();
+    await play;
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}", "Player 2 casts Lightning Bolt"]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_AI_PLAY);
   });
 
   it("takes back a store dispatch the engine is still answering when Z is pressed", async () => {
     const { adapter, applies, appliesSlowly } = await startGame();
 
     // The store's own dispatch (the Pass button, mana payment, most modals)
-    // checkpoints the first pass.
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    // checkpoints the first tap.
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await useGameStore.getState().dispatch(FOREST_TAP);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The engine is still answering the second pass when Z is pressed.
-    const finishSecondPass = appliesSlowly(AFTER_SECOND_PASS, SECOND_PASS);
-    const secondPass = useGameStore.getState().dispatch({ type: "PassPriority" });
+    // The engine is still answering the second tap when Z is pressed.
+    const finishSecondTap = appliesSlowly(AFTER_SECOND_TAP, SECOND_TAP);
+    const secondTap = useGameStore.getState().dispatch(FORGE_TAP);
     await vi.advanceTimersByTimeAsync(0);
 
     render(<KeyboardHarness />);
@@ -396,23 +473,23 @@ describe("work in flight when Undo is pressed", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
 
-    // The engine answers in call order: the second pass, then the restore. So
-    // the pass commits before the undo does, and the undo's commit takes its
+    // The engine answers in call order: the second tap, then the restore. So
+    // the tap commits before the undo does, and the undo's commit takes its
     // log lines and its checkpoint back with the rest of the undone timeline.
-    finishSecondPass();
-    await secondPass;
+    finishSecondTap();
+    await secondTap;
     await vi.advanceTimersByTimeAsync(0);
 
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
   });
 
   it.each([false, true])("Z from the focused chooser undoes its board (confirmation setting %s)", async (confirmActivations) => {
     const { applies } = await startGame();
     usePreferencesStore.setState({ confirmActivations });
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
     // The chooser is open on an object of the board about to be replaced.
@@ -437,41 +514,41 @@ describe("work in flight when Undo is pressed", () => {
     fireEvent.keyDown(option, { key: "z", code: "KeyZ" });
     await vi.advanceTimersByTimeAsync(0);
 
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
   });
 
   it("leaves a play in flight to commit when there is nothing to undo", async () => {
     const { applies } = await startGame();
     expect(useGameStore.getState().stateHistory).toEqual([]);
 
-    applies(AFTER_FIRST_PASS, FIRST_PASS, [LIFE_LOSS]);
-    const pass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP, [LIFE_LOSS]);
+    const tap = dispatchAction(FOREST_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
 
     // A press with an empty ring, such as a second click landing after the
-    // first undo emptied it, must not abandon the pass.
+    // first undo emptied it, must not abandon the tap.
     await undoLastAction();
 
     await vi.runAllTimersAsync();
-    await pass;
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
-    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
+    await tap;
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
   });
 
   it("keeps the game a play still animating has ended when Undo is clicked", async () => {
     const { adapter, applies } = await startGame();
 
-    // The first pass is checkpointed and commits at once.
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The tap is checkpointed and commits at once.
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The second pass ends the game in the engine. Its damage is still
-    // animating, so the store presents the board before it, and the Undo
-    // button is there to press.
-    applies(GAME_WON, SECOND_PASS, [LIFE_LOSS]);
-    const lethalPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The pass ends the game in the engine. Its damage is still animating, so
+    // the store presents the board before it, and the Undo button is there to
+    // press.
+    applies(GAME_WON, PASSED, [LIFE_LOSS]);
+    const lethalPass = dispatchAction(PASS, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
     expect(useGameStore.getState().waitingFor?.type).toBe("Priority");
@@ -482,14 +559,15 @@ describe("work in flight when Undo is pressed", () => {
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
 
     // The engine kept the ended game, so the pass that ended it commits as
-    // usual: the result, its log line and its checkpoint stand.
+    // usual: the result and its log line stand, and the window it closed
+    // leaves no step to take back.
     await vi.runAllTimersAsync();
     await lethalPass;
     expect(useGameStore.getState().gameState).toEqual(GAME_WON);
     expect(loggedLines()).toEqual([
       ...EARLIER_LINES,
-      "Player 1 passes for the first time",
-      "Player 1 passes for the second time",
+      "Player 1 taps Forest for {G}",
+      "Player 1 passes priority",
     ]);
     expect(useGameStore.getState().stateHistory).toHaveLength(0);
     expect(useGameStore.getState().pendingUndoId).toBeNull();
@@ -497,65 +575,66 @@ describe("work in flight when Undo is pressed", () => {
 
   it("still rewinds a game in progress through the same request", async () => {
     const { adapter, applies } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
     await undoLastAction();
 
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
   it("refuses a pass queued before Undo whose turn comes while the undo restores", async () => {
-    const { adapter, applies, aiPlays, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    const { adapter, applies, restoresSlowly } = await startGame();
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The AI's play animates, and the human's pass queues behind it.
-    aiPlays([LIFE_LOSS]);
-    const play = dispatchAiActionProposal(AI_PROPOSAL);
+    // The second tap's damage animates, and the human's pass queues behind it.
+    applies(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
+    const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
-    applies(AFTER_SECOND_PASS, SECOND_PASS);
-    const queuedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_PASS, PASSED);
+    const queuedPass = dispatchAction(PASS, HUMAN);
 
-    // Undo is pressed, and the play's animation ends while the engine is
-    // still restoring, so the queue drains behind the undo's request.
+    // Undo is pressed, and the tap's animation ends while the engine is still
+    // restoring, so the queue drains behind the undo's request.
     const restore = restoresSlowly();
     const undoing = undoLastAction();
     await vi.runAllTimersAsync();
-    await play;
+    await secondTap;
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     restore.finish();
     await undoing;
     await queuedPass;
 
-    // Only the first pass ever reached the engine, and the board, the log and
-    // the ring all show the game it restored.
-    expect(adapter.submitAction).toHaveBeenCalledOnce();
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    // The pass never reached the engine, and the board, the log and the ring
+    // all show the game the undo restored.
+    expect(adapter.submitAction.mock.calls.map(([action]) => action.type)).toEqual(["TapLandForMana", "TapLandForMana"]);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
   });
 
   it("refuses a pass made while the undo restores, even when the read after the restore fails", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
     const restore = restoresSlowly();
     const undoing = undoLastAction();
     await vi.advanceTimersByTimeAsync(0);
     const submitsBefore = adapter.submitAction.mock.calls.length;
 
-    // The player passes again while the restore runs, on the board being
-    // undone. Were it let through, the engine would apply it to the restored
-    // game, and the re-sync after the failed read below would show it with
-    // no line in the log and no checkpoint on the ring.
-    applies(AFTER_SECOND_PASS, SECOND_PASS);
-    const refusedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The player passes while the restore runs, on the board being undone.
+    // Were it let through, the engine would apply it to the restored game, and
+    // the re-sync after the failed read below would show it with no line in
+    // the log.
+    applies(AFTER_PASS, PASSED);
+    const refusedPass = dispatchAction(PASS, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
 
     const read = adapter.getSnapshot.getMockImplementation()!;
@@ -569,21 +648,21 @@ describe("work in flight when Undo is pressed", () => {
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
 
     // The board, the log and the ring agree on the restored game.
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
 
     // Reach guard: once the undo is over, the same pass goes through.
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    await dispatchAction(PASS, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore + 1);
-    expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_PASS);
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the second time"]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_PASS);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes priority"]);
   });
 
   it("refuses a store dispatch and an interaction made while the undo restores", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const submitInteraction = vi.fn(async (): Promise<SubmitResult> => ({ events: [] }));
     adapter.submitInteraction = submitInteraction;
 
@@ -594,7 +673,7 @@ describe("work in flight when Undo is pressed", () => {
 
     // The Pass button, mana payment and most modals submit through the
     // store's own dispatch; engine-authored prompts answer as interactions.
-    const refusedDispatch = useGameStore.getState().dispatch({ type: "PassPriority" });
+    const refusedDispatch = useGameStore.getState().dispatch(FORGE_TAP);
     const refusedInteraction = dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
@@ -605,11 +684,11 @@ describe("work in flight when Undo is pressed", () => {
     await expect(refusedInteraction).resolves.toEqual({ status: "stale" });
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
 
     // Reach guard: once the undo is over, both go through.
-    applies(AFTER_FIRST_PASS, SECOND_PASS);
-    await useGameStore.getState().dispatch({ type: "PassPriority" });
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await useGameStore.getState().dispatch(FOREST_TAP);
     await dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore + 1);
     expect(submitInteraction).toHaveBeenCalledOnce();
@@ -617,8 +696,8 @@ describe("work in flight when Undo is pressed", () => {
 
   it("lets a standing preference through while the undo restores, onto the restored game", async () => {
     const { adapter, applies, appliesPreference, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
     const restore = restoresSlowly();
     const undoing = undoLastAction();
@@ -651,10 +730,10 @@ describe("work in flight when Undo is pressed", () => {
 
   it("ignores a second Undo pressed while the first is restoring", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
-    applies(AFTER_SECOND_PASS, SECOND_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
+    applies(AFTER_SECOND_TAP, SECOND_TAP);
+    await dispatchAction(FORGE_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(2);
 
     const restore = restoresSlowly();
@@ -665,15 +744,15 @@ describe("work in flight when Undo is pressed", () => {
 
     restore.finish();
     await firstUndo;
-    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
     expect(useGameStore.getState().pendingUndoId).toBeNull();
   });
 
   it("commits nothing when the game is torn down while the undo restores", async () => {
     const { applies, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
     const restore = restoresSlowly();
     const undoing = undoLastAction();
@@ -690,8 +769,8 @@ describe("work in flight when Undo is pressed", () => {
 
   it("reports nothing when the game torn down mid-undo fails the restore", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
     const restore = restoresSlowly();
     const undoing = undoLastAction();
@@ -717,17 +796,19 @@ describe("work in flight when Undo is pressed", () => {
     // Reach guard: the sync has sent the standing mode.
     expect(engine.passingMode(HUMAN)).toBe("Standard");
 
-    engine.pass(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
-    // The human's pass closes the Undo window, so the ring is cleared.
-    expect(useGameStore.getState().stateHistory).toHaveLength(0);
+    const ringBefore = useGameStore.getState().stateHistory.length;
+    engine.step(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
+    // The tap is a reversible step: its checkpoint is the ring's newest.
+    expect(useGameStore.getState().stateHistory).toHaveLength(ringBefore + 1);
 
-    // The AI seat's play animates. The human's pass queues behind it.
-    engine.aiPlay(AFTER_SECOND_PASS, [LIFE_LOSS]);
-    const play = dispatchAiActionProposal(AI_PROPOSAL);
+    // The second tap's damage animates. The human's pass queues behind it.
+    engine.step(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
+    const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
-    const queuedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    engine.step(AFTER_PASS, PASSED);
+    const queuedPass = dispatchAction(PASS, HUMAN);
 
     // Undo is pressed, and Full Control is turned on before the engine answers:
     // the sync's send queues behind the animation too.
@@ -735,25 +816,26 @@ describe("work in flight when Undo is pressed", () => {
     const undoing = undoLastAction();
     act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await vi.advanceTimersByTimeAsync(0);
+    expect(adapter.undoToCheckpoint, "the restore has started").toHaveBeenCalledOnce();
     expect(adapter.submitAction).not.toHaveBeenCalledWith(
       { type: "SetPriorityPassingMode", data: { mode: "FullControl" } },
       HUMAN,
     );
 
-    // The engine restores while the play is still animating.
+    // The engine restores while the tap is still animating.
     restore.finish();
     await undoing;
     await vi.runAllTimersAsync();
-    await play;
+    await secondTap;
     await queuedPass;
 
-    // The restored engine holds Full Control, and the queued pass never
-    // reached it.
-    expect(engine.turn()).toBe(BEFORE_FIRST_PASS.turn_number);
+    // The engine holds the restored game with Full Control, and the queued
+    // pass never reached it.
+    expect(engine.revision()).toBe(BEFORE_FIRST_TAP.derived?.state_revision);
     expect(engine.passingMode(HUMAN)).toBe("FullControl");
     expect(
       adapter.submitAction.mock.calls.filter(([action]) => action.type === "PassPriority"),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(loggedLines()).toEqual(EARLIER_LINES);
   });
 
@@ -761,8 +843,8 @@ describe("work in flight when Undo is pressed", () => {
     "leaves the replacement game's transition, queue and rewind count alone when a torn-down game's undo %s",
     async (settles) => {
       const firstGame = await startGame();
-      firstGame.applies(AFTER_FIRST_PASS, FIRST_PASS);
-      await dispatchAction({ type: "PassPriority" }, HUMAN);
+      firstGame.applies(AFTER_FIRST_TAP, FIRST_TAP);
+      await dispatchAction(FOREST_TAP, HUMAN);
       const firstRestore = firstGame.restoresSlowly();
       const firstUndo = undoLastAction();
       await vi.advanceTimersByTimeAsync(0);
@@ -777,7 +859,7 @@ describe("work in flight when Undo is pressed", () => {
       expect(isDispatchIdle()).toBe(false);
       // The pass is bound to the prompt it was made against (CR 117.4), and the
       // AI seat's play moves the game on before the pass's turn comes.
-      const queuedPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+      const queuedPass = dispatchAction(PASS, HUMAN);
       const rewindCount = useGameStore.getState().rewindCount;
 
       // The first game's undo settles while the second game's pass animates.
@@ -794,7 +876,7 @@ describe("work in flight when Undo is pressed", () => {
       // game's undo did not disturb. The pass queued behind it was made against
       // the prompt before the play, so it is dropped, not sent to the new one.
       expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 2 casts Lightning Bolt"]);
-      expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
+      expect(useGameStore.getState().gameState).toEqual(AFTER_AI_PLAY);
       expect(
         secondGame.adapter.submitAction.mock.calls.filter(([action]) => action.type === "PassPriority"),
       ).toHaveLength(0);
@@ -804,8 +886,8 @@ describe("work in flight when Undo is pressed", () => {
 
   it("keeps a newer game's undo in flight when one from a torn-down game settles", async () => {
     const firstGame = await startGame();
-    firstGame.applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    firstGame.applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const firstRestore = firstGame.restoresSlowly();
     const firstUndo = undoLastAction();
     await vi.advanceTimersByTimeAsync(0);
@@ -813,8 +895,8 @@ describe("work in flight when Undo is pressed", () => {
     // The player leaves, starts another game, and presses Undo there too.
     useGameStore.getState().reset();
     const secondGame = await startGame();
-    secondGame.applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    secondGame.applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const secondRestore = secondGame.restoresSlowly();
     const secondUndo = undoLastAction();
     await vi.advanceTimersByTimeAsync(0);
@@ -832,38 +914,38 @@ describe("work in flight when Undo is pressed", () => {
 
   it("shows the engine's own state and reports the error when the restore fails", async () => {
     const { applies, restoreFails } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
 
-    // The second pass reaches the engine and waits out its animation.
-    applies(AFTER_SECOND_PASS, SECOND_PASS, [LIFE_LOSS]);
-    const secondPass = dispatchAction({ type: "PassPriority" }, HUMAN);
+    // The second tap reaches the engine and waits out its animation.
+    applies(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
+    const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
 
-    // The undo abandons the second pass, then its restore fails: the engine
-    // keeps the second pass, which the store never committed.
+    // The undo abandons the second tap, then its restore fails: the engine
+    // keeps the second tap, which the store never committed.
     restoreFails(new Error("restore failed"));
     await undoLastAction();
-    expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_PASS);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_TAP);
     expect(useAppNotificationStore.getState().notification?.description).toBe("restore failed");
     expect(useGameStore.getState().pendingUndoId).toBeNull();
-    // Nothing was undone, so the history is not rewound: the first pass keeps
-    // its line and its checkpoint. The abandoned second pass never committed
+    // Nothing was undone, so the history is not rewound: the first tap keeps
+    // its line and its checkpoint. The abandoned second tap never committed
     // its own, and they are lost.
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
     await vi.runAllTimersAsync();
-    await secondPass;
-    expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_PASS);
+    await secondTap;
+    expect(useGameStore.getState().gameState).toEqual(AFTER_SECOND_TAP);
   });
 
   it("rewinds the log and the ring when the read after a restore fails", async () => {
     const { adapter, applies } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
 
     // The restore succeeds; the snapshot read after it fails.
     const read = adapter.getSnapshot.getMockImplementation()!;
@@ -878,14 +960,14 @@ describe("work in flight when Undo is pressed", () => {
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     expect(loggedLines()).toEqual(EARLIER_LINES);
     expect(useGameStore.getState().stateHistory).toEqual([]);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_PASS);
+    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
     expect(useAppNotificationStore.getState().notification?.description).toBe("snapshot failed");
   });
 
   it("asks for a reload, and leaves the history alone, when the engine loses its state after the restore", async () => {
     const { adapter, applies } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const lost: EngineLostEvent[] = [];
     const stopListening = onEngineLost((event) => lost.push(event));
 
@@ -901,15 +983,15 @@ describe("work in flight when Undo is pressed", () => {
     expect(lost).toEqual([{ reason: "undo", panic: undefined }]);
     expect(useAppNotificationStore.getState().notification).toBeNull();
     // The reload resumes from the saved game; until then nothing is rewound.
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
     expect(useGameStore.getState().pendingUndoId).toBeNull();
   });
 
   it("hands a panic after the restore to the panic triage, and leaves the history alone", async () => {
     const { adapter, applies } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const triaged: EngineLostEvent[] = [];
     const stopNonFatal = onNonFatalPanic((event) => triaged.push(event));
     const stopLost = onEngineLost((event) => triaged.push(event));
@@ -927,16 +1009,16 @@ describe("work in flight when Undo is pressed", () => {
     // keeps the board it showed, and the history that goes with that board.
     expect(triaged).toEqual([{ reason: "undo-panic", panic: "panicked at state.rs" }]);
     expect(useAppNotificationStore.getState().notification).toBeNull();
-    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_PASS);
-    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes for the first time"]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
     expect(useGameStore.getState().pendingUndoId).toBeNull();
   });
 
   it("asks for a reload when the board cannot be read again after a failed restore", async () => {
     const { adapter, applies, restoreFails } = await startGame();
-    applies(AFTER_FIRST_PASS, FIRST_PASS);
-    await dispatchAction({ type: "PassPriority" }, HUMAN);
+    applies(AFTER_FIRST_TAP, FIRST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     const lost: EngineLostEvent[] = [];
     const stopListening = onEngineLost((event) => lost.push(event));
 
