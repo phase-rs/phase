@@ -121,8 +121,8 @@ use super::oracle_target::{
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
-    parse_count_slot, parse_creature_subtype, parse_equal_to_count, parse_mana_symbols,
-    parse_number, split_around, starts_with_possessive, strip_after, CountSlot, TextPair,
+    parse_count_slot, parse_equal_to_count, parse_mana_symbols, parse_number, split_around,
+    starts_with_possessive, strip_after, CountSlot, TextPair,
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
@@ -45645,17 +45645,8 @@ fn parse_card_type_other_than(rest: &str) -> Option<Vec<CoreType>> {
 /// restricted `options` list rather than collapsing to the generic chooser
 /// (a partial candidate set is the whole point — CR 205.3m + CR 607.2d).
 fn parse_creature_type_enumeration(rest: &str) -> Option<Vec<String>> {
-    fn creature_type_word(input: &str) -> nom::IResult<&str, String, OracleError<'_>> {
-        match parse_creature_subtype(input) {
-            Some((canonical, len)) => Ok((&input[len..], canonical)),
-            None => Err(oracle_err(input)),
-        }
-    }
-    fn separator(input: &str) -> nom::IResult<&str, &str, OracleError<'_>> {
-        alt((tag(", or "), tag(", "), tag(" or "))).parse(input)
-    }
     let rest = rest.trim_end_matches('.').trim_end();
-    match all_consuming(nom::multi::separated_list1(separator, creature_type_word)).parse(rest) {
+    match all_consuming(crate::types::text_grammar::parse_creature_subtype_list).parse(rest) {
         Ok((_, items)) if items.len() >= 2 => Some(items),
         _ => None,
     }
