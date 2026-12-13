@@ -14,11 +14,11 @@ use crate::types::ability::{
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActionResult, BatchCompletion, CastOfferKind, ChosenDamageSource, ContinuationXAnnouncement,
-    CopyChosenSelection, CostResume, GameState, LibraryPlacementContinuation,
-    ManaAmountComposition, OutsideGameChoiceSource, PayCostKind, PayableResource,
-    PendingContinuation, PendingPlayerScopeSacrificeCompletion, PersistentAxisMaterialization,
-    WaitingFor, ZoneOpponentChooserPurpose,
+    ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
+    ContinuationXAnnouncement, CopyChosenSelection, CostResume, GameState,
+    LibraryPlacementContinuation, ManaAmountComposition, OutsideGameChoiceSource, PayCostKind,
+    PayableResource, PendingContinuation, PendingPlayerScopeSacrificeCompletion,
+    PersistentAxisMaterialization, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::resolved_commands::{
@@ -1991,6 +1991,7 @@ pub(crate) fn grant_search_found_permission_after_delivery(
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: crate::types::ability::TargetFilter::ParentTarget,
             grantee: crate::types::ability::PermissionGrantee::ParentTargetController,
@@ -2804,6 +2805,7 @@ fn raise_second_dig_keep_choice(
         enter_with_counters: pending.enter_with_counters,
         second_keep: None,
         prior_kept: pending.prior_kept,
+        constraint: None,
     };
     crate::game::zone_pipeline::BatchMoveResult::Done
 }
@@ -6384,6 +6386,7 @@ pub(super) fn handle_resolution_choice(
                 second_keep,
                 prior_kept,
                 source_id: dig_source_id,
+                constraint,
                 ..
             },
             GameAction::SelectCards { cards: kept },
@@ -6423,6 +6426,18 @@ pub(super) fn handle_resolution_choice(
             // at validation entirely whenever `selectable_cards` was empty, so a
             // filtered dig that matched nothing accepted arbitrary object ids.
             validate_dig_selection(&kept, &cards, &selectable_cards)?;
+            // CR 608.2d + CR 202.3: the player can't choose an illegal set. A
+            // whole-set constraint (a total mana value budget; X is 0 in the library,
+            // CR 202.3e) is checked against the whole selection before any card moves.
+            if !effects::choose_from_zone::selection_satisfies_constraint(
+                state,
+                &kept,
+                constraint.as_ref(),
+            ) {
+                return Err(EngineError::InvalidAction(
+                    "dig selection does not satisfy the kept set's constraint".to_string(),
+                ));
+            }
 
             let mut unkept: Vec<_> = cards
                 .iter()
@@ -13726,7 +13741,22 @@ pub(crate) fn run_batch_completion(
             // CR 608.2c + CR 400.7j: retire the structural parent first so the
             // resolving continuation is the stack top for the stamp below.
             let _ = state.take_change_zone_batch_marker(tail.group_id);
-            state.last_effect_count = Some(settled.policy_count);
+            match &tail.count {
+                // CR 608.2c + CR 614.6: an in-leg or single-chain "that many" reads this
+                // population's own arrivals per owner; a member put elsewhere instead never
+                // arrived.
+                ChangeZoneCountPolicy::MassAllMembers => {
+                    effects::publish_paused_change_zone_all_counts(
+                        state,
+                        tail.destination,
+                        &settled.records,
+                    )
+                }
+                ChangeZoneCountPolicy::TargetedArrivals { .. }
+                | ChangeZoneCountPolicy::ChoiceSelected { .. } => {
+                    state.last_effect_count = Some(settled.policy_count)
+                }
+            }
             if let Some(cause) = effects::this_way_cause_for_zone(tail.destination) {
                 effects::stamp_active_player_action_completion(
                     state,
@@ -15985,6 +16015,7 @@ mod tests {
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     invalidation: None,
+                    play_window: None,
                 },
                 target: TargetFilter::ParentTarget,
                 grantee: PermissionGrantee::AbilityController,
@@ -17692,6 +17723,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![white] },
             &mut events,
@@ -17781,6 +17813,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -17827,6 +17860,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             },
             GameAction::SelectCards { cards: vec![keep] },
             &mut events,
@@ -18602,6 +18636,7 @@ mod tests {
                     enter_with_counters: vec![],
                     second_keep: None,
                     prior_kept: vec![],
+                    constraint: None,
                 },
                 GameAction::SelectCards {
                     cards: if keep_first { vec![first] } else { Vec::new() },

@@ -221,9 +221,12 @@ pub(crate) fn parse_leading_conditional_prefix(lower: &str) -> Option<&str> {
         tag::<_, _, OracleError<'_>>("then, if "),
         tag("then if "),
         tag("if "),
-        // CR 508.6 + CR 608.2c: temporal "during any turn <cond>, <body>" gate
-        // (Neyali, Neriv, Boros Strike-Captain) — the head names a turn-scoped
-        // condition rather than "if", but splits and gates identically.
+        // CR 508.6 + CR 601.3: "during any turn <cond>, <body>". The
+        // attack-history window class (Neyali, Neriv, Boros Strike-Captain) is
+        // intercepted earlier by `try_parse_turn_window_play_grant`, which
+        // lowers it to a play window. This prefix remains only as the base
+        // route for window conditions the condition authority does not
+        // recognize (Summon: Brynhildr), whose gate is not a window.
         tag("during any turn "),
         tag("during a turn "),
     ))
@@ -7828,6 +7831,7 @@ pub(crate) fn try_parse_dig_instead_alternative(
         rest_library_position: alt_rest_library_position,
         enter_tapped: alt_enter_tapped,
         enters_attacking: alt_enters_attacking,
+        constraint: alt_constraint,
         ..
     } = alt_continuation
     else {
@@ -7939,6 +7943,14 @@ pub(crate) fn try_parse_dig_instead_alternative(
         // from the base branch it replaces.
         enter_with_counters: prev_enter_with_counters.clone(),
         second_keep: prev_second_keep.clone(),
+        constraint: None,
+    };
+    // CR 608.2d: no printed "instead" alternative carries a budget; fail
+    // closed rather than accept a shape no card exercises.
+    let alt_effect = if alt_constraint.is_some() {
+        super::sequence::unsupported_budgeted_keep_effect()
+    } else {
+        alt_effect
     };
 
     Some(AbilityIr {
@@ -9440,6 +9452,38 @@ pub(super) fn try_routed_nom_condition_as_ability_condition(
     ctx: &mut ParseContext,
 ) -> Option<(AbilityCondition, LeadingConditionRoute)> {
     try_routed_nom_condition_in_scope(text, ctx, ConditionScope::General)
+}
+
+/// The result of lowering a "during any turn <condition>" play-window
+/// condition ([`parse_turn_window_condition`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum TurnWindowCondition {
+    /// The condition's play-time form.
+    Static(StaticCondition),
+    /// The condition authority recognized the text, but on a binding route
+    /// or with no `StaticCondition` form, so it cannot be evaluated per play
+    /// attempt.
+    Unbridgeable,
+}
+
+/// CR 508.6 + CR 601.3: lower a 'during any turn' window condition through the
+/// single condition authority. `None` means the condition is not recognized.
+/// The authority runs on a scratch context so its binding side effects stay
+/// off the caller's context.
+pub(super) fn parse_turn_window_condition(
+    text: &str,
+    ctx: &ParseContext,
+) -> Option<TurnWindowCondition> {
+    let mut scratch = ctx.clone();
+    let (condition, LeadingConditionRoute::General) =
+        try_routed_nom_condition_in_scope(text, &mut scratch, ConditionScope::General)?
+    else {
+        return Some(TurnWindowCondition::Unbridgeable);
+    };
+    Some(ability_condition_to_static_condition(&condition).map_or(
+        TurnWindowCondition::Unbridgeable,
+        TurnWindowCondition::Static,
+    ))
 }
 
 fn try_routed_nom_condition_in_scope(
@@ -18440,27 +18484,163 @@ mod tests {
         }
     }
 
+    /// Walks `root` and its `sub_ability` chain to the first node whose effect
+    /// satisfies `is_match`.
+    fn find_chain_node(
+        root: &AbilityDefinition,
+        is_match: impl Fn(&Effect) -> bool,
+    ) -> Option<&AbilityDefinition> {
+        std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+            .find(|node| is_match(node.effect.as_ref()))
+    }
+
+    /// Asserts `condition` is the converted parent-target check for exactly
+    /// `types`, read with last-known information.
+    fn assert_lki_target_type_gate(condition: &Option<AbilityCondition>, types: &[TypeFilter]) {
+        assert!(
+            matches!(
+                condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    subject_slot: None,
+                    use_lki: true,
+                    filter: TargetFilter::Typed(typed),
+                }) if typed.type_filters == types
+            ),
+            "{condition:?}"
+        );
+    }
+
     #[test]
-    fn mid_ability_triggered_disjunction_preserves_flood_of_mars() {
+    fn mid_ability_triggered_disjunction_converts_flood_of_mars_copy_guard() {
         let parsed = printed_condition_card(
             "The Flood of Mars",
             "Creature",
-            "Water Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
+            "Islandwalk (This creature can't be blocked as long as defending player controls an Island.)\nWater Always Wins — Whenever this creature attacks, put a flood counter on another target creature or land. If it's a creature, it becomes a copy of this creature. If it's a land, it becomes an Island in addition to its other types.",
         );
         let root = parsed.triggers[0].execute.as_ref().expect("attack trigger");
         let copy = root.sub_ability.as_ref().expect("copy rider");
-        assert!(matches!(
-            copy.condition,
-            Some(AbilityCondition::RevealedHasCardType { ref card_types, .. }) if card_types == &[CoreType::Creature]
-        ));
-        assert!(matches!(
-            copy.sub_ability.as_ref().expect("Island rider").condition,
-            Some(AbilityCondition::TargetMatchesFilter { use_lki: true, .. })
-        ));
+        // Reach guard: the gate sits on the copy whose recipient is the target.
+        assert!(
+            matches!(
+                copy.effect.as_ref(),
+                Effect::BecomeCopy {
+                    target: TargetFilter::SelfRef,
+                    recipient: crate::types::ability::CopyRecipient::Untargeted(
+                        TargetFilter::ParentTarget
+                    ),
+                    ..
+                }
+            ),
+            "{copy:?}"
+        );
+        // CR 608.2c + CR 707.2: "If it's a creature" checks the target that
+        // becomes the copy, not a revealed card.
+        assert_lki_target_type_gate(&copy.condition, &[TypeFilter::Creature]);
+        assert_lki_target_type_gate(
+            &copy.sub_ability.as_ref().expect("Island rider").condition,
+            &[TypeFilter::Land],
+        );
         assert!(
             crate::types::confirmed_misparse::ConfirmedMisparses::committed()
                 .get("the flood of mars")
-                .is_some()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn mid_ability_core_type_guard_converts_on_hidden_attachment_slot() {
+        // No printed card gates an attachment on a core type; nearest printed
+        // card is Join the Winning Team (subtype gate). This pins the slot
+        // class beyond the copy recipient.
+        let parsed = printed_condition_card(
+            "Synthetic Hidden Attachment Probe",
+            "Sorcery",
+            "Gain control of target artifact or creature until end of turn. If it's an artifact, attach it to a creature you control.",
+        );
+        let attach = find_chain_node(&parsed.abilities[0], |effect| {
+            matches!(effect, Effect::Attach { .. })
+        })
+        .expect("attach rider");
+        assert!(
+            matches!(
+                attach.effect.as_ref(),
+                Effect::Attach {
+                    attachment: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "{attach:?}"
+        );
+        assert_lki_target_type_gate(&attach.condition, &[TypeFilter::Artifact]);
+    }
+
+    #[test]
+    fn mid_ability_revealed_copy_preserves_deceiver_of_form() {
+        let parsed = printed_condition_card(
+            "Deceiver of Form",
+            "Creature",
+            "({C} represents colorless mana.)\nAt the beginning of combat on your turn, reveal the top card of your library. If a creature card is revealed this way, you may have creatures you control other than this creature become copies of that card until end of turn. You may put that card on the bottom of your library.",
+        );
+        let root = parsed.triggers[0].execute.as_ref().expect("combat trigger");
+        assert!(
+            matches!(root.effect.as_ref(), Effect::RevealTop { .. }),
+            "{root:?}"
+        );
+        let copy = find_chain_node(root, |effect| {
+            matches!(
+                effect,
+                Effect::BecomeCopy {
+                    target: TargetFilter::ParentTarget,
+                    recipient: crate::types::ability::CopyRecipient::Untargeted(
+                        TargetFilter::Typed(_)
+                    ),
+                    ..
+                }
+            )
+        })
+        .expect("mass copy rider");
+        assert!(
+            matches!(
+                copy.condition,
+                Some(AbilityCondition::RevealedHasCardType { ref card_types, .. })
+                    if card_types == &[CoreType::Creature]
+            ),
+            "{copy:?}"
+        );
+    }
+
+    #[test]
+    fn mid_ability_subtype_attach_guard_preserves_join_the_winning_team() {
+        let parsed = printed_condition_card(
+            "Join the Winning Team",
+            "Sorcery",
+            "Gain control of target creature, planeswalker, or equipment until end of turn. Untap that permanent. It gains haste until end of turn. If it's an equipment, attach it to a creature you control. Score one point for your team.\nExile Join the Winning Team.",
+        );
+        let attach = find_chain_node(&parsed.abilities[0], |effect| {
+            matches!(effect, Effect::Attach { .. })
+        })
+        .expect("attach rider");
+        assert!(
+            matches!(
+                attach.effect.as_ref(),
+                Effect::Attach {
+                    attachment: TargetFilter::ParentTarget,
+                    ..
+                }
+            ),
+            "{attach:?}"
+        );
+        assert!(
+            matches!(
+                &attach.condition,
+                Some(AbilityCondition::TargetMatchesFilter {
+                    subject: ObjectScope::Target,
+                    filter: TargetFilter::Typed(typed),
+                    ..
+                }) if typed.type_filters == [TypeFilter::Subtype("Equipment".into())]
+            ),
+            "{attach:?}"
         );
     }
 

@@ -1596,17 +1596,25 @@ pub fn emit_trace_for_candidate(
 /// exactly `count`) leaves this arm byte-identical to its previous behaviour
 /// rather than making it worse.
 fn issued_selection(contract: &AiDecisionContract) -> Option<GameAction> {
-    contract
-        .candidates
-        .iter()
-        .filter_map(|candidate| match &candidate.action {
-            GameAction::SelectCards { cards } => Some((cards.len(), &candidate.action)),
+    smallest_selection(
+        contract
+            .candidates
+            .iter()
+            .map(|candidate| &candidate.action),
+    )
+    .cloned()
+}
+
+fn smallest_selection<'a>(actions: impl Iterator<Item = &'a GameAction>) -> Option<&'a GameAction> {
+    actions
+        .filter_map(|action| match action {
+            GameAction::SelectCards { cards } => Some((cards.len(), action)),
             _ => None,
         })
         .min_by(|(left_len, left), (right_len, right)| {
             left_len.cmp(right_len).then_with(|| left.cmp_stable(right))
         })
-        .map(|(_, action)| action.clone())
+        .map(|(_, action)| action)
 }
 
 /// CR 118.5 + CR 118.12a: a payable zero Mana cost protecting a spell from
@@ -2988,7 +2996,9 @@ pub fn score_candidates_for_parallel_worker(
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
     let state = &*ai_decision_state(state);
-    if has_certified_pact_root(state, ai_player) {
+    // This prompt issues only selections, so Pact preflight would just apply
+    // them all ahead of the deadline-bounded scorer.
+    if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }
 
@@ -3225,6 +3235,19 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
+            root_deadline,
+            root,
+            prompt_answers,
+        );
+    }
+    // Battlefield-entry outcomes are scored on the live resolution prompt.
+    // One pass keeps the evaluation cap and deadline decision-wide.
+    if chooses_battlefield_entries(state) {
+        return score_candidates_core_for_root(
+            root_domain,
+            config,
+            session,
+            (config.search.determinization_samples > 0).then_some(deadline),
             root_deadline,
             root,
             prompt_answers,
@@ -4126,6 +4149,10 @@ fn score_candidates_core_for_root(
         }
     }
 
+    if chooses_battlefield_entries(state) {
+        return score_battlefield_entries(state, ctx.candidates, &mut services);
+    }
+
     let prepared = prepare_payment_candidates(state, ctx.candidates.clone());
     if let Some(seeds) = crate::policies::payment_surplus_seeds(state, &prepared) {
         services.context.payment_surplus.seed(seeds);
@@ -4635,6 +4662,84 @@ fn build_ai_context(state: &GameState, player: PlayerId, config: &AiConfig) -> A
     build_ai_context_with_session(state, player, config, AiSession::arc_from_game(state))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Lets a chooser test expire the scoring budget between settled outcomes.
+    static ENTRY_OUTCOMES_BEFORE_EXPIRY: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn score_battlefield_entries(
+    state: &GameState,
+    mut candidates: Vec<engine::ai_support::CandidateAction>,
+    services: &mut PlannerServices<'_>,
+) -> Vec<(GameAction, f64)> {
+    // Keep the floor finite for consumers that serialize scores as JSON.
+    const UNEVALUATED_SCORE: f64 = eval::LOSS_SCORE * 2.0;
+
+    candidates.sort_by(|a, b| a.action.cmp_stable(&b.action));
+    let mut scored = Vec::with_capacity(candidates.len());
+    let mut settled = false;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        #[cfg(test)]
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| {
+            if left.get() == Some(0) {
+                services.deadline = engine::util::Deadline::after(0);
+            }
+        });
+        let score = if index < engine::ai_support::DISTINCT_NAME_CANDIDATE_CAP
+            && !services.deadline.expired()
+        {
+            // This application validates the issued selection and gives us its successor.
+            let Some(successor) = services.apply_candidate(state, &candidate) else {
+                continue;
+            };
+            let score = services.evaluate_entry_outcome(&successor);
+            if services.deadline.expired() {
+                UNEVALUATED_SCORE
+            } else {
+                #[cfg(test)]
+                ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(left.get().map(|n| n - 1)));
+                settled = true;
+                score
+            }
+        } else {
+            UNEVALUATED_SCORE
+        };
+        scored.push((candidate.action, score));
+    }
+    if !settled {
+        // When no outcome settled, prefer the same smallest issued selection
+        // as the chooser fallback. An unevaluated choice cannot outrank a
+        // settled outcome when we have one.
+        let fallback = smallest_selection(scored.iter().map(|(action, _)| action));
+        if let Some(index) = scored
+            .iter()
+            .position(|(action, _)| fallback.is_some_and(|pick| pick.cmp_stable(action).is_eq()))
+        {
+            scored[index].1 = eval::LOSS_SCORE - 1.0;
+        }
+    }
+    scored
+}
+
+fn chooses_battlefield_entries(state: &GameState) -> bool {
+    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+        return false;
+    };
+    state.active_ability_continuation().is_some_and(|pending| {
+        pending.chain.source_id == *source_id
+            && matches!(
+                pending.chain.effect,
+                engine::types::ability::Effect::ChangeZone {
+                    destination: engine::types::zones::Zone::Battlefield,
+                    target: engine::types::ability::TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+    })
+}
+
 /// Handle deterministic decisions that don't benefit from search or parallelism.
 /// Returns `Some(action)` for special cases, `None` to proceed to scoring.
 ///
@@ -4843,9 +4948,31 @@ pub(crate) fn deterministic_choice(
         selectable_cards,
         keep_count,
         up_to,
+        constraint,
         ..
     } = &state.waiting_for
     {
+        // CR 608.2d: a whole-set constraint (a total mana value budget) makes a
+        // top-N pick illegal in general. Rank the engine-issued selections, which
+        // already satisfy it, by total intrinsic value; stable sort keeps engine
+        // order on ties, so an all-worthless pool still answers the empty set.
+        if constraint.is_some() {
+            let mut scored: Vec<_> = issued_selections(actions)
+                .map(|cards| {
+                    (
+                        cards,
+                        cards
+                            .iter()
+                            .map(|id| intrinsic_value(state, *id))
+                            .sum::<f64>(),
+                    )
+                })
+                .collect();
+            scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
+            return scored.first().map(|(cards, _)| GameAction::SelectCards {
+                cards: cards.to_vec(),
+            });
+        }
         if selectable_cards.is_empty() {
             return Some(GameAction::SelectCards { cards: Vec::new() });
         }
@@ -5059,6 +5186,10 @@ pub(crate) fn deterministic_choice(
 
     // CR 608.2d: ChooseFromZoneChoice — select cards from a tracked set.
     if let WaitingFor::ChooseFromZoneChoice { player, .. } = &state.waiting_for {
+        if chooses_battlefield_entries(state) {
+            return None;
+        }
+
         // The search optimizes for `ai_player`, so a choice made by any other
         // player is an opponent's (they pick the highest-value cards for
         // themselves; the AI picks the lowest when choosing for itself).
@@ -10360,6 +10491,91 @@ mod tests {
             !out.is_empty(),
             "K-sample ensemble must return a floor, never empty"
         );
+    }
+
+    #[test]
+    fn battlefield_entry_chooser_settles_once_when_deadline_expires_mid_scoring() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        let mana = [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana.to_vec());
+        scenario.with_library_top(P0, &["Plains"]);
+        scenario.with_library_top(P1, &["Plains"]);
+        let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, db);
+        let plains = scenario.add_real_card(P0, "Plains", Zone::Graveyard, db);
+        scenario.add_real_card(P0, "Phage the Untouchable", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: eerie,
+                card_id: runner.state().objects[&eerie].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Eerie");
+        runner.resolve_top();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.len() > 2);
+
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.determinization_samples = 3;
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        ROOT_SEARCH_DEADLINES.with_borrow_mut(Vec::clear);
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(Some(2)));
+        let before = engine::game::perf_counters::zone_selection_simulations();
+        let chosen = choose_action(
+            runner.state(),
+            P0,
+            &config,
+            &mut SmallRng::seed_from_u64(42),
+        );
+        let applications = engine::game::perf_counters::zone_selection_simulations() - before;
+        let remaining = ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.replace(None));
+        assert_eq!(
+            remaining,
+            Some(0),
+            "the deadline must expire after two outcomes"
+        );
+        assert_eq!(ROOT_SEARCH_DEADLINES.with_borrow(Vec::len), 1);
+        assert_eq!(applications, 2);
+        let action = chosen.expect("the chooser must answer after partial scoring");
+        assert!(contract.contains_action(runner.state(), &action));
+        assert_eq!(
+            action,
+            GameAction::SelectCards {
+                cards: vec![plains]
+            }
+        );
+        runner
+            .act(action)
+            .expect("the selected outcome must be legal");
+        runner.advance_until_stack_empty();
+        assert!(runner
+            .state()
+            .battlefield
+            .iter()
+            .any(|id| { runner.state().objects[id].name == "Plains" }));
+        assert!(engine::game::players::is_alive(runner.state(), P0));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     #[test]
@@ -18633,6 +18849,7 @@ mod tests {
             enter_with_counters: vec![],
             second_keep: None,
             prior_kept: vec![],
+            constraint: None,
         };
 
         let config = create_config(AiDifficulty::VeryHard, Platform::Native);
@@ -18641,6 +18858,150 @@ mod tests {
                 cards.is_empty(),
                 "up_to Dig over a worthless pool must take nothing, got {cards:?}"
             ),
+            other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
+        }
+    }
+
+    /// A library card for the budgeted dig below: `power` is `Some` for a
+    /// creature (positive `intrinsic_value`), `None` for an artifact.
+    fn budget_library_card(state: &mut GameState, mana_value: u32, power: Option<i32>) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            P0,
+            "Library card".to_string(),
+            Zone::Library,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.mana_cost = ManaCost::generic(mana_value);
+        match power {
+            Some(power) => {
+                obj.card_types.core_types.push(CoreType::Creature);
+                obj.power = Some(power);
+                obj.toughness = Some(power);
+            }
+            None => obj.card_types.core_types.push(CoreType::Artifact),
+        }
+        id
+    }
+
+    /// Resolves a look-at-three, put-any-number-onto-the-battlefield dig over
+    /// two 3-mana-value creatures and a 1-mana-value artifact, with an optional
+    /// whole-set constraint.
+    fn budget_dig_state(
+        constraint: Option<engine::types::ability::ChooseFromZoneConstraint>,
+    ) -> (GameState, Vec<ObjectId>) {
+        let mut state = make_state();
+        let source_card = CardId(state.next_object_id);
+        let source = create_object(
+            &mut state,
+            source_card,
+            P0,
+            "Dig source".to_string(),
+            Zone::Battlefield,
+        );
+        let pool = vec![
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 3, Some(3)),
+            budget_library_card(&mut state, 1, None),
+        ];
+        let dig = ResolvedAbility::new(
+            Effect::Dig {
+                player: TargetFilter::Controller,
+                count: QuantityExpr::Fixed { value: 3 },
+                destination: Some(Zone::Battlefield),
+                keep_count: Some(u32::MAX),
+                keep_count_expr: None,
+                up_to: true,
+                filter: TargetFilter::Any,
+                rest_destination: Some(Zone::Library),
+                rest_remainder: engine::types::ability::DigRestRemainder::Route,
+                rest_split_top_count: None,
+                rest_order: engine::types::ability::DigRestOrder::Random,
+                reveal: false,
+                enter_tapped: false,
+                enters_attacking: false,
+                source: engine::types::ability::DigSource::Library,
+                enter_with_counters: vec![],
+                second_keep: None,
+                constraint,
+            },
+            Vec::new(),
+            source,
+            P0,
+        );
+        engine::game::effects::resolve_ability_chain(&mut state, &dig, &mut Vec::new(), 0)
+            .expect("the resolver must park the dig keep");
+        assert!(matches!(state.waiting_for, WaitingFor::DigChoice { .. }));
+        (state, pool)
+    }
+
+    /// CR 608.2d + CR 202.3: a dig keep under a total mana value budget is
+    /// answered from the engine-issued domain. The top-N heuristic would keep
+    /// all three cards (total 7), which the decision contract refuses.
+    #[test]
+    fn dig_choice_under_a_budget_answers_from_the_issued_domain() {
+        let budget = engine::types::ability::ChooseFromZoneConstraint::TotalManaValue {
+            comparator: engine::types::ability::Comparator::LE,
+            value: 4,
+        };
+        let (mut state, pool) = budget_dig_state(Some(budget));
+        for &id in &pool[..2] {
+            assert!(
+                crate::card_value::intrinsic_value(&state, id) > 0.1,
+                "fixture premise: the creatures are worth keeping"
+            );
+        }
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        let action = deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        )
+        .expect("the AI must answer the budgeted keep");
+        let GameAction::SelectCards { cards } = &action else {
+            panic!("expected SelectCards, got {action:?}");
+        };
+        assert!(!cards.is_empty(), "a worthwhile legal set exists");
+        let total: u32 = cards
+            .iter()
+            .map(|id| state.objects[id].effective_mana_value())
+            .sum();
+        assert!(total <= 4, "kept {cards:?} with total mana value {total}");
+        assert!(AiDecisionContract::issue(&state, P0).contains_action(&state, &action));
+        let kept = cards.clone();
+        engine::game::engine::apply_as_current(&mut state, action)
+            .expect("the engine must accept the budgeted keep");
+        assert!(kept
+            .iter()
+            .all(|id| state.objects[id].zone == Zone::Battlefield));
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    /// Sibling: without a budget the top-N heuristic is unchanged and keeps
+    /// every card.
+    #[test]
+    fn dig_choice_without_a_budget_still_keeps_the_top_cards() {
+        let (state, pool) = budget_dig_state(None);
+        let config = create_config(AiDifficulty::VeryHard, Platform::Native);
+        match deterministic_choice(
+            &state,
+            P0,
+            &config,
+            &engine::ai_support::legal_actions(&state),
+            None,
+        ) {
+            Some(GameAction::SelectCards { mut cards }) => {
+                cards.sort();
+                let mut pool = pool;
+                pool.sort();
+                assert_eq!(cards, pool);
+            }
             other => panic!("expected SelectCards from the DigChoice arm, got {other:?}"),
         }
     }
@@ -18765,6 +19126,7 @@ mod tests {
                 enter_with_counters: vec![],
                 second_keep: None,
                 prior_kept: vec![],
+                constraint: None,
             }
         });
         push("SurveilChoice", &|state| WaitingFor::SurveilChoice {
@@ -19846,6 +20208,7 @@ mod tests {
                     ability_index: Some(0),
                     rules_execution_node: None,
                     ability_snapshot: Some(ability),
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -20062,6 +20425,7 @@ mod tests {
             source: engine::types::ability::DigSource::Library,
             enter_with_counters: vec![],
             second_keep: None,
+            constraint: None,
         });
         let spell_id = builder.id();
         let mut runner = scenario.build();

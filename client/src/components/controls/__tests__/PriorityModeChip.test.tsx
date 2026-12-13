@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameAction } from "../../../adapter/types.ts";
+import type { GameAction, PriorityPassingMode } from "../../../adapter/types.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { useGameplayPreferencesSync } from "../../../hooks/useGameplayPreferencesSync.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -23,10 +23,20 @@ const APPROVED_DESCRIPTIONS: Record<(typeof PRIORITY_PASSING_MODES)[number], str
   FullControl: "Stops every time you receive priority.",
   Standard: "Stops when you can act and at your phase stops.",
   SkipLowUseWindows:
-    "Also skips empty-stack upkeep, draw and end steps on every turn, even with an instant or ability to use. Phase stops still apply.",
+    "Skips empty upkeep, draw and end steps, even if you could act. Phase stops still apply.",
   AutoPass:
-    "Passes every priority window, including responses to your opponents’ spells and abilities. It stops only for decisions the game requires of you, or until you switch it off.",
+    "Passes until your next turn begins, then your previous mode returns.",
 };
+
+/** Put the local seat on `mode`: a saved base mode, or a live engine Auto-pass. */
+function show(mode: PriorityPassingMode) {
+  act(() => {
+    usePreferencesStore.setState({ priorityPassingMode: mode === "AutoPass" ? "Standard" : mode });
+    useGameStore.setState({
+      gameState: buildGameState(mode === "AutoPass" ? { priority_passing_modes: { 0: "AutoPass" } } : {}),
+    });
+  });
+}
 
 function trigger() {
   return screen.getByRole("button", { name: /^Priority control:/ });
@@ -64,7 +74,8 @@ describe("PriorityModeChip", () => {
   it("explains each mode with the approved English text, on the chip and in the menu", () => {
     render(<PriorityModeChip />);
     for (const mode of PRIORITY_PASSING_MODES) {
-      act(() => usePreferencesStore.setState({ priorityPassingMode: mode }));
+      show(mode);
+      expect(trigger().getAttribute("aria-label")).toBe(`Priority control: ${NAMES[mode]}`);
       expect(trigger()).toHaveAccessibleDescription(APPROVED_DESCRIPTIONS[mode]);
     }
     fireEvent.click(trigger());
@@ -92,7 +103,7 @@ describe("PriorityModeChip", () => {
       expect(row).toHaveAccessibleDescription();
     }
     expect(rows[2]).toHaveTextContent("Phase stops still apply.");
-    expect(rows[3]).toHaveTextContent("including responses to your opponents’ spells and abilities");
+    expect(rows[3]).toHaveTextContent("until your next turn begins, then your previous mode returns");
   });
 
   it.each(PRIORITY_PASSING_MODES)("selects %s, announces its explanation, closes and returns focus", (mode) => {
@@ -100,7 +111,14 @@ describe("PriorityModeChip", () => {
     render(<PriorityModeChip />);
     fireEvent.click(trigger());
     fireEvent.click(screen.getByRole("menuitemradio", { name: NAMES[mode] }));
-    expect(usePreferencesStore.getState().priorityPassingMode).toBe(mode);
+    if (mode === "AutoPass") {
+      // Auto-pass is never saved: it is a request for the engine.
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+      expect(useGameStore.getState().priorityModeRequest).toMatchObject({ mode, sent: false });
+    } else {
+      expect(usePreferencesStore.getState().priorityPassingMode).toBe(mode);
+      expect(useGameStore.getState().priorityModeRequest).toBeNull();
+    }
     expect(trigger()).toHaveAccessibleName(`Priority control: ${NAMES[mode]}`);
     expect(trigger()).toHaveAccessibleDescription();
     expect(trigger()).toHaveFocus();
@@ -115,6 +133,46 @@ describe("PriorityModeChip", () => {
     expect(trigger()).toHaveAccessibleName("Priority control: Full control");
     fireEvent.click(trigger());
     expect(screen.getByRole("menuitemradio", { name: "Full control" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("shows a live engine Auto-pass and falls back to the saved mode once the engine ends it", () => {
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    useGameStore.setState({ gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }) });
+    render(<PriorityModeChip />);
+    expect(trigger().getAttribute("aria-label")).toBe("Priority control: Auto-pass");
+    expect(trigger()).toHaveAccessibleName("Priority control: Auto-pass");
+
+    act(() => useGameStore.setState({ gameState: buildGameState() }));
+
+    expect(trigger().getAttribute("aria-label")).toBe("Priority control: Full control");
+    expect(trigger()).toHaveAccessibleName("Priority control: Full control");
+    expect(useGameStore.getState().priorityModeRequest).toBeNull();
+  });
+
+  it("asks the engine to end Auto-pass when the already saved mode is picked", () => {
+    useGameStore.setState({ gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }) });
+    render(<PriorityModeChip />);
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Normal" }));
+    expect(useGameStore.getState().priorityModeRequest).toMatchObject({ mode: "Standard", sent: false });
+    expect(trigger()).toHaveAccessibleName("Priority control: Normal");
+  });
+
+  it("sends nothing when Auto-pass is picked while it is already live", () => {
+    useGameStore.setState({ gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }) });
+    render(<PriorityModeChip />);
+    fireEvent.click(trigger());
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Auto-pass" }));
+    expect(useGameStore.getState().priorityModeRequest).toBeNull();
+    expect(trigger().getAttribute("aria-label")).toBe("Priority control: Auto-pass");
+    expect(trigger()).toHaveAccessibleName("Priority control: Auto-pass");
+  });
+
+  it("shows a guest its own mode while another seat is on Auto-pass", () => {
+    useGameStore.setState({ gameMode: "p2p-join", gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }) });
+    useMultiplayerStore.setState({ activePlayerId: 1 });
+    render(<PriorityModeChip />);
+    expect(trigger()).toHaveAccessibleName("Priority control: Normal");
   });
 
   it("keeps activation and Escape local; supports arrows, Home, End and Tab", () => {

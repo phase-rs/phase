@@ -1,0 +1,6 @@
+{
+  "surfaces": [
+    "draft"
+  ],
+  "reason": "Bind ordinary P2P Draft and Sealed submissions, private owner revisions, and recoverable room launches to accepted copies"
+}

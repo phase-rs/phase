@@ -1,12 +1,13 @@
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
+use engine::database::removed_cards::is_removed_offensive_card;
 use engine::types::card_printing::CardPrinting;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 use crate::pack_source::PackSource;
 use crate::set_pool::{
-    LimitedSetPool, PackVariant, SheetCard, SheetDefinition, WeightedSheetChoice,
+    LimitedSetPool, PackSlot, PackVariant, SheetCard, SheetDefinition, WeightedSheetChoice,
 };
 use crate::types::{entry_for_pack, DraftCardInstance, DraftError, DraftPack};
 
@@ -246,7 +247,7 @@ impl PackGenerator {
     /// Largest non-foil, non-empty sheet referenced by `variant` — the sheet to
     /// pull a replacement card from when another slot's sheet came up short.
     /// The last reference wins when eligible sheets have the same row count.
-    pub fn backfill_sheet<'a>(
+    fn backfill_sheet<'a>(
         pool: &'a LimitedSetPool,
         variant: &PackVariant,
     ) -> Option<(&'a str, &'a SheetDefinition)> {
@@ -258,6 +259,183 @@ impl PackGenerator {
             .filter(|(_, sheet)| !sheet.foil && !sheet.cards.is_empty())
             .max_by_key(|(_, sheet)| sheet.cards.len())
             .map(|(name, sheet)| (name.as_str(), sheet))
+    }
+}
+
+/// Catalog exclusion for a set pool. It lives beside the generator because
+/// its validation mirrors the generator's draw modes and backfill choice.
+impl LimitedSetPool {
+    /// Remove every officially removed card (`engine::database::removed_cards`)
+    /// from this pool's prints and booster sheets, then prove each sheet the
+    /// removal changed can still fill the slots that draw from it. Every path
+    /// that turns a pool into packs calls this: generation, native server load,
+    /// and draft-wasm admission. Unchanged sheets are not re-validated, so a
+    /// clean pool returns `Ok` untouched.
+    pub fn exclude_removed_cards(&mut self) -> Result<(), String> {
+        self.prints
+            .retain(|print| !is_removed_offensive_card(&print.name));
+        let mut changed = BTreeSet::new();
+        for (name, sheet) in &mut self.sheets {
+            let original_len = sheet.cards.len();
+            sheet
+                .cards
+                .retain(|card| !is_removed_offensive_card(&card.name));
+            if sheet.cards.len() == original_len {
+                continue;
+            }
+            sheet.total_weight = sheet
+                .cards
+                .iter()
+                .try_fold(0u64, |total, card| total.checked_add(card.weight))
+                .ok_or_else(|| format!("Sheet {name} has overflowing weights"))?;
+            changed.insert(name.clone());
+        }
+        validate_pruned_sheets(self, &changed)
+    }
+}
+
+fn validate_pruned_sheets(pool: &LimitedSetPool, changed: &BTreeSet<String>) -> Result<(), String> {
+    if changed.is_empty() {
+        return Ok(());
+    }
+    for name in changed {
+        if pool.sheets[name].cards.is_empty() {
+            return Err(format!("Sheet {name} is empty"));
+        }
+    }
+
+    let references_changed = |slot: &PackSlot| {
+        slot.choices
+            .iter()
+            .any(|choice| changed.contains(choice.sheet.as_str()))
+    };
+    if let Some(slot) = pool
+        .pack_variants
+        .iter()
+        .flat_map(|variant| &variant.contents)
+        .find(|slot| references_changed(slot))
+    {
+        let total: u64 = pool
+            .pack_variants
+            .iter()
+            .map(|variant| u64::from(variant.weight))
+            .sum();
+        if total == 0 || total != u64::from(pool.pack_variants_total_weight) {
+            return Err(format!(
+                "Invalid pack variant weights for slot {}",
+                slot.slot
+            ));
+        }
+    }
+
+    for variant in pool
+        .pack_variants
+        .iter()
+        .filter(|variant| variant.weight > 0 && variant.contents.iter().any(references_changed))
+    {
+        for slot in variant
+            .contents
+            .iter()
+            .filter(|slot| references_changed(slot))
+        {
+            let sole_choice = slot.choices.len() == 1;
+            if !sole_choice && slot.choices.iter().all(|choice| choice.weight == 0) {
+                return Err(format!("Slot {} has no positive choice weights", slot.slot));
+            }
+            for choice in slot
+                .choices
+                .iter()
+                .filter(|choice| sole_choice || choice.weight > 0)
+            {
+                if changed.contains(choice.sheet.as_str())
+                    && !pruned_sheet_fills_slot(&pool.sheets[&choice.sheet], slot.count)
+                {
+                    return Err(format!(
+                        "Sheet {} cannot fill slot {} ({} cards)",
+                        choice.sheet, slot.slot, slot.count
+                    ));
+                }
+            }
+        }
+        validate_pruned_backfill(pool, variant)?;
+    }
+    Ok(())
+}
+
+fn validate_pruned_backfill(pool: &LimitedSetPool, variant: &PackVariant) -> Result<(), String> {
+    let Some((name, backfill)) = PackGenerator::backfill_sheet(pool, variant) else {
+        return Ok(());
+    };
+
+    let available: BTreeSet<_> = backfill
+        .cards
+        .iter()
+        .filter(|card| card.weight > 0)
+        .map(|card| (card.set_code.as_str(), card.collector_number.as_str()))
+        .collect();
+    let mut needs_backfill = false;
+    let mut required = 0;
+    for slot in &variant.contents {
+        let count = usize::from(slot.count);
+        // Bound the demand per slot across every selectable sheet. Direct
+        // draws from any sheet can consume backfill identities, including foil
+        // draws of the same printing and draws from earlier slots.
+        required += slot
+            .choices
+            .iter()
+            .filter(|choice| slot.choices.len() == 1 || choice.weight > 0)
+            .map(|choice| {
+                let Some(sheet) = pool.sheets.get(&choice.sheet) else {
+                    needs_backfill |= count > 0;
+                    return count;
+                };
+                let positive = sheet.cards.iter().filter(|card| card.weight > 0);
+                let drawn = if sheet.fixed {
+                    // Weights are wire-supplied u64s (draft-wasm admits client
+                    // pools) and usize is 32 bits on wasm32. Saturate rather
+                    // than truncate or overflow: `drawn` only feeds
+                    // `count.saturating_sub(drawn)` and `drawn.min(overlap)`,
+                    // so any total past those bounds yields the same result.
+                    positive.clone().fold(0usize, |total, card| {
+                        total.saturating_add(usize::try_from(card.weight).unwrap_or(usize::MAX))
+                    })
+                } else if sheet.allow_duplicates && positive.clone().next().is_some() {
+                    count
+                } else {
+                    count.min(positive.clone().count())
+                };
+                let deficit = count.saturating_sub(drawn);
+                needs_backfill |= deficit > 0;
+                let overlap = sheet
+                    .cards
+                    .iter()
+                    .filter(|card| {
+                        available
+                            .contains(&(card.set_code.as_str(), card.collector_number.as_str()))
+                    })
+                    .count();
+                deficit + drawn.min(overlap)
+            })
+            .max()
+            .unwrap_or_default();
+    }
+    if needs_backfill && required > available.len() {
+        return Err(format!("Sheet {name} cannot backfill pack variant"));
+    }
+    Ok(())
+}
+
+// Mirror the generator's three draw modes. Each slot must fill independently
+// because backfill can run out of distinct printings.
+fn pruned_sheet_fills_slot(sheet: &SheetDefinition, count: u8) -> bool {
+    if sheet.fixed {
+        sheet.total_weight == u64::from(count)
+    } else if count == 0 {
+        true
+    } else if sheet.allow_duplicates {
+        sheet.total_weight > 0
+    } else {
+        sheet.cards.iter().filter(|card| card.weight > 0).count() >= usize::from(count)
     }
 }
 
@@ -1105,6 +1283,42 @@ mod tests {
         let mut rng = ChaCha8Rng::seed_from_u64(1);
 
         assert_eq!(select_sheet_cards(&mut rng, &sheet, 3), vec![0, 0, 1]);
+    }
+
+    #[test]
+    fn pruned_backfill_saturates_fixed_sheet_weights_past_usize() {
+        let mut pool = test_pool();
+        pool.sheets
+            .get_mut("common")
+            .unwrap()
+            .cards
+            .push(SheetCard {
+                name: "Crusade".to_string(),
+                ..make_sheet_cards("TST_removed", "TST", 1, Rarity::Common, 1).remove(0)
+            });
+        pool.sheets.get_mut("common").unwrap().total_weight = 21;
+        // An unchanged fixed sheet whose weights sum past `usize::MAX` on any
+        // target; the removal in "common" makes validation reach it.
+        let mut fixed_cards = make_sheet_cards("TST_fixed", "TST", 2, Rarity::Common, 1);
+        fixed_cards[0].weight = u64::MAX;
+        pool.sheets.insert(
+            "fixed".to_string(),
+            SheetDefinition {
+                total_weight: u64::MAX,
+                fixed: true,
+                cards: fixed_cards,
+                ..Default::default()
+            },
+        );
+        pool.pack_variants[0].contents.push(PackSlot {
+            slot: "fixed".to_string(),
+            count: 7,
+            choices: single_choice("fixed"),
+        });
+
+        assert_eq!(pool.exclude_removed_cards(), Ok(()));
+        assert_eq!(pool.sheets["common"].cards.len(), 20);
+        assert_eq!(pool.sheets["common"].total_weight, 20);
     }
 
     #[test]
