@@ -476,6 +476,11 @@ for (const banner of BANNER_CASES) {
       // The ray really does overshoot the board while it plays, so only its clip keeps it there.
       expect(frames.some((frame) => frame.rayRight > frame.boardRight + 1 || frame.rayLeft < frame.boardLeft - 1)).toBe(true);
       expect(frames.every((frame) => frame.visibleLeft >= frame.boardLeft - 0.5 && frame.visibleRight <= frame.boardRight + 0.5)).toBe(true);
+      // ... and it bursts from the board's middle: a ray centred on the window would be cut by the same clip.
+      const rayOffCentre = frames.map((frame) => Math.abs((frame.rayLeft + frame.rayRight) / 2 - (frame.boardLeft + frame.boardRight) / 2));
+      expect(Math.max(...rayOffCentre), "light ray midpoint off the board's midpoint").toBeLessThanOrEqual(1);
+      // The dimming still covers the window, the docked log included.
+      expect(frames.every((frame) => frame.dimWidth >= frame.viewport - 1)).toBe(true);
       // The production event supplies a turn number, so the "TURN N" subtitle is on screen too, and the headline
       // is found beside it in every frame of the banner (a missing one has no bounds).
       expect(frames.some((frame) => frame.subtitle)).toBe(true);
@@ -488,6 +493,10 @@ for (const banner of BANNER_CASES) {
       const settled = frames.filter((frame) => Math.abs(frame.scale - 1) <= 0.01);
       expect(settled.length).toBeGreaterThan(10);
       expect(settled.every((frame) => frame.titleLeft >= frame.boardLeft - 0.5 && frame.titleRight <= frame.boardRight + 0.5)).toBe(true);
+      // ... and sits on the board's middle, not the window's: with the log docked the two are 160 px apart, and on a
+      // wide board a headline centred on the window would still be inside the board.
+      const offCentre = settled.map((frame) => Math.abs((frame.titleRawLeft + frame.titleRawRight) / 2 - (frame.boardLeft + frame.boardRight) / 2));
+      expect(Math.max(...offCentre), "settled headline midpoint off the board's midpoint").toBeLessThanOrEqual(1);
       // Each seat's headline punched in, and started at the scale that fits the board: as far as 1.6x where it has
       // the room, less where it has not (so the long name's punch-in is narrower than the short one's).
       for (const text of banner.headlines) {
@@ -504,8 +513,6 @@ for (const banner of BANNER_CASES) {
         expect(peak, `${text} punch-in within its line`).toBeLessThanOrEqual(Math.min(PUNCH_IN_SCALE, fitScale) + FIT_TOLERANCE);
         expect(peak, `${text} punch-in`).toBeGreaterThanOrEqual(1 + (Math.min(PUNCH_IN_SCALE, fitScale) - 1) * 0.5);
       }
-      // The dimming still covers the window, the docked log included.
-      expect(frames.every((frame) => frame.dimWidth >= frame.viewport - 1)).toBe(true);
     });
   }
 }
