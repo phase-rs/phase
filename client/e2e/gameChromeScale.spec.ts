@@ -2435,13 +2435,15 @@ type CornerView = {
   offerRows: number;
   /** Also run the six-offer and German checks here. */
   deep?: boolean;
+  /** How far main zooms the corner column above 1080p; the sizes here are before that zoom. */
+  grow?: number;
   /** The 152px portrait rail stacks the secondary buttons in one column. */
   portrait?: boolean;
 };
 const cornerViews: CornerView[] = [
   { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, deep: true },
   { name: "1920x1080", width: 1920, height: 1080, touch: false, log: "open", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
-  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6 },
+  { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
@@ -2451,6 +2453,11 @@ const cornerViews: CornerView[] = [
   { name: "1180x820", width: 1180, height: 820, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
   { name: "1024x768", width: 1024, height: 768, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
   { name: "1024x768", width: 1024, height: 768, touch: true, log: "closed", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4 },
+  // iPad Pro 12.9", both ways up: 1024px wide is not below the 64rem portrait query, so it keeps the side rail.
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "closed", panel: [270, 106.5], primary: 44, secondary: 44, offer: 44, gap: 4.5, offerRows: 6, deep: true },
+  { name: "1366x1024", width: 1366, height: 1024, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "closed", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6, deep: true },
+  { name: "1024x1366", width: 1024, height: 1366, touch: true, log: "open", panel: [200, 114], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 6 },
   { name: "768x1024", width: 768, height: 1024, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, portrait: true },
   { name: "820x1180", width: 820, height: 1180, touch: true, log: "closed", panel: [152, 106], primary: 44, secondary: 44, offer: 56, gap: 4, offerRows: 6, deep: true, portrait: true },
 ];
@@ -2493,26 +2500,31 @@ for (const view of cornerViews) {
     test.use({ viewport: { width: view.width, height: view.height }, hasTouch: view.touch, isMobile: view.touch });
     const heights = (m: Awaited<ReturnType<typeof measureCornerPanel>>) => Object.fromEntries(
       (["primary", "secondary", "offers"] as const).map((kind) => [
-        kind, [...new Set(m.rows.filter((row) => row.kind === kind).flatMap((row) => row.buttons.map((b) => b.box!.h)))],
+        kind, [...new Set(m.rows.filter((row) => row.kind === kind).flatMap((row) => row.buttons.map((b) => Math.round((b.box!.h / (view.grow ?? 1)) * 10) / 10)))],
       ]));
     const expectSize = (m: Awaited<ReturnType<typeof measureCornerPanel>>, offers: number) => {
       const shown = Math.min(offers, view.offerRows);
       // A 152px portrait rail stacks Pass turn over Resolve All, one more secondary row.
       const stacked = view.portrait && (m.rows.find((row) => row.kind === "secondary")?.buttons.length ?? 0) > 1 ? view.secondary + view.gap : 0;
+      const grow = view.grow ?? 1;
+      const width = m.panel!.w / grow;
       // A wide system font (the hosted runner's DejaVu Sans) widens the rail only so that a one-line offer row keeps its whole name.
-      if (m.panel!.w > view.panel[0] + 0.05) {
+      if (width > view.panel[0] + 0.05) {
         const offerLines = m.rows.filter((row) => row.kind === "offers").flatMap((row) => row.buttons.map((b) => b.lineCount));
         expect(offerLines.length).toBeGreaterThan(0);
         expect(Math.max(...offerLines)).toBe(1);
-        expect(m.panel!.w).toBeLessThan(view.panel[0] * 1.2);
+        expect(width).toBeLessThan(view.panel[0] * 1.2);
       } else {
-        expect(m.panel!.w).toBeCloseTo(view.panel[0], 1);
+        expect(width).toBeCloseTo(view.panel[0], 1);
       }
-      labelled(m.panel!.h, `${offers} offer rows: ${shown} shown`).toBeCloseTo(view.panel[1] + shown * (view.offer + view.gap) + stacked, 1);
+      // Under the zoom the 1px border snaps to a device pixel, so a grown panel is under 1px off its scaled size.
+      const off = Math.abs(m.panel!.h / grow - (view.panel[1] + shown * (view.offer + view.gap) + stacked));
+      labelled(off, `${offers} offer rows: ${shown} shown`).toBeLessThan(view.grow ? 1 : 0.05);
       const h = heights(m);
       expect(h.primary).toEqual([view.primary]);
       expect(h.secondary).toEqual([view.secondary]);
       expect(h.offers).toEqual(offers > 0 ? [view.offer] : []);
+      expectBandsFillPanel(m);
     };
     const load = async (page: Page, options: Parameters<typeof loadBoard>[1]) => {
       await loadBoard(page, { layout: "split", logPanelLastChoice: view.log, ...options });

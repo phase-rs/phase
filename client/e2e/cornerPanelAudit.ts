@@ -258,6 +258,12 @@ export function expectBandsFillPanel(m: PanelMeasure) {
   for (const band of bands) {
     const left = off(band.box!.x - m.inner!.left), right = off(band.box!.x + band.box!.w - m.inner!.right);
     expect({ band: band.kind, leftEdgeOffBy: left, rightEdgeOffBy: right }).toEqual({ band: band.kind, leftEdgeOffBy: 0, rightEdgeOffBy: 0 });
+    // The secondary buttons fill their row between them, so a lone or capped button cannot leave part of it empty.
+    if (band.kind === "secondary") {
+      const first = off(Math.min(...band.buttons.map((b) => b.box!.x)) - band.box!.x);
+      const last = off(Math.max(...band.buttons.map((b) => b.box!.x + b.box!.w)) - (band.box!.x + band.box!.w));
+      expect({ row: "secondary", emptyOnLeft: first, emptyOnRight: last }).toEqual({ row: "secondary", emptyOnLeft: 0, emptyOnRight: 0 });
+    }
     // The primary band is its own button, so it is covered by the edge checks above. Buttons share the secondary band side by
     // side, so only the offers' buttons are held to the band's width, each on its own row.
     if (band.kind !== "offers") continue;

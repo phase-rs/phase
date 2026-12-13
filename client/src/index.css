@@ -164,11 +164,20 @@
    from its neighbours, so a wide system font cannot wrap it; a long translation is capped and wraps. */
 .corner-action-turn {
   flex: 1 0 auto;
+}
+
+/* Alone on its row it takes the whole width; the cap is only there to leave a neighbour its room. */
+.corner-action-turn:not(:only-child) {
   max-width: 65%;
 }
 
+/* The button beside it starts from its own label too, so a 200px rail holds both on one line. */
+.corner-action-turn ~ .corner-action-secondary-button {
+  flex-basis: auto;
+}
+
 @media (width < 64rem) and (orientation: portrait) {
-  .corner-action-turn {
+  .corner-action-turn:not(:only-child) {
     max-width: none;
   }
 }
