@@ -17,25 +17,6 @@ enum SpellFinalPartBoundary {
     RanBeforePass,
 }
 
-#[cfg(feature = "test-support")]
-pub fn run_post_action_pipeline(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    default_wf: &WaitingFor,
-    skip_trigger_scan: bool,
-    skip_deferred_trigger_drain: bool,
-) -> Result<WaitingFor, EngineError> {
-    run_post_action_pipeline_after_ordinary_action(
-        state,
-        events,
-        default_wf,
-        skip_trigger_scan,
-        skip_deferred_trigger_drain,
-        None,
-    )
-}
-
-#[cfg(not(feature = "test-support"))]
 pub(super) fn run_post_action_pipeline(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -55,45 +36,6 @@ pub(super) fn run_post_action_pipeline(
 
 /// CR 117.3c + CR 117.4 + CR 117.5: a completed priority action starts
 /// a new pass sequence before state-based actions and trigger construction.
-#[cfg(feature = "test-support")]
-pub fn run_post_action_pipeline_after_ordinary_action(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    default_wf: &WaitingFor,
-    skip_trigger_scan: bool,
-    skip_deferred_trigger_drain: bool,
-    ordinary_action_actor: Option<PlayerId>,
-) -> Result<WaitingFor, EngineError> {
-    if ordinary_action_actor.is_some() {
-        super::priority::clear_priority_passes(state);
-    }
-    let produced = run_post_action_pipeline_from_with_policy(
-        state,
-        events,
-        0,
-        default_wf,
-        skip_trigger_scan,
-        if skip_deferred_trigger_drain {
-            DeferredTriggerDrainPolicy::Skip
-        } else {
-            DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts
-        },
-        None,
-        SpellFinalPartBoundary::AtPassTop,
-        None,
-        None,
-        ordinary_action_actor,
-    )?;
-    if let Some(actor) = ordinary_action_actor {
-        if triggers::is_settlement_pass_prompt(&produced) {
-            let recipient = priority_recipient_after_departure(state, Some(actor));
-            triggers::preserve_trigger_construction_priority_recipient(state, recipient);
-        }
-    }
-    Ok(produced)
-}
-
-#[cfg(not(feature = "test-support"))]
 pub(super) fn run_post_action_pipeline_after_ordinary_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -134,35 +76,6 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
 /// Run the normal post-action settlement while scanning only events produced at
 /// or after `event_start`. Use for nested resume paths that carry earlier
 /// payment/choice events in the same output buffer.
-#[cfg(feature = "test-support")]
-pub fn run_post_action_pipeline_from(
-    state: &mut GameState,
-    events: &mut Vec<GameEvent>,
-    event_start: usize,
-    default_wf: &WaitingFor,
-    skip_trigger_scan: bool,
-    skip_deferred_trigger_drain: bool,
-) -> Result<WaitingFor, EngineError> {
-    run_post_action_pipeline_from_with_policy(
-        state,
-        events,
-        event_start,
-        default_wf,
-        skip_trigger_scan,
-        if skip_deferred_trigger_drain {
-            DeferredTriggerDrainPolicy::Skip
-        } else {
-            DeferredTriggerDrainPolicy::AdmitsAnnouncedCasts
-        },
-        None,
-        SpellFinalPartBoundary::AtPassTop,
-        None,
-        None,
-        None,
-    )
-}
-
-#[cfg(not(feature = "test-support"))]
 pub(crate) fn run_post_action_pipeline_from(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -817,14 +730,6 @@ fn run_post_action_pipeline_core(
             || final_part_ran
             || payment_owned
             || completed_resolution_batch
-            // CR 603.3 + CR 603.3d: while trigger construction or APNAP
-            // ordering is live (e.g. a step-entry trigger paused for
-            // `TriggerTargetSelection`), park unclaimed ordinary triggers into
-            // `deferred_triggers` instead of re-entering
-            // `process_triggers_observing` mid-construction.
-            || triggers::is_pending_trigger_construction_active(state)
-            || state.pending_trigger.is_some()
-            || state.pending_trigger_order.is_some()
         {
             triggers::collect_triggers_into_deferred_observing(
                 state,
@@ -1178,17 +1083,9 @@ fn run_post_action_pipeline_core(
             || state.waiting_for.is_mana_ability_continuation()
             || super::engine_resolution_choices::handles(&state.waiting_for)
             || state.pending_replacement.is_some()
-            || state.resolving_stack_entry.is_some()
-            // CR 603.2c + CR 603.3 + CR 603.3b + CR 603.3d + CR 603.7 + CR 603.7a:
-            // when a step-entry trigger or `place_priority_batch` pauses on trigger
-            // construction or ordering, collect delayed triggers watching unclaimed
-            // action events (such as step-entry TBA events or pre-pause batch
-            // events) into `deferred_triggers` before the action buffer drops.
-            // `delayed_scan_start` and `unclaimed_delayed_trigger_input` prevent
-            // double-scanning events already scanned before `place_priority_batch`.
-            || triggers::is_pending_trigger_construction_active(state)
-            || state.pending_trigger.is_some()
-            || state.pending_trigger_order.is_some();
+            || (state.resolving_stack_entry.is_some()
+                && state.pending_trigger_order.is_none()
+                && !triggers::is_pending_trigger_construction_active(state));
         if paused_exit_owns_delayed
             && state.game_end.is_none()
             && !matches!(state.waiting_for, WaitingFor::GameOver { .. })

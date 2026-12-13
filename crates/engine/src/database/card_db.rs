@@ -3298,43 +3298,4 @@ mod tests {
         assert!(axes.contains(&BracketAxis::EfficientTutors));
         assert!(axes.contains(&BracketAxis::GameChangers));
     }
-
-    #[test]
-    fn collect_creature_type_vocabulary_excludes_canonical_noncreature_subtypes() {
-        let wizardly_barge = CardType {
-            supertypes: vec![crate::types::card_type::Supertype::Legendary],
-            core_types: vec![CoreType::Kindred, CoreType::Artifact],
-            subtypes: vec!["Wizard".to_string(), "Vehicle".to_string()],
-        };
-        let dryad_arbor = CardType {
-            supertypes: Vec::new(),
-            core_types: vec![CoreType::Land, CoreType::Creature],
-            subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
-        };
-        let lowercase_vehicle_kindred = CardType {
-            supertypes: Vec::new(),
-            core_types: vec![CoreType::Kindred, CoreType::Artifact],
-            subtypes: vec!["vehicle".to_string(), "Pilot".to_string()],
-        };
-        let observed_noncreature = CardType {
-            supertypes: Vec::new(),
-            core_types: vec![CoreType::Artifact],
-            subtypes: vec!["CustomGadget".to_string()],
-        };
-        let mixed_observed = CardType {
-            supertypes: Vec::new(),
-            core_types: vec![CoreType::Artifact, CoreType::Creature],
-            subtypes: vec!["customgadget".to_string(), "Rat".to_string()],
-        };
-
-        let types = [
-            wizardly_barge,
-            dryad_arbor,
-            lowercase_vehicle_kindred,
-            observed_noncreature,
-            mixed_observed,
-        ];
-        let vocab = collect_creature_type_vocabulary(types.iter());
-        assert_eq!(vocab, vec!["Dryad", "Pilot", "Rat", "Wizard"]);
-    }
 }

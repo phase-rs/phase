@@ -3,29 +3,25 @@
 //! preservation across trigger-construction pauses, and Kindred/Vehicle
 //! Changeling vocabulary filtering.
 
+use engine::database::card_db::CardDatabase;
 use engine::database::synthesis::{merge_extracted_keywords, synthesize_all};
 use engine::game::deck_loading::{load_deck_into_state, DeckEntry, DeckPayload, PlayerDeckPayload};
 use engine::game::printed_cards::apply_card_face_to_object;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::triggers::trigger_source_context_for_latch;
 use engine::game::turns;
 use engine::game::zones::{create_object, move_to_zone};
 use engine::parser::oracle::parse_oracle_text;
-use engine::types::ability::{
-    DelayedTriggerCondition, DelayedTriggerLifetime, DelayedTriggerPlayerBinding, Effect, PtValue,
-    QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, TriggerDefinition, TurnGate,
-};
+use engine::types::ability::{DelayedTriggerCondition, PtValue, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
-use engine::types::events::GameEvent;
-use engine::types::game_state::{DelayedTrigger, GameState, WaitingFor};
+use engine::types::counter::CounterType;
+use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
-use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 
 // Verbatim MTGJSON Oracle texts (AtomicCards.json)
@@ -37,7 +33,20 @@ const SMUGGLERS_COPTER_ORACLE: &str = "Flying\nWhenever this Vehicle attacks or 
 
 const SENTINEL_OF_THE_ETERNAL_WATCH_ORACLE: &str = "Vigilance (Attacking doesn't cause this creature to tap.)\nAt the beginning of combat on each opponent's turn, tap target creature that player controls.";
 
-const RAZORMANE_MASTICORE_ORACLE: &str = "First strike (This creature deals combat damage before creatures without first strike.)\nAt the beginning of your upkeep, sacrifice this creature unless you discard a card.\nAt the beginning of your draw step, you may have this creature deal 3 damage to target creature.";
+const HALANA_AND_ALENA_ORACLE: &str = "Reach (This creature can block creatures with flying.)\nFirst strike (This creature deals combat damage before creatures without first strike.)\nAt the beginning of combat on your turn, put X +1/+1 counters on another target creature you control, where X is Halana and Alena's power. That creature gains haste until end of turn.";
+
+const ANGELIC_CUB_ORACLE: &str = "Whenever this creature becomes the target of a spell or ability for the first time each turn, put a +1/+1 counter on it.\nAs long as this creature has three or more +1/+1 counters on it, it has flying.";
+
+const THE_PANDORICA_ORACLE: &str = "You may choose not to untap The Pandorica during your untap step.\n{1}{W}, {T}: Untap another target nonland permanent, then it phases out. It can't phase in for as long as The Pandorica remains tapped. When The Pandorica becomes untapped or leaves the battlefield, that permanent phases in. Activate only as a sorcery.";
+
+const HAG_OF_INNER_WEAKNESS_ORACLE: &str = "At the beginning of your upkeep, target creature an opponent controls gets -2/-1 until your next turn.";
+
+const VIZKOPA_GUILDMAGE_ORACLE: &str = "{1}{W}{B}: Target creature gains lifelink until end of turn.\n{1}{W}{B}: Whenever you gain life this turn, each opponent loses that much life.";
+
+const AJANIS_PRIDEMATE_ORACLE: &str =
+    "Whenever you gain life, put a +1/+1 counter on this creature.";
+
+const CHAPLAINS_BLESSING_ORACLE: &str = "You gain 5 life.";
 
 const THE_WIZARDLY_BARGE_ORACLE: &str = "Other Wizards you control get +1/+1.\nWhenever the Wizardly Barge attacks, create a token that's a copy of a random tournament-legal Wizard creature. (I'd suggest looking them all up online and choosing one at random.)\nCrew 1";
 
@@ -670,6 +679,12 @@ fn step_entry_targeted_trigger_surfaces_prompt_and_syncs_priority_player() {
             target: Some(TargetRef::Object(bear_2)),
         })
         .expect("P1 chooses bear_2 to tap");
+    assert_eq!(
+        p1_runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a: active player P0 must receive priority after non-active Sentinel target selection finishes"
+    );
+    assert_eq!(p1_runner.state().priority_player, P0);
     assert_eq!(p1_runner.state().stack.len(), 1);
     pass_both(&mut p1_runner);
     assert!(p1_runner.state().stack.is_empty());
@@ -700,182 +715,6 @@ fn step_entry_targeted_trigger_surfaces_prompt_and_syncs_priority_player() {
     assert_eq!(hostile_wf, WaitingFor::Priority { player: P0 });
     assert_eq!(hostile_runner.state().priority_player, P0);
     assert!(hostile_runner.state().stack.is_empty());
-}
-
-/// Matrix Row 4 + Hostile 4a:
-/// Transitioning `Upkeep -> Draw` via `PassPriority` executes the CR 504.1 draw
-/// TBA and then pauses on `Razormane Masticore`'s draw-step
-/// `TriggerTargetSelection`. An armed `WhenNextEvent(Drawn)` delayed trigger
-/// must be preserved in `deferred_triggers` (not dropped when the action event
-/// buffer is discarded) and resolve after target selection, while a future
-/// `AtNextPhaseForPlayer { End }` delayed trigger stays unfired in
-/// `delayed_triggers`.
-#[test]
-fn draw_step_targeted_trigger_preserves_tba_delayed_trigger() {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::Upkeep);
-    let masticore = scenario
-        .add_creature_from_oracle(P0, "Razormane Masticore", 5, 5, RAZORMANE_MASTICORE_ORACLE)
-        .with_subtypes(vec!["Masticore"])
-        .id();
-    let bear_1 = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    let bear_2 = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
-    scenario.add_card_to_library_top(P0, "Plains");
-
-    let mut runner = scenario.build();
-    let hand_before = runner.state().players[P0.0 as usize].hand.len();
-    let p0_life_before = runner.state().players[P0.0 as usize].life;
-    let p1_life_before = runner.state().players[P1.0 as usize].life;
-
-    // Positive delayed trigger (controlled by P1) watching the CR 504.1 Draw-step TBA draw.
-    // Because P0 controls Razormane Masticore and P1 controls the draw delayed trigger,
-    // APNAP order dispatches Masticore first (pausing directly on TriggerTargetSelection)
-    // and preserves P1's draw-TBA delayed trigger in `deferred_triggers`.
-    let mut draw_delayed_ability = ResolvedAbility::new(
-        Effect::GainLife {
-            amount: QuantityExpr::Fixed { value: 3 },
-            player: TargetFilter::Controller,
-        },
-        Vec::new(),
-        bear_1,
-        P1,
-    );
-    draw_delayed_ability.trigger_source = Some(trigger_source_context_for_latch(
-        runner.state(),
-        runner.state().objects.get(&bear_1).unwrap(),
-    ));
-    let draw_delayed = DelayedTrigger::new(
-        DelayedTriggerCondition::WhenNextEvent {
-            trigger: Box::new(TriggerDefinition::new(TriggerMode::Drawn)),
-            or_trigger: None,
-            lifetime: DelayedTriggerLifetime::ThisTurn,
-        },
-        Box::new(draw_delayed_ability),
-        P1,
-        bear_1,
-        true,
-    );
-    // Hostile 4a: future End-step delayed trigger must NOT fire during Upkeep -> Draw.
-    let end_delayed = DelayedTrigger::new(
-        DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::End,
-            player: P0,
-            gate: TurnGate::None,
-            binding: DelayedTriggerPlayerBinding::Controller,
-        },
-        Box::new(ResolvedAbility::new(
-            Effect::GainLife {
-                amount: QuantityExpr::Fixed { value: 7 },
-                player: TargetFilter::Controller,
-            },
-            Vec::new(),
-            masticore,
-            P0,
-        )),
-        P0,
-        masticore,
-        true,
-    );
-    runner.state_mut().delayed_triggers.push(draw_delayed);
-    runner.state_mut().delayed_triggers.push(end_delayed);
-
-    // Pass priority twice to transition Upkeep -> Draw.
-    pass_both(&mut runner);
-    assert_eq!(runner.state().phase, Phase::Draw);
-    assert_eq!(
-        runner.state().players[P0.0 as usize].hand.len(),
-        hand_before + 1,
-        "reach-guard: CR 504.1 draw TBA must have drawn a card for P0"
-    );
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { player: P0, .. }
-        ),
-        "Razormane Masticore's draw-step trigger must pause on TriggerTargetSelection, got {:?}",
-        runner.state().waiting_for
-    );
-    assert_eq!(
-        runner.state().deferred_triggers.len(),
-        1,
-        "WhenNextEvent(Drawn) delayed trigger must be preserved in deferred_triggers across the TriggerTargetSelection pause"
-    );
-    assert_eq!(
-        runner.state().delayed_triggers.len(),
-        1,
-        "Hostile 4a: only the future End-step delayed trigger must remain armed in delayed_triggers"
-    );
-    assert!(matches!(
-        runner.state().delayed_triggers[0].condition,
-        DelayedTriggerCondition::AtNextPhaseForPlayer {
-            phase: Phase::End,
-            player: P0,
-            ..
-        }
-    ));
-
-    // Answer Razormane Masticore's target selection -> both triggers should place and resolve.
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(bear_1)),
-        })
-        .expect("choose bear_1 for Razormane Masticore");
-
-    // Drive any ordering / optional choice / priority passes until Draw-step stack is empty.
-    let mut safety = 0;
-    while !runner.state().stack.is_empty()
-        || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
-    {
-        safety += 1;
-        assert!(
-            safety < 20,
-            "stuck resolving draw-step triggers: {:?}",
-            runner.state().waiting_for
-        );
-        match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { triggers, .. } => {
-                let order: Vec<usize> = (0..triggers.len()).collect();
-                runner
-                    .act(GameAction::OrderTriggers { order })
-                    .expect("order draw-step triggers");
-            }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept Razormane Masticore 3-damage optional effect");
-            }
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            other => panic!("unexpected prompt during draw-step resolution: {other:?}"),
-        }
-    }
-
-    assert_eq!(
-        runner.state().objects[&bear_1].zone,
-        Zone::Graveyard,
-        "Razormane Masticore's 3 damage must destroy bear_1"
-    );
-    assert_eq!(
-        runner.state().objects[&bear_2].zone,
-        Zone::Battlefield,
-        "unchosen bear_2 must remain on the battlefield"
-    );
-    assert_eq!(
-        runner.state().players[P1.0 as usize].life,
-        p1_life_before + 3,
-        "preserved WhenNextEvent(Drawn) delayed trigger must resolve and grant P1 +3 life"
-    );
-    assert_eq!(
-        runner.state().players[P0.0 as usize].life,
-        p0_life_before,
-        "Hostile 4a: future End-step delayed trigger must NOT have fired during Upkeep -> Draw"
-    );
-    assert_eq!(
-        runner.state().delayed_triggers.len(),
-        1,
-        "Hostile 4a: future End-step delayed trigger must still be armed"
-    );
 }
 
 /// Matrix Row 6 + Hostile 6a:
@@ -1063,554 +902,582 @@ fn changeling_in_graveyard_is_not_targetable_as_vehicle_with_kindred_vehicle_in_
     );
 }
 
-/// Local helper to create a dummy delayed ability for testing.
-fn dummy_delayed_ability(source_id: ObjectId, controller: PlayerId) -> ResolvedAbility {
-    ResolvedAbility::new(
-        Effect::GainLife {
-            amount: QuantityExpr::Fixed { value: 1 },
-            player: TargetFilter::Controller,
-        },
-        Vec::new(),
-        source_id,
-        controller,
-    )
-}
-
-/// Seam 1A: Trigger construction pause parks ordinary triggers without pushing above pending entry.
-///
-/// CR 603.3b + CR 603.7: While a triggered ability is paused on target selection
-/// (TriggerTargetSelection), other triggered abilities that trigger during the pause
-/// must park in deferred_triggers rather than going onto the stack above the
-/// in-construction ability.
+/// Integration coverage moved from `card_db::tests`: `CardDatabase::from_json_str`
+/// builds `creature_type_vocabulary()` by excluding CR 205.3g-k / 205.3q fixed
+/// non-creature subtypes (such as `Vehicle` and `Forest`) and observed
+/// non-creature subtypes case-insensitively while preserving canonical casing.
 #[test]
-fn seam_1a_trigger_construction_pause_parks_ordinary_triggers() {
-    // This test directly exercises the trigger construction pause code path with a constructed
-    // state. While we aim for production paths, this specific seam requires precise control
-    // over pending_trigger and deferred_triggers state.
-    let mut state = GameState::new_two_player(91341);
-    let watcher = create_object(
-        &mut state,
-        CardId(1),
-        P0,
-        "Draw Watcher".to_string(),
-        Zone::Battlefield,
-    );
-    {
-        let obj = state.objects.get_mut(&watcher).unwrap();
-        obj.card_types.core_types.push(CoreType::Enchantment);
-        obj.base_card_types = obj.card_types.clone();
-        let mut trig = TriggerDefinition::new(TriggerMode::Drawn);
-        trig.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
-            engine::types::ability::AbilityKind::Spell,
-            Effect::GainLife {
-                amount: QuantityExpr::Fixed { value: 1 },
-                player: TargetFilter::Controller,
+fn card_database_creature_type_vocabulary_excludes_canonical_noncreature_subtypes() {
+    let faces = [
+        build_real_face(
+            "The Wizardly Barge",
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 2,
             },
-        )));
-        obj.trigger_definitions.push(trig);
-    }
-    engine::game::trigger_index::reindex_object_triggers(&mut state, watcher);
-    let drawn = create_object(
-        &mut state,
-        CardId(2),
-        P0,
-        "Drawn Card".to_string(),
-        Zone::Hand,
-    );
-    let draw_event = GameEvent::CardDrawn {
-        player_id: P0,
-        object_id: drawn,
-        nth_in_turn: 1,
-        nth_in_step: 1,
-    };
-
-    // Positive reach-guard: without an active trigger construction pause,
-    // the same watcher + CardDrawn event puts the trigger onto the stack.
-    let mut guard_state = GameState::new_two_player(91341);
-    let guard_watcher = create_object(
-        &mut guard_state,
-        CardId(1),
-        P0,
-        "Draw Watcher".to_string(),
-        Zone::Battlefield,
-    );
-    {
-        let obj = guard_state.objects.get_mut(&guard_watcher).unwrap();
-        obj.card_types.core_types.push(CoreType::Enchantment);
-        obj.base_card_types = obj.card_types.clone();
-        let mut trig = TriggerDefinition::new(TriggerMode::Drawn);
-        trig.execute = Some(Box::new(engine::types::ability::AbilityDefinition::new(
-            engine::types::ability::AbilityKind::Spell,
-            Effect::GainLife {
-                amount: QuantityExpr::Fixed { value: 1 },
-                player: TargetFilter::Controller,
+            CardType {
+                supertypes: vec![Supertype::Legendary],
+                core_types: vec![CoreType::Kindred, CoreType::Artifact],
+                subtypes: vec!["Wizard".to_string(), "Vehicle".to_string()],
             },
-        )));
-        obj.trigger_definitions.push(trig);
-    }
-    engine::game::trigger_index::reindex_object_triggers(&mut guard_state, guard_watcher);
-    let guard_drawn = create_object(
-        &mut guard_state,
-        CardId(2),
-        P0,
-        "Drawn Card".to_string(),
-        Zone::Hand,
-    );
-    let guard_event = GameEvent::CardDrawn {
-        player_id: P0,
-        object_id: guard_drawn,
-        nth_in_turn: 1,
-        nth_in_step: 1,
-    };
-    guard_state.waiting_for = WaitingFor::Priority { player: P0 };
-    let mut guard_events = vec![guard_event];
-    engine::game::run_post_action_pipeline(
-        &mut guard_state,
-        &mut guard_events,
-        &WaitingFor::Priority { player: P0 },
-        false,
-        false,
-    )
-    .expect("reach-guard pipeline succeeds");
-    assert_eq!(
-        guard_state.stack.len(),
-        1,
-        "reach-guard: Draw Watcher must trigger onto the stack when Priority is open"
-    );
-    assert_eq!(guard_state.stack[0].source_id, guard_watcher);
-
-    // Seam 1A under test: while trigger construction (`pending_trigger_entry` +
-    // `pending_trigger` + `TriggerTargetSelection`) is live, unclaimed ordinary
-    // triggers must park into `deferred_triggers` instead of pushing above the
-    // in-construction stack entry.
-    let pending_source = create_object(
-        &mut state,
-        CardId(3),
-        P0,
-        "Pending Trigger Source".to_string(),
-        Zone::Battlefield,
-    );
-    let entry_id = ObjectId(state.next_object_id);
-    state.next_object_id += 1;
-    state
-        .stack
-        .push_back(engine::types::game_state::StackEntry {
-            id: entry_id,
-            source_id: pending_source,
-            controller: P0,
-            kind: engine::types::game_state::StackEntryKind::TriggeredAbility {
-                source_id: pending_source,
-                ability: Box::new(dummy_delayed_ability(pending_source, P0)),
-                condition: None,
-                trigger_event: None,
-                description: None,
-                source_name: String::new(),
-                subject_match_count: None,
-                damage_total: None,
-                die_result: None,
-                provenance: None,
-            },
-        });
-    state.pending_trigger_entry = Some(entry_id);
-    state.pending_trigger = Some(Box::new(engine::game::triggers::PendingTrigger::ordinary(
-        pending_source,
-        P0,
-        None,
-        Box::new(dummy_delayed_ability(pending_source, P0)),
-        1,
-    )));
-    let target_prompt = WaitingFor::TriggerTargetSelection {
-        player: P0,
-        trigger_controller: Some(P0),
-        trigger_event: None,
-        trigger_events: Vec::new(),
-        target_slots: vec![engine::types::game_state::TargetSelectionSlot {
-            legal_targets: vec![
-                engine::types::ability::TargetRef::Object(watcher),
-                engine::types::ability::TargetRef::Object(pending_source),
-            ],
-            optional: false,
-            chooser: None,
-            effect_kind: engine::types::ability::EffectKind::NoOp,
-            effect_detail: engine::types::game_state::TargetEffectDetail::None,
-        }],
-        mode_labels: Vec::new(),
-        target_constraints: Vec::new(),
-        selection: engine::types::game_state::TargetSelectionProgress::default(),
-        source_id: Some(pending_source),
-        description: None,
-    };
-    state.waiting_for = target_prompt.clone();
-
-    let mut events = vec![draw_event];
-    let wf = engine::game::run_post_action_pipeline(
-        &mut state,
-        &mut events,
-        &WaitingFor::Priority { player: P0 },
-        false,
-        false,
-    )
-    .expect("pipeline succeeds while trigger construction is paused");
-
-    assert_eq!(wf, target_prompt);
-    assert_eq!(
-        state.stack.len(),
-        1,
-        "Seam 1A: ordinary trigger must NOT push onto the stack above pending_trigger_entry"
-    );
-    assert_eq!(state.stack[0].id, entry_id);
-    assert_eq!(
-        state.deferred_triggers.len(),
-        1,
-        "Seam 1A: ordinary trigger must park into deferred_triggers"
-    );
-    assert_eq!(state.deferred_triggers[0].pending.source_id, watcher);
-}
-
-/// Seam 1B: place_priority_batch pause collects post-scan delayed triggers without double-collect.
-///
-/// CR 603.3b + CR 603.7: When place_priority_batch processes a batch of triggers and
-/// pauses on TriggerTargetSelection or OrderTriggers, delayed triggers that fire from
-/// events emitted during batch placement (e.g., BecomesTarget from auto-targeting)
-/// must be collected exactly once. Delayed triggers from events already scanned before
-/// the batch must not be collected again.
-#[test]
-fn seam_1b_place_priority_batch_collects_post_scan_delayed_triggers_once() {
-    let mut state = GameState::new_two_player(91343);
-    let p0_creature = create_object(
-        &mut state,
-        CardId(1),
-        P0,
-        "P0 Solo Creature".to_string(),
-        Zone::Battlefield,
-    );
-    let p1_creature_a = create_object(
-        &mut state,
-        CardId(2),
-        P1,
-        "P1 Creature A".to_string(),
-        Zone::Battlefield,
-    );
-    let p1_creature_b = create_object(
-        &mut state,
-        CardId(3),
-        P1,
-        "P1 Creature B".to_string(),
-        Zone::Battlefield,
-    );
-    let drawn_card = create_object(
-        &mut state,
-        CardId(4),
-        P0,
-        "Drawn Card".to_string(),
-        Zone::Hand,
-    );
-
-    // Make them creatures with power/toughness
-    for id in [p0_creature, p1_creature_a, p1_creature_b] {
-        let obj = state.objects.get_mut(&id).unwrap();
-        obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-    }
-
-    let post_scan_delayed_src = p1_creature_a;
-    // Post-scan delayed trigger (watches BecomesTarget emitted by Trigger #1 inside place_priority_batch).
-    let mut becomes_target_def = TriggerDefinition::new(TriggerMode::BecomesTarget);
-    becomes_target_def.valid_card = Some(TargetFilter::Any);
-    let mut post_scan_ability = dummy_delayed_ability(post_scan_delayed_src, P0);
-    post_scan_ability.trigger_source =
-        Some(engine::game::triggers::trigger_source_context_for_latch(
-            &state,
-            state.objects.get(&post_scan_delayed_src).unwrap(),
-        ));
-    state.delayed_triggers.push(DelayedTrigger::new(
-        DelayedTriggerCondition::WheneverEvent {
-            trigger: Box::new(becomes_target_def),
-            expiry: engine::types::ability::WheneverEventExpiry::EndOfTurn,
-        },
-        Box::new(post_scan_ability),
-        P0,
-        post_scan_delayed_src,
-        false,
-    ));
-
-    // Trigger #1 (P0): targets a creature P0 controls (sole legal target: p0_creature -> auto-locks, emits BecomesTarget).
-    let mut trig1_ability = ResolvedAbility::new(
-        Effect::TargetOnly {
-            target: TargetFilter::Typed(
-                engine::types::ability::TypedFilter::creature()
-                    .controller(engine::types::ability::ControllerRef::You),
-            ),
-        },
-        Vec::new(),
-        p0_creature,
-        P0,
-    );
-    trig1_ability.targets = Vec::new();
-    let trig1 = engine::game::triggers::PendingTriggerContext::single(
-        engine::game::triggers::PendingTrigger::ordinary(
-            p0_creature,
-            P0,
-            None,
-            Box::new(trig1_ability),
-            1,
+            Some((3, 3)),
+            &["Crew"],
+            THE_WIZARDLY_BARGE_ORACLE,
         ),
-    );
-
-    // Trigger #2 (P1): targets a creature P1 controls (2 legal targets -> pauses on TriggerTargetSelection).
-    let trig2_ability = ResolvedAbility::new(
-        Effect::TargetOnly {
-            target: TargetFilter::Typed(
-                engine::types::ability::TypedFilter::creature()
-                    .controller(engine::types::ability::ControllerRef::You),
-            ),
-        },
-        Vec::new(),
-        p1_creature_a,
-        P1,
-    );
-    let trig2 = engine::game::triggers::PendingTriggerContext::single(
-        engine::game::triggers::PendingTrigger::ordinary(
-            p1_creature_a,
-            P1,
+        build_real_face(
+            "Dryad Arbor",
+            ManaCost::NoCost,
+            CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Land, CoreType::Creature],
+                subtypes: vec!["Forest".to_string(), "Dryad".to_string()],
+            },
+            Some((1, 1)),
+            &[],
+            "",
+        ),
+        build_real_face(
+            "Lowercase Vehicle Kindred",
+            ManaCost::Cost {
+                shards: Vec::new(),
+                generic: 2,
+            },
+            CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Kindred, CoreType::Artifact],
+                subtypes: vec!["vehicle".to_string(), "Pilot".to_string()],
+            },
             None,
-            Box::new(trig2_ability),
+            &[],
+            "",
+        ),
+        build_real_face(
+            "Observed Noncreature",
+            ManaCost::Cost {
+                shards: Vec::new(),
+                generic: 1,
+            },
+            CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Artifact],
+                subtypes: vec!["CustomGadget".to_string()],
+            },
+            None,
+            &[],
+            "",
+        ),
+        build_real_face(
+            "Mixed Observed Creature",
+            ManaCost::Cost {
+                shards: Vec::new(),
+                generic: 2,
+            },
+            CardType {
+                supertypes: Vec::new(),
+                core_types: vec![CoreType::Artifact, CoreType::Creature],
+                subtypes: vec!["customgadget".to_string(), "Rat".to_string()],
+            },
+            Some((2, 2)),
+            &[],
+            "",
+        ),
+    ];
+
+    let mut entries = serde_json::Map::new();
+    for face in faces {
+        let key = face.name.to_lowercase();
+        let value = serde_json::to_value(face).expect("CardFace serializes for CardDatabase");
+        entries.insert(key, value);
+    }
+    let db = CardDatabase::from_json_str(&serde_json::Value::Object(entries).to_string())
+        .expect("CardDatabase loads test faces");
+    assert_eq!(
+        db.creature_type_vocabulary(),
+        &["Dryad", "Pilot", "Rat", "Wizard"]
+    );
+}
+
+/// Production-path step-entry target-lock & CR 117.3a priority regression
+/// (CR 117.3a + CR 603.3b + CR 603.3d):
+/// Entering `BeginCombat` via `PassPriority` with **Halana and Alena, Partners**
+/// and **Angelic Cub** on P0's side and **Sentinel of the Eternal Watch** on P1's
+/// side puts Halana and Alena's trigger on the stack first (auto-targeting the
+/// sole other P0 creature, Angelic Cub, emitting `BecomesTarget`), then pauses on
+/// `WaitingFor::TriggerTargetSelection` for P1's Sentinel (two legal targets on
+/// P0).
+///
+/// While Sentinel's target selection is open, Angelic Cub's `BecomesTarget`
+/// ordinary trigger must park in `deferred_triggers` instead of pushing onto the
+/// stack mid-construction. Once P1 chooses Halana and Alena, Sentinel's trigger is
+/// placed above Halana and Alena, and Angelic Cub's parked trigger drains ABOVE
+/// both placed triggers before normal priority, resolving once.
+#[test]
+fn begin_combat_halana_targets_angelic_cub_while_sentinel_pauses_and_resolves_once() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let halana = scenario
+        .add_creature_from_oracle(
+            P0,
+            "Halana and Alena, Partners",
             2,
-        ),
-    );
+            3,
+            HALANA_AND_ALENA_ORACLE,
+        )
+        .with_subtypes(vec!["Human", "Ranger"])
+        .id();
+    let cub = scenario
+        .add_creature_from_oracle(P0, "Angelic Cub", 1, 1, ANGELIC_CUB_ORACLE)
+        .with_subtypes(vec!["Cat", "Angel"])
+        .id();
+    let sentinel = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Sentinel of the Eternal Watch",
+            4,
+            6,
+            SENTINEL_OF_THE_ETERNAL_WATCH_ORACLE,
+        )
+        .with_subtypes(vec!["Giant", "Soldier"])
+        .id();
 
-    // Put Trigger #1 (P0) and Trigger #2 (P1) into deferred_triggers
-    state.deferred_triggers.push(trig1);
-    state.deferred_triggers.push(trig2);
-    state.waiting_for = WaitingFor::Priority { player: P0 };
+    let mut runner = scenario.build();
 
-    let mut events = vec![GameEvent::CardDrawn {
-        player_id: P0,
-        object_id: drawn_card,
-        nth_in_turn: 1,
-        nth_in_step: 1,
-    }];
-    let wf = engine::game::run_post_action_pipeline(
-        &mut state,
-        &mut events,
-        &WaitingFor::Priority { player: P0 },
-        false,
-        false,
-    )
-    .expect("pipeline succeeds and pauses on Trigger #2 target selection");
+    // Advance PreCombatMain -> BeginCombat through production PassPriority.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
 
-    assert!(
-        matches!(
-            wf,
-            WaitingFor::TriggerTargetSelection { player: P1, ref target_slots, .. }
-                if target_slots.len() == 1
-                    && target_slots[0].legal_targets.contains(&engine::types::ability::TargetRef::Object(p1_creature_a))
-                    && target_slots[0].legal_targets.contains(&engine::types::ability::TargetRef::Object(p1_creature_b))
-        ),
-        "Trigger #2 must pause on TriggerTargetSelection for P1, got {wf:?}"
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, GameEvent::BecomesTarget { .. })),
-        "reach-guard: Trigger #1 auto-targeting must have emitted BecomesTarget into events"
-    );
+    // Sentinel has 2 legal targets on P0 (Halana and Alena, Angelic Cub) -> pauses.
+    match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } => {
+            assert_eq!(*player, P1);
+            assert_eq!(target_slots.len(), 1);
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(halana)));
+            assert!(target_slots[0]
+                .legal_targets
+                .contains(&TargetRef::Object(cub)));
+        }
+        other => panic!("expected Sentinel TriggerTargetSelection for P1, got {other:?}"),
+    }
+
+    // Target-lock parking invariant during pause: the stack holds Halana and Alena's placed
+    // trigger plus Sentinel's in-construction trigger entry (2 entries); Angelic
+    // Cub's BecomesTarget trigger is parked in deferred_triggers rather than
+    // pushed onto the stack mid-construction above Sentinel's pending entry.
     assert_eq!(
-        state.deferred_triggers.len(),
+        runner.state().stack.len(),
+        2,
+        "stack must hold only Halana and Alena plus Sentinel's in-construction entry while Sentinel awaits target selection"
+    );
+    assert_eq!(runner.state().stack[0].source_id, halana);
+    assert_eq!(runner.state().stack[1].source_id, sentinel);
+    assert_eq!(
+        runner.state().deferred_triggers.len(),
         1,
-        "Seam 1B must collect the post-scan BecomesTarget delayed trigger into deferred_triggers"
+        "Angelic Cub's BecomesTarget trigger must be parked in deferred_triggers while Sentinel pauses"
+    );
+    assert_eq!(runner.state().deferred_triggers[0].pending.source_id, cub);
+
+    // P1 chooses Halana and Alena as Sentinel's target.
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(halana)),
+        })
+        .expect("P1 chooses Halana and Alena for Sentinel");
+
+    // CR 603.3b: Sentinel's trigger is placed above Halana and Alena, and Angelic
+    // Cub's parked trigger drains ABOVE both placed abilities before normal priority.
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "normal priority resumes for active player P0 after all triggers are placed"
+    );
+    assert!(
+        runner.state().deferred_triggers.is_empty(),
+        "Angelic Cub's parked trigger must have drained onto the stack"
     );
     assert_eq!(
-        state.deferred_triggers[0].pending.source_id,
-        post_scan_delayed_src
+        runner.state().stack.len(),
+        3,
+        "stack must hold [Halana, Sentinel, Angelic Cub] bottom-to-top"
+    );
+    assert_eq!(runner.state().stack[0].source_id, halana);
+    assert_eq!(runner.state().stack[1].source_id, sentinel);
+    assert_eq!(runner.state().stack[2].source_id, cub);
+
+    // 1. Angelic Cub's trigger resolves once: +1/+1 counter (1 total).
+    pass_both(&mut runner);
+    assert_eq!(runner.state().stack.len(), 2);
+    assert_eq!(
+        runner.state().objects[&cub]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Angelic Cub must observe one targeting event and resolve once for 1 +1/+1 counter"
     );
 
-    // Non-double-collection check: pre-batch CardDrawn delayed trigger must NOT be collected again.
-    let mut dedup_state = GameState::new_two_player(91344);
-    let dedup_src = create_object(
-        &mut dedup_state,
-        CardId(10),
-        P0,
-        "Dedup Source".to_string(),
-        Zone::Battlefield,
+    // 2. Sentinel's trigger resolves: taps Halana and Alena.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(
+        runner.state().objects[&halana].tapped,
+        "Sentinel's trigger must tap Halana and Alena"
     );
-    let dedup_drawn = create_object(
-        &mut dedup_state,
-        CardId(11),
-        P0,
-        "Dedup Drawn".to_string(),
-        Zone::Hand,
+
+    // 3. Halana and Alena's trigger resolves: puts 2 +1/+1 counters on Angelic Cub (3 total).
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&cub]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        3,
+        "Angelic Cub must finish with 1 (own trigger) + 2 (Halana and Alena) = 3 +1/+1 counters"
     );
-    let obj = dedup_state.objects.get_mut(&dedup_src).unwrap();
-    obj.card_types.core_types.push(CoreType::Creature);
-    obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    assert!(
+        runner.state().objects[&cub].has_keyword(&Keyword::Flying),
+        "with 3 +1/+1 counters, Angelic Cub's static ability grants flying"
+    );
+}
 
-    let mut dedup_ability = dummy_delayed_ability(dedup_src, P0);
-    dedup_ability.trigger_source = Some(engine::game::triggers::trigger_source_context_for_latch(
-        &dedup_state,
-        dedup_state.objects.get(&dedup_src).unwrap(),
-    ));
-    dedup_state.delayed_triggers.push(DelayedTrigger::new(
-        DelayedTriggerCondition::WheneverEvent {
-            trigger: Box::new(TriggerDefinition::new(TriggerMode::Drawn)),
-            expiry: engine::types::ability::WheneverEventExpiry::EndOfTurn,
-        },
-        Box::new(dedup_ability),
-        P0,
-        dedup_src,
-        false,
-    ));
+/// Drive a `GameRunner` forward through priority passes and empty attacker
+/// declarations until `WaitingFor::UntapChoice` is reached for `expected_player`.
+fn advance_to_untap_choice(runner: &mut GameRunner, expected_player: PlayerId) {
+    for _ in 0..80 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::UntapChoice { player, .. } if player == expected_player => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while advancing to next untap choice");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner
+                    .act(GameAction::DeclareAttackers {
+                        attacks: Vec::new(),
+                        bands: Vec::new(),
+                    })
+                    .expect("declare no attackers while advancing to next untap choice");
+            }
+            other => panic!("unexpected waiting state while advancing to UntapChoice: {other:?}"),
+        }
+    }
+    panic!("did not reach UntapChoice for {expected_player:?} within step budget");
+}
 
-    dedup_state
-        .deferred_triggers
-        .push(engine::game::triggers::PendingTriggerContext::single(
-            engine::game::triggers::PendingTrigger::ordinary(
-                dedup_src,
+/// Production-path delayed-trigger + step-entry target-selection regression
+/// (CR 502.3 + CR 502.4 + CR 503.1a + CR 603.3b + CR 603.7a):
+/// **The Pandorica** legally creates a persistent `WhenNextEvent(Untaps | LeavesBattlefield)`
+/// delayed trigger when activated to phase out P1's **Grizzly Bears**.
+///
+/// On P0's next Untap step, choosing `untap: true` untaps The Pandorica (its
+/// delayed trigger is held with the Untap TBA batch by `hold_turn_based_action_triggers`,
+/// CR 502.4) and advances into Upkeep, where **Hag of Inner Weakness** also
+/// triggers. Both P0 triggers enter one CR 603.3b `OrderTriggers` batch:
+/// - **Order A (Hag first, Pandorica second)**: Hag pauses on
+///   `TriggerTargetSelection` (leaving Pandorica's delayed trigger parked in
+///   `deferred_triggers`), and after P0 picks Hill Giant, Pandorica's delayed
+///   trigger drains onto the stack above Hag and resolves once to phase Grizzly
+///   Bears back in.
+/// - **Order B (Pandorica first, Hag second)**: Pandorica's delayed trigger is
+///   placed on the stack first, Hag then pauses on `TriggerTargetSelection`, and
+///   both resolve once (Hag debuffs Hill Giant; Pandorica phases Grizzly Bears
+///   back in).
+#[test]
+fn untap_pandorica_delayed_trigger_joins_upkeep_batch_across_target_pause_and_resolves_once() {
+    for hag_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let pandorica = scenario
+            .add_artifact_from_oracle(P0, "The Pandorica", THE_PANDORICA_ORACLE)
+            .id();
+        let hag = scenario
+            .add_creature_from_oracle(
                 P0,
-                None,
-                Box::new(dummy_delayed_ability(dedup_src, P0)),
-                1,
-            ),
-        ));
-    dedup_state.waiting_for = WaitingFor::Priority { player: P0 };
-    let mut dedup_events = vec![GameEvent::CardDrawn {
-        player_id: P0,
-        object_id: dedup_drawn,
-        nth_in_turn: 1,
-        nth_in_step: 1,
-    }];
-    let dedup_wf = engine::game::run_post_action_pipeline(
-        &mut dedup_state,
-        &mut dedup_events,
-        &WaitingFor::Priority { player: P0 },
-        false,
-        false,
-    )
-    .expect("pipeline pauses on OrderTriggers");
-    assert!(
-        matches!(dedup_wf, WaitingFor::OrderTriggers { .. }),
-        "reach-guard: 2 P0 triggers must open OrderTriggers, got {dedup_wf:?}"
-    );
-    assert!(
-        dedup_state.deferred_triggers.is_empty(),
-        "Seam 1B must NOT double-collect the pre-batch CardDrawn delayed trigger"
-    );
-
-    // Hostile guards: game_end and combat_damage_batch_parked suppress collection.
-    let make_paused_construction_state = |seed: u64| {
-        let mut s = GameState::new_two_player(seed);
-        let src = create_object(
-            &mut s,
-            CardId(20),
+                "Hag of Inner Weakness",
+                2,
+                2,
+                HAG_OF_INNER_WEAKNESS_ORACLE,
+            )
+            .with_subtypes(vec!["Hag", "Warlock"])
+            .id();
+        scenario.with_mana_pool(
             P0,
-            "Guard Src".to_string(),
-            Zone::Battlefield,
+            vec![
+                ManaUnit::new(ManaType::White, pandorica, false, Vec::new()),
+                ManaUnit::new(ManaType::White, pandorica, false, Vec::new()),
+            ],
         );
-        let drawn = create_object(
-            &mut s,
-            CardId(21),
-            P0,
-            "Guard Drawn".to_string(),
-            Zone::Hand,
-        );
-        let obj = s.objects.get_mut(&src).unwrap();
-        obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        let phased_bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let hill_giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let runeclaw = scenario.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+        for _ in 0..4 {
+            scenario.add_card_to_library_top(P0, "Plains");
+            scenario.add_card_to_library_top(P1, "Forest");
+        }
 
-        let mut guard_ability = dummy_delayed_ability(src, P0);
-        guard_ability.trigger_source =
-            Some(engine::game::triggers::trigger_source_context_for_latch(
-                &s,
-                s.objects.get(&src).unwrap(),
-            ));
-        s.delayed_triggers.push(DelayedTrigger::new(
-            DelayedTriggerCondition::WhenNextEvent {
-                trigger: Box::new(TriggerDefinition::new(TriggerMode::Drawn)),
-                or_trigger: None,
-                lifetime: DelayedTriggerLifetime::ThisTurn,
-            },
-            Box::new(guard_ability),
-            P0,
-            src,
-            true,
-        ));
-        s.pending_trigger = Some(Box::new(engine::game::triggers::PendingTrigger::ordinary(
-            src,
-            P0,
-            None,
-            Box::new(dummy_delayed_ability(src, P0)),
-            1,
-        )));
-        s.waiting_for = WaitingFor::TriggerTargetSelection {
-            player: P0,
-            trigger_controller: Some(P0),
-            trigger_event: None,
-            trigger_events: Vec::new(),
-            target_slots: Vec::new(),
-            mode_labels: Vec::new(),
-            target_constraints: Vec::new(),
-            selection: engine::types::game_state::TargetSelectionProgress::default(),
-            source_id: Some(src),
-            description: None,
+        let mut runner = scenario.build();
+
+        // Turn 1 PreCombatMain: activate The Pandorica targeting P1's Grizzly Bears.
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: pandorica,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("activate The Pandorica");
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(phased_bear)),
+            })
+            .expect("choose Grizzly Bears for The Pandorica");
+        pass_both(&mut runner);
+
+        // CR 603.7a: Grizzly Bears is phased out and The Pandorica legally created 1 delayed trigger.
+        assert!(runner.state().objects[&phased_bear].is_phased_out());
+        assert!(runner.state().objects[&pandorica].tapped);
+        assert_eq!(runner.state().delayed_triggers.len(), 1);
+
+        // Advance through Turn 1 (P0) and Turn 2 (P1) to Turn 3 Untap for P0.
+        advance_to_untap_choice(&mut runner, P0);
+        assert!(
+            runner.state().objects[&phased_bear].is_phased_out(),
+            "Grizzly Bears must remain phased out while The Pandorica stays tapped across P1's turn"
+        );
+
+        // Untap The Pandorica -> Untap TBA collects The Pandorica's delayed trigger into
+        // the step-entry batch, which combines with Hag of Inner Weakness at Upkeep (CR 502.4 + CR 603.3b).
+        runner
+            .act(GameAction::ChooseUntap {
+                object_id: pandorica,
+                untap: true,
+            })
+            .expect("choose to untap The Pandorica");
+        assert_eq!(runner.state().phase, Phase::Upkeep);
+        assert!(!runner.state().objects[&pandorica].tapped);
+        assert!(
+            runner.state().delayed_triggers.is_empty(),
+            "one-shot WhenNextEvent(Untaps) watcher must be consumed once"
+        );
+
+        let WaitingFor::OrderTriggers {
+            player,
+            ref triggers,
+        } = runner.state().waiting_for
+        else {
+            panic!(
+                "expected OrderTriggers for Hag + The Pandorica, got {:?}",
+                runner.state().waiting_for
+            );
         };
-        let ev = vec![GameEvent::CardDrawn {
-            player_id: P0,
-            object_id: drawn,
-            nth_in_turn: 1,
-            nth_in_step: 1,
-        }];
-        (s, ev)
-    };
+        assert_eq!(player, P0);
+        assert_eq!(triggers.len(), 2);
+        let hag_idx = triggers
+            .iter()
+            .position(|t| t.source_id == hag)
+            .expect("Hag of Inner Weakness in OrderTriggers");
+        let pandorica_idx = triggers
+            .iter()
+            .position(|t| t.source_id == pandorica)
+            .expect("The Pandorica in OrderTriggers");
 
-    // Guard 1: game_end suppresses collection.
-    let (mut ended, mut ended_ev) = make_paused_construction_state(91345);
-    ended.game_end = Some(engine::types::game_state::GameEnd { winner: Some(P0) });
-    let ended_wf = ended.waiting_for.clone();
-    engine::game::run_post_action_pipeline(&mut ended, &mut ended_ev, &ended_wf, false, false)
-        .expect("ended game pipeline succeeds");
-    assert!(
-        ended.deferred_triggers.is_empty(),
-        "Hostile guard: game_end must suppress Seam 1B delayed collection"
+        let order = if hag_first {
+            vec![hag_idx, pandorica_idx]
+        } else {
+            vec![pandorica_idx, hag_idx]
+        };
+        runner
+            .act(GameAction::OrderTriggers { order })
+            .expect("order Upkeep triggers");
+
+        // Hag of Inner Weakness has 2 legal opponent targets -> TriggerTargetSelection.
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::TriggerTargetSelection { player: P0, .. }
+            ),
+            "expected Hag TriggerTargetSelection for P0, got {:?}",
+            runner.state().waiting_for
+        );
+        if hag_first {
+            // Pandorica's delayed trigger is parked in deferred_triggers behind Hag's target prompt.
+            assert_eq!(runner.state().deferred_triggers.len(), 1);
+            assert_eq!(
+                runner.state().deferred_triggers[0].pending.source_id,
+                pandorica
+            );
+        } else {
+            // Pandorica's delayed trigger is already placed on the stack beneath Hag's in-construction entry.
+            assert!(runner.state().deferred_triggers.is_empty());
+            assert_eq!(runner.state().stack[0].source_id, pandorica);
+        }
+
+        // Choose Hill Giant for Hag -> both triggers sit on the stack in the chosen order.
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(hill_giant)),
+            })
+            .expect("choose Hill Giant for Hag of Inner Weakness");
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+        assert!(runner.state().deferred_triggers.is_empty());
+        assert_eq!(runner.state().stack.len(), 2);
+        if hag_first {
+            assert_eq!(runner.state().stack[0].source_id, hag);
+            assert_eq!(runner.state().stack[1].source_id, pandorica);
+        } else {
+            assert_eq!(runner.state().stack[0].source_id, pandorica);
+            assert_eq!(runner.state().stack[1].source_id, hag);
+        }
+
+        // Resolve both triggers cleanly.
+        pass_both(&mut runner);
+        pass_both(&mut runner);
+        assert!(runner.state().stack.is_empty());
+        assert!(
+            !runner.state().objects[&phased_bear].is_phased_out(),
+            "The Pandorica's delayed trigger must resolve once and phase Grizzly Bears back in"
+        );
+        assert_eq!(runner.state().objects[&hill_giant].power, Some(1));
+        assert_eq!(runner.state().objects[&hill_giant].toughness, Some(2));
+        assert_eq!(runner.state().objects[&runeclaw].power, Some(2));
+    }
+}
+
+/// Production-path persistent delayed-trigger ordering regression (CR 603.2c + CR 603.3b + CR 603.7):
+/// **Vizkopa Guildmage**'s second ability legally creates a persistent
+/// `WheneverEvent(LifeGained)` delayed trigger. Casting **Chaplain's Blessing**
+/// while controlling **Ajani's Pridemate** triggers both Ajani's Pridemate
+/// (ordinary) and Vizkopa Guildmage (delayed) in the same `place_priority_batch`
+/// pass, which pauses on `WaitingFor::OrderTriggers` (`pending_trigger_order.is_some()`).
+///
+/// While `OrderTriggers` is open, Vizkopa Guildmage's persistent watcher must
+/// NOT be double-collected into `deferred_triggers`. After ordering
+/// and resolving both triggers, P1 loses 5 life (not 10) and Ajani's Pridemate
+/// gains 1 +1/+1 counter.
+#[test]
+fn place_priority_batch_order_pause_does_not_double_collect_persistent_delayed_trigger() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let guildmage = scenario
+        .add_creature_from_oracle(P0, "Vizkopa Guildmage", 2, 2, VIZKOPA_GUILDMAGE_ORACLE)
+        .with_subtypes(vec!["Human", "Wizard"])
+        .id();
+    let pridemate = scenario
+        .add_creature_from_oracle(P0, "Ajani's Pridemate", 2, 2, AJANIS_PRIDEMATE_ORACLE)
+        .with_subtypes(vec!["Cat", "Soldier"])
+        .id();
+    let blessing = scenario
+        .add_spell_to_hand_from_oracle(P0, "Chaplain's Blessing", false, CHAPLAINS_BLESSING_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        })
+        .id();
+    // {1}{W}{B} for Vizkopa Guildmage's 2nd ability + {W} for Chaplain's Blessing.
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::White, guildmage, false, Vec::new()),
+            ManaUnit::new(ManaType::White, guildmage, false, Vec::new()),
+            ManaUnit::new(ManaType::Black, guildmage, false, Vec::new()),
+            ManaUnit::new(ManaType::White, guildmage, false, Vec::new()),
+        ],
     );
 
-    // Guard 2: combat_damage_batch_parked suppresses collection.
-    let (mut combat_parked, mut combat_ev) = make_paused_construction_state(91346);
-    combat_parked.pending_combat_lifelink =
-        Some(Box::new(engine::types::game_state::PendingCombatLifelink {
-            remaining: std::collections::VecDeque::new(),
-            staged_gains: Vec::new(),
-            awaiting_staged_gain: false,
-            batch_events: Vec::new(),
-            damage_to_players: Vec::new(),
-            prevention_tally: Vec::new(),
-            sub_step: engine::types::game_state::CombatDamageSubStep::Regular,
-            replacement: None,
-            unpreventable_counter_riders: Vec::new(),
-            phase_c_remnant: None,
-        }));
-    let combat_wf = combat_parked.waiting_for.clone();
-    engine::game::run_post_action_pipeline(
-        &mut combat_parked,
-        &mut combat_ev,
-        &combat_wf,
-        false,
-        false,
-    )
-    .expect("combat-parked pipeline succeeds");
+    let mut runner = scenario.build();
+    let p0_life_before = runner.state().players[P0.0 as usize].life;
+    let p1_life_before = runner.state().players[P1.0 as usize].life;
+
+    // Activate Vizkopa Guildmage's second ability ({1}{W}{B}: Whenever you gain life...).
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: guildmage,
+            ability_index: 1,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Vizkopa Guildmage's delayed life-gain trigger");
+    pass_both(&mut runner);
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "Vizkopa Guildmage must legally create one persistent WheneverEvent(LifeGained) watcher"
+    );
+
+    // Cast and resolve Chaplain's Blessing (P0 gains 5 life).
+    let blessing_card_id = runner.state().objects[&blessing].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: blessing,
+            card_id: blessing_card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast Chaplain's Blessing");
+    pass_both(&mut runner);
+
+    // Both Ajani's Pridemate and Vizkopa Guildmage's delayed trigger fired from the
+    // same LifeGained event -> place_priority_batch pauses on OrderTriggers.
+    let WaitingFor::OrderTriggers {
+        player,
+        ref triggers,
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected OrderTriggers for Pridemate + Vizkopa Guildmage, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(triggers.len(), 2);
+
+    // Single-collection invariant: the already-scanned LifeGained event must NOT
+    // be re-collected into deferred_triggers while OrderTriggers is open.
     assert!(
-        combat_parked.deferred_triggers.is_empty(),
-        "Hostile guard: combat_damage_batch_parked() must suppress Seam 1B delayed collection"
+        runner.state().deferred_triggers.is_empty(),
+        "Vizkopa Guildmage's persistent watcher must NOT be double-collected into deferred_triggers"
+    );
+
+    // Order and resolve both triggers.
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("order life-gain triggers");
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "exactly 2 triggers (Pridemate + single Vizkopa delayed trigger) must be on the stack"
+    );
+    pass_both(&mut runner);
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+
+    assert_eq!(
+        runner.state().players[P0.0 as usize].life,
+        p0_life_before + 5
+    );
+    assert_eq!(
+        runner.state().players[P1.0 as usize].life,
+        p1_life_before - 5,
+        "Vizkopa Guildmage's delayed trigger must resolve exactly once for 5 life loss (not 10)"
+    );
+    assert_eq!(
+        runner.state().objects[&pridemate]
+            .counters
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Ajani's Pridemate must get 1 +1/+1 counter"
     );
 }

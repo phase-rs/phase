@@ -5506,13 +5506,21 @@ fn process_phase_triggers(
             super::triggers::drain_deferred_trigger_queue,
         ),
     };
-    // CR 500.6 + CR 117.5 + CR 603.3 + CR 603.3d: step-entry triggers that
-    // pause for construction choices (e.g. target selection) return their
-    // prompt without mutating `state.waiting_for`; sync it here so both direct
-    // `turns::auto_advance` callers and post-action pipeline exits observe the
-    // prompt and matching `priority_player`.
+    // CR 500.6 + CR 117.3a + CR 117.5 + CR 603.3 + CR 603.3d: step-entry
+    // triggers that pause for construction/ordering choices (e.g. target
+    // selection) return their prompt without mutating `state.waiting_for`;
+    // record the active-player CR 117.3a priority seat before syncing
+    // `priority_player` to the prompted trigger controller, so completing a
+    // non-active player's step-entry prompt still hands priority to the active
+    // player (or next living seat in turn order).
     if let Some(ref wf) = prompt {
         if !matches!(wf, WaitingFor::Priority { .. }) {
+            if super::triggers::is_settlement_continuation_prompt(wf) {
+                super::triggers::preserve_trigger_construction_priority_recipient(
+                    state,
+                    super::engine::living_priority_seat(state),
+                );
+            }
             super::public_state::sync_waiting_for(state, wf);
         }
     }

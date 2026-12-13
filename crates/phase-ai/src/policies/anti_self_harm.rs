@@ -6380,7 +6380,6 @@ mod tests {
         source_object.materialize_base_trigger_definitions();
         let mut events = Vec::new();
         engine::game::turns::auto_advance(&mut state, &mut events);
-        engine::game::apply_as_current(&mut state, GameAction::PassPriority).unwrap();
 
         let WaitingFor::TriggerTargetSelection {
             target_slots,
