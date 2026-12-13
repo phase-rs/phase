@@ -940,6 +940,20 @@ pub fn apply(
     apply_action_boundary(state, actor, action, PublicFinalizeMode::Immediate)
 }
 
+/// Selects `mode` for `actor` on the board `state` holds now: the pick a client
+/// makes when its board is current, so an Auto-pass pick names that board's
+/// expiry boundary and is never stale. A caller that applies the pick later
+/// builds it with [`GameAction::pick_priority_passing_mode`] on the board it was
+/// made against.
+pub fn select_priority_passing_mode(
+    state: &mut GameState,
+    actor: PlayerId,
+    mode: crate::types::game_state::PriorityPassingMode,
+) -> Result<ActionResult, EngineError> {
+    let pick = GameAction::pick_priority_passing_mode(state, actor, mode);
+    apply(state, actor, pick)
+}
+
 /// Applies an action while returning stable, safe rejection metadata instead
 /// of a diagnostic engine error. The legacy [`apply`] API remains the raw
 /// engine-error authority for callers that need internal diagnostics.
@@ -1398,6 +1412,13 @@ pub(super) fn apply_action_boundary_with_stack_limit(
     mode: PublicFinalizeMode,
     stack_resolution_limit: Option<u32>,
 ) -> Result<ActionResult, EngineError> {
+    #[cfg(feature = "test-support")]
+    if matches!(mode, PublicFinalizeMode::RulesOnly)
+        && matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. })
+        && matches!(action, GameAction::SelectCards { .. })
+    {
+        crate::game::perf_counters::record_zone_selection_simulation();
+    }
     let _boundary = super::play_trace::BoundaryDepth::enter();
     // A zero-count debug create is intentionally a true no-op. It still passes
     // both the ordinary action-authority check and the sandbox capability
@@ -3381,7 +3402,13 @@ fn settle_interruption_after_announcement(
         .players
         .iter()
         .any(|player| player.id == actor && player.is_eliminated);
-    if !completed && !departed {
+    // The interruption belongs to the Auto-pass it interrupted: an action that ended
+    // that Auto-pass (a turn it began expires it) leaves nothing to give back.
+    if !completed
+        && !departed
+        && state.priority_passing_mode(actor)
+            == crate::types::game_state::PriorityPassingMode::AutoPass
+    {
         state.priority_passing_interrupted.insert(actor);
     }
 }
@@ -14331,19 +14358,51 @@ fn apply_action(
     // Priority-passing mode is a standing, actor-scoped UI preference. It may
     // be changed in any state and does not itself pass priority, advance the
     // game, emit events, clear yields, or disturb takeback/loop state.
-    if let GameAction::SetPriorityPassingMode { mode } = &action {
+    if let GameAction::SetPriorityPassingMode { mode, boundary } = &action {
+        use crate::types::game_state::PriorityPassingMode;
+
+        // An Auto-pass pick lasts until its owner's next expiry boundary, so one
+        // made against an earlier boundary has already run its course by the time
+        // it arrives: it is dropped before it can change anything (it would
+        // otherwise pass the very windows the player was due back at, and release
+        // the kept Pass turn windows). A pick that names no boundary cannot be
+        // checked and is refused.
+        if *mode == PriorityPassingMode::AutoPass {
+            let Some(boundary) = *boundary else {
+                return Err(EngineError::ActionNotAllowed(
+                    "an Auto-pass pick names the expiry boundary it was made against".to_string(),
+                ));
+            };
+            if boundary != state.auto_pass_boundary(actor) {
+                return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
+            }
+        }
+        let previous = state.priority_passing_mode(actor);
         // Selecting a different mode ends any interrupted AutoPass window; only
         // an unchanged re-send (preference sync, reconnect) preserves it.
-        if state.priority_passing_mode(actor) != *mode {
+        if previous != *mode {
             state.priority_passing_interrupted.remove(&actor);
         }
-        // Choosing AutoPass is asking to be passed, kept windows included.
-        if *mode == crate::types::game_state::PriorityPassingMode::AutoPass {
-            state
-                .pass_turn_shortcuts
-                .retain(|_, record| record.released_window.is_none() || record.installer != actor);
+        // AutoPass ends when its owner's next turn begins, so keep the mode to
+        // give back then. A re-sent AutoPass keeps the one already recorded;
+        // Standard is the sparse default and is not recorded.
+        match (previous, *mode) {
+            (PriorityPassingMode::AutoPass, PriorityPassingMode::AutoPass) => {}
+            (
+                PriorityPassingMode::SkipLowUseWindows | PriorityPassingMode::FullControl,
+                PriorityPassingMode::AutoPass,
+            ) => {
+                state.priority_passing_returns.insert(actor, previous);
+            }
+            _ => {
+                state.priority_passing_returns.remove(&actor);
+            }
         }
-        if *mode == crate::types::game_state::PriorityPassingMode::Standard {
+        // Choosing AutoPass is asking to be passed, kept windows included.
+        if *mode == PriorityPassingMode::AutoPass {
+            state.drop_released_pass_turn_windows(actor);
+        }
+        if *mode == PriorityPassingMode::Standard {
             state.priority_passing_modes.remove(&actor);
         } else {
             state.priority_passing_modes.insert(actor, *mode);
@@ -14480,6 +14539,24 @@ fn apply_action(
         // with the resumed ones (CR 603.3b).
         if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
             settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
+        }
+        // CR 103.6 + CR 800.4a: the departing player was the seat a beginning-of-game
+        // prompt (such as Gemstone Caverns' exile choice) waited on, and the departure
+        // handed the pause to ordinary priority. No player has priority while the
+        // begin-game queue is active, so the queue resumes here exactly as it does
+        // when that prompt is answered: the next ability, or the first turn (CR 103.8),
+        // whose start also ends a standing Auto-pass (product rule, see
+        // `priority::expire_standing_auto_pass_for_turn`). The pregame position
+        // (turn one, before its first step) is required as well: a save an earlier
+        // version left with the flag still set must not drain the queue, and so
+        // advance the turn again, on a concession in the middle of a game.
+        if state.resolving_begin_game_abilities
+            && state.turn_number == 1
+            && state.phase == Phase::Untap
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
+            sync_waiting_for(state, &wf);
         }
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
@@ -24236,6 +24313,8 @@ pub fn start_game_with_starting_player(
         // No cards to mulligan with, skip straight to game
         super::stickers::select_pregame_sticker_sheets(state);
         crate::game::planechase::reveal_starting_plane(state);
+        // CR 103.8: turn 1 is set up here, not through the turn machine.
+        super::priority::expire_standing_auto_pass_for_turn(state);
         turns::auto_advance(state, &mut events)
     };
 
@@ -24277,6 +24356,8 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
 
     super::stickers::select_pregame_sticker_sheets(state);
     crate::game::planechase::reveal_starting_plane(state);
+    // CR 103.8: turn 1 is set up here, not through the turn machine.
+    super::priority::expire_standing_auto_pass_for_turn(state);
     let waiting_for = turns::auto_advance(state, &mut events);
     state.waiting_for = waiting_for.clone();
     bump_state_revision(state);

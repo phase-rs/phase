@@ -354,6 +354,7 @@ fn retirement_fixture() -> (
                     affected_recipient: Some(recipient_ref),
                     duration_subject: Some(source_ref),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             );
     }

@@ -114,7 +114,9 @@ use crate::types::ability::{
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
-use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
+use crate::types::ability::{
+    GameRestriction, PlayWindow, ProhibitedActivity, RestrictionPlayerScope,
+};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
@@ -650,7 +652,7 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
     }
 }
 
-/// CR 115.1 / CR 601.2c: cross-target legality constraints. Only `TotalManaValue`
+/// CR 115.1 / CR 601.2c: cross-target legality constraints. `Total`
 /// carries a read — its `value` is a `QuantityExpr` documented to hold the where-X
 /// `EventContextAmount` (axis 1); the `Different*` variants are pure structural
 /// predicates over the chosen set with no dynamic read.
@@ -659,10 +661,19 @@ fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMod
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
         TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
-        TargetSelectionConstraint::TotalManaValue {
+        TargetSelectionConstraint::Total {
+            property,
             value,
             comparator: _,
-        } => scan_quantity_expr(value, mode),
+        } => {
+            let bound = scan_quantity_expr(value, mode);
+            match property {
+                crate::types::ability::ObjectProperty::Power
+                | crate::types::ability::ObjectProperty::Toughness => bound.or(Axes::CONSERVATIVE),
+                crate::types::ability::ObjectProperty::ManaValue
+                | crate::types::ability::ObjectProperty::ManaSymbolCount(_) => bound,
+            }
+        }
     }
 }
 
@@ -2165,9 +2176,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::ReduceNextSpellCost {
             spell_filter,
-            amount: _,
+            amount,
         } => {
-            let mut acc = Axes::NONE;
+            let mut acc = scan_quantity_expr(amount, mode);
             if let Some(x) = spell_filter {
                 acc = acc.or(scan_target_filter(x, target_ctx, mode));
             }
@@ -2479,6 +2490,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             filter,
             candidate_source,
             reciprocal_role,
+            constraint,
             // `..` covers `gather_role`: it names only the tracked set the pick
             // is published into; the pool is read via `candidate_source`, and
             // neither role reads the set.
@@ -2491,6 +2503,17 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities, relation: _,
+            }) if qualities.iter().any(|quality| matches!(
+                    quality,
+                    crate::types::ability::SharedQuality::Power
+                    | crate::types::ability::SharedQuality::Toughness
+                    | crate::types::ability::SharedQuality::TotalPowerToughness
+                )))
+            {
+                acc = acc.or(Axes::CONSERVATIVE);
+            }
             acc
         }
         // CR 608.2c: `target` is a SINGLE-OBJECT slot — the one recorded card
@@ -3109,6 +3132,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             without_paying_mana_cost: _,
             land_enter_tapped: _,
             invalidation: _,
+            play_window,
             provenance: _,
         } => {
             let mut acc = scan_duration(duration, mode).or(Axes {
@@ -3133,6 +3157,15 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(zone) = graveyard_replacement {
                 acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
+            }
+            // CR 601.3: the play window's condition reads game history at play
+            // time. The latched incarnation is scalar provenance.
+            if let Some(PlayWindow {
+                condition,
+                source_incarnation: _,
+            }) = play_window
+            {
+                acc = acc.or(scan_static_condition(condition, mode));
             }
             acc
         }
@@ -9741,6 +9774,7 @@ pub(crate) fn transient_effect_history(
         bound_actor: _,
         timestamp: _,
         affected_recipient: _,
+        fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
         end_permission: _,
@@ -14286,7 +14320,8 @@ mod tests {
         // The ONLY read is the TotalManaValue where-X bound (EventContextAmount).
         // Revert-fail: drop the `target_constraints` traversal ⇒ this flips to inert.
         let mut a = fixed_drain();
-        a.target_constraints = vec![TargetSelectionConstraint::TotalManaValue {
+        a.target_constraints = vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,

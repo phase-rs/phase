@@ -4777,7 +4777,8 @@ fn chosen_set_selection_constraint(
             }
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-        | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
+        | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -13931,6 +13932,7 @@ mod continuity_tests {
             GameAction::SetPhaseStops { stops: Vec::new() },
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
             GameAction::SetPriorityYield {
                 op: PriorityYieldOp::ClearAll,

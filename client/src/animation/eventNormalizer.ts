@@ -668,23 +668,46 @@ function findAggregateReplacements(
       const lastPosition = runReplacements.length - 1;
       const claimantOf = (source: number) =>
         runReplacements.map((replacement) => replacement.sourceIds.has(source)).lastIndexOf(true);
+      const joinFlurryStep = (replacement: GroupedReplacement, changes: LifeChangeBuckets) => {
+        const groupedStep = replacement.steps[0];
+        groupedStep.effects.push(...lifeChangeEffects(changes));
+        groupedStep.duration = stepDuration(groupedStep.effects);
+      };
       runReplacements.forEach((targetReplacement, position) => {
-        const unlinkedLife = findUnlinkedLifeChanges(
+        if (runReplacements.length === 1) {
+          const unlinkedLife = findUnlinkedLifeChanges(
+            events,
+            lifeWindowStart,
+            segmentEnd,
+            consumed,
+            (source) => source === undefined || claimantOf(source) === position,
+          );
+          if (unlinkedLife.indices.size === 0) return;
+          for (const index of unlinkedLife.indices) targetReplacement.skipIndices.add(index);
+          joinFlurryStep(targetReplacement, unlinkedLife.changes);
+          return;
+        }
+        // A named gain joins its claiming flurry's own step, so its impact holds it
+        // to that flurry's hits instead of the end of the flurry's whole beat; an
+        // unnamed change keeps following the last flurry as a step of its own.
+        const named = findUnlinkedLifeChanges(
           events,
           lifeWindowStart,
           segmentEnd,
           consumed,
-          (source) => (source === undefined ? position === lastPosition : claimantOf(source) === position),
+          (source) => source !== undefined && claimantOf(source) === position,
         );
-        if (unlinkedLife.indices.size === 0) return;
-        for (const index of unlinkedLife.indices) targetReplacement.skipIndices.add(index);
-        if (runReplacements.length === 1) {
-          const groupedStep = targetReplacement.steps[0];
-          groupedStep.effects.push(...lifeChangeEffects(unlinkedLife.changes));
-          groupedStep.duration = stepDuration(groupedStep.effects);
-        } else {
-          targetReplacement.steps.push(buildLifeChangeStep(unlinkedLife.changes));
-        }
+        const unnamed = findUnlinkedLifeChanges(
+          events,
+          lifeWindowStart,
+          segmentEnd,
+          consumed,
+          (source) => source === undefined && position === lastPosition,
+        );
+        for (const index of named.indices) targetReplacement.skipIndices.add(index);
+        for (const index of unnamed.indices) targetReplacement.skipIndices.add(index);
+        if (named.indices.size > 0) joinFlurryStep(targetReplacement, named.changes);
+        if (unnamed.indices.size > 0) targetReplacement.steps.push(buildLifeChangeStep(unnamed.changes));
       });
     }
 
@@ -1133,9 +1156,14 @@ export function normalizeEvents(
     }
 
     const openLast = openStep();
+    // A departure never starts with a grouped flurry: the flurry's hits land at its impact, so the
+    // card must leave after that impact, as a step of its own.
     if (MERGE_TYPES.has(event.type) && openLast
         && !(leavesBattlefield(event) && openLast.effects.every(
           ({ event: previous }) => previous.type === "PowerToughnessChanged",
+        ))
+        && !(leavesBattlefield(event) && openLast.effects.some(
+          ({ event: previous }) => previous.type === "GroupedDamageFlurry",
         ))) {
       const lastStep = openLast;
       lastStep.effects.push(effect);

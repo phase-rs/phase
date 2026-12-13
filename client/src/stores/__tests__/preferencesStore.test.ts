@@ -864,7 +864,19 @@ describe("preferencesStore", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
-  it.each(["FullControl", "AutoPass", "SkipLowUseWindows", "Standard"] as const)(
+  it("loads a saved Auto-pass as Standard, since Auto-pass is no longer a saved mode", () => {
+    const picks = usePreferencesStore.getState().priorityPassingModePicks;
+    usePreferencesStore.setState({ priorityPassingMode: "FullControl" });
+    localStorage.setItem(
+      "phase-preferences",
+      JSON.stringify({ state: { priorityPassingMode: "AutoPass", priorityPassingModePicks: 9 }, version: 42 }),
+    );
+    act(() => usePreferencesStore.persist.rehydrate());
+    expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
+    expect(usePreferencesStore.getState().priorityPassingModePicks).toBe(picks);
+  });
+
+  it.each(["FullControl", "SkipLowUseWindows", "Standard"] as const)(
     "keeps a saved %s priority mode at the current version",
     (mode) => {
       localStorage.setItem(

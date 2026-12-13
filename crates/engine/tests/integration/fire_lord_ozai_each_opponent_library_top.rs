@@ -507,6 +507,7 @@ fn paid_play_from_exile_sibling() -> CastingPermission {
         land_enter_tapped: EtbTapState::Unspecified,
         invalidation: None,
         provenance: PlayFromExileProvenance::Impulse,
+        play_window: None,
     }
 }
 
