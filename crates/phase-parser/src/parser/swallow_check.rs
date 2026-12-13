@@ -19940,6 +19940,7 @@ mod detect_condition_if_replacement_exemption_tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         };
         let ability = AbilityDefinition::new(
             AbilityKind::Spell,
@@ -20021,6 +20022,7 @@ mod detect_condition_if_replacement_exemption_tests {
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         };
         let parsed = crate::parser::oracle::ParsedAbilities {
             abilities: vec![AbilityDefinition::new(
