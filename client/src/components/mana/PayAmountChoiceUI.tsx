@@ -8,7 +8,7 @@ import { gameButtonClass } from "../ui/buttonStyles.ts";
 import { AmountInput, parseAmount } from "./AmountInput.tsx";
 
 export function PayAmountChoiceUI() {
-  const { t } = useTranslation("game");
+  const { t } = useTranslation(["game", "common"]);
   const waitingFor = useGameStore((s) => s.waitingFor);
   const gameState = useGameStore((s) => s.gameState);
   const dispatch = useGameStore((s) => s.dispatch);

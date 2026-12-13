@@ -906,15 +906,6 @@ fn tap_mountain(runner: &mut GameRunner, seat: PlayerId) -> Result<(), EngineErr
         .map(|_| ())
 }
 
-fn life_of(state: &GameState, seat: PlayerId) -> i32 {
-    state
-        .players
-        .iter()
-        .find(|player| player.id == seat)
-        .map(|player| player.life)
-        .expect("the seat exists")
-}
-
 /// CR 732.2b: a responder may shorten a proposal only "by naming a place where
 /// they will make a game choice that's different than what's been proposed".
 /// CR 732.2c then makes them "make a different game choice". Chain of Smog
