@@ -48,6 +48,24 @@ describe("Reset All and Auto-pass", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("Standard");
   });
 
+  it("still ends a live Auto-pass when the reset preferences cannot be stored", () => {
+    useGameStore.setState({
+      gameState: buildGameState({ priority_passing_modes: { 0: "AutoPass" } }),
+    });
+    const full = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
+    });
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      resetAll();
+    } finally {
+      full.mockRestore();
+      warned.mockRestore();
+    }
+
+    expect(useGameStore.getState().priorityModeRequest).toMatchObject({ mode: "Standard", sent: false });
+  });
+
   it("replaces a pick of Auto-pass that has not been sent yet", () => {
     useGameStore.setState({ gameState: buildGameState() });
     selectPriorityMode("AutoPass");

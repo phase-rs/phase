@@ -752,7 +752,15 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
           animationSpeedMultiplier: ANIMATION_SPEED_DEFAULT,
           pacingMultipliers: defaultPacingMultipliers(),
         }),
-      resetAllPreferences: () => set(buildDefaultPreferences()),
+      resetAllPreferences: () => {
+        // As for the priority mode below: a refused write throws after the values
+        // are reset, and Reset All still has a live Auto-pass to end.
+        try {
+          set(buildDefaultPreferences());
+        } catch (error) {
+          console.warn("[preferences] could not store the reset preferences", error);
+        }
+      },
       setPhaseStops: (stops) => set({ phaseStops: stops }),
       priorityPassingModePicks: 0,
       setPriorityPassingMode: (mode) => {
