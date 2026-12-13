@@ -1013,6 +1013,37 @@ interface GamePageContentProps {
 /** The slim bar's narrowest arrangement that still shows every control, in HUD px. */
 const MIN_BAR_BESIDE_RAIL_PX = 265;
 
+/**
+ * The largest scale at which the docked rail's controls stay below the player's own battlefield.
+ * The rail grows up and left from its bottom-right corner, so this is measured from its docked
+ * position: dragging it does not change its size.
+ */
+function railScaleClearingBoard(rail: HTMLElement, playerId: number, widthCap: number): number {
+  const box = rail.getBoundingClientRect();
+  if (!rail.offsetWidth || !box.width) return Infinity;
+  const scale = box.width / rail.offsetWidth;
+  const { transform } = getComputedStyle(rail);
+  const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+  const bottom = box.bottom - f;
+  const right = box.right - e;
+  const tops = Array.from(rail.querySelectorAll("[data-mobile-action-right] button"), (button) => button.getBoundingClientRect())
+    .filter((control) => control.height > 0)
+    .map((control) => control.top);
+  if (tops.length === 0) return Infinity;
+  const height = (box.bottom - Math.min(...tops)) / scale;
+  // Cards left of the widest the rail can get are never under it.
+  const left = right - rail.offsetWidth * Math.min(widthCap, 2);
+  const cards = document.querySelectorAll(
+    `[data-testid="player-area-${playerId}"] [data-permanent-card], [data-command-dock="player"] [data-object-id]`,
+  );
+  let cap = Infinity;
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect();
+    if (rect.height > 0 && rect.right > left) cap = Math.min(cap, (bottom - rect.bottom) / height);
+  }
+  return Math.floor(cap * 100) / 100;
+}
+
 function GamePageContent({
   gameId,
   mode,
@@ -1594,6 +1625,7 @@ function GamePageContent({
       const grown = column ? Number.parseFloat(getComputedStyle(column).zoom) || 1 : 1;
       const baseOffsetWidth = rail.offsetWidth / grown;
       let roomForRail = Infinity;
+      let widthCap = Infinity;
       const hud = slot?.querySelector<HTMLElement>("[data-player-hud]");
       if (slot && hud?.offsetHeight && rail.offsetWidth) {
         const screenScale = hud.getBoundingClientRect().height / hud.offsetHeight;
@@ -1601,11 +1633,14 @@ function GamePageContent({
         // beside the rail, and the narrowest bar.
         const room = slot.clientWidth - parseFloat(getComputedStyle(slot).paddingLeft)
           - 24 - MIN_BAR_BESIDE_RAIL_PX * screenScale;
-        setRailMaxScale(Math.max(1, room / baseOffsetWidth));
+        widthCap = room / baseOffsetWidth;
         roomForRail = room;
-      } else {
-        setRailMaxScale(Infinity);
       }
+      // On the narrow rail the enlargement also stops short of the battlefield.
+      const boardCap = column && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1"
+        ? railScaleClearingBoard(rail, perspectivePlayerId, widthCap)
+        : Infinity;
+      setRailMaxScale(Math.max(1, Math.min(widthCap, boardCap)));
       const box = rail.getBoundingClientRect();
       const baseWidth = box.width / grown;
       page.style.setProperty("--corner-column-width", `${baseWidth}px`);
@@ -1661,6 +1696,12 @@ function GamePageContent({
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
     styleObserver.observe(rail, { attributes: true, attributeFilter: ["style"] });
+    // Cards entering or leaving the battlefield change how far the narrow rail may grow.
+    const board = document.querySelector<HTMLElement>("[data-game-board-column]");
+    if (board) {
+      observer.observe(board);
+      handObserver.observe(board, { childList: true, subtree: true });
+    }
     return () => {
       observer.disconnect();
       styleObserver.disconnect();
@@ -1670,7 +1711,7 @@ function GamePageContent({
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
     };
-  }, [reservesRail, slimBar]);
+  }, [reservesRail, slimBar, perspectivePlayerId]);
 
   const isReconnecting = reconnectState.status !== "idle";
   const topOverlayOffsetPx = reconnectState.status === "idle" ? 0 : 56;

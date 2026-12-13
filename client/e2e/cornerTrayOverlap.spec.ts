@@ -252,14 +252,13 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.mouse.down();
   await page.mouse.move(resize.x + resize.width / 2 - 185, resize.y + resize.height / 2, { steps: 12 });
   await page.mouse.up();
-  // Beside the slim bar the rail stops growing where the bar would no longer
-  // hold its controls (the board here is 704px wide), so the grip's 2x lands
-  // between 1x and 2x.
+  // On the narrow rail the enlargement stops below the battlefield, and at this size the
+  // two-row panel leaves almost no room above it, so the grip's 2x barely grows the rail.
   await expect.poll(() => rail.evaluate((element) => {
     const { transform } = getComputedStyle(element);
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // Grown past 1x, yet held under the uncapped 2x the grip asked for.
-    return [a > 1.05 && a < 1.5, e, f];
+    // Never shrunk, and held well under the 2x the grip asked for.
+    return [a >= 1 && a < 1.05, e, f];
   })).toEqual([true, 0, 0]);
   await page.keyboard.press("Escape");
   const checkScaledDock = () => expect.poll(async () => {

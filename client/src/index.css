@@ -27,6 +27,13 @@
   }
 }
 
+/* On the narrow rail an enlargement stops below the player's battlefield (GamePage reads this). */
+[data-corner-controls] {
+  @variant tight-rail {
+    --rail-clears-board: 1;
+  }
+}
+
 /* The corner action panel is a column of rows in reading order (DOM order is
    visual order): engine offers (one full-width row each), the secondary row
    (Pass turn, Resolve All and the like), then the primary action docked at the
