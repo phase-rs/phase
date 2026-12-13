@@ -502,6 +502,25 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
   });
 
+  it("reserves less space above the embedded desktop builder at laptop height", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 720 });
+    wasm.start_quick_draft.mockReturnValue(started({ pool: [card("c1")] }));
+    await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));
+    act(() => useDraftStore.setState({ phase: "deckbuilding" }));
+
+    const { container } = render(
+      <ShellProvider value>
+        <MemoryRouter><DraftPage /></MemoryRouter>
+      </ShellProvider>,
+    );
+
+    expect(captured.shellMode).toBe("desktop-deckbuilding");
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, compactTopPadding: true });
+    expect(container.querySelector("[data-draft-steps-spacing]")).toHaveClass("mb-4", "shrink-0");
+    expect(screen.getByTestId("limited-deck-builder")).toBeInTheDocument();
+  });
+
   it.each([
     ["tablet-portrait", 768, 1024],
     ["tablet-landscape", 1024, 768],
@@ -594,7 +613,7 @@ describe("DraftPage local deckbuilding wiring", () => {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding
+            || tabletDeckbuilding || desktopDeckbuilding
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
         >`);

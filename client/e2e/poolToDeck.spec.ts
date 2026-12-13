@@ -92,12 +92,18 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "
         `Pack ${Math.floor(pick / CARDS_PER_BOOSTER) + 1} Pick ${pick % CARDS_PER_BOOSTER + 1}`,
       );
       const cards = page.locator("[data-pack-card-activation]");
-      const first = pick === 0 ? cards.and(page.getByRole("button", { name: NONBASIC, exact: true })) : cards.first();
+      // Take a land and a spell from fresh packs so the builder starts with both
+      // regardless of what the bots leave in packs they pass.
+      const choice = pick === 0
+        ? cards.and(page.getByRole("button", { name: NONBASIC, exact: true }))
+        : pick === CARDS_PER_BOOSTER
+          ? cards.and(page.getByRole("button", { name: new RegExp(`^(${SPELLS.join("|")})$`) })).first()
+          : cards.first();
       if (input === "touch") {
-        await first.tap();
+        await choice.tap();
         await page.locator("[data-mobile-pick-dock]").getByRole("button", { name: "Pool", exact: true }).tap();
       } else {
-        await first.click();
+        await choice.click();
         await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
       }
     }
@@ -311,8 +317,8 @@ for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }
       await page.goto("/draft-pod");
       await page.getByRole("button", { name: /^Host a Pod/ }).tap();
       await page.getByPlaceholder("Enter your name...").fill("Draft host");
-      const listInLobby = page.getByRole("checkbox", { name: "List in lobby" });
-      await listInLobby.uncheck();
+      // The default eight-seat pod exceeds the listing limit and hosts by room code.
+      await expect(page.getByRole("checkbox", { name: "List in lobby" })).toBeDisabled();
       await page.getByRole("button", { name: `Add a pack of ${SET_NAME}` }).tap();
       await page.getByRole("button", { name: "Create Pod", exact: true }).tap();
       await expect(page.getByRole("checkbox", { name: "Fill empty seats with bots" })).toBeChecked();

@@ -725,7 +725,7 @@ export function DraftWorkspace({
       ref={desktopDeckRail ? dragController?.registerBoard("deck") : undefined}
       data-builder-deck-scroll={desktopDeckRail ? "" : undefined}
       className={desktopDeckRail
-        ? "min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain"
+        ? "min-h-40 min-w-0 flex-1 overflow-auto overscroll-contain [contain:size]"
         : editableBuilder && tabletLayout
         ? "min-w-0 shrink-0"
         : builderCompact
@@ -932,8 +932,9 @@ export function DraftWorkspace({
           </button>
         </div>
       ) : desktopDeckRail ? (
-        <div data-builder-deck-rail className="grid min-w-0 grid-rows-[auto_minmax(10rem,1fr)_auto] gap-2">
-          {/* The header and footer size to their contents around a 10rem card list. */}
+        <div data-builder-deck-rail className="flex min-w-0 flex-col gap-2">
+          {/* The shared row's minimum includes the controls and the card scrollport,
+              whose contents are size-contained just like the Pool's. */}
           <header className="shrink-0 space-y-2 px-2 pt-2">
             <h2 className="font-display text-sm font-semibold text-fg">
               {t("workspace.count.deck", { count: counts.deck })}

@@ -849,7 +849,8 @@ describe("LimitedDeckBuilder", () => {
     const cardArea = deckRail.querySelector<HTMLElement>("[data-card-area]")!;
     expect(heading.compareDocumentPosition(deckControls) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(deckControls.compareDocumentPosition(deckScroll) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(deckScroll).toHaveClass("flex-1", "min-h-0", "overflow-auto");
+    expect(deckRail).toHaveClass("flex", "flex-col");
+    expect(deckScroll).toHaveClass("flex-1", "min-h-40", "overflow-auto", "[contain:size]");
     expect(deckScroll).toContainElement(cardArea);
     expect(deckScroll.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(deckScroll).not.toContainElement(footer);

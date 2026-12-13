@@ -721,7 +721,7 @@ export function DraftPage() {
           contentWidthClass="max-w-none"
           compactTopPadding={
             (phoneLayout && (phase === "drafting" || phase === "deckbuilding"))
-            || tabletDeckbuilding
+            || tabletDeckbuilding || desktopDeckbuilding
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
         >
@@ -734,7 +734,7 @@ export function DraftPage() {
           <div
             className={phase === "drafting" && introDismissed
                 ? "mb-4"
-                : desktopDeckbuilding ? "mb-12 shrink-0" : "mb-12"}
+                : desktopDeckbuilding ? "mb-4 shrink-0" : "mb-12"}
             data-draft-steps-spacing
           >
             <DraftSteps phase={phase} />
