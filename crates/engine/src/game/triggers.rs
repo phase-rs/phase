@@ -44,7 +44,7 @@ use crate::types::player::{Player, PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::resolved_commands::{
     ResolvedDelayedTriggerCommand, ResolvedDelayedTriggerReplayInvariantError,
-    ResolvedStackEntryFinalizeCommand, ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
+    ResolvedTriggerCollection, ResolvedTriggerCollectionCommand,
     ResolvedTriggerCollectionReplayInvariantError,
 };
 use crate::types::statics::{
@@ -15949,9 +15949,7 @@ pub(crate) fn mutate_pending_trigger_entry(
     let entry_id = state
         .pending_trigger_entry
         .expect("mutate_pending_trigger_entry: pending_trigger_entry must be set under the push-first contract");
-    // Provisional mutation (e.g., choosing targets for damage distribution) does
-    // not constitute final stack commitment. Only finalize journals the boundary.
-    assign_pending_trigger_entry_ability(state, entry_id, source_ability, false)
+    assign_pending_trigger_entry_ability(state, entry_id, source_ability)
 }
 
 /// CR 603.3c + CR 603.3d: Overwrite the in-construction stack entry's resolved
@@ -15976,7 +15974,7 @@ pub(crate) fn finalize_pending_trigger_entry(
     let entry_id = state
         .pending_trigger_entry
         .expect("finalize_pending_trigger_entry: pending_trigger_entry must be set under the push-first contract");
-    if assign_pending_trigger_entry_ability(state, entry_id, source_ability, true) {
+    if assign_pending_trigger_entry_ability(state, entry_id, source_ability) {
         // Construction complete — transfer the exact canonical firing from the
         // pending carrier to its already-live stack entry before releasing the
         // cursor. This is not terminal ownership.
@@ -16015,75 +16013,51 @@ fn assign_pending_trigger_entry_ability(
     state: &mut GameState,
     entry_id: ObjectId,
     source_ability: &ResolvedAbility,
-    journal_finalization: bool,
 ) -> bool {
-    // Find the entry and collect data needed for mutation in a single immutable pass.
-    let (trigger_event, provisional_ability, entry_position) = {
-        let mut trigger_event = None;
-        let mut provisional_ability = None;
-        let mut entry_position = None;
-        for (rev_idx, entry) in state.stack.iter().rev().enumerate() {
-            if entry.id == entry_id {
-                if trigger_event.is_none() {
-                    if let StackEntryKind::TriggeredAbility {
-                        trigger_event: te, ..
-                    } = &entry.kind
-                    {
-                        trigger_event = te.clone();
-                    }
-                }
-                if provisional_ability.is_none() {
-                    provisional_ability = entry.ability().cloned();
-                }
-                if entry_position.is_none() {
-                    entry_position = Some(state.stack.len() - 1 - rev_idx);
-                }
-                if trigger_event.is_some()
-                    && provisional_ability.is_some()
-                    && entry_position.is_some()
-                {
-                    break;
-                }
-            }
-        }
-        (trigger_event, provisional_ability, entry_position)
-    };
-
-    let Some(entry_position) = entry_position else {
-        return false;
-    };
-    // trigger_event may be None for state triggers (CR 603.8) which trigger on
-    // a game state condition rather than an event; every use below is optional.
-
+    let trigger_event = state
+        .stack
+        .iter()
+        .rev()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility { trigger_event, .. } => trigger_event.as_ref(),
+            _ => None,
+        });
+    let provisional_ability = state
+        .stack
+        .iter()
+        .rev()
+        .find(|entry| entry.id == entry_id)
+        .and_then(|entry| entry.ability())
+        .cloned();
+    let mut assigned_ability = source_ability.clone();
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential
     // force-blocks here so that replacement cannot discard the stack-time
     // identity for "that Wolf".
-    let attacker = event_attacker_from_trigger_event(state, trigger_event.as_ref());
+    assigned_ability.bind_force_block_attacker_recursive(event_attacker_from_trigger_event(
+        state,
+        trigger_event,
+    ));
     // CR 601.2i: the same replacement would otherwise discard the pin bound at
     // push time (`push_pending_trigger_to_stack_with_firing_and_duration_events`)
     // for "that spell" / self-cast "this spell".
-    let triggering_spell = triggering_spell_pin(state, trigger_event.as_ref());
+    assigned_ability.context.triggering_spell = triggering_spell_pin(state, trigger_event);
     // CR 400.7 + CR 603.3d: the event pins captured at collection (with the
     // batch ordinal) survive target construction; seeding then fills only gaps.
-    let mut assigned_ability = source_ability.clone();
-    assigned_ability.bind_force_block_attacker_recursive(attacker);
-    assigned_ability.context.triggering_spell = triggering_spell;
-    if let Some(provisional) = provisional_ability.as_ref() {
-        if let Some(ref te) = trigger_event {
-            carry_event_referent_pins(state, provisional, &mut assigned_ability, te);
-        }
+    if let (Some(provisional), Some(event)) = (provisional_ability.as_ref(), trigger_event) {
+        carry_event_referent_pins(state, provisional, &mut assigned_ability, event);
     }
-    if let Some(ref te) = trigger_event {
-        seed_event_referent_pins(state, &mut assigned_ability, Some(te), 0);
-    }
+    seed_event_referent_pins(state, &mut assigned_ability, trigger_event, 0);
 
-    // Now do the mutable pass to update the entry.
-    let entry = state
+    let Some(entry) = state
         .stack
-        .get_mut(entry_position)
-        .expect("entry_position validated in immutable pass");
-    let old_kind = Box::new(entry.kind.clone());
+        .iter_mut()
+        .rev()
+        .find(|entry| entry.id == entry_id)
+    else {
+        return false;
+    };
     let ability = entry
         .ability_mut()
         .expect("pending_trigger_entry must reference a TriggeredAbility stack entry");
@@ -16094,29 +16068,6 @@ fn assign_pending_trigger_entry_ability(
         assigned_ability.record_duration_event_recursive(duration_event);
     }
     *ability = assigned_ability;
-    let new_kind = Box::new(entry.kind.clone());
-
-    // CR 603.3d: Journal the trigger entry finalization so that Undo and replay
-    // can detect the irreversible stack commitment boundary. Only journal on
-    // true finalization (construction complete), not on provisional mutation.
-    if journal_finalization {
-        let cause = state.current_or_begin_rules_execution_node();
-        let _ = state.resolved_rules_journal.record_stack_entry_finalize(
-            ResolvedStackEntryFinalizeCommand {
-                object: entry_id,
-                entry_position,
-                expected_old_kind: old_kind,
-                resulting_kind: new_kind,
-                expected_old_paid_facts: None,
-                resulting_paid_facts: None,
-                expected_old_cast_occurrence: None,
-                resulting_cast_occurrence: None,
-                resulting_cycling_occurrence: None,
-                interrupted_actors: Vec::new(),
-                cause,
-            },
-        );
-    }
     true
 }
 

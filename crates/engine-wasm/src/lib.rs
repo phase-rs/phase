@@ -5723,7 +5723,9 @@ mod restored_card_db_requirements_tests {
         load_minimal_test_card_database();
         let mut checkpoint_state = GameState::new_two_player(17);
         checkpoint_state.undo_window = 4;
-        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let checkpoint =
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(checkpoint_state.clone()))
+                .unwrap();
         let mut live = GameState::new_two_player(17);
         live.undo_window = 5;
         live.state_revision = 41;
@@ -5745,7 +5747,8 @@ mod restored_card_db_requirements_tests {
 
         // Reach: the same checkpoint in the game's own window is restored.
         checkpoint_state.undo_window = 5;
-        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let checkpoint =
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(checkpoint_state)).unwrap();
         assert_eq!(
             undo_to_checkpoint_inner(&checkpoint, &scope),
             Ok(UndoOutcome::Restored)
@@ -5762,7 +5765,8 @@ mod restored_card_db_requirements_tests {
         load_minimal_test_card_database();
         let mut turn_start = GameState::new_two_player(17);
         turn_start.undo_window = 2;
-        let checkpoint = serde_json::to_string(&turn_start).unwrap();
+        let checkpoint =
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(turn_start)).unwrap();
         let mut live = GameState::new_two_player(17);
         live.undo_window = 7;
         install_recorded_game(live);

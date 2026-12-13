@@ -16,9 +16,8 @@
 //! one window, so consecutive Undos step back through it one checkpoint at a
 //! time, and stop at the action that closed the window before it.
 
-use crate::types::game_state::{
-    GameState, LocalCheckpointBoundary, PendingCastOwner, StackEntryKind,
-};
+use crate::types::actions::GameAction;
+use crate::types::game_state::{GameState, LocalCheckpointBoundary, PendingCastOwner};
 use crate::types::identifiers::ObjectId;
 use crate::types::resolved_commands::{
     ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
@@ -36,13 +35,15 @@ pub enum UndoBoundary {
     /// The decision moved to another player, or the game has no decision left
     /// to make (CR 104.1: it ended).
     DecisionHandedOff,
-    /// CR 601.2i + CR 602.2b + CR 603.3 + CR 608.1: an object was committed to
+    /// CR 601.2i + CR 602.2b + CR 603.3d + CR 608.1: an object was committed to
     /// the stack, or left it. A spell still being announced (CR 601.2a) is not
-    /// committed: backing out of it removes it again (CR 733.1).
+    /// committed: backing out of it removes it again (CR 733.1). Nor is a
+    /// triggered ability whose modes, targets or division are still being
+    /// chosen (CR 603.3d): its placement completes with the last choice.
     StackCommitted,
-    /// The journal check guards qualifying moves or reveals in hidden zones
-    /// (CR 400.2) and library shuffles. A prompt such as scry can disclose
-    /// private card identities without a matching journal entry.
+    /// CR 400.2 + CR 701.20e: a card left a hidden zone (other than for the
+    /// stack), a card in one was revealed, a library was shuffled, or a player
+    /// looked at cards privately (`GameState::record_private_look`).
     HiddenInformation,
     /// CR 705.1 + CR 706.1 + CR 701.24a: a random outcome (a coin flip, a die
     /// roll, a shuffle or a random choice) was decided.
@@ -62,14 +63,10 @@ pub fn crossed_boundary(
     if before.turn_number != after.turn_number || before.phase != after.phase {
         return Some(UndoBoundary::TurnStructure);
     }
-    // CR 117.4: A completed priority round (all players passed) is an irreversible
-    // boundary, even if the round-clearing pass leaves identical endpoints
-    // (empty priority_passes, same acting player). Track this via a monotonic
-    // counter incremented on each round completion.
-    if before.priority_rounds_completed != after.priority_rounds_completed {
-        return Some(UndoBoundary::PriorityPassed);
-    }
-    if !after.priority_passes.is_subset(&before.priority_passes) {
+    // CR 117.3d + CR 117.4: every pass is witnessed, so a pass that completes a
+    // round is seen even when the round's settlement hands the same player
+    // priority again in the same step with no pass recorded.
+    if before.priority_passes_recorded != after.priority_passes_recorded {
         return Some(UndoBoundary::PriorityPassed);
     }
     if before
@@ -86,42 +83,12 @@ pub fn crossed_boundary(
     if !committed_stack(before).eq(committed_stack(after)) {
         return Some(UndoBoundary::StackCommitted);
     }
-    // CR 603.3d: A triggered ability pushed with provisional targets (empty)
-    // and later finalized with chosen targets constitutes a stack commitment.
-    // The entry ID stays the same, so `committed_stack` doesn't detect it.
-    // Check for StackEntryFinalize journal entries that finalize a TriggeredAbility.
-    if after
-        .resolved_rules_journal
-        .entries_since(journal_start)
-        .iter()
-        .filter_map(|entry| entry.command.as_ref())
-        .any(|command| {
-            matches!(
-                command,
-                ResolvedRulesCommand::StackEntryFinalize(cmd)
-                    if matches!(cmd.resulting_kind.as_ref(), StackEntryKind::TriggeredAbility { .. })
-            )
-        })
-    {
-        return Some(UndoBoundary::StackCommitted);
-    }
     if after
         .resolved_rules_journal
         .entries_since(journal_start)
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .any(|command| is_reversal_barrier(after, command, HiddenZoneScope::HiddenZones))
-    {
-        return Some(UndoBoundary::HiddenInformation);
-    }
-    // CR 701.20e: A private "look at" (scry, surveil, dig, search, arrange)
-    // discloses library cards to one player and creates an Undo boundary.
-    if after
-        .resolved_rules_journal
-        .entries_since(journal_start)
-        .iter()
-        .filter_map(|entry| entry.command.as_ref())
-        .any(|command| matches!(command, ResolvedRulesCommand::PrivateLook(_)))
     {
         return Some(UndoBoundary::HiddenInformation);
     }
@@ -195,21 +162,25 @@ fn admit_same_game(
     Ok(())
 }
 
-/// CR 601.2a + CR 601.2i: the stack's committed objects, bottom to top. A spell
-/// whose casting is still being proposed is on the stack (CR 601.2a) but is not
-/// yet cast, and backing out of the proposal takes it off again (CR 733.1); an
-/// activated ability is put on the stack only once its activation completes.
+/// CR 601.2a + CR 601.2i + CR 603.3d: the stack's committed objects, bottom to
+/// top. A spell whose casting is still being proposed is on the stack
+/// (CR 601.2a) but is not yet cast, and backing out of the proposal takes it off
+/// again (CR 733.1); an activated ability is put on the stack only once its
+/// activation completes. A triggered ability is pushed before its modes,
+/// targets and division are chosen (`GameState::pending_trigger_entry`), and is
+/// committed when its placement completes and the engine releases that cursor.
 fn committed_stack(state: &GameState) -> impl Iterator<Item = ObjectId> + '_ {
     let announced = PendingCastOwner::ALL
         .into_iter()
         .filter_map(|owner| state.pending_cast_at(owner))
         .find(|pending| pending.activation_ability_index.is_none())
         .map(|pending| pending.object_id);
+    let under_construction = state.pending_trigger_entry;
     state
         .stack
         .iter()
         .map(|entry| entry.id)
-        .filter(move |id| Some(*id) != announced)
+        .filter(move |id| Some(*id) != announced && Some(*id) != under_construction)
 }
 
 /// The hidden zones a reversal barrier guards.
@@ -271,18 +242,19 @@ pub(crate) fn is_reversal_barrier(
                     && info.audience == ResolvedInformationAudience::Public
                     && info.lifetime == ResolvedInformationLifetime::UntilZoneChange))
         }
-        // CR 733.1: a private look at library cards during an announcement
-        // bars cast reversal in the library scope; local Undo already
-        // treats every private look as its own boundary.
-        ResolvedRulesCommand::PrivateLook(look) => {
-            scope == HiddenZoneScope::Library
-                && look.card_ids.iter().any(|object_id| {
-                    state
-                        .objects
-                        .get(object_id)
-                        .is_some_and(|object| object.zone == Zone::Library)
-                })
-        }
+        // CR 701.20e: looking follows the rules for revealing, shown to one
+        // player. Every private look closes local Undo (a prompt answered after
+        // it was made with what it showed); CR 733.1 bars a cast reversal only
+        // while a looked-at card is still in a library.
+        ResolvedRulesCommand::PrivateLook(look) => match scope {
+            HiddenZoneScope::HiddenZones => true,
+            HiddenZoneScope::Library => look.card_ids.iter().any(|object_id| {
+                state
+                    .objects
+                    .get(object_id)
+                    .is_some_and(|object| object.zone == Zone::Library)
+            }),
+        },
         ResolvedRulesCommand::ManaInsert(_)
         | ResolvedRulesCommand::ManaSpend(_)
         | ResolvedRulesCommand::PlayerEdit(_)
@@ -308,20 +280,47 @@ pub(crate) fn is_reversal_barrier(
     }
 }
 
-/// Whether an action counts as an Undo step (reversible action) rather than a
-/// pure bookkeeping mutation such as rearranging one's hand.
-pub fn is_undo_step(action: &crate::types::actions::GameAction) -> bool {
-    !matches!(
-        action,
-        crate::types::actions::GameAction::ReorderHand { .. }
-    )
+/// Whether the checkpoint taken before `action` is an Undo step. A player's own
+/// standing preference (`GameAction::is_actor_scoped_preference`: a stop, a
+/// yield, an auto-choice, arranging their hand) changes no game the player
+/// would step back through, so it is not a step, and Undo neither stops at it
+/// nor takes it back.
+pub fn is_undo_step(action: &GameAction) -> bool {
+    !action.is_actor_scoped_preference()
 }
 
-/// Preserve the hand arrangement made after a stepped-back action when restoring
-/// a checkpoint.
+/// Keep, in the restored `checkpoint`, the order the installed game's hands
+/// are arranged in (`GameAction::ReorderHand` is not an Undo step). Only the
+/// order is taken: the checkpoint decides which cards are in each hand, so a
+/// card a stepped-back action took from a hand returns to it, in its
+/// checkpoint place, and the cards both states hold keep their live order.
 pub fn keep_hand_arrangements(checkpoint: &mut GameState, installed: &GameState) {
-    for (cp, inst) in checkpoint.players.iter_mut().zip(&installed.players) {
-        cp.hand = inst.hand.clone();
+    for restored in checkpoint.players.iter_mut() {
+        let Some(live) = installed
+            .players
+            .iter()
+            .find(|player| player.id == restored.id)
+        else {
+            continue;
+        };
+        let mut arranged = live
+            .hand
+            .iter()
+            .filter(|card| restored.hand.contains(card))
+            .copied();
+        restored.hand = restored
+            .hand
+            .iter()
+            .map(|&card| {
+                if live.hand.contains(&card) {
+                    arranged
+                        .next()
+                        .expect("the live order holds every card the two hands share")
+                } else {
+                    card
+                }
+            })
+            .collect();
     }
 }
 
@@ -331,7 +330,102 @@ mod tests {
     use crate::game::game_object::GameObject;
     use crate::types::format::FormatConfig;
     use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
-    use crate::types::resolved_commands::{ResolvedInformationCommand, ResolvedRulesJournal};
+    use crate::types::resolved_commands::{
+        ResolvedInformationCommand, ResolvedPrivateLookCommand, ResolvedRulesJournal,
+    };
+
+    /// A hand arrangement made after the stepped-back action survives the
+    /// restore, and only the order is taken from the live hand: a card the
+    /// stepped-back action took from the hand (a cast being announced moved it
+    /// to the stack) is back in its checkpoint place.
+    #[test]
+    fn a_restore_keeps_the_live_hand_order_and_the_checkpoints_cards() {
+        let mut checkpoint = GameState::new_two_player(7);
+        let mut installed = checkpoint.clone();
+        checkpoint.players[0].hand = [1, 2, 3, 4].map(ObjectId).into_iter().collect();
+        // Live: card 2 was cast (left the hand), then the rest were rearranged.
+        installed.players[0].hand = [4, 1, 3].map(ObjectId).into_iter().collect();
+        checkpoint.players[1].hand = [7, 8].map(ObjectId).into_iter().collect();
+        installed.players[1].hand = [8, 7, 9].map(ObjectId).into_iter().collect();
+
+        keep_hand_arrangements(&mut checkpoint, &installed);
+
+        assert_eq!(
+            checkpoint.players[0]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [4, 2, 1, 3].map(ObjectId),
+            "card 2 returns to its own place; the others keep the live order"
+        );
+        assert_eq!(
+            checkpoint.players[1]
+                .hand
+                .iter()
+                .copied()
+                .collect::<Vec<_>>(),
+            [8, 7].map(ObjectId),
+            "a card only the live hand holds is not added"
+        );
+    }
+
+    /// The engine's preference classification decides the Undo steps: a mana
+    /// tap or a pass is one, a hand arrangement or a stop is not.
+    #[test]
+    fn undo_steps_are_every_action_but_a_standing_preference() {
+        assert!(is_undo_step(&GameAction::PassPriority));
+        assert!(is_undo_step(&GameAction::UntapLandForMana {
+            object_id: ObjectId(3)
+        }));
+        assert!(!is_undo_step(&GameAction::ReorderHand {
+            order: vec![ObjectId(1)]
+        }));
+        assert!(!is_undo_step(&GameAction::CancelAutoPass));
+    }
+
+    /// CR 701.20e + CR 733.1: every private look closes local Undo; it bars a
+    /// cast reversal only while a looked-at card is still in a library.
+    #[test]
+    fn a_private_look_bars_undo_always_and_cast_reversal_only_in_a_library() {
+        let mut state = GameState::new_two_player(7);
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        for (id, zone) in [(ObjectId(9), Zone::Hand), (ObjectId(10), Zone::Library)] {
+            let object =
+                GameObject::new(id, CardId(1), state.players[0].id, "Mountain".into(), zone);
+            state.objects.insert(id, object);
+        }
+        let look = |card| {
+            ResolvedRulesCommand::PrivateLook(ResolvedPrivateLookCommand {
+                player: state.players[0].id,
+                card_ids: vec![card],
+                cause,
+            })
+        };
+        let taken = look(ObjectId(9));
+        let on_top = look(ObjectId(10));
+        assert!(is_reversal_barrier(
+            &state,
+            &taken,
+            HiddenZoneScope::HiddenZones
+        ));
+        assert!(!is_reversal_barrier(
+            &state,
+            &taken,
+            HiddenZoneScope::Library
+        ));
+        assert!(is_reversal_barrier(
+            &state,
+            &on_top,
+            HiddenZoneScope::HiddenZones
+        ));
+        assert!(is_reversal_barrier(
+            &state,
+            &on_top,
+            HiddenZoneScope::Library
+        ));
+    }
 
     /// CR 708.9 + CR 733.1: a face-down permanent revealed as it leaves for
     /// the graveyard closes local Undo (HiddenZones) but is not a library

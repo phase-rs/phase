@@ -9,19 +9,27 @@
 //! checkpoint at a time.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::undo_window::{
     admit_turn_checkpoint, admit_undo_checkpoint, crossed_boundary, UndoBoundary,
     UndoCheckpointRefusal,
 };
+use engine::game::visibility::{
+    filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{AutoPassMode, CastPaymentMode, GameState, WaitingFor};
+use engine::types::game_state::{
+    AutoPassMode, CastPaymentMode, GameState, PersistedGameState, TrustedGameStateEnvelope,
+    WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::zones::Zone;
 
 /// Chromatic Sphere, verbatim Oracle text (Scryfall).
@@ -633,6 +641,92 @@ fn choosing_a_triggers_target_commits_it_to_the_stack() {
         admit(&runner, &prompt),
         Err(UndoCheckpointRefusal::WindowClosed)
     );
+
+    // A checkpoint captured after the placement is a readable save that keeps
+    // the window it was captured in.
+    let saved = serde_json::to_string(&TrustedGameStateEnvelope::capture(runner.state().clone()))
+        .expect("the board saves");
+    let restored = serde_json::from_str::<PersistedGameState>(&saved)
+        .expect("the saved board decodes")
+        .into_game_state()
+        .expect("the saved board restores");
+    assert_eq!(restored.undo_window, runner.state().undo_window);
+    assert_eq!(restored.stack.len(), runner.state().stack.len());
+    assert_eq!(admit(&runner, &restored), Ok(()));
+}
+
+/// CR 605.3b + CR 603.3d: sacrificing Blood Artist to Ashnod's Altar resolves
+/// the mana ability at once, and the Artist's dies trigger is put on the stack
+/// with its target still to choose. That placement is not complete, so the
+/// Altar action stays reversible until the target is chosen.
+#[test]
+fn a_trigger_awaiting_its_target_keeps_the_mana_ability_reversible() {
+    let mut scenario = main_phase();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let artist = scenario.add_real_card(P0, "Blood Artist", Zone::Battlefield, db);
+    let altar = scenario
+        .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
+        .id();
+    let mut runner = scenario.build();
+    let before_altar = runner.state().clone();
+
+    let mut crossed = act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        panic!("reach guard: the Artist's trigger needs a target");
+    }
+    if !matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { .. }
+    ) {
+        crossed = crossed.or(act(
+            &mut runner,
+            GameAction::SelectCards {
+                cards: vec![artist],
+            },
+        ));
+    }
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ),
+        "reach guard: the trigger's target is pending, {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().objects[&artist].zone, Zone::Graveyard);
+    let entry = runner
+        .state()
+        .pending_trigger_entry
+        .expect("reach guard: the trigger is on the stack, under construction");
+    assert!(runner.state().stack.iter().any(|item| item.id == entry));
+    assert_eq!(crossed, None, "nothing irreversible happened yet");
+    assert_eq!(
+        admit(&runner, &before_altar),
+        Ok(()),
+        "Undo can take the sacrifice back"
+    );
+
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::SelectTargets {
+                targets: vec![TargetRef::Player(P1)],
+            }
+        ),
+        Some(UndoBoundary::StackCommitted),
+        "choosing the target completes the placement"
+    );
+    assert_eq!(
+        admit(&runner, &before_altar),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
 }
 
 /// CR 601.2d + CR 603.3d: Inferno Titan's trigger announces its division after
@@ -744,6 +838,62 @@ fn library_top(runner: &GameRunner, count: usize) -> Vec<ObjectId> {
     library.iter().take(count).copied().collect()
 }
 
+/// The cards of `looker`'s newest journaled private look.
+fn last_private_look(state: &GameState, looker: PlayerId) -> Vec<ObjectId> {
+    state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .rev()
+        .find_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::PrivateLook(look)) if look.player == looker => {
+                Some(look.card_ids.clone())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("{looker:?} made no private look"))
+}
+
+/// CR 701.20e: `cards` were shown only to `looker`. They are in neither public
+/// reveal set, every other seat and an unseated spectator see hidden cards,
+/// the looker sees them, and the look is journaled as the Undo boundary.
+#[track_caller]
+fn assert_shown_only_to(state: &GameState, cards: &[ObjectId], looker: PlayerId) {
+    assert!(!cards.is_empty(), "reach guard: some cards were looked at");
+    assert!(
+        cards.iter().all(|card| !state.revealed_cards.contains(card)
+            && !state.public_revealed_cards.contains(card)),
+        "a private look must not enter either public reveal set"
+    );
+    let looked = last_private_look(state, looker);
+    assert!(
+        cards.iter().all(|card| looked.contains(card)),
+        "the look is journaled for {looker:?}: {looked:?} covers {cards:?}"
+    );
+    let others = state
+        .players
+        .iter()
+        .map(|player| player.id)
+        .filter(|&player| player != looker)
+        .map(|player| filter_state_for_viewer(state, player))
+        .chain([filter_state_for_unseated_viewer(state)]);
+    for view in others {
+        for card in cards {
+            assert_eq!(
+                view.objects[card].name, HIDDEN_CARD_NAME,
+                "another viewer sees {card:?} hidden"
+            );
+        }
+    }
+    let own = filter_state_for_viewer(state, looker);
+    assert!(
+        cards
+            .iter()
+            .all(|card| own.objects[card].name != HIDDEN_CARD_NAME),
+        "the looker sees the cards"
+    );
+}
+
 /// CR 701.22a: paying for Eyes of the Watcher's scry shows P0 the top two cards
 /// of their library. The checkpoint from before the payment would let P0 take
 /// the payment back having seen them, so the look closes the window.
@@ -774,6 +924,7 @@ fn a_scry_look_closes_the_window() {
         "the production prompt shows the top two cards"
     );
     assert_eq!(library_top(&runner, 2), seen, "they are still on top");
+    assert_shown_only_to(runner.state(), &seen, P0);
     let offer = offers.last().expect("P0 was offered the payment");
     assert_eq!(
         admit(&runner, offer),
@@ -814,6 +965,7 @@ fn a_private_dig_look_closes_the_window() {
         "the production prompt shows the top two cards"
     );
     assert_eq!(library_top(&runner, 2), seen, "they are still on top");
+    assert_shown_only_to(runner.state(), &seen, P0);
     let offer = offers.last().expect("P0 was offered the payment");
     assert_eq!(
         admit(&runner, offer),
@@ -858,6 +1010,7 @@ fn each_scry_of_a_sequence_closes_the_window() {
         panic!("reach guard: scry 2, {:?}", runner.state().waiting_for)
     };
     assert_eq!(cards.len(), 2);
+    assert_shown_only_to(runner.state(), cards, P0);
     assert_eq!(
         admit(&runner, &first),
         Err(UndoCheckpointRefusal::WindowClosed)
@@ -962,18 +1115,51 @@ fn a_turn_restore_crosses_closed_windows_but_a_step_back_does_not() {
     );
 }
 
+/// Recognizes the production prompt a look opens.
+type PromptMatcher = fn(&WaitingFor) -> bool;
+
+/// CR 701.20e: every private-look producer shows the cards only to the looking
+/// player, through one authority. Printed cards: Opt (scry, CR 701.22a),
+/// Consider (surveil, CR 701.25a), Impulse (a look at the top four cards) and
+/// Demonic Tutor (a library search, CR 701.23a). Each look is the one its own
+/// production prompt offers.
+#[test]
+fn every_private_look_is_shown_only_to_the_looking_player() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let looks: [(&str, ManaType, PromptMatcher); 4] = [
+        ("Opt", ManaType::Blue, |waiting_for| {
+            matches!(waiting_for, WaitingFor::ScryChoice { .. })
+        }),
+        ("Consider", ManaType::Blue, |waiting_for| {
+            matches!(waiting_for, WaitingFor::SurveilChoice { .. })
+        }),
+        ("Impulse", ManaType::Blue, |waiting_for| {
+            matches!(waiting_for, WaitingFor::DigChoice { .. })
+        }),
+        ("Demonic Tutor", ManaType::Black, |waiting_for| {
+            matches!(waiting_for, WaitingFor::SearchChoice { .. })
+        }),
+    ];
+    for (name, mana, prompt) in looks {
+        let mut scenario = main_phase();
+        scenario.with_library_top(P0, &["Island", "Swamp", "Plains", "Forest", "Mountain"]);
+        scenario.with_library_top(P1, &["Island", "Swamp"]);
+        let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
+        let mut runner = scenario.build();
+        add_mana(&mut runner, P0, mana, 2);
+        cast(&mut runner, spell, Vec::new());
+        drive(&mut runner, prompt);
+        let looked = last_private_look(runner.state(), P0);
+        assert_shown_only_to(runner.state(), &looked, P0);
+    }
+}
+
 /// CR 701.23a + CR 701.20e: a scoped group search shows the candidates only
 /// to the searching player. They must never enter the public reveal sets
 /// (opponents and spectators would read them there), and the look journals a
 /// private-look boundary so Undo cannot step back across it.
 #[test]
 fn a_scoped_search_look_is_private_and_closes_the_window() {
-    use engine::game::scenario_db::GameScenarioDbExt;
-    use engine::game::visibility::{
-        filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
-    };
-    use engine::types::resolved_commands::ResolvedRulesCommand;
-
     let mut scenario = main_phase();
     let db = crate::support::shared_card_db().expect("printed card fixture");
     let spell = scenario.add_real_card(P0, "Scheming Symmetry", Zone::Hand, db);
@@ -1022,55 +1208,5 @@ fn a_scoped_search_look_is_private_and_closes_the_window() {
         !candidates.is_empty(),
         "reach guard: candidates were offered"
     );
-    assert!(
-        runner
-            .state()
-            .resolved_rules_journal
-            .entries()
-            .iter()
-            .any(|entry| {
-                matches!(
-                    &entry.command,
-                    Some(ResolvedRulesCommand::PrivateLook(look))
-                        if look.player == searcher
-                            && candidates.iter().all(|c| look.card_ids.contains(c))
-                )
-            }),
-        "reach guard: the scoped look journaled a private look for {searcher:?}"
-    );
-    assert!(
-        candidates
-            .iter()
-            .all(|c| !runner.state().revealed_cards.contains(c)
-                && !runner.state().public_revealed_cards.contains(c)),
-        "scoped candidates must not enter either public reveal set"
-    );
-    let other = if searcher == P0 { P1 } else { P0 };
-    for name in [
-        filter_state_for_viewer(runner.state(), other)
-            .objects
-            .iter()
-            .filter(|(id, _)| candidates.contains(id))
-            .map(|(_, object)| object.name.clone())
-            .collect::<Vec<_>>(),
-        filter_state_for_unseated_viewer(runner.state())
-            .objects
-            .iter()
-            .filter(|(id, _)| candidates.contains(id))
-            .map(|(_, object)| object.name.clone())
-            .collect::<Vec<_>>(),
-    ] {
-        assert_eq!(name.len(), candidates.len());
-        assert!(
-            name.iter().all(|n| n == HIDDEN_CARD_NAME),
-            "non-searching viewers must see hidden cards, got {name:?}"
-        );
-    }
-    let own = filter_state_for_viewer(runner.state(), searcher);
-    assert!(
-        candidates
-            .iter()
-            .all(|c| own.objects[c].name != HIDDEN_CARD_NAME),
-        "the searching player sees the real candidates"
-    );
+    assert_shown_only_to(runner.state(), &candidates, searcher);
 }

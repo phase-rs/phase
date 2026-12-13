@@ -64,28 +64,27 @@ fn authority_matrix() -> Value {
         }));
     // The local Undo's window postdates the snapshot too. It is closed only by the action
     // boundary (`undo_window::close_window_if_crossed`) once an action has settled, carried by the
-    // between-games rebuild and the payment-recovery shadow hydration, and preserved by a cast
-    // reversal: product bookkeeping, not a rules-resolution effect.
+    // between-games rebuild, the payment-recovery shadow hydration and the trusted checkpoint
+    // envelope: product bookkeeping, not a rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
             "field": "undo_window",
             "classification": "out_of_reachable_closure",
-            "reason": "Local Undo bookkeeping written only by the settled action boundary (undo_window::close_window_if_crossed), the between-games carry and the payment-recovery shadow hydration; cast reversal preserves it; no ability-cost, mana-ability or replacement-resolution writer."
+            "reason": "Serde-skipped local Undo bookkeeping written only by the settled action boundary (undo_window::close_window_if_crossed), the between-games carry, the payment-recovery shadow hydration and the trusted checkpoint envelope; no ability-cost, mana-ability or replacement-resolution writer."
         }));
-    // The completed-priority-round witness postdates the snapshot too. It is
-    // incremented only by the priority settlement that clears a finished round
-    // (priority.rs) and cleared with the Undo window in viewer/loop
-    // normalization: the settled action boundary's bookkeeping (read by
-    // `undo_window::crossed_boundary`), not a rules-resolution effect.
+    // The priority-pass witness postdates the snapshot too. It is advanced only by the pass
+    // handler (`priority::handle_priority_pass_with_limit`) and carried by the payment-recovery
+    // shadow hydration: runtime bookkeeping read by `undo_window::crossed_boundary`, not a
+    // rules-resolution effect.
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")
         .push(serde_json::json!({
-            "field": "priority_rounds_completed",
+            "field": "priority_passes_recorded",
             "classification": "out_of_reachable_closure",
-            "reason": "Priority-round witness written only by the priority settlement (game::priority) when a round completes, and zeroed with the Undo window in viewer/loop normalization; read by undo_window::crossed_boundary at the settled action boundary; no ability-cost, mana-ability or replacement-resolution writer."
+            "reason": "Serde-skipped pass witness advanced only by the priority pass handler (game::priority) and carried by the payment-recovery shadow hydration; read by undo_window::crossed_boundary at the settled action boundary; no ability-cost, mana-ability or replacement-resolution writer."
         }));
     matrix["fields"]
         .as_array_mut()

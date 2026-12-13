@@ -3420,10 +3420,9 @@ impl AnnouncementStep {
 }
 
 /// The action-return finalizer every applied action ends in. Once the action
-/// has settled — its own work, the auto-pass drive and finalization, or a
-/// concession's committed departure — it closes the local Undo's window when
-/// the action crossed an irreversible boundary (`undo_window`). A reversed
-/// action restored its pre-action state and crossed nothing.
+/// has settled (its own work, the auto-pass drive and finalization), it closes
+/// the local Undo's window when the action crossed an irreversible boundary
+/// (`undo_window::close_window_if_crossed`).
 fn finish_action_boundary_with_lifecycle(
     state: &mut GameState,
     raw: RawActionApplication,
@@ -3436,24 +3435,7 @@ fn finish_action_boundary_with_lifecycle(
     ),
     EngineError,
 > {
-    let before = std::sync::Arc::clone(&raw.boundary_snapshot);
-    let finished = settle_action_boundary(state, raw, mode, return_outer_lifecycle, before)?;
-    Ok(finished)
-}
-
-fn settle_action_boundary(
-    state: &mut GameState,
-    raw: RawActionApplication,
-    mode: PublicFinalizeMode,
-    return_outer_lifecycle: bool,
-    before: std::sync::Arc<GameState>,
-) -> Result<
-    (
-        ActionResult,
-        Option<super::lifecycle::ProspectiveLifecycleFacts>,
-    ),
-    EngineError,
-> {
+    let action_start = std::sync::Arc::clone(&raw.boundary_snapshot);
     state.consumed_before_priority_trigger_events.clear();
     // CR 603.10d: this action's control-change events have been collected;
     // keep only the observations a retained carrier still names.
@@ -3728,11 +3710,9 @@ fn settle_action_boundary(
     state.staged_population_parent = None;
     #[cfg(debug_assertions)]
     super::perf_counters::outside_take_cost(|| debug_assert_runtime_resolution_invariants(state));
-    // Close the Undo window if the action (including auto-pass settlement) crossed
-    // an irreversible boundary. This must run after the auto-pass loop so that
-    // priority round completions during auto-pass are detected.
+    // After the auto-pass drive, so a pass it made on the actor's behalf counts.
     if result.disposition.is_applied() {
-        super::undo_window::close_window_if_crossed(state, &before, journal_start);
+        super::undo_window::close_window_if_crossed(state, &action_start, journal_start);
     }
     let lifecycle_facts = if reversed {
         lifecycle.discard();
@@ -20082,10 +20062,10 @@ fn apply_non_priority_pass_action(
                                 state,
                                 &pending_trigger.ability,
                             );
-                            priority::clear_priority_passes(state, false);
+                            priority::clear_priority_passes(state);
                             WaitingFor::Priority { player: p }
                         } else {
-                            priority::clear_priority_passes(state, false);
+                            priority::clear_priority_passes(state);
                             // CR 113.2c + CR 603.2 + CR 603.3b: Drain siblings deferred
                             // behind this distribute-among trigger so each independent
                             // instance reaches the stack (issue #416).
@@ -21539,7 +21519,7 @@ pub(super) fn begin_pending_trigger_target_selection(
                 &selection.selected_slots,
                 events,
             )?;
-            priority::clear_priority_passes(state, false);
+            priority::clear_priority_passes(state);
             // No prompt for this construction: `None` lets the caller continue
             // (a mid-resolution reflexive keeps resolving) or fall through to a
             // priority window. A prompt the finisher's deferred-sibling drain
@@ -21571,7 +21551,7 @@ pub(super) fn begin_pending_trigger_target_selection(
         super::triggers::restore_trigger_event_context(state, assignment_snapshot);
         assignment?;
         super::triggers::release_pending_trigger_construction(state);
-        priority::clear_priority_passes(state, false);
+        priority::clear_priority_passes(state);
         return Ok(None);
     }
     Ok(Some(WaitingFor::TriggerTargetSelection {
@@ -21972,7 +21952,7 @@ fn finalize_committed_land_play(
         .find(|candidate| candidate.id == player)
         .expect("priority player exists");
     player_data.lands_played_this_turn += 1;
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
 }
 
 fn mark_land_played_from_zone(state: &mut GameState, object_id: ObjectId, zone: Zone) {
@@ -23185,7 +23165,7 @@ fn handle_equip_activation(
         ));
     }
 
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
     Ok(WaitingFor::EquipTarget {
         player,
         equipment_id,
@@ -23450,7 +23430,7 @@ fn handle_crew_activation(
     }
 
     let _ = events; // No events emitted during activation
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
     Ok(WaitingFor::CrewVehicle {
         player,
         vehicle_id,
@@ -23483,7 +23463,7 @@ fn push_keyword_action(
         },
         events,
     );
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
     WaitingFor::Priority { player }
 }
 
@@ -23672,7 +23652,7 @@ fn handle_station_activation(
     }
 
     let _ = events; // No events emitted during activation (cost payment happens at resolution).
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
     Ok(WaitingFor::StationTarget {
         player,
         spacecraft_id,
@@ -23856,7 +23836,7 @@ fn handle_saddle_activation(
     }
 
     let _ = events;
-    priority::clear_priority_passes(state, false);
+    priority::clear_priority_passes(state);
     Ok(WaitingFor::SaddleMount {
         player,
         mount_id,

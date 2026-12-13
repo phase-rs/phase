@@ -5,7 +5,6 @@ use crate::game::filter::{
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::game::static_abilities::prohibition_scope_matches_player;
-use crate::game::turn_control::decision_audience_for_player;
 use crate::types::ability::{
     Effect, EffectError, EffectKind, LibraryPosition, ParentTargetMissingReason, QuantityExpr,
     ResolvedAbility, SearchOrderingHint, SearchSelectionConstraint, SharedQuality,
@@ -19,7 +18,6 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::ObjectIncarnationRef;
 use crate::types::player::PlayerId;
-use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 use crate::types::statics::{SearchProhibitionSubject, StaticMode};
 use crate::types::zones::Zone;
 
@@ -919,18 +917,8 @@ pub fn resolve(
         .collect();
 
     // CR 701.23a + CR 701.20e: A player searching a hidden zone looks at the
-    // cards. Record as private knowledge (per-viewer) and journal a private
-    // look for the Undo boundary, without publishing to opponents.
-    let audience = decision_audience_for_player(state, prepared.searcher);
-    state.remember_card_identities(audience.iter().copied(), &candidate_ids);
-    let cause = state.current_or_begin_rules_execution_node();
-    let _ = state
-        .resolved_rules_journal
-        .record_private_look(ResolvedPrivateLookCommand {
-            player: prepared.searcher,
-            card_ids: candidate_ids.clone(),
-            cause,
-        });
+    // cards, shown only to that player.
+    state.record_private_look(prepared.searcher, &candidate_ids);
 
     state.waiting_for = WaitingFor::SearchChoice {
         player: prepared.searcher,

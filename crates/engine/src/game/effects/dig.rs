@@ -1,6 +1,5 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
-use crate::game::turn_control::decision_audience_for_player;
 use crate::types::ability::{
     DigRestOrder, DigRestRemainder, DigSecondKeep, DigSource, Effect, EffectError, EffectKind,
     ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetFilter,
@@ -10,7 +9,6 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{BatchCompletion, DigSecondKeepPrompt, GameState, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
-use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 use crate::types::zones::{EtbTapState, Zone};
 
 /// CR 701.20e + CR 608.2c: Look at top N cards (shown only to the looking player),
@@ -234,19 +232,8 @@ pub fn resolve(
         });
     }
     if !is_reveal {
-        let audience = decision_audience_for_player(state, ability.controller);
-        state.remember_card_identities(audience.iter().copied(), &cards);
-        // CR 701.20e: A private "look at" discloses library cards to the
-        // specified player. Journal a private look for the Undo boundary,
-        // without publishing to opponents.
-        let cause = state.current_or_begin_rules_execution_node();
-        let _ = state
-            .resolved_rules_journal
-            .record_private_look(ResolvedPrivateLookCommand {
-                player: ability.controller,
-                card_ids: cards.clone(),
-                cause,
-            });
+        // CR 701.20e: the cards are shown only to the looking player.
+        state.record_private_look(ability.controller, &cards);
     }
 
     // Pre-compute selectable cards by evaluating the filter against each card.

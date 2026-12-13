@@ -1,10 +1,8 @@
 use super::player_scope_members;
 use crate::game::targeting::resolve_effect_player_ref;
-use crate::game::turn_control::decision_audience_for_player;
 use crate::game::{players, quantity::resolve_quantity_with_targets};
 use crate::types::ability::{Effect, EffectError, ResolvedAbility, TargetFilter};
 use crate::types::game_state::{GameState, LibraryTopSet, WaitingFor};
-use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 use crate::types::zones::Zone;
 
 /// CR 701.20e: The chooser privately looks at every named library before arranging any.
@@ -103,20 +101,9 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         })
         .collect();
     if !sets.is_empty() {
-        let audience = decision_audience_for_player(state, chooser);
         // CR 701.20e: The chooser privately looks at the named libraries before arranging.
-        // Record as private knowledge (per-viewer) and journal a private look
-        // for the Undo boundary, without publishing to opponents.
         for set in &sets {
-            state.remember_card_identities(audience.iter().copied(), &set.cards);
-            let cause = state.current_or_begin_rules_execution_node();
-            let _ = state
-                .resolved_rules_journal
-                .record_private_look(ResolvedPrivateLookCommand {
-                    player: chooser,
-                    card_ids: set.cards.clone(),
-                    cause,
-                });
+            state.record_private_look(chooser, &set.cards);
         }
         state.waiting_for = WaitingFor::LibraryTopArrangement { chooser, sets };
     }

@@ -210,6 +210,9 @@ pub(crate) fn handle_priority_pass_with_limit(
     // long game — it only tracks consecutiveness, and every all-passed event
     // resets it via `clear_priority_passes`.
     state.priority_pass_count = state.priority_pass_count.saturating_add(1);
+    // CR 117.3d: every pass is witnessed, including the one that completes a
+    // round and clears the records above (`undo_window::crossed_boundary`).
+    state.priority_passes_recorded = state.priority_passes_recorded.wrapping_add(1);
 
     // CR 805.5b: all teams pass in succession exactly when every living player
     // has passed. For individual-turn formats this is the plain APNAP set, so
@@ -221,7 +224,7 @@ pub(crate) fn handle_priority_pass_with_limit(
 
     if all_passed {
         // CR 117.4: All living players have passed consecutively.
-        clear_priority_passes(state, true);
+        clear_priority_passes(state);
 
         // CR 608.2n + CR 117.4: a popped spell can still owe its final part
         // with no lower stack entry. Complete it instead of ending the phase.
@@ -1113,14 +1116,9 @@ fn next_priority_player(state: &GameState, current: PlayerId) -> PlayerId {
 }
 
 /// CR 117.4: Clear consecutive priority pass bookkeeping without changing who holds priority.
-/// If `round_completed` is true, this was a full round of passes (all players passed),
-/// which is an irreversible boundary for Undo.
-pub(crate) fn clear_priority_passes(state: &mut GameState, round_completed: bool) {
+pub(crate) fn clear_priority_passes(state: &mut GameState) {
     state.priority_passes.clear();
     state.priority_pass_count = 0;
-    if round_completed {
-        state.priority_rounds_completed = state.priority_rounds_completed.saturating_add(1);
-    }
 }
 
 /// A probe asks what a seat could do, or replays its recorded actions. Neither
@@ -1138,7 +1136,7 @@ pub(crate) fn clear_pass_automation_for_probe(state: &mut GameState) {
 /// Callers own the concrete rule that grants priority for their flow.
 pub fn reset_priority(state: &mut GameState) {
     state.priority_player = state.active_player;
-    clear_priority_passes(state, false);
+    clear_priority_passes(state);
 }
 
 #[cfg(test)]
@@ -1324,7 +1322,7 @@ mod tests {
         state.priority_passes.insert(PlayerId(1));
         state.priority_pass_count = 2;
 
-        clear_priority_passes(&mut state, false);
+        clear_priority_passes(&mut state);
 
         assert!(state.priority_passes.is_empty());
         assert_eq!(state.priority_pass_count, 0);

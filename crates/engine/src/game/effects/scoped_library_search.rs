@@ -1,6 +1,5 @@
 use crate::game::effects::{resolve_ability_chain, search_library};
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::game::turn_control::decision_audience_for_player;
 use crate::game::zone_pipeline::{self, BatchMoveResult, ZoneMoveRequest};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, LibraryPosition, PlayerFilter, ResolvedAbility,
@@ -15,7 +14,6 @@ use crate::types::game_state::{
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::SearchFoundDisposition;
-use crate::types::resolved_commands::ResolvedPrivateLookCommand;
 use crate::types::zones::Zone;
 
 /// CR 101.4 + CR 701.23i: A scoped self-library search can use the simultaneous
@@ -799,20 +797,8 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
         .collect();
 
     // CR 701.23a + CR 701.20e: A player searching a hidden zone looks at the
-    // cards in that zone, shown only to that player. Record per-viewer
-    // knowledge and journal a private look for the Undo boundary; publishing
-    // through the Controller reveal lease would expose the candidates to
-    // every seat (visibility treats that set as public).
-    let audience = decision_audience_for_player(state, choice.player);
-    state.remember_card_identities(audience.iter().copied(), &cards);
-    let cause = state.current_or_begin_rules_execution_node();
-    let _ = state
-        .resolved_rules_journal
-        .record_private_look(ResolvedPrivateLookCommand {
-            player: choice.player,
-            card_ids: cards.clone(),
-            cause,
-        });
+    // cards in that zone, shown only to that player.
+    state.record_private_look(choice.player, &cards);
 
     let pending = state
         .pending_scoped_library_search

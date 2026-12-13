@@ -1259,8 +1259,6 @@ fn invalid_cast_undo_rules(error: serde_json::Error) -> EngineError {
 fn cast_undo_preserves(field: &str) -> bool {
     [
         "state_revision",
-        // A cast reversal never reopens an Undo window a boundary closed during the cast.
-        "undo_window",
         "rng_word_pos",
         "rng_seed",
         "play_trace",
