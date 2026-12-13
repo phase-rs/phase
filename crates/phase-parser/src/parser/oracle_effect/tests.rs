@@ -121804,18 +121804,16 @@ fn parse_duration_scoped_activate_as_instant_hostiles() {
 
 #[test]
 fn dimir_keyrune_animation_and_restriction_shape() {
-    const HEAD: &str =
-        "{U}{B}: This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn";
-    let parse = |text: &str| parse_named_face(text, "Dimir Keyrune", &["Artifact"]);
-    let parsed = parse(&format!(
-        "{{T}}: Add {{U}} or {{B}}.\n{HEAD} and can't be blocked this turn."
-    ));
+    let parsed = parse_named_face(
+        "{T}: Add {U} or {B}.\n{U}{B}: This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn.",
+        "Dimir Keyrune",
+        &["Artifact"],
+    );
     let [mana, animation] = parsed.abilities.as_slice() else {
         panic!("expected mana and animation abilities");
     };
     assert!(matches!(&*mana.effect, Effect::Mana { .. }));
     assert!(mana.sub_ability.is_none());
-    let control = parse(&format!("{HEAD}."));
     let Effect::GenericEffect {
         static_abilities,
         target: None,
@@ -121825,15 +121823,33 @@ fn dimir_keyrune_animation_and_restriction_shape() {
     else {
         panic!("expected a self animation: {:?}", animation.effect);
     };
-    let Effect::GenericEffect {
-        static_abilities: head_statics,
-        ..
-    } = &*control.abilities[0].effect
-    else {
-        panic!("expected the independent animation head");
+    let [animation_static] = static_abilities.as_slice() else {
+        panic!("expected one animation static: {static_abilities:?}");
     };
-    assert_eq!(static_abilities, head_statics);
-    assert_eq!(static_abilities[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(animation_static.mode, StaticMode::Continuous);
+    assert_eq!(animation_static.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        animation_static.modifications,
+        vec![
+            ContinuousModification::SetPower { value: 2 },
+            ContinuousModification::SetToughness { value: 2 },
+            ContinuousModification::SetColor {
+                colors: vec![ManaColor::Blue, ManaColor::Black],
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Creature,
+            },
+            ContinuousModification::RemoveAllSubtypes {
+                set: SubtypeSet::Creature,
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Horror".to_string(),
+            },
+        ]
+    );
     assert_eq!(animation.duration, Some(Duration::UntilEndOfTurn));
     let rider = animation.sub_ability.as_deref().expect("restriction rider");
     let Effect::GenericEffect {

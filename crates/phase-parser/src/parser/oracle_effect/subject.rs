@@ -7628,24 +7628,22 @@ fn build_become_clause(
     })
 }
 
-/// Split only a complete, unqualified restriction outside a granted ability's
-/// quoted text. Use the original tail for validation and lowering.
+/// Split only a complete, unqualified restriction tail. A closing quote
+/// leaves unconsumed input, so a restriction inside a quoted grant fails.
 fn split_become_restriction(text: &str) -> Option<(&str, &str)> {
     let lower = text.to_ascii_lowercase();
-    let masked = nom_primitives::mask_double_quoted_spans_preserving_len(&lower);
-    let (head, tail_len, _) = nom_primitives::scan_preceded(&masked, |input| {
+    let (head, tail_len, _) = nom_primitives::scan_preceded(&lower, |input| {
         let (tail, _) = tag("and ").parse(input)?;
-        let original_tail = &lower[lower.len() - tail.len()..];
         // A "by <source>" qualifier ("can't be enchanted by other auras")
         // narrows the prohibition, which the bare mode drops; such tails keep
         // the existing path.
         let (rest, _) = all_consuming(terminated(
             verify(parse_bare_restriction_modes, |_: &Vec<StaticMode>| {
-                !nom_primitives::scan_contains(original_tail, "by ")
+                !nom_primitives::scan_contains(tail, "by ")
             }),
             opt(tag(".")),
         ))
-        .parse(original_tail)?;
+        .parse(tail)?;
         Ok((rest, tail.len()))
     })?;
     Some((
@@ -10485,22 +10483,39 @@ mod tests {
     use super::*;
 
     #[test]
-    fn become_restriction_requires_a_complete_unquoted_tail() {
-        let head = "become a 2/2 artifact creature until end of turn";
-        let bare = format!("{head} and can't be blocked this turn.");
+    fn become_restriction_requires_a_complete_unqualified_tail() {
+        // Dimir Keyrune's printed animation effect.
         assert_eq!(
-            split_become_restriction(&bare),
-            Some((head, "can't be blocked this turn."))
+            split_become_restriction(
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn."
+            ),
+            Some((
+                "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn",
+                "can't be blocked this turn.",
+            ))
         );
-        for suffix in [
-            "and can't be blocked by creatures with power 2 or less this turn",
-            "and can't be enchanted by other auras",
-            "and can't be blocked this turn and gains flying",
-            "with \"It attacks and can't be blocked this turn\"",
+        for text in [
+            // Rhonas's Stalwart and Consecrate Land, respectively. The split
+            // helper validates the tail independently of the preceding effect.
+            "it gets +1/+1 until end of turn and can't be blocked by creatures with power 2 or less this turn.",
+            "Enchanted land has indestructible and can't be enchanted by other Auras.",
+            // Incite's conjoined attack instruction is a different grammar.
+            "Target creature becomes red until end of turn and attacks this turn if able.",
+            // Dimir Keyrune ends at the restriction and cannot exercise a
+            // recognized restriction followed by another instruction.
+            "This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn and gains flying.",
         ] {
-            let text = format!("{head} {suffix}");
-            assert_eq!(split_become_restriction(&text), None, "{text}");
+            assert_eq!(split_become_restriction(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn become_restriction_rejects_unconsumed_closing_quote() {
+        // Vronos, Masked Inquisitor grants "This creature can't be blocked."
+        // Its quoted ability has no inner "and" to present the scanner with a
+        // valid restriction prefix followed by a closing quote.
+        let text = r#"This artifact becomes a 2/2 artifact creature with "This creature attacks each combat if able and can't be blocked this turn.""#;
+        assert_eq!(split_become_restriction(text), None);
     }
 
     /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
