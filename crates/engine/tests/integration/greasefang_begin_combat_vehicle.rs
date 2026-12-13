@@ -3206,6 +3206,42 @@ fn hunters_insight_face() -> CardFace {
     )
 }
 
+fn black_commander_face() -> CardFace {
+    build_real_face(
+        "Black Commander",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Knight".to_string()],
+        },
+        Some((2, 2)),
+        &[],
+        "",
+    )
+}
+
+fn green_commander_face() -> CardFace {
+    build_real_face(
+        "Green Commander",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Beast".to_string()],
+        },
+        Some((2, 2)),
+        &[],
+        "",
+    )
+}
+
 fn cast_and_resolve_creature(runner: &mut GameRunner, object_id: ObjectId) {
     let card_id = runner.state().objects[&object_id].card_id;
     runner
@@ -3449,11 +3485,16 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
 
     let knight = add_face_object(runner.state_mut(), P0, Zone::Hand, &youthful_knight_face());
     let lions = add_face_object(runner.state_mut(), P0, Zone::Hand, &savannah_lions_face());
-    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Command, &isamaru_face());
+    let black_commander = add_face_object(
+        runner.state_mut(),
+        P1,
+        Zone::Command,
+        &black_commander_face(),
+    );
     runner
         .state_mut()
         .objects
-        .get_mut(&isamaru)
+        .get_mut(&black_commander)
         .unwrap()
         .is_commander = true;
     let blood_artist = add_face_object(runner.state_mut(), P1, Zone::Hand, &blood_artist_face());
@@ -3465,12 +3506,12 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     tap_land_for_mana(&mut runner, P0, p0_plains3);
     cast_and_resolve_creature(&mut runner, lions);
 
-    // P1 casts Isamaru from command zone and Blood Artist from hand.
+    // P1 casts Black Commander from command zone and Blood Artist from hand.
     advance_to_precombat_main(&mut runner, P1);
-    tap_land_for_mana(&mut runner, P1, p1_plains);
-    cast_and_resolve_creature(&mut runner, isamaru);
     tap_land_for_mana(&mut runner, P1, p1_swamp1);
+    cast_and_resolve_creature(&mut runner, black_commander);
     tap_land_for_mana(&mut runner, P1, p1_swamp2);
+    tap_land_for_mana(&mut runner, P1, p1_plains);
     cast_and_resolve_creature(&mut runner, blood_artist);
 
     // Advance to P0's turn and attack with Youthful Knight + Savannah Lions.
@@ -3490,14 +3531,14 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     pass_both(&mut runner);
     runner
         .act(GameAction::DeclareBlockers {
-            assignments: vec![(isamaru, knight)],
+            assignments: vec![(black_commander, knight)],
         })
-        .expect("P1 blocks Youthful Knight with Isamaru");
+        .expect("P1 blocks Youthful Knight with Black Commander");
 
     let p0_life_before = runner.state().players[0].life;
     let p1_life_before = runner.state().players[1].life;
 
-    // Enter first-strike combat damage: Youthful Knight kills Isamaru.
+    // Enter first-strike combat damage: Youthful Knight kills Black Commander.
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::CombatDamage);
     assert!(
@@ -3507,7 +3548,7 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
                 player,
                 commander_id,
                 current_zone: Zone::Graveyard,
-            } if player == P1 && commander_id == isamaru
+            } if player == P1 && commander_id == black_commander
         ),
         "expected P1 CommanderZoneChoice in first-strike sub-step before Blood Artist target prompt, got {:?}",
         runner.state().waiting_for
@@ -3515,10 +3556,10 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     // Regular damage from unblocked Savannah Lions must NOT have been dealt yet.
     assert_eq!(runner.state().players[1].life, p1_life_before);
 
-    // P1 returns Isamaru -> P1's Blood Artist target prompt opens.
+    // P1 returns Black Commander -> P1's Blood Artist target prompt opens.
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("P1 returns Isamaru to command zone");
+        .expect("P1 returns Black Commander to command zone");
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -3565,7 +3606,7 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
 
 /// CR 117.5 + CR 510.3a + CR 603.7a + CR 903.9a: a persistent delayed combat-damage
 /// trigger (`Hunter's Insight` on unblocked `Grizzly Bears`) must park behind
-/// combat-damage `CommanderZoneChoice` SBA prompts (when `Ragavan` and `Isamaru`
+/// combat-damage `CommanderZoneChoice` SBA prompts (when `Green Commander` and `Isamaru`
 /// trade) and then go on the stack and resolve exactly once — never placed ahead
 /// of the SBA prompts and never double-collected by the paused-exit pipeline scan.
 #[test]
@@ -3573,7 +3614,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     let mut scenario =
         GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
     scenario.at_phase(Phase::PreCombatMain);
-    let p0_mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    let _p0_mountain = scenario.add_basic_land(P0, ManaColor::Red);
     let p0_forest1 = scenario.add_basic_land(P0, ManaColor::Green);
     let p0_forest2 = scenario.add_basic_land(P0, ManaColor::Green);
     let p0_forest3 = scenario.add_basic_land(P0, ManaColor::Green);
@@ -3586,11 +3627,16 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     }
     let mut runner = scenario.build();
 
-    let ragavan = add_face_object(runner.state_mut(), P0, Zone::Command, &ragavan_face());
+    let green_commander = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Command,
+        &green_commander_face(),
+    );
     runner
         .state_mut()
         .objects
-        .get_mut(&ragavan)
+        .get_mut(&green_commander)
         .unwrap()
         .is_commander = true;
     let bears = add_face_object(runner.state_mut(), P0, Zone::Hand, &grizzly_bears_face());
@@ -3603,10 +3649,9 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
         .unwrap()
         .is_commander = true;
 
-    // P0 casts Ragavan and Grizzly Bears.
-    tap_land_for_mana(&mut runner, P0, p0_mountain);
-    cast_and_resolve_creature(&mut runner, ragavan);
+    // P0 casts Green Commander and Grizzly Bears.
     tap_land_for_mana(&mut runner, P0, p0_forest1);
+    cast_and_resolve_creature(&mut runner, green_commander);
     tap_land_for_mana(&mut runner, P0, p0_forest2);
     cast_and_resolve_creature(&mut runner, bears);
 
@@ -3615,7 +3660,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     tap_land_for_mana(&mut runner, P1, p1_plains);
     cast_and_resolve_creature(&mut runner, isamaru);
 
-    // Advance to P0's turn and attack with Ragavan + Grizzly Bears.
+    // Advance to P0's turn and attack with Green Commander + Grizzly Bears.
     advance_to_precombat_main(&mut runner, P0);
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::BeginCombat);
@@ -3623,18 +3668,18 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
-                (ragavan, AttackTarget::Player(P1)),
+                (green_commander, AttackTarget::Player(P1)),
                 (bears, AttackTarget::Player(P1)),
             ],
             bands: Vec::new(),
         })
-        .expect("P0 attacks with Ragavan and Grizzly Bears");
+        .expect("P0 attacks with Green Commander and Grizzly Bears");
     pass_both(&mut runner);
     runner
         .act(GameAction::DeclareBlockers {
-            assignments: vec![(isamaru, ragavan)],
+            assignments: vec![(isamaru, green_commander)],
         })
-        .expect("P1 blocks Ragavan with Isamaru");
+        .expect("P1 blocks Green Commander with Isamaru");
 
     // In DeclareBlockers priority, P0 casts Hunter's Insight targeting unblocked Grizzly Bears.
     tap_land_for_mana(&mut runner, P0, p0_forest3);
@@ -3659,7 +3704,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
 
     let p0_hand_before = runner.state().players[0].hand.len();
 
-    // Enter CombatDamage: Ragavan and Isamaru trade (2 CommanderZoneChoices);
+    // Enter CombatDamage: Green Commander and Isamaru trade (2 CommanderZoneChoices);
     // Grizzly Bears deals 2 combat damage to P1 (triggering Hunter's Insight).
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::CombatDamage);
@@ -3670,7 +3715,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
                 player,
                 commander_id,
                 current_zone: Zone::Graveyard,
-            } if player == P0 && commander_id == ragavan
+            } if player == P0 && commander_id == green_commander
         ),
         "expected P0 CommanderZoneChoice first, got {:?}",
         runner.state().waiting_for
@@ -3682,7 +3727,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
 
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("P0 returns Ragavan");
+        .expect("P0 returns Green Commander");
     assert!(
         matches!(
             runner.state().waiting_for,
