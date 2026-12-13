@@ -55,8 +55,10 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   });
 }
 
-/** What a card paints: the card itself, and the exiled cards it shows beside it. */
-const CARD_PAINT = "[data-permanent-card], [data-exile-ghost]";
+/** The player's cards in a row: faces, collapsed-zone tiles and the commander dock (as GamePage's limit reads them). */
+const CARD_SURFACES = "[data-permanent-card], [data-zone-summary], [data-command-dock] [data-object-id], [data-command-dock] button";
+/** What those paint, with the exiled cards a face shows beside it. */
+const CARD_PAINT = `${CARD_SURFACES}, [data-exile-ghost]`;
 /** Whether a subtree that came or went holds any of that. */
 const holdsCard = (node: Node) =>
   node instanceof Element && (node.matches(CARD_PAINT) || node.querySelector(CARD_PAINT) !== null);
@@ -99,7 +101,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
       for (const row of rows()) {
         resized.observe(row);
-        const cards = row.querySelectorAll("[data-permanent-card]");
+        const cards = row.querySelectorAll(CARD_SURFACES);
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a

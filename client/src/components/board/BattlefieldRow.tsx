@@ -433,7 +433,7 @@ export function BattlefieldRow({
         // them (never past the split pane's mini-card height).
         // Beside the rail they go below that only while a line of them leaves each its own touch target; past that the row
         // keeps the floor and scrolls.
-        const railLine = containerSize.besideRail && (n - 1) * TOUCH_PX + RAIL_CARD_H * activeAr <= cw;
+        const railLine = containerSize.besideRail && pileGaps === 0 && (n - 1) * TOUCH_PX + RAIL_CARD_H * activeAr <= cw;
         const wrapFloor = Math.min(MIN_CARD_H, railLine ? RAIL_CARD_H : MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;
@@ -470,6 +470,23 @@ export function BattlefieldRow({
             bestGap = freeGaps > 0 ? Math.max(TIGHT_GAP_PX, Math.min(gap, (lineRoom - 0.5 - pileInLine * PILE_GAP_PX - cardH * lineSlotsPerHeight) / freeGaps)) : gap;
           }
         }
+        // Under a finger's width, cards are spaced a target apart, so the line's size is solved with that pitch. Where that
+        // cannot be done (tapped cards take the room), they keep the floor and scroll. An open pile's inner cards are never
+        // that small.
+        let touchGap: number | null = null;
+        if (railLine && bestH < MINI_CARD_H) {
+          const spaced = (cw - (n - 1) * TOUCH_PX - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx)
+            / (activeAr + 2 * tappedSlots * overhang.inline);
+          if (spaced >= RAIL_CARD_H) {
+            bestH = Math.min(bestH, spaced);
+            bestRows = 1;
+            touchGap = Math.max(gap, TOUCH_PX - bestH * activeAr);
+          } else {
+            bestH = MINI_CARD_H;
+          }
+        }
+        railTargets = touchGap !== null;
+
         // Below the legibility floor the wrapped rows no longer fit the band. Never let them spill into the row beside them: cap
         // the row at the band and scroll it (the opponent's rows scroll the same way). Only a row that really overflows gets a
         // scrollport, so hover lifts, lunges and badges of an ordinary row are never clipped.
@@ -479,10 +496,6 @@ export function BattlefieldRow({
         // can hold more cards than any zoom fits, so that pane scrolls and every member stays reachable.
         const staysOpen = splitOverview && !isPhone && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
         if (!staysOpen && facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
-
-        // One line of small cards: space them so each one's target is its own.
-        const touchGap = railLine && bestH < MINI_CARD_H ? Math.max(gap, TOUCH_PX - bestH * activeAr) : null;
-        railTargets = touchGap !== null;
 
         rowStyle = {
           ...(touchGap !== null ? { columnGap: `${touchGap}px` } : closesGaps ? { columnGap: `${bestGap}px` } : {}),
