@@ -623,7 +623,6 @@ export function DraftPage() {
 
   const dragController = useDraftWorkspaceDrag({
     enabled: phase === "drafting" && introDismissed && !pickInteractionLocked,
-    workspaceProjectionEnabled: responsiveLayout === "desktop",
     retainLastValidWorkspaceTarget: true,
     readPickInteraction,
     subscribePickInteraction,

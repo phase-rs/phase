@@ -7,14 +7,12 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance } from "../../../adapter/draft-adapter";
 import { CardFoilImage } from "../../animation/cardVfx/CardFoilOverlay";
 import { getCardImageSrcSetProps } from "../../card/cardImageSrcSet.ts";
 import { useDraftCardFace } from "../DraftCardFace.tsx";
 import type { WorkspaceCardEntryModel } from "./workspacePlacement";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
   WorkspaceDragSource,
   WorkspaceDragPreviewImage,
 } from "./useDraftWorkspaceDrag";
@@ -30,8 +28,19 @@ export interface WorkspaceCardDragCapability {
     width: number,
     height: number,
     previewImage: WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
   ): WorkspaceDragSource;
+}
+
+/**
+ * How a card shows while its lifted copy is in the air: faded in its slot while
+ * it is dragged, then invisible while the lifted copy flies onto it.
+ */
+export type WorkspaceCardLiftedPresentation = "ghost" | "hidden";
+
+/** The card being lifted, and how its slot shows meanwhile. */
+export interface WorkspaceLiftedSource {
+  readonly instanceId: string;
+  readonly presentation: WorkspaceCardLiftedPresentation;
 }
 
 export interface WorkspaceCardProps {
@@ -52,31 +61,32 @@ export interface WorkspaceCardProps {
   ): void;
   drag?: WorkspaceCardDragCapability;
   stackStyle?: CSSProperties;
-  dragHidden?: boolean;
+  liftedPresentation?: WorkspaceCardLiftedPresentation;
 }
 
-export interface WorkspaceDragProjection {
-  readonly card: DraftCardInstance;
+/** Where a dragged card will land: a column, and its row when the board knows it. */
+export interface WorkspaceDropPlaceholderTarget {
   readonly sourceInstanceId: string;
   readonly column: number;
   readonly row: number | null;
-  readonly origin: WorkspaceDragOrigin;
-  readonly previewImage?: WorkspaceDragPreviewImage;
 }
 
-export function WorkspaceDragProjectionSlot({ sourceInstanceId, stackIndex, placementStyle }: {
+/** The outlined gap a dragged card leaves where it will land, stacked like a card. */
+export function WorkspaceDropPlaceholder({ sourceInstanceId, stackIndex, placementStyle, registerElement }: {
   sourceInstanceId: string;
   stackIndex: number;
   placementStyle?: CSSProperties;
+  registerElement?: RefCallback<HTMLElement>;
 }) {
   return (
     <div
+      ref={registerElement}
       aria-hidden="true"
-      data-drag-projection-slot={sourceInstanceId}
-      className="pointer-events-none relative min-w-0 invisible"
+      data-drop-placeholder={sourceInstanceId}
+      className="pointer-events-none relative min-w-0"
       style={placementStyle ?? { marginTop: stackIndex === 0 ? undefined : "-123.3442622951%" }}
     >
-      <span className="block aspect-[488/680] w-full" />
+      <span className="draft-drop-placeholder block aspect-[488/680] w-full" />
     </div>
   );
 }
@@ -93,7 +103,7 @@ export function WorkspaceCard({
   onKeyDown,
   drag,
   stackStyle,
-  dragHidden = false,
+  liftedPresentation,
 }: WorkspaceCardProps) {
   const { t } = useTranslation("draft");
   const { src, rungs, displayName, hasAlternateFace, toggleFace, advanceFailedSource, ownerFace } = useDraftCardFace(
@@ -110,11 +120,10 @@ export function WorkspaceCard({
 
   return (
     <div
-      className={`${dragHidden ? "pointer-events-none absolute inset-x-0 top-0 w-full opacity-0" : "relative"} min-w-0 ${hoverRevealed ? "z-10" : ""}`}
-      style={dragHidden
-        ? { ...(stackStyle ?? {}), marginTop: undefined }
-        : stackStyle ?? { marginTop: stackIndex === 0 ? undefined : "-123.3442622951%" }}
+      className={`relative min-w-0 ${hoverRevealed ? "z-10" : ""} ${liftedPresentation === "ghost" ? "opacity-35" : liftedPresentation === "hidden" ? "opacity-0" : ""}`}
+      style={stackStyle ?? { marginTop: stackIndex === 0 ? undefined : "-123.3442622951%" }}
       data-instance-id={card.instanceId}
+      data-lifted-source={liftedPresentation}
     >
       <button
         ref={registerCard}
@@ -157,8 +166,7 @@ export function WorkspaceCard({
         onPointerDown={(event) => {
           if (drag !== undefined) {
             const rect = event.currentTarget.getBoundingClientRect();
-            const origin = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-            const source = drag.makeSource(card, rect.width, rect.height, { src, alt: displayName }, origin);
+            const source = drag.makeSource(card, rect.width, rect.height, { src, alt: displayName });
             if (drag.touchDragEnabled) {
               drag.controller.handleWorkspacePointerDown(event, source, true);
             } else {
@@ -168,7 +176,8 @@ export function WorkspaceCard({
         }}
         onPointerEnter={updateHoverReveal}
         onPointerMove={(event) => {
-          updateHoverReveal(event);
+          // A lifted card's moves belong to the drag alone.
+          if (liftedPresentation === undefined) updateHoverReveal(event);
           drag?.controller.handlePointerMove(event);
         }}
         onPointerUp={drag?.controller.handlePointerUp}

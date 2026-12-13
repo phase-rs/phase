@@ -89,6 +89,7 @@ vi.mock("framer-motion", () => ({
       transition?: unknown;
     } & Record<string, unknown>) => <div {...props}>{children}</div>,
   },
+  useReducedMotion: () => false,
 }));
 
 // CR 903.3 / CR 702.124: the ENGINE is the eligibility and pairing authority.

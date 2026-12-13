@@ -851,7 +851,6 @@ function WorkspaceDeckBuilder({
   const displayedSubmissionError = submissionError ?? localSubmissionError;
   const dragController = useDraftWorkspaceDrag({
     enabled: !interactionLocked,
-    workspaceProjectionEnabled: responsiveLayout === "desktop",
     retainLastValidWorkspaceTarget: true,
     readPickInteraction: () => DECKBUILDING_INTERACTION,
     subscribePickInteraction: () => () => {},

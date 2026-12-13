@@ -1219,7 +1219,6 @@ function DraftingPhaseContent({
   const sharedStack = view?.shared_stack ?? null;
   const dragController = useDraftWorkspaceDrag({
     enabled: introDismissed && !interactionLocked,
-    workspaceProjectionEnabled: responsiveLayout === "desktop",
     retainLastValidWorkspaceTarget: true,
     readPickInteraction,
     subscribePickInteraction,

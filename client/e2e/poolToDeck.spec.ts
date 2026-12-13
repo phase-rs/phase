@@ -111,8 +111,9 @@ async function startBuilder(page: Page, mode: "Sealed" | "Quick Draft", input: "
   await expect(page.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
 }
 
-async function drag(page: Page, source: Locator, target: Locator) {
-  const hitPoint = (locator: Locator, inset: number) => locator.evaluate((element, inset) => {
+/** A point inside the element that hit-testing reaches, `inset` px below its visible top. */
+function hitPoint(locator: Locator, inset: number) {
+  return locator.evaluate((element, inset) => {
     const rect = element.getBoundingClientRect();
     const x = rect.left + rect.width / 2;
     const top = Math.max(0, rect.top);
@@ -121,7 +122,9 @@ async function drag(page: Page, source: Locator, target: Locator) {
     const y = top + Math.min((bottom - top) / 2, inset);
     return element.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
   }, inset);
+}
 
+async function drag(page: Page, source: Locator, target: Locator) {
   const activation = source.locator(":scope > button");
   expect(await hitPoint(target, 24), "Drop surface must be hit-testable before scrolling").not.toBeNull();
   await activation.scrollIntoViewIfNeeded();
@@ -132,7 +135,7 @@ async function drag(page: Page, source: Locator, target: Locator) {
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 8 });
   await page.mouse.up();
-  // The dropped card stays hidden under its settling projection until it lands.
+  // The dropped card stays hidden under its lifted copy until the copy lands.
   await expect(page.locator("[data-drag-projection]")).toHaveCount(0);
 }
 
@@ -165,6 +168,55 @@ test("Quick Draft keeps both card lists usable and Submit reachable in a short d
   await draftPage.evaluate((element) => element.scrollTo(0, element.scrollHeight));
   await expect.poll(() => draftPage.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
   await expect(submit).toBeInViewport({ ratio: 1 });
+});
+
+test("Sealed desktop drag holds the card under the mouse and lands that exact copy in the Deck", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await startBuilder(page, "Sealed", "mouse");
+  const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
+  const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
+  const card = pool.locator("[data-instance-id]").first();
+  const id = await card.getAttribute("data-instance-id");
+  const exact = `[data-instance-id="${id}"]`;
+  const activation = card.locator(":scope > button");
+  await activation.scrollIntoViewIfNeeded();
+  const from = await hitPoint(activation, 6);
+  const to = await hitPoint(deck.locator("[data-card-area]").first(), 24);
+  const cardBox = await activation.boundingBox();
+  if (!from || !to || !cardBox) throw new Error("The drag needs a visible Pool card and Deck drop point");
+  // The card stays where it was grabbed: this far from the mouse, for the whole drag.
+  const grab = { x: cardBox.x - from.x, y: cardBox.y - from.y };
+  const lifted = page.locator(`[data-drag-projection="${id}"]`);
+  const nextFrame = () => page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  const steps = 7;
+  for (let step = 1; step <= steps; step += 1) {
+    const point = {
+      x: from.x + (to.x - from.x) * step / steps,
+      y: from.y + (to.y - from.y) * step / steps,
+    };
+    await page.mouse.move(point.x, point.y);
+    await expect(lifted).toHaveAttribute("data-lifted-drag-phase", "dragging");
+    await nextFrame();
+    const box = await lifted.boundingBox();
+    if (!box) throw new Error("The lifted card is not rendered");
+    expect(Math.abs(box.x - point.x - grab.x), `step ${step} horizontal offset`).toBeLessThanOrEqual(2);
+    expect(Math.abs(box.y - point.y - grab.y), `step ${step} vertical offset`).toBeLessThanOrEqual(2);
+  }
+  await expect(lifted).toHaveCSS("will-change", "transform");
+  await expect(pool.locator(exact)).toHaveAttribute("data-lifted-source", "ghost");
+  await expect(deck.locator(`[data-drop-placeholder="${id}"]`)).toBeVisible();
+  await page.mouse.up();
+
+  await expect(page.locator("[data-drag-projection]")).toHaveCount(0);
+  await expect(deck.locator(exact)).toBeVisible();
+  await expect(deck.locator(exact)).not.toHaveAttribute("data-lifted-source");
+  await expect(pool.locator(exact)).toHaveCount(0);
+  await expect(page.locator("[data-drop-placeholder]")).toHaveCount(0);
 });
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {

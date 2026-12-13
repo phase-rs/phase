@@ -252,7 +252,6 @@ function WorkspaceDragCommanderPickTwoHarness({
   const [selectedCard, setSelectedCard] = useState<string | null>(null);
   const drag = useDraftWorkspaceDrag({
     enabled: true,
-    workspaceProjectionEnabled: true,
     readPickInteraction: () => ({ interactionGeneration: 4, interactionGenerationCause: "lifecycle", pickInteractionLocked: false, pendingPickIntent: null }),
     subscribePickInteraction: () => () => undefined,
     onDrop: () => { throw new Error("Workspace drags do not dispatch picks."); },
@@ -265,7 +264,6 @@ function WorkspaceDragCommanderPickTwoHarness({
     canonicalTarget: { zone: "sideboard", column: 0, row: 0 },
     previewWidth: 146,
     previewHeight: 204,
-    origin: { left: 0, top: 0, width: 146, height: 204 },
     onDrop: () => true,
   };
   return (
@@ -357,7 +355,6 @@ function RealDragPackHarness({
   };
   const drag = useDraftWorkspaceDrag({
     enabled: true,
-    workspaceProjectionEnabled: true,
     readPickInteraction: () => interactionRef.current,
     subscribePickInteraction: (listener) => {
       listenersRef.current.add(listener);
@@ -908,6 +905,24 @@ describe("PackDisplay local workspace controller", () => {
     fireEvent.click(screen.getByRole("button", { name: "Confirm Pick" }));
     await vi.waitFor(() => expect(confirmPick).toHaveBeenCalledWith("sideboard"));
     expect(onSelectionChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("fades_a_dragged_pack_card_in_its_slot_while_its_lifted_copy_is_held", () => {
+    const rendered = render(<RealDragPackHarness onDrop={vi.fn() as never} />);
+    const cardElement = rendered.container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
+    const activation = within(cardElement).getByRole("button", { name: "Same" });
+    cardElement.setPointerCapture = vi.fn();
+    cardElement.releasePointerCapture = vi.fn();
+
+    fireEvent.pointerDown(activation, { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 98, pointerType: "mouse" });
+    fireEvent.pointerMove(cardElement, { clientX: 13, clientY: 10, pointerId: 98, pointerType: "mouse" });
+    expect(rendered.container.querySelector('[data-instance-id="unknown"]')).not.toHaveClass("opacity-35");
+    fireEvent.pointerMove(cardElement, { clientX: 40, clientY: 30, pointerId: 98, pointerType: "mouse" });
+    expect(rendered.container.querySelector('[data-instance-id="unknown"]')).toHaveClass("opacity-35");
+    expect(rendered.container.querySelector('[data-instance-id="common"]')).not.toHaveClass("opacity-35");
+
+    fireEvent.pointerCancel(cardElement, { pointerId: 98, pointerType: "mouse" });
+    expect(rendered.container.querySelector('[data-instance-id="unknown"]')).not.toHaveClass("opacity-35");
   });
 
   it("preserves_selected_desktop_card_click_toggling_after_pointer_down_selection", () => {

@@ -23,6 +23,7 @@ import { CardFoilImage } from "../animation/cardVfx/CardFoilOverlay";
 import type { CardHoverInfo } from "../card/CardPreview";
 import { menuButtonClass } from "../menu/buttonStyles";
 import { useDraftCardFace } from "./DraftCardFace.tsx";
+import { liftedInstanceIds, type DraftWorkspaceLiftedDrag } from "./workspace/useDraftWorkspaceDrag";
 import {
   DRAFT_PACK_CARD_BASE_WIDTH_PX,
   DRAFT_WORKSPACE_PACK_SCALE_DEFAULT,
@@ -78,6 +79,8 @@ export interface PackCompatibilityActivation {
 }
 
 export interface PackDragController {
+  /** The card a drag has lifted; a lifted pack card fades in its slot meanwhile. */
+  readonly liftedDrag?: DraftWorkspaceLiftedDrag | null;
   handlePointerDown(
     event: ReactPointerEvent<HTMLElement>,
     source: PackDropSource,
@@ -267,6 +270,13 @@ function PackCard({
   const pendingPointerSelection = useRef<PendingPointerSelection | null>(null);
   const releasedPointerId = useRef<number | null>(null);
   const longPress = useLongPress(() => onHover(cardInfo(card)), { delay: 500 });
+  const lifted = local?.dragController.liftedDrag ?? null;
+  // A lifted pack card stays faded while it is dragged and hides while its copy flies back.
+  const liftedPresentation = lifted === null
+    || lifted.source.kind === "workspace"
+    || !liftedInstanceIds(lifted.source).includes(card.instance_id)
+    ? ""
+    : lifted.phase === "dragging" ? "opacity-35" : lifted.phase === "returning" ? "opacity-0" : "";
 
   useEffect(() => {
     onImageSource(card.instance_id, { src, alt: displayName });
@@ -295,7 +305,7 @@ function PackCard({
     <motion.div
       data-instance-id={card.instance_id}
       data-visual-state={state}
-      className={`relative shrink-0 select-none overflow-visible rounded-md caret-transparent ring-1 ${state === "selected" ? "transition-transform" : "transition-all"} duration-150 ${locked ? "" : `cursor-pointer ${desktopLayout ? "hover:scale-[1.05]" : ""}`} ${state === "selected" ? "z-10 ring-2 ring-arcane shadow-[0_0_7px_3px_#38bdf8]" : state === "failure-restored" ? "ring-red-300" : "ring-white/15 hover:ring-white/20"} ${state === "submitting" || state === "waiting" ? "opacity-55 grayscale" : ""}`}
+      className={`relative shrink-0 select-none overflow-visible rounded-md caret-transparent ring-1 ${state === "selected" ? "transition-transform" : "transition-all"} duration-150 ${locked ? "" : `cursor-pointer ${desktopLayout ? "hover:scale-[1.05]" : ""}`} ${state === "selected" ? "z-10 ring-2 ring-arcane shadow-[0_0_7px_3px_#38bdf8]" : state === "failure-restored" ? "ring-red-300" : "ring-white/15 hover:ring-white/20"} ${state === "submitting" || state === "waiting" ? "opacity-55 grayscale" : ""} ${liftedPresentation}`}
       style={{ width, flexBasis: width, aspectRatio: "488 / 680" }}
       onMouseEnter={() => onHover(cardInfo(card))}
       onMouseLeave={() => onHover(null)}

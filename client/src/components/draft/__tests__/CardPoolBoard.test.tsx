@@ -171,8 +171,11 @@ function createDragController(
   return {
     announcement: "",
     activeTarget: null,
-    dragPreview: null,
+    liftedDrag: null,
     geometryRevision: 0,
+    registerLiftedElement: vi.fn(),
+    registerDropPlaceholder: vi.fn(),
+    landLiftedDrag: vi.fn(),
     handlePointerDown: vi.fn(),
     handleWorkspacePointerDown: vi.fn(),
     handlePointerMove: vi.fn(),
@@ -298,7 +301,6 @@ describe("card pool board primitives", () => {
       canonicalTarget: { zone: "deck" as const, column: 0, row: 0 },
       previewWidth: 90,
       previewHeight: 126,
-      origin: { left: 0, top: 0, width: 90, height: 126 },
       onDrop: vi.fn(),
     };
     const makeSource = vi.fn(() => returnedSource);
@@ -340,7 +342,6 @@ describe("card pool board primitives", () => {
       90,
       126,
       { src: "/card.png", alt: "first" },
-      { left: 0, top: 0, width: 90, height: 126 },
     );
     expect(controller.handleWorkspacePointerDown).toHaveBeenCalledWith(
       expect.objectContaining({ type: "pointerdown" }),
@@ -396,7 +397,6 @@ describe("card pool board primitives", () => {
       canonicalTarget: { zone: "deck", column: 0, row: 0 },
       previewWidth: 92,
       previewHeight: 128,
-      origin: { left: 0, top: 0, width: 92, height: 128 },
       onDrop: expect.any(Function),
     });
     expect(controller.handlePointerMove).toHaveBeenCalledOnce();

@@ -20,7 +20,6 @@ import {
   normalizeWorkspaceMoveTarget,
   rebuildWorkspaceZone,
   rebuildWorkspaceZoneRows,
-  resolveWorkspaceRow,
   resolveAvailableBoardSort,
   type WorkspaceBoardModel,
   type WorkspaceCardEntryModel,
@@ -31,10 +30,10 @@ import type { DraftWorkspaceState, DraftZone } from "./types";
 import type { DraftBoardPreferences, DraftCardPreviewMode } from "./workspacePreferences";
 import type {
   DraftWorkspaceDragController,
-  WorkspaceDragOrigin,
+  WorkspaceDragPreviewImage,
   WorkspaceDragSource,
 } from "./useDraftWorkspaceDrag";
-import type { WorkspaceDragProjection } from "./WorkspaceCard";
+import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./WorkspaceCard";
 
 export interface CardPoolBoardProps {
   heading?: string;
@@ -76,8 +75,8 @@ export interface CardPoolBoardProps {
   touchDragEnabled?: boolean;
   touchScrollEnabled?: boolean;
   desktopCardAreaMinHeight?: boolean;
-  draggedSourceInstanceId?: string;
-  dragProjection?: WorkspaceDragProjection;
+  liftedSource?: WorkspaceLiftedSource;
+  dropPlaceholder?: WorkspaceDropPlaceholderTarget;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftBoardPreferences): void;
 }
@@ -174,8 +173,8 @@ export function CardPoolBoard({
   touchDragEnabled = false,
   touchScrollEnabled = false,
   desktopCardAreaMinHeight = false,
-  draggedSourceInstanceId,
-  dragProjection,
+  liftedSource,
+  dropPlaceholder,
   onWorkspaceChange,
   onPreferencesChange,
 }: CardPoolBoardProps) {
@@ -228,16 +227,6 @@ export function CardPoolBoard({
       ),
     );
   const showHeaders = forceShowHeaders || model.showHeaders;
-  const resolvedDragProjection = dragProjection === undefined
-    ? undefined
-    : {
-      ...dragProjection,
-      row: dragProjection.row ?? resolveWorkspaceRow(
-        dragProjection.sourceInstanceId,
-        resolvedPreferences,
-        poolGroups,
-      ),
-    };
 
   useEffect(() => {
     if (interactionLocked) return;
@@ -307,8 +296,7 @@ export function CardPoolBoard({
     card: WorkspaceCardEntryModel,
     previewWidth: number,
     previewHeight: number,
-    previewImage: import("./useDraftWorkspaceDrag").WorkspaceDragPreviewImage,
-    origin: WorkspaceDragOrigin,
+    previewImage: WorkspaceDragPreviewImage,
   ): WorkspaceDragSource => {
     const draftCard = pool.find((entry) => entry.instance_id === card.instanceId) ?? {
       instance_id: card.instanceId,
@@ -334,7 +322,6 @@ export function CardPoolBoard({
       canonicalTarget,
       previewWidth,
       previewHeight,
-      origin,
       previewImage,
       onDrop: (target) => {
         const normalizedTarget = normalizeWorkspaceMoveTarget(
@@ -518,8 +505,8 @@ export function CardPoolBoard({
       touchScrollEnabled={touchScrollEnabled}
       desktopCardAreaMinHeight={desktopCardAreaMinHeight}
       compactPhoneDraft={compactPhoneDraft}
-      draggedSourceInstanceId={draggedSourceInstanceId}
-      dragProjection={resolvedDragProjection}
+      liftedSource={liftedSource}
+      dropPlaceholder={dropPlaceholder}
       makeDragSource={makeDragSource}
       registerRoot={registerColumn?.(zone, column.column)}
       registerCard={(instanceId) => (element) => {
