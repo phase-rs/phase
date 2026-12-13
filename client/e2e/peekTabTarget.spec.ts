@@ -479,7 +479,9 @@ function fullBoard(seats: number): Scene {
 
 /** What lies under the whole touch target (drawn box and added area): with the tab out of the
  * way, the controls other than cards; and for each card the target overlaps, a point of the card
- * that still takes a touch with the tab there (null if it has none). */
+ * that still takes a touch with the tab there (null if it has none), the one furthest from the
+ * tab. Left out: a card that takes no touch even without the tab (the open stack's panel is over
+ * it), and a thumbnail under 24px on a side, too small to aim a finger at. */
 async function beneath(page: Page) {
   return page.getByLabel(RESTORE).evaluate((tab) => {
     const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
@@ -495,16 +497,23 @@ async function beneath(page: Page) {
         }
       }
     }
+    const hits = (card: Element) => {
+      const box = card.getBoundingClientRect(), points: Array<{ x: number; y: number }> = [];
+      for (let x = box.left + 3; x < box.right; x += 4) {
+        for (let y = box.top + 3; y < box.bottom; y += 4) {
+          if (document.elementFromPoint(x, y)?.closest("[data-permanent-card]") === card) points.push({ x, y });
+        }
+      }
+      return points;
+    };
+    const reachable = new Set(Array.from(document.querySelectorAll("[data-permanent-card]")).filter((card) => hits(card).length));
     (tab as HTMLElement).style.pointerEvents = "";
+    const away = (p: { x: number; y: number }) => Math.hypot(Math.max(rect.left - p.x, 0, p.x - right), Math.max(rect.top - p.y, 0, p.y - rect.bottom));
     const overlapped = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
       const box = card.getBoundingClientRect();
       if (box.left >= right || box.right <= rect.left || box.top >= rect.bottom || box.bottom <= rect.top) return [];
-      let point: { x: number; y: number } | null = null;
-      for (let x = box.right - 3; x > box.left && !point; x -= 4) {
-        for (let y = box.top + 3; y < box.bottom && !point; y += 4) {
-          if (document.elementFromPoint(x, y)?.closest("[data-permanent-card]") === card) point = { x, y };
-        }
-      }
+      if (!reachable.has(card) || Math.min(box.width, box.height) < 24) return [];
+      const point = hits(card).sort((p, q) => away(q) - away(p))[0] ?? null;
       return [{ id: card.getAttribute("data-permanent-card"), point }];
     });
     return { controls: [...controls], overlapped };
