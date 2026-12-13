@@ -4487,6 +4487,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             winner: matches!(last, CycleEnd::HolderWon(_)).then_some(holder),
             offer: None,
         };
+        let mut performances = Performances::new(&s_n, &items, span.reach, holder, Some(holder));
         let kept = defender_runs(recorded_run, &mut |declared: Vec<PinnedDecision>| {
             let points = pinned_decisions_to_points(&declared, frame, holder)?;
             let template = crate::game::engine::pin_observed_declaration(
@@ -4496,16 +4497,10 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 &[],
                 &declared,
             )?;
-            let (record, end_frame, last, repetitions) = perform_declared_to(
-                &s_n,
-                &items,
-                span.reach,
-                holder,
+            let (record, stop, repetitions) = performances.perform(
                 Some(&template),
                 crate::game::period_batch::Until::Count(limit),
-                Some(holder),
             );
-            let stop = defender_stop(&items, &end_frame, Some(&template), &last, repetitions);
             let mut parts = counted_offer(
                 &frames,
                 points,
@@ -4681,7 +4676,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                     Default::default()
                 }
             };
-            let mut performances = Performances::new(&s_n, &items, span.reach, holder);
+            let mut performances = Performances::new(&s_n, &items, span.reach, holder, None);
             let mut best: Option<DefenderRun<Offer>> = None;
             for (run, (declared, takes)) in runs.into_iter().enumerate() {
                 let offered = match replay_bounded_offer(
@@ -6056,41 +6051,98 @@ impl TakeRun {
 /// and states how far it reached, returning beside that record the replay it ended on, how its
 /// last repetition ended and the repetitions it counted. A performance ends at the first
 /// repetition that does not come round, so at a `Departed` or `Refused` ending the replay is where
-/// that repetition stopped.
-pub(crate) fn perform_declared_to(
+/// that repetition stopped. It performs from `start`, or from `from`, where an earlier performance
+/// answering alike stood; `until` bounds what is performed from where it starts.
+#[allow(clippy::too_many_arguments)]
+fn perform_declared_to(
     start: &GameState,
+    from: Option<&ResumePoint>,
     items: &[PeriodItem],
     reach: PeriodReach,
     holder: PlayerId,
     declared: Option<&DecisionTemplate>,
     until: crate::game::period_batch::Until,
     charge: Option<PlayerId>,
-) -> (PerformedReach, GameState, CycleEnd, u32) {
+) -> DeclaredRun {
     let _probe = SimulationProbeGuard::enter();
-    let mut replay = start.clone();
-    let run = TakeRun(FrameEnd::of(&replay, holder, reach));
+    let run = TakeRun(FrameEnd::of(start, holder, reach));
+    let (mut replay, at, mut departures, charged) = match from {
+        Some(from) => {
+            *run.0.related.borrow_mut() = from.related.clone();
+            (
+                from.start.state.clone(),
+                from.start.index,
+                from.departures.clone(),
+                from.start.charged.unwrap_or(0),
+            )
+        }
+        None => (start.clone(), 0, Vec::new(), 0),
+    };
+    let prior = departures.len();
     let repetition = Repetition {
         run: &run,
         items,
         outcomes: Outcomes::Refused,
         declared,
         frame: Frame::HolderView,
-        charge: charge.map(|seat| (seat, 0)),
+        charge: charge.map(|seat| (seat, charged)),
     };
-    let performed = crate::game::period_batch::perform(&mut replay, &repetition, 0, until, None);
+    let performed = crate::game::period_batch::perform(&mut replay, &repetition, at, until, None);
+    departures.extend(performed.departures);
+    let repetitions = at + performed.repetitions;
     let ending = matches!(performed.last, CycleEnd::HolderWon(_)).then(|| {
         (
             recorded_win_kind(holder, start, &performed.last_events),
             holder,
         )
     });
+    let from = performed.started.map(|s| ResumePoint {
+        related: run.related_prefix(s.orders),
+        departures: departures[..prior + s.departed].to_vec(),
+        start: s,
+    });
     let record = PerformedReach {
         decisions: declared.map_or_else(Vec::new, |template| template.decisions.clone()),
-        reach: survived_repetitions(performed.repetitions, &performed.departures, holder),
+        reach: survived_repetitions(repetitions, &departures, holder),
         ending,
-        departures: performed.departures,
+        departures,
     };
-    (record, replay, performed.last, performed.repetitions)
+    DeclaredRun {
+        record,
+        frame: replay,
+        last: performed.last,
+        repetitions,
+        from,
+    }
+}
+
+/// CR 732.2a: whether two declarations give every repetition before `below` the same answers; a
+/// scheduled target is read only at a repetition's index, every other pin at every repetition.
+fn answer_alike(a: Option<&[PinnedDecision]>, b: Option<&[PinnedDecision]>, below: u32) -> bool {
+    let target_alike = |p: &TargetPin, q: &TargetPin| match (p, q) {
+        (TargetPin::Scheduled(p), TargetPin::Scheduled(q)) => {
+            (0..below).all(|i| p.ranking_at(i) == q.ranking_at(i))
+        }
+        _ => p == q,
+    };
+    let pin_alike = |x: &PinnedDecision, y: &PinnedDecision| match (x, y) {
+        (
+            PinnedDecision::Targets {
+                slot: sx,
+                targets: tx,
+            },
+            PinnedDecision::Targets {
+                slot: sy,
+                targets: ty,
+            },
+        ) => sx == sy && tx.len() == ty.len() && tx.iter().zip(ty).all(|(p, q)| target_alike(p, q)),
+        _ => x == y,
+    };
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(x, y)| pin_alike(x, y)),
+        (None, Some(_)) | (Some(_), None) => false,
+    }
 }
 
 /// Leaves `remaining` repetitions of the open offer's declare budget at `state`'s revision.
@@ -6120,6 +6172,7 @@ pub(crate) fn perform_declared_on(
     // CR 401.2: a counted period's declarations are performed under the counting replay's charge.
     perform_declared_to(
         &start,
+        None,
         &period.items,
         period.reach,
         holder,
@@ -6127,7 +6180,7 @@ pub(crate) fn perform_declared_on(
         crate::game::period_batch::Until::PastDepartures(n),
         (!period.counted_by.is_threshold()).then_some(holder),
     )
-    .0
+    .record
 }
 
 /// CR 119.3 + CR 601.2c + CR 800.4a: per slot that took life at an opponent, the life one
@@ -6326,6 +6379,26 @@ pub(crate) struct DefenderStop {
     slots: Vec<(DecisionSlot, Vec<(u32, Ranking)>)>,
     /// The subjects the walk tries at every stopped slot, in `get_valid_attack_targets` order.
     candidates: Vec<AnnouncementSubject>,
+}
+
+/// CR 732.2a: where a declared performance stood before its last attempted repetition, from which
+/// a declaration answering every earlier repetition alike performs the rest.
+struct ResumePoint {
+    start: crate::game::period_batch::RepetitionStart,
+    /// CR 603.3b: the run's order memory when that repetition began.
+    related: Vec<Vec<OrderKey>>,
+    /// CR 800.4a: the departures counted before that repetition.
+    departures: Vec<PredictedDeparture>,
+}
+
+/// A declared performance: its record, the replay it ended on, how its last repetition ended, the
+/// repetitions it counted from the frame, and where its last attempted repetition started.
+struct DeclaredRun {
+    record: PerformedReach,
+    frame: GameState,
+    last: CycleEnd,
+    repetitions: u32,
+    from: Option<ResumePoint>,
 }
 
 /// The slot and schedule `declared` pins at `point` for the prompt `prompted` names at `frame`.
@@ -6608,13 +6681,16 @@ fn walk_defenders<T, F: FnMut(Vec<PinnedDecision>) -> Option<DefenderRun<T>>>(
     ControlFlow::Continue(best)
 }
 
-/// One performed declaration: its pins, its bound, its record and its defender stop.
-type Performance = (
-    Option<Vec<PinnedDecision>>,
-    crate::game::period_batch::Until,
-    PerformedReach,
-    Option<DefenderStop>,
-);
+/// One performed declaration: its pins, its bound, its record, its defender stop, the repetitions
+/// it counted and where its last attempted repetition started.
+struct Performed {
+    pins: Option<Vec<PinnedDecision>>,
+    until: crate::game::period_batch::Until,
+    record: PerformedReach,
+    stop: Option<DefenderStop>,
+    repetitions: u32,
+    from: Option<ResumePoint>,
+}
 
 /// The declarations performed from one offer frame, each kept with its record and defender stop:
 /// a performance is a function of the frame, the period, the declaration's pins and its bound
@@ -6624,7 +6700,8 @@ struct Performances<'a> {
     items: &'a [PeriodItem],
     reach: PeriodReach,
     holder: PlayerId,
-    performed: Vec<Performance>,
+    charge: Option<PlayerId>,
+    performed: Vec<Performed>,
 }
 
 impl<'a> Performances<'a> {
@@ -6633,12 +6710,14 @@ impl<'a> Performances<'a> {
         items: &'a [PeriodItem],
         reach: PeriodReach,
         holder: PlayerId,
+        charge: Option<PlayerId>,
     ) -> Self {
         Self {
             start,
             items,
             reach,
             holder,
+            charge,
             performed: Vec::new(),
         }
     }
@@ -6648,33 +6727,142 @@ impl<'a> Performances<'a> {
         &mut self,
         declared: Option<&DecisionTemplate>,
         until: crate::game::period_batch::Until,
-    ) -> (PerformedReach, Option<DefenderStop>) {
+    ) -> (PerformedReach, Option<DefenderStop>, u32) {
         #[cfg(feature = "test-support")]
         crate::game::perf_counters::record_declared_performance_request();
         let pins = declared.map(|template| &template.decisions);
-        if let Some((.., record, stop)) = self
+        if let Some(done) = self
             .performed
             .iter()
-            .find(|(done, bound, ..)| done.as_ref() == pins && *bound == until)
+            .find(|done| done.pins.as_ref() == pins && done.until == until)
         {
-            return (record.clone(), stop.clone());
+            return (done.record.clone(), done.stop.clone(), done.repetitions);
         }
-        #[cfg(feature = "test-support")]
-        crate::game::perf_counters::record_declared_performance();
-        let (record, frame, last, repetitions) = perform_declared_to(
-            self.start,
-            self.items,
-            self.reach,
-            self.holder,
-            declared,
+        // CR 732.2a: a declaration answering an earlier one alike up to that one's last start
+        // performs the same repetitions there, so it performs only what follows.
+        let point = self
+            .performed
+            .iter()
+            .filter_map(|done| {
+                let from = done.from.as_ref()?;
+                let index = from.start.index;
+                if index == 0 || !answer_alike(done.pins.as_deref(), pins.map(Vec::as_slice), index)
+                {
+                    return None;
+                }
+                Some((from, until.resumed(index, &from.departures)?))
+            })
+            .fold(
+                None,
+                |best: Option<(&ResumePoint, _)>, (from, bound)| match best {
+                    Some((kept, _)) if kept.start.index >= from.start.index => best,
+                    _ => Some((from, bound)),
+                },
+            );
+        let run = match point {
+            Some((from, bound)) => {
+                let resumed = perform_declared_to(
+                    self.start,
+                    Some(from),
+                    self.items,
+                    self.reach,
+                    self.holder,
+                    declared,
+                    bound,
+                    self.charge,
+                );
+                #[cfg(any(test, feature = "test-support"))]
+                check_resumed(&resumed, || {
+                    perform_declared_to(
+                        self.start,
+                        None,
+                        self.items,
+                        self.reach,
+                        self.holder,
+                        declared,
+                        until,
+                        self.charge,
+                    )
+                });
+                resumed
+            }
+            None => {
+                #[cfg(feature = "test-support")]
+                crate::game::perf_counters::record_declared_performance();
+                perform_declared_to(
+                    self.start,
+                    None,
+                    self.items,
+                    self.reach,
+                    self.holder,
+                    declared,
+                    until,
+                    self.charge,
+                )
+            }
+        };
+        let stop = defender_stop(self.items, &run.frame, declared, &run.last, run.repetitions);
+        self.performed.push(Performed {
+            pins: pins.cloned(),
             until,
-            None,
-        );
-        let stop = defender_stop(self.items, &frame, declared, &last, repetitions);
-        self.performed
-            .push((pins.cloned(), until, record.clone(), stop.clone()));
-        (record, stop)
+            record: run.record.clone(),
+            stop: stop.clone(),
+            repetitions: run.repetitions,
+            from: run.from,
+        });
+        (run.record, stop, run.repetitions)
     }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static RESUMED_CHECKS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+/// While held, every declared performance resumed from an earlier one's start on this thread is
+/// performed again from the frame and must reach the same record, ending, repetitions and position.
+#[cfg(any(test, feature = "test-support"))]
+pub struct ResumedRunsChecked(Option<u32>);
+
+#[cfg(any(test, feature = "test-support"))]
+impl ResumedRunsChecked {
+    pub fn enter() -> Self {
+        Self(RESUMED_CHECKS.with(|checks| checks.replace(Some(0))))
+    }
+
+    /// The resumed performances checked since `enter`.
+    pub fn checked(&self) -> u32 {
+        RESUMED_CHECKS.with(|checks| checks.get().unwrap_or(0))
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for ResumedRunsChecked {
+    fn drop(&mut self) {
+        RESUMED_CHECKS.with(|checks| checks.set(self.0));
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn check_resumed(resumed: &DeclaredRun, whole: impl FnOnce() -> DeclaredRun) {
+    if RESUMED_CHECKS.with(std::cell::Cell::get).is_none() {
+        return;
+    }
+    let mut whole = whole();
+    assert!(
+        resumed.record == whole.record
+            && resumed.last == whole.last
+            && resumed.repetitions == whole.repetitions,
+        "a resumed performance reaches what its run from the frame reaches"
+    );
+    assert_eq!(resumed.frame.waiting_for, whole.frame.waiting_for);
+    // The rules journal is schedule state, like the order memory.
+    whole.frame.resolved_rules_journal = resumed.frame.resolved_rules_journal.clone();
+    assert!(
+        crate::analysis::repetition_delta::repetition_states_equal(&resumed.frame, &whole.frame),
+        "a resumed performance ends at the position its run from the frame ends at"
+    );
+    RESUMED_CHECKS.with(|checks| checks.set(checks.get().map(|n| n + 1)));
 }
 
 /// CR 732.2a: performs the offer's own declaration and its suggestion — of two witnesses, the one
@@ -6698,7 +6886,7 @@ fn perform_published(
     };
     let mut all = Vec::new();
     let mut perform = |declared: Option<&DecisionTemplate>| {
-        let (record, stop) = performances.perform(
+        let (record, stop, _) = performances.perform(
             declared,
             crate::game::period_batch::Until::PastDepartures(n),
         );

@@ -123,9 +123,9 @@ pub(crate) fn place(
     remove_from_zone(state, id, Zone::Library, player);
     add_to_zone(state, id, Zone::Battlefield, player);
     state.objects.get_mut(&id).expect("placed").zone = Zone::Battlefield;
-    // CR 613.1: a permanent arriving outside an action is evaluated with the effects already
-    // applying, as one moved by an action is.
+    // CR 613.1: placed outside an action, it is settled as an action's boundary settles.
     engine::game::layers::mark_layers_full(state);
+    engine::game::public_state::finalize_public_state(state);
     id
 }
 
@@ -4636,4 +4636,26 @@ mod recorded_niv_table {
             }
         }
     }
+}
+
+/// Relic of Progenitus ("{T}: Target player exiles a card from their graveyard." / "{1}, Exile this
+/// artifact: Exile all graveyards. Draw a card.") placed on the battlefield leaves nothing for the
+/// next action to settle.
+#[test]
+fn a_placed_permanent_is_settled_as_an_action_boundary_settles() {
+    let db = shared_card_db().expect("card db");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let mut runner = scenario.build();
+    let relic = place(runner.state_mut(), P0, "Relic of Progenitus", db);
+    let state = runner.state();
+    assert_eq!(state.objects[&relic].zone, Zone::Battlefield);
+    assert_eq!(
+        state.layers_dirty,
+        engine::types::game_state::LayersDirty::Clean
+    );
+    assert_eq!(
+        state.public_state_dirty,
+        engine::types::game_state::PublicStateDirty::default()
+    );
 }

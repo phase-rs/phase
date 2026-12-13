@@ -514,6 +514,34 @@ pub(crate) enum Until {
     PastDepartures(u32),
 }
 
+impl Until {
+    /// The bound on the rest of a performance resumed before 0-based repetition `at`, `departed`
+    /// being the departures counted before it; `None` when this bound stops short of `at`.
+    pub(crate) fn resumed(self, at: u32, departed: &[PredictedDeparture]) -> Option<Self> {
+        match (self, departed.first()) {
+            (Self::Count(n), _) => (n > at).then(|| Self::Count(n - at)),
+            (Self::PastDepartures(n), None) => {
+                (n.min(MAX_SHORTCUT_CYCLES) > at).then(|| Self::PastDepartures(n - at))
+            }
+            // CR 800.4a: past a departure the bound is the cap in all.
+            (Self::PastDepartures(n), Some(first)) => {
+                (n.min(MAX_SHORTCUT_CYCLES) >= first.repetition && MAX_SHORTCUT_CYCLES > at)
+                    .then(|| Self::Count(MAX_SHORTCUT_CYCLES - at))
+            }
+        }
+    }
+}
+
+/// Where a performance's last attempted repetition started: its state, 0-based index, trigger
+/// orders applied (CR 603.3b), departures counted (CR 800.4a) and library charge (CR 401.2).
+pub(crate) struct RepetitionStart {
+    pub(crate) state: GameState,
+    pub(crate) index: u32,
+    pub(crate) orders: usize,
+    pub(crate) departed: usize,
+    pub(crate) charged: Option<i64>,
+}
+
 /// What a performance reached, counted as [`Count::note`] counts.
 pub(crate) struct Performance {
     pub(crate) repetitions: u32,
@@ -523,6 +551,8 @@ pub(crate) struct Performance {
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
     pub(crate) last_events: Vec<GameEvent>,
+    /// Where the last repetition attempted started; `None` when none was performed.
+    pub(crate) started: Option<RepetitionStart>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -633,6 +663,7 @@ struct Performing<'p, 'a> {
     record: Option<&'p mut Vec<GameEvent>>,
     observe: Option<Observer<'p>>,
     reads: Reads,
+    started: Option<RepetitionStart>,
 }
 
 impl Performing<'_, '_> {
@@ -651,6 +682,13 @@ impl Performing<'_, '_> {
         }
         let before = seats(state);
         let library = self.count.charge.map(|_| library_ids(state));
+        self.started = Some(RepetitionStart {
+            state: state.clone(),
+            index,
+            orders: self.repetition.orders_applied(),
+            departed: self.count.departures.len(),
+            charged: self.count.charge.map(|charge| charge.charged),
+        });
         self.last = self
             .repetition
             .perform_one(state, index, &mut self.last_events);
@@ -817,11 +855,13 @@ pub(crate) fn perform_observed<'p>(
             .as_ref()
             .is_none_or(|set| set.contains(&(next + 1)) || set.contains(&(next + 2)))
     };
+    // The cap counts every repetition, wherever the performance starts.
+    let cap = MAX_SHORTCUT_CYCLES.saturating_sub(start);
     let left = |count: &Count| {
         let target = match until {
             Until::Count(n) => n,
-            Until::PastDepartures(n) if count.departures.is_empty() => n.min(MAX_SHORTCUT_CYCLES),
-            Until::PastDepartures(_) => MAX_SHORTCUT_CYCLES,
+            Until::PastDepartures(n) if count.departures.is_empty() => n.min(cap),
+            Until::PastDepartures(_) => cap,
         };
         target.saturating_sub(count.repetitions - start)
     };
@@ -842,6 +882,7 @@ pub(crate) fn perform_observed<'p>(
         record,
         observe,
         reads: Reads::Frames,
+        started: None,
     };
     // CR 500.7 + CR 500.8: a period that crosses into a later combat or turn is performed.
     let mut batching = match (repetition.reach(), schedule) {
@@ -1027,6 +1068,7 @@ pub(crate) fn perform_observed<'p>(
         last,
         last_events,
         record,
+        started,
         ..
     } = run;
     if let (Some(record), true) = (record, last.performed()) {
@@ -1037,6 +1079,7 @@ pub(crate) fn perform_observed<'p>(
         departures: count.departures,
         last,
         last_events,
+        started,
     }
 }
 
@@ -1056,5 +1099,35 @@ mod tests {
         );
         assert_eq!(apply_slice(&mut state, &empty), Ok(()));
         assert!(!state.settle_witness.names(PlayerId(0)));
+    }
+
+    #[test]
+    fn a_resumed_bound_leaves_what_the_whole_bound_leaves() {
+        let departed =
+            [
+                PredictedDeparture::new(3, std::collections::BTreeSet::from([PlayerId(1)]))
+                    .expect("a departure"),
+            ];
+        let rows: [(Until, u32, &[PredictedDeparture], Option<Until>); 6] = [
+            (Until::Count(10), 4, &[], Some(Until::Count(6))),
+            (Until::Count(4), 4, &[], None),
+            (
+                Until::PastDepartures(10),
+                4,
+                &[],
+                Some(Until::PastDepartures(6)),
+            ),
+            (Until::PastDepartures(4), 4, &[], None),
+            (
+                Until::PastDepartures(3),
+                5,
+                &departed,
+                Some(Until::Count(MAX_SHORTCUT_CYCLES - 5)),
+            ),
+            (Until::PastDepartures(2), 5, &departed, None),
+        ];
+        for (until, at, departed, resumed) in rows {
+            assert_eq!(until.resumed(at, departed), resumed, "{until:?} at {at}");
+        }
     }
 }

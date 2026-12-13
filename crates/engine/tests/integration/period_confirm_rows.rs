@@ -2811,6 +2811,10 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
                 performances < requests,
                 "{label}: an equal declaration is performed once: {performances} of {requests}"
             );
+            assert!(
+                performances < walks,
+                "{label}: candidate runs resume at their stops: {performances} from the frame for {walks} runs"
+            );
         }
         let WaitingFor::LoopShortcut {
             schema,
@@ -2833,6 +2837,30 @@ fn a_single_player_death_trigger_on_four_seats_re_aims_at_each_seat_left() {
         );
         assert_suggestion_wins(&mut runner, &label, 2, frame, count, None, own, end);
     }
+}
+
+/// CR 732.2a + CR 800.4a: on four seats, P0 sacrifices Gravecrawler to Phyrexian Altar and recasts
+/// it beside Blood Artist ("Whenever this creature or another creature dies, target player loses 1
+/// life and you gain 1 life.") and Spiteful Prankster ("Whenever another creature dies, this
+/// creature deals 1 damage to target player or planeswalker."), every trigger aimed at P1, whose
+/// Palisade Giant ("All damage that would be dealt to you and other permanents you control is dealt
+/// to this creature instead.") is already marked once. Each defender candidate the walk runs from
+/// its kept run's stop reaches the record, ending, repetitions and position its run from the frame
+/// reaches, and the offer still counts 32.
+#[test]
+fn a_defender_run_resumed_at_its_stop_reaches_what_its_run_from_the_frame_reaches() {
+    let db = shared_card_db().expect("card db");
+    let checks = engine::game::period_confirm::ResumedRunsChecked::enter();
+    let runner = four_seat_altar_offer(
+        db,
+        &["Blood Artist", "Spiteful Prankster"],
+        &[(P1, "Palisade Giant")],
+        None,
+        &[],
+        P1,
+    );
+    assert!(checks.checked() > 0, "a candidate run resumes at a stop");
+    assert_eq!(offer_of(runner.state()).1, IterationCount::Fixed(32));
 }
 
 /// Each CR 616.1 replacement-order pin among `pins`, as its effect source's name and place, and each
@@ -7375,16 +7403,49 @@ struct Idle(&'static str, Zone, bool);
 /// Puts `card` in its zone under P0, a permanent there since before the turn.
 fn place_idle(state: &mut GameState, Idle(name, zone, tapped): Idle, db: &CardDatabase) {
     let before = state.turn_number.saturating_sub(1);
-    let id = place(state, P0, name, db);
-    if zone != Zone::Battlefield {
-        remove_from_zone(state, id, Zone::Battlefield, P0);
+    // CR 113.6: a card bound for another zone is created there, never on the battlefield where its
+    // static abilities function.
+    let id = if zone == Zone::Battlefield {
+        place(state, P0, name, db)
+    } else {
+        let face = db.get_face_by_name(name).expect("card in fixture");
+        let id = engine::game::deck_loading::create_object_from_card_face(state, face, P0);
+        remove_from_zone(state, id, Zone::Library, P0);
         add_to_zone(state, id, zone, P0);
-    }
+        id
+    };
     let object = state.objects.get_mut(&id).expect("placed");
     object.zone = zone;
     object.tapped = tapped;
     object.entered_battlefield_turn = (zone == Zone::Battlefield).then_some(before);
     object.summoning_sick = false;
+}
+
+/// CR 113.6: Cryptolith Rite ("Creatures you control have \"{T}: Add one mana of any color.\"")
+/// grants Walking Corpse a mana ability only from the battlefield.
+#[test]
+fn an_idle_card_off_the_battlefield_grants_nothing() {
+    let db = shared_card_db().expect("card db");
+    for (zone, grants) in [
+        (Zone::Battlefield, true),
+        (Zone::Hand, false),
+        (Zone::Graveyard, false),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let corpse = scenario.add_real_card(P0, "Walking Corpse", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        place_idle(runner.state_mut(), Idle("Cryptolith Rite", zone, false), db);
+        engine::game::layers::flush_layers(runner.state_mut());
+        assert_eq!(
+            runner.state().objects[&corpse]
+                .abilities
+                .iter()
+                .any(is_mana_ability),
+            grants,
+            "Cryptolith Rite in {zone:?}"
+        );
+    }
 }
 
 /// Where an offer stands and for how many cycles: the combats begun, the phase, P1's life and
