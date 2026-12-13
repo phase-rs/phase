@@ -133,8 +133,10 @@ for (const [width, height] of [[1920, 1080], [2560, 1440], [3840, 2160]] as cons
       await page.waitForTimeout(1500);
       await expect.poll(async () => {
         const m = await measure(page);
-        return { handCount: m.handCount, atLeastMain: m.handWidth >= expected - 0.6, covered: m.covered };
-      }).toEqual({ handCount: 10, atLeastMain: true, covered: MAIN_COVERED[`${width} ${log ? "log" : "closed"}`] ?? [] });
+        const baseline = MAIN_COVERED[`${width} ${log ? "log" : "closed"}`] ?? [];
+        // Covering fewer cards than main is fine; covering one main leaves clear is not.
+        return { handCount: m.handCount, atLeastMain: m.handWidth >= expected - 0.6, newlyCovered: m.covered.filter((index) => !baseline.includes(index)) };
+      }).toEqual({ handCount: 10, atLeastMain: true, newlyCovered: [] });
     });
   }
 }

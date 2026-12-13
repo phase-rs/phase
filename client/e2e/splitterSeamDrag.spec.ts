@@ -255,3 +255,60 @@ for (const [width, height, touch] of sizes) {
     }
   });
 }
+
+// A second finger on a grip takes the drag over; the first finger's moves no longer resize, and its cancel leaves the second's drag
+// running. Real touches through the DevTools protocol; only the single cancel is a dispatched event (the protocol cancels every finger).
+test.describe("two fingers on one grip", () => {
+  test.use({ viewport: { width: 1366, height: 1024 }, hasTouch: true });
+  for (const [grip, axis] of [["lands-support", "x"], ["bottom", "y"]] as const) {
+    test(`the ${grip} grip follows only the finger that pressed it last`, async ({ page }) => {
+      await load(page, 2);
+      await page.keyboard.press("Control+Shift+L");
+      const splitter = page.locator(`[data-flex-splitter='${grip}']`).first();
+      await expect(splitter).toBeVisible();
+      await settled(page);
+      await page.evaluate(() => {
+        (window as unknown as { presses: number[] }).presses = [];
+        window.addEventListener("pointerdown", (e) => (window as unknown as { presses: number[] }).presses.push(e.pointerId), true);
+      });
+      const centre = () => splitter.evaluate((el, along) => { const r = el.getBoundingClientRect(); return along === "x" ? r.x + r.width / 2 : r.y + r.height / 2; }, axis);
+      // The seam's painted mark for the column grip; a point of the band's grip clear of anything over it.
+      const press = await splitter.evaluate((el) => {
+        const r = (el.firstElementChild ?? el).getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      const client = await page.context().newCDPSession(page);
+      const touch = (type: "touchStart" | "touchMove" | "touchEnd", points: Array<{ id: number; x: number; y: number }>) =>
+        client.send("Input.dispatchTouchEvent", { type, touchPoints: points });
+      const along = (offset: number) => (axis === "x" ? { x: press.x + offset, y: press.y } : { x: press.x, y: press.y - offset });
+      const frames = () => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      // The column seam snaps back to an even split within 4% of the board, so its drags go four times as far as the band's.
+      const reach = axis === "x" ? 4 : 1;
+      // Finger 1 starts the drag.
+      const start = await centre();
+      const first = { id: 1, ...press };
+      await touch("touchStart", [first]);
+      await touch("touchMove", [{ id: 1, ...along(40 * reach) }]);
+      await expect.poll(async () => Math.abs((await centre()) - start)).toBeGreaterThan(10);
+      // Finger 2 presses the grip where it now is and takes the drag over.
+      await frames();
+      const there = await splitter.evaluate((el) => { const r = (el.firstElementChild ?? el).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; });
+      const second = { id: 2, x: there.x + (axis === "y" ? 40 : 0), y: there.y + (axis === "x" ? 12 : 0) };
+      await touch("touchStart", [{ id: 1, ...along(40 * reach) }, second]);
+      await frames();
+      const held = await centre();
+      const ids = await page.evaluate(() => (window as unknown as { presses: number[] }).presses);
+      expect(new Set(ids).size, `two pointers pressed (${ids.join(",")})`).toBe(2);
+      // Finger 1 moves on: the grip stays where finger 2 holds it.
+      await touch("touchMove", [{ id: 1, ...along(-80 * reach) }, second]);
+      await frames();
+      expect(Math.abs((await centre()) - held), "the first finger's move resizes nothing").toBeLessThanOrEqual(2);
+      // Finger 1 is cancelled mid-drag; finger 2 still drags.
+      await splitter.evaluate((el, id) => el.dispatchEvent(new PointerEvent("pointercancel", { pointerId: id, pointerType: "touch", bubbles: true })), ids[0]);
+      const moved = { id: 2, x: second.x + (axis === "x" ? -60 * reach : 0), y: second.y + (axis === "y" ? 60 : 0) };
+      await touch("touchMove", [{ id: 1, ...along(-80 * reach) }, moved]);
+      await expect.poll(async () => Math.abs((await centre()) - held)).toBeGreaterThan(10);
+      await touch("touchEnd", []);
+    });
+  }
+});
