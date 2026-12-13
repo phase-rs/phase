@@ -60,7 +60,9 @@ export function measureSurface(
 ): { pose: CardPose; opacity: number } {
   // Register and veil the slot, but measure the child that actually carries the
   // face of a hand or wing card. Its transform already includes the fan angle.
-  const face = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
+  const carried = el.matches("[data-hand-card], [data-zone-fan-card]") ? carryFace(el) : null;
+  // A hand card also slides aside inside its carry while another is reordered.
+  const face = carried?.querySelector<HTMLElement>("[data-hand-card-face]")?.parentElement ?? carried;
   let rect = face?.getBoundingClientRect();
   if (face && rect?.width && rect.height) el = face;
   else rect = el.getBoundingClientRect();

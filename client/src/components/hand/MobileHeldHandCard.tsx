@@ -117,20 +117,24 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
     };
     if (!animatedRefusal) return glide();
 
-    const fade = fadeUnplayableRose(roseShadow, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS);
+    // The edge stays whole through the shake, however long it takes, and fades
+    // over the glide home.
+    roseShadow.jump(UNPLAYABLE_ROSE_SHADOW);
+    let fade: ReturnType<typeof fadeUnplayableRose> | undefined;
     const shake = shakeUnplayableX(shakeX);
     let stopGlide: (() => void) | undefined;
     const cancelShakeSettlement = settleWhenDone(shake.promise, () => {
       if (useUiStore.getState().mobileHandGesture !== gesture) return;
       shake.stop();
       release();
+      fade = fadeUnplayableRose(roseShadow, UNPLAYABLE_GLIDE_MS);
       stopGlide = glide();
     }, UNPLAYABLE_SHAKE_MS + RETURN_SETTLE_FALLBACK_MS);
     return () => {
       cancelShakeSettlement();
       if (stopGlide) stopGlide();
       else shake.stop();
-      fade.stop();
+      fade?.stop();
     };
   }, [animate, animatedRefusal, carry.enabled, gesture, overlayRef, release, roseShadow, shakeX]);
 

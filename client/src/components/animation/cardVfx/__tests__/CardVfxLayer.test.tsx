@@ -471,9 +471,11 @@ describe("CardVfxLayer present contract", () => {
     expect(classic).not.toHaveBeenCalled();
   });
 
-  const zoneCard = (zone: "Hand" | "Graveyard", objectId: number) => zone === "Hand"
+  const zoneCard = (zone: "Hand" | "Graveyard" | "Stack", objectId: number) => zone === "Hand"
     ? handCard(objectId)
-    : anchor({ "data-zone-fan-card": zone, "data-object-id": String(objectId) });
+    : zone === "Stack"
+      ? anchor({ "data-stack-entry": String(objectId) })
+      : anchor({ "data-zone-fan-card": zone, "data-object-id": String(objectId) });
 
   it.each([
     ["a hand cast", "Hand", false],
@@ -504,6 +506,28 @@ describe("CardVfxLayer present contract", () => {
     const flights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight") ?? [];
     expect(flights).toHaveLength(2);
     expect(flights[0].position[0] - flights[1].position[0]).toBeGreaterThan(100);
+  });
+
+  it("V3-1f: a resolving spell keeps its offered pose when the stack moves while its face loads", async () => {
+    const { present } = await readyLayer();
+    const moving = zoneCard("Stack", X);
+    zoneCard("Stack", Y);
+    for (const [id, name] of [[X, "Llanowar Elves"], [Y, "Grizzly Bears"]] as const) {
+      present(spec(id, RESOLVE, { startFace: face(id, name), endFace: face(id, name) }));
+    }
+
+    moving.getBoundingClientRect = () => new DOMRect(1040, 600, CARD_W, CARD_H);
+    await act(async () => {
+      for (const name of ["Llanowar Elves", "Grizzly Bears"]) {
+        const loader = faceLoader(name);
+        if (loader) fireEvent.load(loader);
+      }
+    });
+    await frames(1);
+
+    const flights = last(flightRenders())?.children?.filter((child) => child.name === "card-flight") ?? [];
+    expect(flights).toHaveLength(2);
+    expect(Math.abs(flights[0].position[0] - flights[1].position[0])).toBeLessThan(100);
   });
 
   it("V3-1g (i): a second present for a flying object hands off from its pose with no unveil between", async () => {

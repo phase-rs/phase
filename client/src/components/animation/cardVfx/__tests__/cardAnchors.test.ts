@@ -86,6 +86,18 @@ describe("zone-scoped anchors", () => {
     expect(aim.pose.angleDeg).toBeCloseTo(-13);
   });
 
+  it("follows a hand face slid aside inside its carry", () => {
+    const hand = mount({ "data-hand-card": "", "data-object-id": String(X) });
+    const carry = mount({ "data-card-carry": "" }, { left: 130, top: 186, width: 63, height: 88 }, hand);
+    const slid = mount({}, { left: 160, top: 186, width: 63, height: 88 }, carry);
+    mount({ "data-hand-card-face": "" }, { left: 160, top: 186, width: 63, height: 88 }, slid);
+
+    const aim = resolveAim({ from: "Library", to: "Hand", ownerId: 0 }, X, ORIGIN, null);
+    if (aim.kind !== "own") throw new Error("the draw must have a hand destination");
+    expect(aim.el).toBe(hand);
+    expect(aim.pose.x).toBeCloseTo(160 + 63 / 2);
+  });
+
   it.each(["Graveyard", "Exile"] as const)("departs a %s wing card from its fanned face", (zone) => {
     const wing = mount({ "data-zone-fan-card": zone, "data-object-id": String(X) });
     const face = mount({ "data-card-carry": "" }, { left: 200, top: 90, width: 100, height: 126 }, wing);

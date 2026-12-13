@@ -807,9 +807,10 @@ class CardVfxController {
     }
     const { spec, presentedMs, source, rest, classics } = pending;
     // A released card is still settling while its face loads, so take over from
-    // where that same surface is now; one that is gone keeps the offered pose,
-    // as does a card resting as a tile, which was frozen there.
-    const from = !rest && source?.isConnected && source.offsetWidth > 0 && this.canvas
+    // where that same hand or wing card is now. Everything else (a gone card, a
+    // collapsing stack, a tile frozen where it rests) keeps the offered pose.
+    const carried = !rest && source?.matches("[data-hand-card], [data-zone-fan-card]");
+    const from = carried && source?.isConnected && source.offsetWidth > 0 && this.canvas
       ? measureCardPose(source, this.canvas.getBoundingClientRect())
       : pending.from;
     this.start(this.scene, spec, presentedMs, from, this.scene.uploadFace(image), rest ?? null, classics);

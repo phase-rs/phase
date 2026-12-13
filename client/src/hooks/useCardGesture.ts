@@ -355,7 +355,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     optionsRef.current.carry?.holdForReturn();
     const still = motionOff();
     setFadingRefusal(!still);
-    if (!still) fadeUnplayableRose(roseShadow, UNPLAYABLE_SHAKE_MS + UNPLAYABLE_GLIDE_MS);
+    // The edge stays whole through the shake and fades over the glide home.
+    if (!still) roseShadow.jump(UNPLAYABLE_ROSE_SHADOW);
     const shake = playUnplayableShake(element, still);
     const pendingShake = {
       stop: () => {
@@ -373,6 +374,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         holdStaticRefusal(gesture, element);
         return;
       }
+      fadeUnplayableRose(roseShadow, UNPLAYABLE_GLIDE_MS);
       const glide = animate(element, { x: 0, y: optionsRef.current.restY() }, {
         duration: UNPLAYABLE_GLIDE_MS / 1000,
         ease: UNPLAYABLE_GLIDE_EASE,

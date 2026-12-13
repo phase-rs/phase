@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UNPLAYABLE_GLIDE_MS, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
+import { UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
 import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -867,6 +867,9 @@ describe("useHandScrubPreview", () => {
     expect(portal).toBeInTheDocument();
     expect(returnMotion.shake).toHaveBeenCalledOnce();
     expect(returnMotion.glide).not.toHaveBeenCalled();
+    // A late shake cannot spend the fade: the edge is still whole.
+    await act(async () => { await vi.advanceTimersByTimeAsync(REFUSAL_RETURN_MS + 60); });
+    expect(portal!.querySelector<HTMLElement>("[data-card-carry] > div")?.style.boxShadow).toBe(UNPLAYABLE_ROSE_SHADOW);
 
     await act(async () => { shake.finish(); });
     expect(returnMotion.glide).toHaveBeenCalledOnce();
