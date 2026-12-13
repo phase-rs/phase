@@ -1276,7 +1276,10 @@ pub(crate) fn transient_grants_static_mode_to_object(
         if !grants_mode {
             continue;
         }
-        let ctx = FilterContext::from_source(state, tce.source_id);
+        // CR 109.5: "you" follows the effect's captured controller, not the
+        // source object's current controller (the source may have moved
+        // zones, e.g. a stolen spell's card to the owner's graveyard).
+        let ctx = FilterContext::from_source_with_controller(tce.source_id, tce.controller);
         if matches_target_filter(state, object_id, &tce.affected, &ctx) {
             return true;
         }

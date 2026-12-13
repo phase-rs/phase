@@ -28,6 +28,7 @@ import type { FormatConfig, TakebackEvent, TakebackResolution } from "../../adap
 import type { WsAdapterEvent } from "../../adapter/ws-adapter";
 import type { P2PAdapterEvent } from "../../adapter/p2p-adapter";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
+import i18n from "../../i18n";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import { WebSocketAdapter } from "../../adapter/ws-adapter";
 import { usePreferencesStore } from "../../stores/preferencesStore";
@@ -241,6 +242,8 @@ vi.mock("../../stores/gameStore", async () => {
 // importing the real module.
 vi.mock("../../stores/multiplayerStore", () => ({
   useMultiplayerStore: mockUseMultiplayerStore,
+  getPlayerDisplayName: () => "Guest",
+  getOpponentDisplayName: () => "Guest",
   FORMAT_DEFAULTS: new Proxy({}, { get: (_target, key) => ({ format: String(key) }) }),
 }));
 
@@ -760,6 +763,35 @@ describe("GamePage — takeback rewind signal", () => {
 });
 
 describe("GamePage — P2P pause resume control", () => {
+  it.each(["attachment", "live drop"])("localizes a reserved draft disconnect on %s", async (delivery) => {
+    const originalLanguage = i18n.language;
+    await i18n.changeLanguage("de");
+    try {
+      const host = new P2PHostAdapter({}, {} as TransportPeer, () => () => {}, 2);
+      Object.assign(host, {
+        gameRunState: "paused-disconnect",
+        disconnectedSeats: new Map([[1, { disconnectedAt: Date.now(), timer: null }]]),
+      });
+      storeOverrides.adapter = host;
+      storeOverrides.gameMode = "draft-match";
+      renderGamePage("/game/test-game-123?mode=draft-match");
+      expect(capturedOnP2PEvent).toBeTypeOf("function");
+      const listener = capturedOnP2PEvent!;
+      act(() => {
+        if (delivery === "attachment") host.publishPendingDisconnect(listener);
+        else {
+          const unsubscribe = host.onEvent(listener);
+          (host as unknown as { announceSeatAway(seat: number): void }).announceSeatAway(1);
+          unsubscribe();
+        }
+      });
+      expect(screen.getByText("Spiel pausiert — Guest getrennt")).toBeInTheDocument();
+    } finally {
+      cleanup();
+      await i18n.changeLanguage(originalLanguage);
+    }
+  });
+
   it("wires Resume to a P2P host adapter", async () => {
     const requestResume = vi.fn();
     const host = Object.create(P2PHostAdapter.prototype) as P2PHostAdapter;
@@ -1758,16 +1790,18 @@ describe("GamePage — takeback on P2P seats", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("withholds the request where the page routes no adapter events (draft-match)", () => {
-    const adapter = P2P_SEATS[0].build();
+  it.each(P2P_SEATS)("routes takeback requests and events for a draft-match $kind", ({ build }) => {
+    const { request } = mountSeat(build(), "draft-match");
 
-    mountSeat(adapter, "draft-match");
-    expect(capturedGameMenuProps).toBeDefined();
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeUndefined();
+    const onRequestTakeback = capturedGameMenuProps?.onRequestTakeback;
+    expect(onRequestTakeback).toBeTypeOf("function");
+    act(() => (onRequestTakeback as () => void)());
+    expect(request).toHaveBeenCalledExactlyOnceWith();
 
-    cleanup();
-    mountSeat(adapter, "p2p-host");
-    expect(capturedGameMenuProps?.onRequestTakeback).toBeTypeOf("function");
+    act(() => capturedOnP2PEvent?.({
+      type: "takebackRequested", requester: 1, requesterName: "opponent", voters: [0],
+    }));
+    expect(screen.getByText("opponent requests a takeback")).toBeInTheDocument();
   });
 
   const STREAMS = [

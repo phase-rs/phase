@@ -762,6 +762,8 @@ export type P2PInteractionPreviewAnswer =
 export { WIRE_PROTOCOL_VERSION };
 
 export type P2PMessage = P2PAuthorityWire & (
+  | { type: "draft_room_challenge"; challenge: string }
+  | { type: "draft_room_proof"; challenge: string; proof: string }
   | {
       type: "guest_deck";
       deckData: unknown;
@@ -858,12 +860,13 @@ export type P2PMessage = P2PAuthorityWire & (
   | {
       type: "reconnect_rejected";
       reason: string;
-      reasonCode?: "first_message_invalid" | "wire_protocol_version_required" | "wire_protocol_mismatch" | "malformed_authority";
+      reasonCode?: "first_message_invalid" | "wire_protocol_version_required" | "wire_protocol_mismatch" | "malformed_authority" | "draft_reconnect_retryable";
+      roomClosed?: true;
       hostWireProtocolVersion?: number;
       guestWireProtocolVersion?: number;
     }
   // Kick / forced removal (host → target).
-  | { type: "kick"; reason: string; format?: string }
+  | { type: "kick"; reason: string; format?: string; roomClosed?: true }
   // Host explicitly quit the game (host → all guests). Terminal: guests set
   // their `terminated` flag and skip the reconnect backoff that normally
   // fires on an unexpected connection drop. Distinct from the PeerSession
@@ -901,6 +904,8 @@ export type P2PMessage = P2PAuthorityWire & (
 );
 
 const VALID_TYPES = new Set([
+  "draft_room_challenge",
+  "draft_room_proof",
   "guest_deck",
   "game_setup",
   "action",

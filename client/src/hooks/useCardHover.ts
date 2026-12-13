@@ -2,7 +2,7 @@ import { useCallback } from "react";
 
 import { useLongPress } from "./useLongPress.ts";
 import { useIsMobile } from "./useIsMobile.ts";
-import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
+import { hoverOwner, useUiStore, type PreviewSource } from "../stores/uiStore.ts";
 
 /**
  * Combined mouse hover + touch long-press handlers for card preview.
@@ -16,19 +16,17 @@ import { useUiStore, type PreviewSource } from "../stores/uiStore.ts";
  */
 export function useCardHover(objectId: number | null, previewSource?: PreviewSource) {
   const inspectObject = useUiStore((s) => s.inspectObject);
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const isMobile = useIsMobile();
 
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback(() => {
       if (objectId != null) {
-        // Long-press is an explicit-intent gesture (already a 400ms hold), so it
-        // bypasses the configurable hover latency and shows the sticky preview now
-        // — and setting it synchronously avoids orphaning previewSticky.
-        inspectObject(objectId, undefined, "immediate", "cursor", previewSource);
-        setPreviewSticky(true);
+        // A deliberate press bypasses hover latency and survives a refusal return.
+        inspectObjectSticky(objectId, undefined, "cursor", undefined, previewSource, hoverOwner(objectId));
       }
-    }, [inspectObject, setPreviewSticky, objectId, previewSource]),
+    }, [inspectObjectSticky, objectId, previewSource]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -57,8 +55,9 @@ export function useCardHover(objectId: number | null, previewSource?: PreviewSou
     // The touch guard matters most here: on a tablet the finger-lift fires a
     // leave, which would wipe the sticky preview the long-press just opened.
     if (e.pointerType === "touch") return;
-    inspectObject(null);
-  }, [cancelLongPress, inspectObject]);
+    if (objectId != null) leaveInspect(objectId);
+    else inspectObject(null);
+  }, [cancelLongPress, inspectObject, leaveInspect, objectId]);
 
   // `data-card-hover` is required for usePreviewDismiss's `:hover` poll —
   // without this attribute the 300ms dismiss loop clears the preview while the
