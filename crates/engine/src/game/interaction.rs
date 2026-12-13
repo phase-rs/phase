@@ -9914,13 +9914,14 @@ pub fn derive_viewer_interaction(
         return finalize_viewer_interaction(
             ViewerInteraction {
                 // CR 708.5: a turn-up announcement is private, so its kind is too.
-                waiting_for_kind: if authoritative_state
-                    .waiting_for
-                    .is_turn_face_up_announcement()
-                {
-                    waiting_for_kind(&filtered_state.waiting_for)
-                } else {
-                    kind
+                // Derived from the authoritative wait: a caller may pass it as the filtered one.
+                waiting_for_kind: match &authoritative_state.waiting_for {
+                    wait @ WaitingFor::PayAmountChoice { player, .. }
+                        if wait.is_turn_face_up_announcement() =>
+                    {
+                        waiting_for_kind(&WaitingFor::Priority { player: *player })
+                    }
+                    _ => kind,
                 },
                 authorized_submitters: authorized_submitters
                     .into_iter()

@@ -3310,7 +3310,7 @@ fn precast_shorten_is_admitted_exactly_where_an_off_battlefield_mana_ability_is_
     }
 }
 
-/// CR 107.3d + CR 702.37e + CR 733.2c: a responder whose only other action is turning a face-down
+/// CR 107.3d + CR 702.37e + CR 732.2c: a responder whose only other action is turning a face-down
 /// Bane of the Living ("Morph {X}{B}{B} (You may cast this card face down as a 2/2 creature for
 /// {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, all
 /// creatures get -X/-X until end of turn.") face up. Starting and withdrawing the

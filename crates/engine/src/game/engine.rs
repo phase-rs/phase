@@ -14614,7 +14614,14 @@ fn apply_action(
         return pass_installed_auto_pass_priority(state, acting, &mut events);
     }
 
-    apply_non_priority_pass_action(state, actor, action, events, semantic_actor)
+    apply_non_priority_pass_action(
+        state,
+        actor,
+        action,
+        events,
+        semantic_actor,
+        action_boundary,
+    )
 }
 
 /// CR 502.3: completes the untap step after an untap-choice or untap-subset
@@ -14853,6 +14860,7 @@ fn apply_non_priority_pass_action(
     action: GameAction,
     mut events: Vec<GameEvent>,
     semantic_actor: PlayerId,
+    action_boundary: Option<&GameState>,
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;

@@ -7,7 +7,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PendingCast, PendingCostMoveResume,
+    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
 };
@@ -1672,6 +1672,24 @@ pub(crate) fn eliminate_players(
         }
 
         super::merge::reconcile_mutate_choice(state, events);
+        // CR 800.4a + CR 400.7: a turn-up announcement whose permanent left with the departed
+        // player has nothing to turn up. Nothing was paid, so its chooser is back at priority.
+        if let WaitingFor::PayAmountChoice {
+            player,
+            resource:
+                PayableResource::Mana {
+                    turn_face_up: Some(source),
+                    ..
+                },
+            ..
+        } = &state.waiting_for
+        {
+            if !source.is_current(state) {
+                let player = *player;
+                state.waiting_for = WaitingFor::Priority { player };
+            }
+        }
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
