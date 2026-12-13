@@ -18787,29 +18787,47 @@ mod tests {
     }
 
     /// CR 702.14c + CR 805.10e: the deferral is a qualifier gate, not a removal.
-    /// With ONE landwalker (Plains) among the 8 attackers and no Plains anywhere,
-    /// every blocker's pair with the landwalker reaches the defender resolution —
-    /// 8 resolutions, one per blocker — and the landwalker stays a legal block
-    /// target for all of them. Moving the lookup ahead of the qualifier gate raises
-    /// the count to 64; bypassing `defending_player_for_landwalk` (for example,
-    /// reading the blocker's controller directly) drops it to 0 while the offered
-    /// pairs stay the same, so the count of 8 distinguishes both mutations.
+    /// The landwalker among the 8 attackers is the printed Plainswalker Righteous
+    /// Avengers — {4}{W}, 3/1, "Plainswalk (This creature can't be blocked as long
+    /// as defending player controls a Plains.)" — built from that Oracle text, so
+    /// the keyword under test comes from the parser rather than from the fixture.
+    /// With no Plains anywhere on the board, every blocker's pair with it reaches
+    /// the defender resolution — 8 resolutions, one per blocker — and it stays a
+    /// legal block target for all of them. Moving the lookup ahead of the
+    /// qualifier gate raises the count to 64; bypassing
+    /// `defending_player_for_landwalk` (for example, reading the blocker's
+    /// controller directly) drops it to 0 while the offered pairs stay the same,
+    /// so the count of 8 distinguishes both mutations.
     #[test]
     fn landwalk_defender_lookup_runs_for_a_landwalk_attacker() {
-        let mut state = setup();
-        let attackers: Vec<_> = (0..8)
-            .map(|i| create_creature(&mut state, PlayerId(0), &format!("Attacker {i}"), 2, 2))
+        use crate::game::scenario::GameScenario;
+
+        // Same state `setup()` hands the sibling test, so the two boards differ
+        // only in the attacker whose Oracle text is parsed.
+        let mut scenario = GameScenario::new();
+        scenario.state.turn_number = 2;
+        scenario.state.active_player = PlayerId(0);
+        let landwalker = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Righteous Avengers",
+                3,
+                1,
+                "Plainswalk (This creature can't be blocked as long as defending player \
+                 controls a Plains.)",
+            )
+            .id();
+        let attackers: Vec<_> = std::iter::once(landwalker)
+            .chain((0..7).map(|i| {
+                scenario
+                    .add_creature(PlayerId(0), &format!("Attacker {i}"), 2, 2)
+                    .id()
+            }))
             .collect();
-        let landwalker = attackers[0];
-        state
-            .objects
-            .get_mut(&landwalker)
-            .unwrap()
-            .keywords
-            .push(Keyword::Landwalk("Plains".to_string()));
         for i in 0..8 {
-            create_creature(&mut state, PlayerId(1), &format!("Bear {i}"), 2, 2);
+            scenario.add_creature(PlayerId(1), &format!("Bear {i}"), 2, 2);
         }
+        let state = &mut scenario.state;
         state.combat = Some(CombatState {
             attackers: attackers
                 .iter()
@@ -18818,9 +18836,9 @@ mod tests {
             ..Default::default()
         });
 
-        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::layers::evaluate_layers(state);
         crate::game::perf_counters::reset_landwalk_defender_resolutions();
-        let targets = get_valid_block_targets(&state);
+        let targets = get_valid_block_targets(state);
 
         assert_eq!(
             crate::game::perf_counters::landwalk_defender_resolutions(),
