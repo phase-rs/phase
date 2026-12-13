@@ -1370,6 +1370,7 @@ fn an_exile_cast_round_trips_its_rebound_owner() {
                 mana_spend_permission: None,
                 graveyard_replacement: None,
                 card_filter: None,
+                play_window: None,
                 single_use_group: None,
                 single_use: false,
                 cast_cost_modifier: None,

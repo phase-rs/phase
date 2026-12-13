@@ -4235,6 +4235,7 @@ impl AdvanceOperands for SpellContext {
             target_damage_source: _,
             triggering_spell,
             source_ability_provenance: _,
+            announced_this_ability: _,
             linked_exile_reader,
             prior_player_choices: _,
             object_player_assignment: _,
