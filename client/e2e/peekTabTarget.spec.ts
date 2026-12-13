@@ -321,6 +321,8 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         await page.waitForTimeout(500);
       }
       const at = `${state} tab`;
+      // The tab scales in; on a busy machine that can outlast the wait above.
+      await expect.poll(async () => (await probe(page, label)).drawn.w, { message: `${at} width` }).toBeCloseTo(36, 0);
       const m = await probe(page, label);
       // Drawn size is main's: 36 x 96, or the 36px square a narrow viewport draws.
       expect(m.drawn.w, `${at} width`).toBeCloseTo(36, 0);
@@ -390,7 +392,8 @@ for (const viewport of [{ width: 1180, height: 820 }, { width: 744, height: 1133
   });
 }
 // The picker's own rows end short of the tab's reach, in both modes: a tap meant for an attack
-// target must not land on the tab beside it.
+// target must not land on the tab beside it. Every row in the scrolling body counts, wherever it
+// sits now, since any of them can scroll level with the tab.
 for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }, { width: 744, height: 1133 }, { width: 1180, height: 820 }]) {
   test.describe(`coarse ${viewport.width}x${viewport.height} attack picker rows`, () => {
     test.use({ viewport, hasTouch: true });
@@ -410,7 +413,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
           const peek = el.querySelector(`[aria-label="${name}"]`)!.getBoundingClientRect();
           return Array.from(el.querySelectorAll("button, table"), (node) => ({ node, r: node.getBoundingClientRect() }))
             .filter(({ node, r }) => node.getAttribute("aria-label") !== name && r.width > 0
-              && r.bottom > peek.top && r.top < peek.bottom)
+              && (node.closest(".flex-1.overflow-y-auto") != null || (r.bottom > peek.top && r.top < peek.bottom)))
             .map(({ node, r }) => ({ right: r.right, text: (node.textContent ?? "").trim().slice(0, 40) }));
         }, PEEK);
         expect(beside.length, "rows drawn beside the tab").toBeGreaterThan(0);
