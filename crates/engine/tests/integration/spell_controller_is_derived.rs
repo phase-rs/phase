@@ -2095,6 +2095,7 @@ fn announcement_window_display_uses_the_stack_entry_controller() {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: engine::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 },
             );
             obj.mana_cost = ManaCost::zero();

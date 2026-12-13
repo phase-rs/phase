@@ -997,6 +997,8 @@ pub enum InteractionResponseSpec {
         min_total: u32,
         max_total: u32,
         exact_total: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decline_choice: Option<InteractionChoiceId>,
     },
     AssignDamage {
         total: u32,

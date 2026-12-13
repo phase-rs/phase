@@ -33,12 +33,12 @@ import type { TurnStepText } from "./turnStepText.ts";
  *  that hovers, `touch-tablet:w-[970px]` on a touch screen of tablet size, whose
  *  44px targets need an 18px gap between the phase tiles and so a wider full
  *  arrangement. It is one size in every game state: mana, badges and the turn
- *  owner fill the room inside it and never widen it. Each holds the ten phase
+ *  owner fill the room inside it and never widen it. Each holds the eleven phase
  *  tiles and a plate's usual trailing content; where the slot is narrower, the
  *  bar takes the slot, as before, and degrades inside it. */
 const PLAYER_BAR_WIDTH_CLASS = "w-[800px] touch-tablet:w-[970px]";
 
-/** How much of the bar its measured width can hold. `full` shows the ten
+/** How much of the bar its measured width can hold. `full` shows the eleven
  *  phase tiles and the trailing plate content inline; `compact` gives the
  *  tiles' room back to the trailing content and keeps only the current step;
  *  `collapsed` moves the trailing content (mana, badges, next-up) and the
@@ -149,7 +149,7 @@ interface PlayerBarProps {
 
 /**
  * The desktop local bar (mock-up `look: 'slim'`): one 54px row docked under
- * the hand — avatar, turn owner over the life total and life bar, the ten
+ * the hand — avatar, turn owner over the life total and life bar, the eleven
  * phase tiles, then everything the old plate showed. The frame has a fixed
  * base width and shrinks to fit its slot.
  *

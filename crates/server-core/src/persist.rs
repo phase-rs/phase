@@ -203,6 +203,81 @@ mod tests {
     use draft_core::types::{DraftSource, SetLayout};
 
     #[test]
+    fn legacy_counter_removal_prompt_loads_as_one_object_budget() {
+        use engine::types::{
+            ability::{
+                CounterRemovalScope, Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
+            },
+            counter::CounterType,
+            format::FormatConfig,
+            game_state::GameState,
+            identifiers::ObjectId,
+            player::PlayerId,
+        };
+        use serde_json::json;
+
+        let state = GameState::new(FormatConfig::freeform(), 2, 42);
+        let player = PlayerId(0);
+        let source_id = ObjectId(7);
+        let pending_effect = ResolvedAbility::new(
+            Effect::RemoveCounter {
+                counter_type: None,
+                count: QuantityExpr::up_to(QuantityExpr::Fixed { value: -1 }),
+                target: TargetFilter::SelfRef,
+                scope: CounterRemovalScope::Single,
+            },
+            vec![TargetRef::Object(source_id)],
+            source_id,
+            player,
+        );
+        let counters = [
+            (CounterType::Plus1Plus1, 2),
+            (CounterType::Generic("charge".into()), 1),
+        ];
+        let legacy = json!({
+            "type": "RemoveCountersChoice", "data": {
+                "player": player, "source_id": source_id,
+                "available": counters, "max_total": 2,
+                "pending_effect": pending_effect,
+            },
+        });
+        let current = json!([{"object_id": source_id, "counters": counters}]);
+
+        for (mut wire, path) in [
+            (serde_json::to_value(&state).unwrap(), "/waiting_for"),
+            (
+                serde_json::to_value(engine::types::game_state::PersistedGameState::capture(
+                    state,
+                ))
+                .unwrap(),
+                "/state/waiting_for",
+            ),
+        ] {
+            for available in [None, Some(&current)] {
+                let mut prompt = legacy.clone();
+                if let Some(available) = available {
+                    prompt["data"]["available"] = available.clone();
+                    prompt["data"].as_object_mut().unwrap().remove("source_id");
+                }
+                *wire.pointer_mut(path).unwrap() = prompt;
+                let payload = json!({
+                    "game_code":"LEGACY", "state": wire,
+                    "player_tokens":["seat-zero","seat-one"],
+                    "display_names":["Seat zero","Seat one"],
+                    "player_count":2,"ai_seats":[],"ai_difficulties":{},"game_started":true,
+                });
+                let snapshot = PersistedSession::decode_row(&payload.to_string(), "[]").unwrap();
+                let restored = serde_json::to_value(snapshot.state).unwrap();
+                let data = &restored.pointer(path).unwrap()["data"];
+                assert_eq!(data["available"], current);
+                assert_eq!(data["max_total"], 2);
+                assert_eq!(data["optionality"], "Mandatory");
+                assert_eq!(data["pending_effect"], legacy["data"]["pending_effect"]);
+            }
+        }
+    }
+
+    #[test]
     fn persisted_pregame_and_detached_pool_printing_finishes_are_lossless() {
         use engine::types::{format::FormatConfig, game_state::GameState};
         use serde_json::json;

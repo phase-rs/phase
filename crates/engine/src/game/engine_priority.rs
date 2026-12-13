@@ -1927,6 +1927,7 @@ mod tests {
                     player_id: PlayerId(0),
                     amount: 1,
                     applied: HashSet::new(),
+                    damage_source: Default::default(),
                 }));
             state.waiting_for = replacement_wf;
             let events = vec![minimal_zone_changed(

@@ -219,7 +219,7 @@ fn place_trigger_targets(
 
 /// CR 706.2 + CR 603.12: Re-stamp the pending trigger's carried die-roll
 /// result into resolution scope before computing or validating targets, so a
-/// dynamic `TargetSelectionConstraint::TotalManaValue` cap whose value is
+/// dynamic `TargetSelectionConstraint::Total` cap whose value is
 /// `EventContextAmount` ("where X is the result") resolves against the rolled
 /// number during the legality check or the step-by-step choose walk. The next
 /// `apply()` clears `die_result_this_resolution`, so this cannot leak.

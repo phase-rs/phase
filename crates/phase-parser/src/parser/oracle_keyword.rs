@@ -24,12 +24,14 @@ use crate::types::ability::{
     TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{
-    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost,
-    EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, FlashbackCost, Keyword,
-    ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
+    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
+    CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
+    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
-use crate::types::text_grammar::craft_materials_from_typed_filter;
+use crate::types::text_grammar::{
+    craft_materials_from_typed_filter, parse_companion_creature_restriction,
+};
 
 /// CR 702.16 + CR 702.11f: Expand compound "X from A and from B" keyword lines.
 /// Handles both "protection from X and from Y" and "hexproof from X and from Y"
@@ -61,7 +63,7 @@ fn protection_prefix(i: &str) -> nom::IResult<&str, &'static str, OracleError<'_
     .parse(i)
 }
 
-pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
+pub fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>> {
     // Fast path: skip allocation when no expansion is needed
     if !parts.iter().any(|p| {
         let l = p.to_ascii_lowercase();
@@ -109,6 +111,21 @@ pub(crate) fn expand_protection_parts<'a>(parts: &[&'a str]) -> Vec<Cow<'a, str>
                 // CR 702.16g: ", and from Zombies" or ", from Werewolves" —
                 // an explicit "from"-prefixed continuation of the prior prefix.
                 push_quality_entry(&mut expanded, pfx, rest);
+            } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("and ").parse(lower.as_str())
+            {
+                if is_bare_protection_quality(rest) {
+                    // Final Oxford-comma list member: Nevinyrral, Urborg
+                    // Tyrant's printed "Hexproof from artifacts, creatures, and
+                    // enchantments" lists one quality per entry. The entry
+                    // continues the prior prefix as a separate ability and
+                    // closes the list. CR 702.11d: each resulting "hexproof
+                    // from [quality]" is a hexproof ability.
+                    push_quality_entry(&mut expanded, pfx, rest);
+                    active_prefix = None;
+                } else {
+                    active_prefix = None;
+                    expanded.push(Cow::Borrowed(part));
+                }
             } else if is_bare_protection_quality(&lower) {
                 // CR 702.16i: bare comma-list member — a simple subtype/color/
                 // quality noun phrase that continues the shorthand list
@@ -412,6 +429,27 @@ fn parse_keyword_list_with_policy(
         return parse_router_keyword_line(line).map(|routed| routed.keyword.into_iter().collect());
     }
 
+    // CR 702.139a: Commas inside a creature subtype condition belong to the
+    // Companion declaration. Other condition grammars use the existing route.
+    if let Ok((condition, _)) = (
+        tag_no_case::<_, _, OracleError<'_>>("companion"),
+        space0,
+        alt((tag("—"), tag("–"), tag("-"))),
+        space0,
+    )
+        .parse(line)
+    {
+        match parse_companion_creature_restriction(condition) {
+            Ok((_, subtypes)) => {
+                return Some(vec![Keyword::Companion(
+                    CompanionCondition::CreatureTypeRestriction(subtypes),
+                )]);
+            }
+            Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+            Err(nom::Err::Error(_)) => {}
+        }
+    }
+
     if mtgjson_keyword_names.is_empty() {
         return parse_mtgjson_missing_standalone_keyword_line(line, policy);
     }
@@ -590,6 +628,11 @@ fn parse_mtgjson_missing_standalone_keyword_line(
         // CR 702.22: "Bands with other [quality]" carries the quality in Oracle
         // text; MTGJSON's keyword list has no typed payload to preserve it.
         Keyword::BandsWithOther(_) => Some(vec![keyword]),
+        // CR 702.14a: the landwalk qualifier is carried inside the printed word
+        // ("islandwalk", "desertwalk"), and MTGJSON may report only the generic
+        // "Landwalk" parent. The typed qualifier therefore survives solely on
+        // the Oracle line, so a standalone landwalk line is recovered here.
+        Keyword::Landwalk(_) => Some(vec![keyword]),
         _ => None,
     }
 }
@@ -3427,6 +3470,63 @@ mod tests {
     use crate::types::player::PlayerCounterKind;
     use crate::types::zones::Zone;
 
+    #[test]
+    fn companion_creature_restriction_routes_printed_declaration() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+            "Kaheera, the Orphanguard",
+            &["Companion".to_owned()],
+            &["Creature".to_owned()],
+            &["Cat".to_owned(), "Beast".to_owned()],
+        );
+        assert_eq!(
+            parsed.extracted_keywords,
+            vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(
+                    ["Cat", "Elemental", "Nightmare", "Dinosaur", "Beast"]
+                        .map(str::to_owned)
+                        .to_vec()
+                )
+            )]
+        );
+        assert!(parsed
+            .abilities
+            .iter()
+            .all(|ability| { !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. }) }));
+    }
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_router_accepts_an() {
+        let line = "Companion — Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            parse_router_keyword_list(line, &["companion".to_owned()]),
+            Some(vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(vec!["Elf".to_owned()])
+            )])
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_router_rejects_malformed_declarations() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let line = format!("Companion — Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                parse_router_keyword_list(&line, &["companion".to_owned()]),
+                None,
+                "{line}"
+            );
+        }
+    }
+
     // SHAPE: CR 702.5a: public full-card ingestion preserves each printed
     // Enchant restriction; unrelated sibling abilities are not claimed fixed.
     #[test]
@@ -5038,6 +5138,36 @@ mod tests {
         assert!(
             !swallowed,
             "restriction must not be swallowed as a hexproof quality, got {entries:?}"
+        );
+    }
+
+    /// CR 702.11d: Nevinyrral, Urborg Tyrant — Oxford-comma `Hexproof from A, B, and C`
+    /// expands the final `"and <quality>"` member into its own `hexproof from` entry
+    /// while closing the list; a non-quality trailing `"and <keyword>"` (Riftmarked
+    /// Knight's `"flanking, protection from white, and haste"`) resets instead.
+    #[test]
+    fn expand_protection_oxford_comma_hexproof_list() {
+        let expanded =
+            expand_protection_parts(&["Hexproof from artifacts", "creatures", "and enchantments"]);
+        let entries: Vec<&str> = expanded.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            entries,
+            vec![
+                "hexproof from artifacts",
+                "hexproof from creatures",
+                "hexproof from enchantments",
+            ],
+            "Oxford-comma hexproof list must expand all three card types"
+        );
+
+        // Riftmarked Knight: "create a 2/2 black Knight creature token with
+        // flanking, protection from white, and haste."
+        let reset = expand_protection_parts(&["flanking", "protection from white", "and haste"]);
+        let reset_entries: Vec<&str> = reset.iter().map(|c| c.as_ref()).collect();
+        assert_eq!(
+            reset_entries,
+            vec!["flanking", "protection from white", "and haste"],
+            "trailing haste after `and ` must stay separate from protection from white"
         );
     }
 
