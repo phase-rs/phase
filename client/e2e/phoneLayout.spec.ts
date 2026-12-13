@@ -392,11 +392,6 @@ for (const width of [320, 360]) {
         width: link.getBoundingClientRect().width,
         gap: index === 0 ? 2 : link.getBoundingClientRect().left - all[index - 1].getBoundingClientRect().right,
       })))).toEqual(Array.from({ length: 4 }, () => ({ width: 28, gap: 2 })));
-      // As on main: 28px faces, 2px apart.
-      expect(await links.evaluateAll((all) => all.map((link, index) => ({
-        width: link.getBoundingClientRect().width,
-        gap: index === 0 ? 2 : link.getBoundingClientRect().left - all[index - 1].getBoundingClientRect().right,
-      })))).toEqual(Array.from({ length: 4 }, () => ({ width: 28, gap: 2 })));
       await expect.poll(() => links.evaluateAll((all) => all.map((link) => {
         const { left, right, top, height } = link.getBoundingClientRect();
         return [left + 1, right - 1].every((x) => link.contains(document.elementFromPoint(x, top + height / 2)));
