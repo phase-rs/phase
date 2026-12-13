@@ -7636,8 +7636,16 @@ fn split_become_restriction(text: &str) -> Option<(&str, &str)> {
     let (head, tail_len, _) = nom_primitives::scan_preceded(&masked, |input| {
         let (tail, _) = tag("and ").parse(input)?;
         let original_tail = &lower[lower.len() - tail.len()..];
-        let (rest, _) = all_consuming(terminated(parse_bare_restriction_modes, opt(tag("."))))
-            .parse(original_tail)?;
+        // A "by <source>" qualifier ("can't be enchanted by other auras")
+        // narrows the prohibition, which the bare mode drops; such tails keep
+        // the existing path.
+        let (rest, _) = all_consuming(terminated(
+            verify(parse_bare_restriction_modes, |_: &Vec<StaticMode>| {
+                !nom_primitives::scan_contains(original_tail, "by ")
+            }),
+            opt(tag(".")),
+        ))
+        .parse(original_tail)?;
         Ok((rest, tail.len()))
     })?;
     Some((
@@ -10486,6 +10494,7 @@ mod tests {
         );
         for suffix in [
             "and can't be blocked by creatures with power 2 or less this turn",
+            "and can't be enchanted by other auras",
             "and can't be blocked this turn and gains flying",
             "with \"It attacks and can't be blocked this turn\"",
         ] {
