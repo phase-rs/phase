@@ -95,7 +95,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
     commitPlay: () => dispatchActionWithOutcome({ type: "CompanionToHand" }),
   });
   const roseEdge = gesture.refusing || (!canActivate && (gesture.armed || refusalRose));
-  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, instantHover: true });
+  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, instantHover: !slimBar });
 
   return (
     <motion.div

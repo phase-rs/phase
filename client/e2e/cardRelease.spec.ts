@@ -311,6 +311,27 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
   const from = await pointOn(page, spell);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
+  // Held back over the bar, the carried card paints above it.
+  await page.mouse.move(from.x, from.y - 40, { steps: 4 });
+  await expect.poll(() => card.evaluate((el) => {
+    const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
+    const face = el.querySelector("[data-hand-card-face]")!;
+    const rect = face.getBoundingClientRect();
+    const barRect = bar.getBoundingClientRect();
+    const left = Math.max(rect.left, barRect.left);
+    const top = Math.max(rect.top, barRect.top);
+    const width = Math.min(rect.right, barRect.right, innerWidth) - left;
+    const height = Math.min(rect.bottom, barRect.bottom, innerHeight) - top;
+    for (let fy = 0.1; fy < 1; fy += 0.2) {
+      for (let fx = 0.1; fx < 1; fx += 0.2) {
+        const layers = document.elementsFromPoint(left + width * fx, top + height * fy);
+        const carried = layers.findIndex((node) => face.contains(node));
+        const under = layers.findIndex((node) => bar.contains(node));
+        if (carried >= 0 && under >= 0) return carried < under ? "card" : "bar";
+      }
+    }
+    return "no overlap";
+  })).toBe("card");
   await page.mouse.move(from.x, from.y - 900, { steps: 12 });
   await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(500);
 
