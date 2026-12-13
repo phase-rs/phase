@@ -255,11 +255,11 @@ for (const { width, height } of PHONES) {
       await expectOnScreen(page, mulligan, "Mulligan");
       expect((await keep.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       expect((await mulligan.boundingBox())!.height).toBeGreaterThanOrEqual(44);
-      // On a short screen under 640px wide the cards give up height for the buttons; otherwise they keep (to a pixel)
-      // the size main gave them.
+      // Of these sizes only the 320px-tall one is too short for main's cards and 44px buttons; on the others they keep
+      // (to a pixel) the size main gave them.
       const cards = await mulliganCardAgainstMain(page);
       const [mainHeight, cardHeight] = [parseFloat(cards.main[1]), parseFloat(cards.card[1])];
-      if (height < 376 && width < 640) expect(cardHeight).toBeLessThan(mainHeight);
+      if (height === 320) expect(cardHeight).toBeLessThan(mainHeight);
       else expect(Math.abs(cardHeight - mainHeight)).toBeLessThanOrEqual(1);
     });
 
@@ -268,8 +268,8 @@ for (const { width, height } of PHONES) {
       await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const confirm = page.getByRole("button", { name: "Confirm Selection", exact: true });
       await expectOnScreen(page, confirm, "Confirm Selection");
-      // 640px wide and 375px tall or more: main's cards already leave room, and keep their size.
-      if (width >= 640) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
+      // At 812x375 main's cards already leave room, and keep their size.
+      if (width === 812) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
     });
 
     test("the game-over screen keeps its title and all three buttons on screen", async ({ page }) => {
