@@ -4307,12 +4307,10 @@ fn validate_blockers_core(
 
         // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
         // attacking, not the blocking creature's controller — a teammate's
-        // matching land does not forbid the block (CR 805.10d allows it).
-        if is_landwalk_unblockable(
-            state,
-            attacker,
-            defending_player_for_landwalk(state, attacker_id, blocker.controller),
-        ) {
+        // matching land does not forbid the block (CR 805.10d allows it). The
+        // gate resolves that player itself, past its empty-qualifier return, so a
+        // vanilla attacker pays no attacker-vector scan here.
+        if is_landwalk_unblockable(state, attacker, blocker.controller) {
             return Err(format!(
                 "{:?} cannot block {:?} (landwalk: defending player controls a matching land)",
                 blocker_id, attacker_id
@@ -8830,12 +8828,22 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
 /// "Swamp", "Mountain", "Forest"), other subtypes ("Desert"), or supertype qualifiers
 /// ("Legendary", "Snow", "Nonbasic").
 ///
+/// CR 702.14c + CR 805.10e: `blocker_controller` is only the FALLBACK defender.
+/// The player a landwalk check reads is the player the attacking creature is
+/// attacking, not the controller of the creature trying to block it; the real
+/// answer is resolved below, after the empty-qualifier returns. It cannot be an
+/// argument: Rust evaluates arguments eagerly, so passing the resolved defender
+/// would add a linear scan of `state.combat.attackers` (through
+/// [`defending_player_for_landwalk`]) to every ordinary block pair, i.e.
+/// O(blockers × attackers²) across `get_valid_block_targets`. An attacker with no
+/// surviving Landwalk qualifier must cost zero attacker-vector work.
+///
 /// Returns `true` if the attacker is unblockable by the defending player due to
 /// some form of landwalk.
 pub fn is_landwalk_unblockable(
     state: &GameState,
     attacker: &GameObject,
-    defending_player: PlayerId,
+    blocker_controller: PlayerId,
 ) -> bool {
     // Collect all landwalk qualifiers the attacker has. Multiple instances of the
     // same landwalk are redundant (CR 702.14e) but multiple *kinds* can co-exist
@@ -8881,6 +8889,11 @@ pub fn is_landwalk_unblockable(
     if qualifiers.is_empty() {
         return false;
     }
+
+    // CR 702.14c + CR 805.10e: only an attacker with a surviving qualifier needs
+    // the defending player, so this is the pair's first — and only —
+    // attacker-vector lookup (see the deferral note on this function).
+    let defending_player = defending_player_for_landwalk(state, attacker.id, blocker_controller);
 
     // CR 702.14c: Check every land the defending player controls on the battlefield.
     for &obj_id in &state.battlefield {
@@ -8931,13 +8944,16 @@ fn land_matches_landwalk_qualifier(land: &GameObject, qualifier: &str) -> bool {
 /// advice), where the blocker's controller is the only defensible answer; there it
 /// is also the single-defender answer, so 1v1 behavior is unchanged.
 ///
-/// Single authority for that resolution: both landwalk gates call this, neither
-/// re-derives it.
+/// Single authority for that resolution: `is_landwalk_unblockable` calls this and
+/// no other site re-derives it. The call sits past the gate's empty-qualifier
+/// returns, so an attacker with no surviving Landwalk qualifier never pays for it.
 fn defending_player_for_landwalk(
     state: &GameState,
     attacker_id: ObjectId,
     blocker_controller: PlayerId,
 ) -> PlayerId {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_landwalk_defender_resolution();
     defending_player_for_attacker(state, attacker_id).unwrap_or(blocker_controller)
 }
 
@@ -9050,12 +9066,11 @@ pub fn can_block_pair_with_precomputed(
     }
     // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
     // attacking, not the blocking creature's controller — a teammate's matching
-    // land does not forbid the block (CR 805.10d allows it).
-    if is_landwalk_unblockable(
-        state,
-        attacker,
-        defending_player_for_landwalk(state, attacker_id, blocker.controller),
-    ) {
+    // land does not forbid the block (CR 805.10d allows it). The gate resolves
+    // that player itself, past its empty-qualifier return, so a vanilla attacker
+    // pays no attacker-vector scan per pair (this is the hot path of
+    // `get_valid_block_targets`).
+    if is_landwalk_unblockable(state, attacker, blocker.controller) {
         return false;
     }
     // CR 509.1b: blocker-side "can block only <filter>" restrictions.
@@ -18721,6 +18736,106 @@ mod tests {
         );
 
         assert!(can_block_pair(&state, blocker, attacker));
+    }
+
+    /// CR 702.14c + CR 805.10e: an attacker with NO Landwalk qualifier must cost
+    /// zero defender resolutions even inside a full block-target sweep, because
+    /// the gate returns at its empty-qualifier check before the attacking
+    /// player's landwalk defender is resolved.
+    ///
+    /// Board: 8 vanilla attackers (PlayerId(0)) all attacking PlayerId(1) × 8
+    /// vanilla blockers (PlayerId(1)). The sweep really runs — each blocker gets
+    /// all 8 attackers, 64 legal pairs in total. Reverting to the eager argument
+    /// at the two landwalk call sites resolves the defender once per pair, i.e.
+    /// 64 attacker-vector scans, and this assertion reads 64 instead of 0.
+    #[test]
+    fn landwalk_defender_lookup_is_deferred_for_attackers_without_landwalk() {
+        let mut state = setup();
+        let attackers: Vec<_> = (0..8)
+            .map(|i| create_creature(&mut state, PlayerId(0), &format!("Attacker {i}"), 2, 2))
+            .collect();
+        for i in 0..8 {
+            create_creature(&mut state, PlayerId(1), &format!("Bear {i}"), 2, 2);
+        }
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .map(|&id| AttackerInfo::attacking_player(id, PlayerId(1)))
+                .collect(),
+            ..Default::default()
+        });
+
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset_landwalk_defender_resolutions();
+        let targets = get_valid_block_targets(&state);
+        let pairs: usize = targets.values().map(Vec::len).sum();
+
+        assert_eq!(
+            targets.len(),
+            8,
+            "the sweep must list every blocker: got {targets:?}"
+        );
+        assert_eq!(
+            pairs, 64,
+            "reach guard: 8 blockers × 8 vanilla attackers must reach the pair check"
+        );
+        assert_eq!(
+            crate::game::perf_counters::landwalk_defender_resolutions(),
+            0,
+            "no attacker has a Landwalk qualifier, so the gate must resolve no defender"
+        );
+    }
+
+    /// CR 702.14c + CR 805.10e: the deferral is a qualifier gate, not a removal.
+    /// With ONE landwalker (Plains) among the 8 attackers and no Plains anywhere,
+    /// every blocker's pair with the landwalker reaches the defender resolution —
+    /// 8 resolutions, one per blocker — and the landwalker stays a legal block
+    /// target for all of them. Reverting the deferral can only raise the count
+    /// (64), never lower it; deleting the resolution would leave the landwalker
+    /// unblockable after it gained a matching land, which the counters here catch
+    /// because the resolution would then never run.
+    #[test]
+    fn landwalk_defender_lookup_runs_for_a_landwalk_attacker() {
+        let mut state = setup();
+        let attackers: Vec<_> = (0..8)
+            .map(|i| create_creature(&mut state, PlayerId(0), &format!("Attacker {i}"), 2, 2))
+            .collect();
+        let landwalker = attackers[0];
+        state
+            .objects
+            .get_mut(&landwalker)
+            .unwrap()
+            .keywords
+            .push(Keyword::Landwalk("Plains".to_string()));
+        for i in 0..8 {
+            create_creature(&mut state, PlayerId(1), &format!("Bear {i}"), 2, 2);
+        }
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .map(|&id| AttackerInfo::attacking_player(id, PlayerId(1)))
+                .collect(),
+            ..Default::default()
+        });
+
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset_landwalk_defender_resolutions();
+        let targets = get_valid_block_targets(&state);
+
+        assert_eq!(
+            crate::game::perf_counters::landwalk_defender_resolutions(),
+            8,
+            "only the landwalker's pairs resolve a defender: one per blocker"
+        );
+        assert_eq!(
+            targets.len(),
+            8,
+            "no Plains exists, so the landwalker stays blockable: got {targets:?}"
+        );
+        assert!(
+            targets.values().all(|ids| ids.contains(&landwalker)),
+            "the landwalker must remain a legal block target for every blocker: got {targets:?}"
+        );
     }
 
     #[test]
