@@ -611,9 +611,17 @@ test("desktop: a zoom remounted in reduced motion leaves the fan card painted un
   await expect(preview).toHaveCSS("opacity", "1");
   await expect(face).toHaveCSS("opacity", "0");
 
-  // Below the fit threshold the passive detail replaces the zoom and the fan keeps its face.
-  await page.setViewportSize({ width: 1440, height: 178 });
+  // Report a height below the fit threshold while the layout stays put, so the pointer never leaves
+  // the card and one inspection stays open: the passive detail replaces the zoom.
+  const setHeight = (height: number) => page.evaluate((value) => {
+    Object.defineProperty(window, "innerHeight", { configurable: true, get: () => value });
+    window.dispatchEvent(new Event("resize"));
+  }, height);
+  await setHeight(178);
   await expect(face).toHaveCSS("opacity", "1");
+  // Past the dismiss poll: the inspection is still open.
+  await page.waitForTimeout(700);
+  await expect(preview).toBeVisible();
 
   const frames = await face.evaluateHandle((el) => {
     const seen = { sourceHidden: false, hiddenTooEarly: false };
@@ -630,7 +638,7 @@ test("desktop: a zoom remounted in reduced motion leaves the fan card painted un
     requestAnimationFrame(sample);
     return seen;
   });
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await setHeight(900);
   await expect(face).toHaveCSS("opacity", "0");
   await expect(preview).toHaveCSS("opacity", "1");
   expect(await frames.jsonValue()).toEqual({ sourceHidden: true, hiddenTooEarly: false });
