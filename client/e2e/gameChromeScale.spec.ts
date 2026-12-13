@@ -36,7 +36,7 @@ const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], 
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "dock-partners" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -58,7 +58,7 @@ const invasionTrigger = {
   },
 };
 
-function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: AttachmentZone = "lands") {
+function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: ReviewScene, auraCount = 0, attachmentZone: AttachmentZone = "lands") {
   const opponents = Array.from({ length: scene === "empty" ? 0 : seats - 1 }, (_, index) => index + 1);
   const onStack = scene === "stack" || scene === "stack-creature" || scene === "held-response";
   const trigger = scene === "held-response"
@@ -115,6 +115,14 @@ function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: Review
     ...(scene === "commanders" || scene === "dock-board" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
     })) : []),
+    ...(scene === "dock-damage" || scene === "dock-partners" ? Array.from({ length: seats }, (_, seat) => seat)
+      .filter((seat) => scene === "dock-damage" || seat > 0)
+      .flatMap((seat) => scene === "dock-damage" && seat === 1
+        ? [boardObject("isamaru, hound of konda", 161, 1, "Command", { is_commander: true })]
+        : [
+          boardObject("tana, the bloodsower", 700 + seat, seat, "Command", { is_commander: true }),
+          boardObject("tymna the weaver", 720 + seat, seat, "Command", { is_commander: true }),
+        ]) : []),
     ...(scene === "linked-exile" ? [
       boardObject("nightveil specter", 121, 1, "Battlefield", {
         entered_battlefield_turn: 0, attachments: [198],
@@ -138,7 +146,7 @@ function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: Review
   return {
     ...nativeDefaults,
     rng_seed: 1,
-    ...(seats === 8 || scene === "dock-badges" ? { format_config: {
+    ...(seats === 8 || scene === "dock-badges" || scene === "dock-damage" ? { format_config: {
       ...("format_config" in nativeDefaults ? nativeDefaults.format_config as object : {}),
       format: seats === 8 ? "CommanderDraft" : "Commander",
       starting_life: 40, deck_size: seats === 8 ? { type: "Minimum", data: 60 } : { type: "Exactly", data: 100 },
@@ -162,6 +170,9 @@ function boardState(seats: 2 | 3 | 4 | 8 = 4, withBattle = false, scene?: Review
       exiled_id: id, source_id: 120 + seat, kind: "TrackedBySource",
     }))) : [],
     ...(scene === "dock-badges" ? { commander_damage: [{ player: 0, commander: 197, damage: 10 }] } : {}),
+    // Each partner of the other five seats has hit seat 1 once.
+    ...(scene === "dock-damage" ? { commander_damage: objects.filter((object) => object.zone === "Command" && object.owner !== 1)
+      .map((object) => ({ player: 1, commander: object.id, damage: 2 })) } : {}),
     next_object_id: onStack ? 401 : Math.max(...objects.map((object) => object.id)) + 1,
     stack: onStack ? [{
       id: 400, source_id: 140, controller: scene === "held-response" ? 1 : 0,
@@ -323,6 +334,20 @@ const database = {
     power: "2", toughness: "2", loyalty: null, defense: null, oracle_text: null,
     abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
   },
+  "tana, the bloodsower": {
+    name: "Tana, the Bloodsower", mana_cost: { type: "Cost", generic: 2, shards: ["Red", "Green"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Elf", "Druid"] },
+    power: "2", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "Trample\nWhenever Tana deals combat damage to a player, create that many 1/1 green Saproling creature tokens.\nPartner (You can have two commanders if both have partner.)",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
+  "tymna the weaver": {
+    name: "Tymna the Weaver", mana_cost: { type: "Cost", generic: 1, shards: ["White", "Black"] },
+    card_type: { supertypes: ["Legendary"], core_types: ["Creature"], subtypes: ["Human", "Cleric"] },
+    power: "2", toughness: "2", loyalty: null, defense: null,
+    oracle_text: "Lifelink\nAt the beginning of each of your postcombat main phases, you may pay X life, where X is the number of opponents that were dealt combat damage this turn. If you do, draw X cards.\nPartner (You can have two commanders if both have partner.)",
+    abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
+  },
   "jace beleren": {
     name: "Jace Beleren", mana_cost: { type: "Cost", generic: 1, shards: ["Blue", "Blue"] },
     card_type: { supertypes: ["Legendary"], core_types: ["Planeswalker"], subtypes: ["Jace"] },
@@ -399,6 +424,8 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "calming licid": { cardId: 29, color: ["White"] },
   "convulsing licid": { cardId: 30, color: ["Red"] },
   "faith's fetters": { cardId: 31, color: ["White"] },
+  "tana, the bloodsower": { cardId: 32, color: ["Red", "Green"] },
+  "tymna the weaver": { cardId: 33, color: ["White", "Black"] },
 };
 
 function boardObject(
@@ -568,7 +595,7 @@ async function loadBoard(page: Page, {
   attachmentZone = "lands", collapsedZone, summaryScale, railScale, widgets, opponentHudByTableSize, dismissedHints = [], commandZoneDisplay, restoredState, startAt = "board",
   logPanelLastChoice, licidCount, companion = false, language = "en",
 }: {
-  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 8; bands?: GridBands; withBattle?: boolean;
+  layout?: "focused" | "split"; cardSize?: CardSizePreference; seats?: 2 | 3 | 4 | 6 | 8; bands?: GridBands; withBattle?: boolean;
   scene?: ReviewScene;
   display?: "art_crop" | "full_card"; tapRotation?: "mtga" | "classic";
   motion?: "normal" | "reduced";
@@ -3875,6 +3902,7 @@ for (const { width, height, touch } of [
         expect(dock.x + dock.w).toBeLessThanOrEqual(m.viewport.w);
         expect(dock.y + dock.h).toBeLessThanOrEqual(m.viewport.h);
         expect(m.takesTap, `the commander card takes a tap at its centre; the stack there is ${m.coveredBy}`).toBe(true);
+        await expect(page.locator('[data-command-dock="opponent"]').locator("xpath=.."), "a dock that fits is no scroll region").not.toHaveAttribute("role");
         // One dock in the whole document, and the opponent's middle row keeps its width clear (whatever
         // order its cells are in), so the opponent's rows stay out from under it (the box test above
         // covers every permanent on the board).
@@ -3890,6 +3918,71 @@ for (const { width, height, touch } of [
     }
     }
   }
+}
+
+// A dock taller than the room above the bottom of the opponent's rows scrolls inside it. The first
+// board is a six-player table where the focused seat has taken one hit from each partner of the
+// other five seats (ten damage badges); the second gives the focused seat two commanders of its own.
+for (const { width, height, touch, scene, seats, badges } of [
+  { width: 1024, height: 520, touch: false, scene: "dock-damage", seats: 6, badges: 10 },
+  { width: 1180, height: 520, touch: true, scene: "dock-damage", seats: 6, badges: 10 },
+  { width: 1024, height: 520, touch: false, scene: "dock-partners", seats: 4, badges: 0 },
+] as const) {
+  test.describe(`opponent command dock ${scene} ${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    test("scrolls inside the opponent's rows so its last entry stays reachable", async ({ page, context }) => {
+      const panics: string[] = [];
+      page.on("console", (message) => { if (message.text().startsWith("panicked at")) panics.push(message.text()); });
+      await loadBoard(page, { seats, layout: "focused", scene, dismissedHints: ["flow", "sandbox", "report"] });
+      const dock = page.locator('[data-command-dock="opponent"]');
+      await expect(dock, "exactly one opponent dock is drawn").toHaveCount(1);
+      const host = dock.locator("xpath=..");
+      await expect(host, "the raised dock is a scroll region here").toHaveAttribute("role", "region");
+      const entries = dock.locator(badges > 0 ? '[title*="Bloodsower"], [title*="Weaver"]' : "[data-object-id]");
+      await expect(entries).toHaveCount(badges > 0 ? badges : 2);
+      const last = entries.last();
+      // Whether the last entry is wholly inside the scroll box and the board column, and is what a
+      // pointer at its centre would hit.
+      const reached = () => last.evaluate((node) => {
+        const r = node.getBoundingClientRect();
+        const box = node.closest("[data-opponent-cards]")!.getBoundingClientRect();
+        const column = node.closest("[data-game-board-column]")!.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return r.top >= box.top - 1 && r.bottom <= Math.min(box.bottom, column.bottom) + 1 && !!hit && node.contains(hit);
+      });
+      const bounds = await host.evaluate((node) => ({
+        bottom: node.getBoundingClientRect().bottom,
+        rows: document.querySelector("[data-opponent-rows-scroller]")!.getBoundingClientRect().bottom,
+      }));
+      expect(bounds.bottom, "the dock stops at the bottom of the opponent's rows").toBeLessThanOrEqual(bounds.rows + 1);
+      expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
+      const box = (await host.boundingBox())!;
+      if (touch) {
+        const cdp = await context.newCDPSession(page);
+        try {
+          const x = Math.round(box.x + box.width / 2);
+          // Raw touch points, so the browser itself decides to pan; repeated until the end is reached.
+          for (let swipe = 0; swipe < 12 && !(await reached()); swipe++) {
+            const start = Math.round(box.y + box.height - 6);
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y: start }] });
+            for (let step = 1; step <= 14; step++) {
+              await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: start - step * 6 }] });
+              await page.waitForTimeout(16);
+            }
+            await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+            await page.waitForTimeout(300);
+          }
+        } finally {
+          await cdp.detach();
+        }
+      } else {
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.wheel(0, 4000);
+      }
+      await expect.poll(reached, { message: "scrolling the dock brings its last entry into view" }).toBe(true);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
 }
 
 // Where the page has no room for the larger dock under the piles, it stays in the opponent's middle row

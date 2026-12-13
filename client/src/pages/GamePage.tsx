@@ -53,6 +53,7 @@ import { usePublishBoardInsets } from "../hooks/boardColumnInsets";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
+import { useDockRoom } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
@@ -1300,6 +1301,9 @@ function GamePageContent({
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
   const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
   const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
+  // A dock taller than what is left above the bottom of the opponent's rows (many commander-damage
+  // badges, a short window) scrolls inside that room instead of running off the board.
+  const opponentDockRoom = useDockRoom(opponentDockHost, "[data-opponent-rows-scroller]", opponentDockPlayerId);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
@@ -2062,7 +2066,15 @@ function GamePageContent({
                     {opponentDockPlayerId != null && (
                       // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
                       // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
-                      <div ref={setOpponentDockHost} data-opponent-cards="" className="mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end">
+                      // While it scrolls, the padding keeps the ribbon and badge that rise above and beside
+                      // the card inside the scroll box; the negative margin keeps the card where it was.
+                      <div
+                        ref={setOpponentDockHost}
+                        data-opponent-cards=""
+                        className={`mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-2 touch-pan-y overflow-y-auto overscroll-contain px-2 pt-[calc(1rem*var(--screen-scale))]"}`}
+                        style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
+                        {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
+                      >
                         <CommandDock playerId={opponentDockPlayerId} isMirrored large />
                       </div>
                     )}
@@ -2080,7 +2092,7 @@ function GamePageContent({
             oppHud={oppHud}
             playerHud={slimBar ? undefined : playerHud}
             commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={opponentDockBox}
+            commandReserve={opponentDockRoom ? { ...opponentDockBox, w: opponentDockBox.w + opponentDockRoom.scrollbar } : opponentDockBox}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}
