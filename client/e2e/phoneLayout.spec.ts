@@ -77,6 +77,33 @@ async function startRoll(page: Page, seats: number): Promise<void> {
 
 type Box = { x: number; y: number; width: number; height: number };
 
+/** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
+ *  other control, outside that control's own box, and would land on this one without it. */
+async function stolenTaps(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
+    const name = (el: Element) => (el.getAttribute("aria-label") || el.textContent || el.tagName).trim().slice(0, 40);
+    const stolen = new Set<string>();
+    for (const control of Array.from(document.querySelectorAll(controls))) {
+      const face = control.getBoundingClientRect();
+      for (let y = face.top + 1; y <= face.bottom - 1; y += 2) {
+        for (let x = face.left + 1; x <= face.right - 1; x += 2) {
+          const other = document.elementFromPoint(x, y)?.closest<HTMLElement>(controls);
+          if (!other || other === control || other.contains(control) || control.contains(other)) continue;
+          const own = other.getBoundingClientRect();
+          if (x >= own.left - 1 && x <= own.right + 1 && y >= own.top - 1 && y <= own.bottom + 1) continue;
+          const before = other.style.pointerEvents;
+          other.style.pointerEvents = "none";
+          const without = document.elementFromPoint(x, y);
+          other.style.pointerEvents = before;
+          if (without && control.contains(without)) stolen.add(`${name(other)} takes taps from ${name(control)}`);
+        }
+      }
+    }
+    return [...stolen];
+  });
+}
+
 /** The locator's box, which must exist and lie wholly inside the viewport. */
 async function expectOnScreen(page: Page, target: Locator, what: string): Promise<Box> {
   await expect(target, `${what} is shown`).toBeVisible();
@@ -311,6 +338,14 @@ for (const { width, height } of PHONES) {
       await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
       await expectReach44(page.getByRole("button", { name: "Restore dialog", exact: true }));
     });
+
+    for (const scene of ["board", "stack", "target", "scry", "mode", "cost", "bottom"] as const) {
+      test(`no added tap area takes a neighbour's taps on the ${scene} screen`, async ({ page }) => {
+        // Four seats: the opponent tabs are there too.
+        await openScene(page, scene, 4);
+        await expect.poll(() => stolenTaps(page)).toEqual([]);
+      });
+    }
 
     test("a dialog's Close button is not covered by its move-out-of-the-way tab", async ({ page }) => {
       await openScene(page, "cost", 2);

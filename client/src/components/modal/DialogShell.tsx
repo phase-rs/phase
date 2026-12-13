@@ -372,7 +372,8 @@ export function PeekTab({
 
   const positionClass =
     direction === "right"
-      ? "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3"
+      ? // The phone tap area grows outward only: inward are the dialog's own choices.
+        "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3 touch-phone:before:!left-0 touch-phone:before:!-right-2"
       : // On a phone the tab sits fully on screen at 44px: a tap area that hangs a third of
         // its height off the top of the screen is cut short by the screen's edge.
         "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:top-0 touch-phone:h-11 touch-phone:w-11 touch-phone:translate-y-0";
