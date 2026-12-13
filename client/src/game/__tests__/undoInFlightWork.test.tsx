@@ -3,23 +3,26 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   AiActionProposal,
+  AiProposalSubmission,
+  EngineAdapter,
   GameAction,
   GameEvent,
   GameLogEntry,
   GameState,
   InteractionSubmission,
   LocalCheckpoint,
+  LocalMutationResult,
   PersistedGameState,
   SubmitResult,
   UndoOutcome,
 } from "../../adapter/types";
-import { AdapterError, AdapterErrorCode } from "../../adapter/types";
+import { AdapterError, AdapterErrorCode, nextSnapshotSeq } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { ChoiceModal } from "../../components/modal/ChoiceModal";
 import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
 import { useKeyboardShortcuts } from "../../hooks/useKeyboardShortcuts";
 import { useAppNotificationStore } from "../../stores/appToastStore";
-import { useGameStore } from "../../stores/gameStore";
+import { claimLocalInstallation, commitLocalGameSnapshot, useGameStore } from "../../stores/gameStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
 import {
@@ -144,7 +147,8 @@ function loggedLines(): string[] {
  * Like both engine transports, it answers requests one at a time, in the order
  * they were made.
  */
-async function startGame() {
+async function startGame(options: { localReceipts?: boolean } = {}) {
+  const { localReceipts = false } = options;
   let live: GameState = BEFORE_FIRST_TAP;
   let lastRequest: Promise<unknown> = Promise.resolve();
   function inOrder<Answer>(request: () => Answer | Promise<Answer>): Promise<Answer> {
@@ -165,9 +169,89 @@ async function startGame() {
     return windowOf(mockRestoredState(restored)) === windowOf(live) ? null : { status: "windowClosed" };
   };
 
+  const actionQueue: ((action: GameAction, actor: number) => SubmitResult | Promise<SubmitResult>)[] = [];
+  let defaultActionHandler: (action: GameAction, actor: number) => SubmitResult | Promise<SubmitResult> = () => ({
+    events: [],
+  });
+  const proposalQueue: ((proposal: AiActionProposal) => AiProposalSubmission | Promise<AiProposalSubmission>)[] = [];
+  let defaultProposalHandler: (proposal: AiActionProposal) => AiProposalSubmission | Promise<AiProposalSubmission> =
+    () => ({ status: "stale", reason: "test" });
+  const submittedActions: { action: GameAction; actor: number }[] = [];
+
+  const runAction = (action: GameAction, actor: number): SubmitResult | Promise<SubmitResult> => {
+    submittedActions.push({ action, actor });
+    const next = actionQueue.shift() ?? defaultActionHandler;
+    return next(action, actor);
+  };
+  const runProposal = (proposal: AiActionProposal): AiProposalSubmission | Promise<AiProposalSubmission> => {
+    const next = proposalQueue.shift() ?? defaultProposalHandler;
+    return next(proposal);
+  };
+
+  const isPreferenceAction = (action: GameAction): boolean =>
+    action.type === "CancelAutoPass"
+    || action.type === "SetPhaseStops"
+    || action.type === "SetPriorityPassingMode"
+    || action.type === "SetPriorityYield"
+    || action.type === "SetMayTriggerAutoChoice"
+    || action.type === "SetReplacementAutoChoice"
+    || (action.type === "UnAction" && action.data.action.type === "SetEnabled")
+    || action.type === "SetTriggerOrderTemplate"
+    || action.type === "ReorderHand";
+
+  const mutateLocal = localReceipts
+    ? vi.fn<NonNullable<EngineAdapter["mutateLocal"]>>(async (request, admission) => {
+        if (!admission.admit()) return { kind: "notApplied", disposition: "stale", before: null };
+        admission.posted();
+        const receipt = await inOrder(async (): Promise<LocalMutationResult> => {
+          const before = mockLocalPosition(live);
+          const captureCheckpoint =
+            request.captureBefore
+            && before.scope !== null
+            && !(request.command.kind === "action" && isPreferenceAction(request.command.action));
+          const checkpoint = captureCheckpoint && before.scope
+            ? {
+                state: JSON.parse(mockTrustedExport(live)) as PersistedGameState,
+                scope: before.scope,
+                undoWindow: before.undoWindow,
+              }
+            : undefined;
+          let outcome: Extract<LocalMutationResult, { kind: "completed" }>["outcome"];
+          if (request.command.kind === "action") {
+            const result = await runAction(request.command.action, request.command.actor);
+            outcome = { status: "applied", result };
+          } else if (request.command.kind === "proposal") {
+            outcome = await runProposal(request.command.proposal);
+          } else {
+            throw new Error(`Unsupported local mutation command in test: ${request.command.kind}`);
+          }
+          const after = mockLocalPosition(live);
+          const snapshot = {
+            state: live,
+            localPosition: after,
+            legalResult: await adapter.getLegalActions(),
+            seq: nextSnapshotSeq(),
+          };
+          return {
+            kind: "completed",
+            before,
+            after,
+            checkpoint,
+            outcome,
+            pair: { kind: "read", snapshot },
+          };
+        });
+        admission.settled(receipt);
+        return receipt;
+      })
+    : undefined;
+
   const adapter = buildEngineAdapterMock(BEFORE_FIRST_TAP, {
     getState: vi.fn(() => inOrder(() => live)),
     exportPersistenceState: vi.fn(() => inOrder(() => mockTrustedExport(live))),
+    submitAction: vi.fn((action: GameAction, actor: number) => inOrder(() => runAction(action, actor))),
+    submitAiActionProposal: vi.fn((proposal: AiActionProposal) => inOrder(() => runProposal(proposal))),
+    ...(mutateLocal ? { mutateLocal } : {}),
     undoToCheckpoint: vi.fn(({ state: restored }: LocalCheckpoint) =>
       inOrder((): UndoOutcome => {
         const refused = refusal(restored);
@@ -180,43 +264,35 @@ async function startGame() {
 
   /** The engine applies an action that logs `entry` and moves the game to `next`. */
   const applies = (next: GameState, entry: GameLogEntry, events: GameEvent[] = []) => {
-    adapter.submitAction.mockImplementationOnce(() =>
-      inOrder(() => {
-        live = next;
-        return { events, log_entries: [entry] };
-      }),
-    );
+    actionQueue.push(() => {
+      live = next;
+      return { events, log_entries: [entry] };
+    });
   };
   /** The engine applies a standing preference, which logs nothing, and moves the game to `next`. */
   const appliesPreference = (next: GameState) => {
-    adapter.submitAction.mockImplementationOnce(() =>
-      inOrder(() => {
-        live = next;
-        return { events: [] };
-      }),
-    );
+    actionQueue.push(() => {
+      live = next;
+      return { events: [] };
+    });
   };
   /** As `applies`, but the engine is still answering until the returned function finishes it. */
   const appliesSlowly = (next: GameState, entry: GameLogEntry) => {
     let finish!: () => void;
-    adapter.submitAction.mockImplementationOnce(() =>
-      inOrder(() => {
-        live = next;
-        return new Promise<SubmitResult>((resolve) => {
-          finish = () => resolve({ events: [], log_entries: [entry] });
-        });
-      }),
-    );
+    actionQueue.push(() => {
+      live = next;
+      return new Promise<SubmitResult>((resolve) => {
+        finish = () => resolve({ events: [], log_entries: [entry] });
+      });
+    });
     return () => finish();
   };
   /** The LLM-free AI seat's play, which hands the human priority back. */
   const aiPlays = (events: GameEvent[]) => {
-    adapter.submitAiActionProposal.mockImplementationOnce(() =>
-      inOrder(() => {
-        live = AFTER_AI_PLAY;
-        return { status: "applied", result: { events, log_entries: [AI_PLAY] } };
-      }),
-    );
+    proposalQueue.push(() => {
+      live = AFTER_AI_PLAY;
+      return { status: "applied", result: { events, log_entries: [AI_PLAY] } };
+    });
   };
   /** The next undo request is still running until the test finishes it, or fails it. */
   const restoresSlowly = () => {
@@ -263,25 +339,21 @@ async function startGame() {
     const aiPlays: { next: GameState; events: GameEvent[] }[] = [];
     const keepingModes = (next: GameState, modes = live.priority_passing_modes): GameState =>
       setMockUndoWindow({ ...next, priority_passing_modes: modes }, windowOf(next));
-    adapter.submitAction.mockImplementation((action: GameAction, actor: number) =>
-      inOrder((): SubmitResult => {
-        if (action.type === "SetPriorityPassingMode") {
-          live = keepingModes(live, { ...live.priority_passing_modes, [actor]: action.data.mode });
-          return { events: [] };
-        }
-        if (action.type !== "TapLandForMana" && action.type !== "PassPriority") return { events: [] };
-        const step = steps.shift()!;
-        live = keepingModes(step.next);
-        return { events: step.events, log_entries: [step.entry] };
-      }),
-    );
-    adapter.submitAiActionProposal.mockImplementation(() =>
-      inOrder(() => {
-        const play = aiPlays.shift()!;
-        live = keepingModes(play.next);
-        return { status: "applied" as const, result: { events: play.events, log_entries: [AI_PLAY] } };
-      }),
-    );
+    defaultActionHandler = (action: GameAction, actor: number): SubmitResult => {
+      if (action.type === "SetPriorityPassingMode") {
+        live = keepingModes(live, { ...live.priority_passing_modes, [actor]: action.data.mode });
+        return { events: [] };
+      }
+      if (action.type !== "TapLandForMana" && action.type !== "PassPriority") return { events: [] };
+      const step = steps.shift()!;
+      live = keepingModes(step.next);
+      return { events: step.events, log_entries: [step.entry] };
+    };
+    defaultProposalHandler = () => {
+      const play = aiPlays.shift()!;
+      live = keepingModes(play.next);
+      return { status: "applied" as const, result: { events: play.events, log_entries: [AI_PLAY] } };
+    };
     return {
       step: (next: GameState, entry: GameLogEntry, events: GameEvent[] = []) => {
         steps.push({ next, entry, events });
@@ -298,10 +370,27 @@ async function startGame() {
 
   useGameStore.setState({ adapter, gameMode: "ai", aiSeatIds: [AI_SEAT] });
   // The game so far, committed the way every action's log lines are.
-  useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
-    logEntries: EARLIER_PLAYS,
-  });
-  return { adapter, applies, appliesPreference, appliesSlowly, aiPlays, restoresSlowly, restoreFails, answersByKind };
+  if (localReceipts) {
+    claimLocalInstallation(adapter);
+    commitLocalGameSnapshot(adapter, await adapter.getSnapshot(), {
+      logEntries: EARLIER_PLAYS,
+    });
+  } else {
+    useGameStore.getState().commitEngineSnapshot(await adapter.getSnapshot(), {
+      logEntries: EARLIER_PLAYS,
+    });
+  }
+  return {
+    adapter,
+    submittedActions,
+    applies,
+    appliesPreference,
+    appliesSlowly,
+    aiPlays,
+    restoresSlowly,
+    restoreFails,
+    answersByKind,
+  };
 }
 
 function KeyboardHarness() {
@@ -340,38 +429,38 @@ describe("work in flight when Undo is pressed", () => {
   });
 
   it("adds no log lines or checkpoint for a tap still animating when Undo is clicked", async () => {
-    const { adapter, applies } = await startGame();
+    const { adapter, applies } = await startGame({ localReceipts: true });
 
     // The first tap is checkpointed and commits at once: it plays no animation.
     applies(AFTER_FIRST_TAP, FIRST_TAP);
     await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The second tap reaches the engine and waits out its damage animation. It
-    // is checkpointed too, but its checkpoint lands only when it commits.
+    // The second tap reaches the engine and waits out its damage animation. Its
+    // applied local receipt holds the pre-second-tap checkpoint before commit.
     applies(AFTER_SECOND_TAP, SECOND_TAP, [LIFE_LOSS]);
     const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
     expect(isDispatchIdle()).toBe(false);
 
-    // Undo takes back to the checkpoint on the ring, the first tap's.
+    // Undo steps back only the animating second tap; the first tap survives.
     render(<UndoButton />);
     fireEvent.click(screen.getByRole("button", { name: /undo/i }));
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
 
-    // The second tap's animation ends after the undo.
+    // The second tap's animation ends after the undo, adding neither log nor checkpoint.
     await vi.runAllTimersAsync();
     await secondTap;
 
-    expect(loggedLines()).toEqual(EARLIER_LINES);
-    expect(useGameStore.getState().stateHistory).toEqual([]);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
   });
 
   it("tells an outcome caller its tap was taken back, at the undo and not when the animation ends", async () => {
-    const { adapter, applies } = await startGame();
+    const { adapter, submittedActions, applies } = await startGame({ localReceipts: true });
     applies(AFTER_FIRST_TAP, FIRST_TAP);
     await dispatchAction(FOREST_TAP, HUMAN);
 
@@ -393,9 +482,9 @@ describe("work in flight when Undo is pressed", () => {
 
     await vi.runAllTimersAsync();
     expect(settled).toEqual(["queued", "in-flight"]);
-    expect(adapter.submitAction).toHaveBeenCalledTimes(2);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
-    expect(useGameStore.getState().stateHistory).toEqual([]);
+    expect(submittedActions).toHaveLength(2);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
   });
 
   it("leaves an AI play to commit when Z is pressed after the pass that closed the window", async () => {
@@ -587,7 +676,7 @@ describe("work in flight when Undo is pressed", () => {
   });
 
   it("refuses a pass queued before Undo whose turn comes while the undo restores", async () => {
-    const { adapter, applies, restoresSlowly } = await startGame();
+    const { adapter, submittedActions, applies, restoresSlowly } = await startGame({ localReceipts: true });
     applies(AFTER_FIRST_TAP, FIRST_TAP);
     await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
@@ -605,18 +694,17 @@ describe("work in flight when Undo is pressed", () => {
     const restore = restoresSlowly();
     const undoing = undoLastAction();
     await vi.runAllTimersAsync();
-    await secondTap;
     expect(adapter.undoToCheckpoint).toHaveBeenCalledOnce();
     restore.finish();
     await undoing;
+    await secondTap;
     await queuedPass;
 
-    // The pass never reached the engine, and the board, the log and the ring
-    // all show the game the undo restored.
-    expect(adapter.submitAction.mock.calls.map(([action]) => action.type)).toEqual(["TapLandForMana", "TapLandForMana"]);
-    expect(useGameStore.getState().gameState).toEqual(BEFORE_FIRST_TAP);
-    expect(loggedLines()).toEqual(EARLIER_LINES);
-    expect(useGameStore.getState().stateHistory).toEqual([]);
+    // The pass never reached the engine, and one Undo restored only the second tap.
+    expect(submittedActions.map(({ action }) => action.type)).toEqual(["TapLandForMana", "TapLandForMana"]);
+    expect(useGameStore.getState().gameState).toEqual(AFTER_FIRST_TAP);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
+    expect(useGameStore.getState().stateHistory).toHaveLength(1);
   });
 
   it("refuses a pass made while the undo restores, even when the read after the restore fails", async () => {
@@ -787,7 +875,7 @@ describe("work in flight when Undo is pressed", () => {
   });
 
   it("sends a passing mode queued behind an animation onto the game the undo restored, and drops a queued pass", async () => {
-    const { adapter, answersByKind, restoresSlowly } = await startGame();
+    const { adapter, submittedActions, answersByKind, restoresSlowly } = await startGame({ localReceipts: true });
     const engine = answersByKind();
     usePreferencesStore.setState({ phaseStops: [], priorityPassingMode: "Standard", unCardActionsEnabled: false });
     usePreferencesStore.setState({ priorityPassingMode: "Standard" });
@@ -811,16 +899,17 @@ describe("work in flight when Undo is pressed", () => {
     const queuedPass = dispatchAction(PASS, HUMAN);
 
     // Undo is pressed, and Full Control is turned on before the engine answers:
-    // the sync's send queues behind the animation too.
+    // the sync holds its send until the restore commits.
     const restore = restoresSlowly();
     const undoing = undoLastAction();
     act(() => usePreferencesStore.setState({ priorityPassingMode: "FullControl" }));
     await vi.advanceTimersByTimeAsync(0);
     expect(adapter.undoToCheckpoint, "the restore has started").toHaveBeenCalledOnce();
-    expect(adapter.submitAction).not.toHaveBeenCalledWith(
-      { type: "SetPriorityPassingMode", data: { mode: "FullControl" } },
-      HUMAN,
-    );
+    expect(
+      submittedActions.filter(
+        ({ action }) => action.type === "SetPriorityPassingMode" && action.data.mode === "FullControl",
+      ),
+    ).toHaveLength(0);
 
     // The engine restores while the tap is still animating.
     restore.finish();
@@ -829,14 +918,16 @@ describe("work in flight when Undo is pressed", () => {
     await secondTap;
     await queuedPass;
 
-    // The engine holds the restored game with Full Control, and the queued
-    // pass never reached it.
-    expect(engine.revision()).toBe(BEFORE_FIRST_TAP.derived?.state_revision);
+    // One Undo restored only the latest applied reversible step (the second tap):
+    // the first tap survives, Full Control reached the restored game, and the
+    // queued pass never reached the engine.
+    expect(engine.revision()).toBe(AFTER_FIRST_TAP.derived?.state_revision);
     expect(engine.passingMode(HUMAN)).toBe("FullControl");
     expect(
-      adapter.submitAction.mock.calls.filter(([action]) => action.type === "PassPriority"),
+      submittedActions.filter(({ action }) => action.type === "PassPriority"),
     ).toHaveLength(0);
-    expect(loggedLines()).toEqual(EARLIER_LINES);
+    expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 taps Forest for {G}"]);
+    expect(useGameStore.getState().stateHistory).toHaveLength(ringBefore + 1);
   });
 
   it.each(["answers", "fails"] as const)(
