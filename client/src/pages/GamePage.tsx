@@ -1620,6 +1620,11 @@ function GamePageContent({
     const rail = document.querySelector<HTMLElement>('[data-flex-zone="actionRail"]');
     if (!rail) return;
     const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
+    // Set by CSS on the narrow rail only (index.css).
+    const railClearsBoard = () => {
+      const column = rail.querySelector("[data-corner-controls]");
+      return column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
+    };
     const publish = () => {
       const FAN_EDGE_SELECTOR =
         "[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover], [data-fan-edge])";
@@ -1643,7 +1648,7 @@ function GamePageContent({
         roomForRail = room;
       }
       // On the narrow rail the enlargement also stops short of the battlefield.
-      const boardCap = column && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1"
+      const boardCap = railClearsBoard()
         ? railScaleClearingBoard(rail, perspectivePlayerId)
         : Infinity;
       setRailMaxScale(Math.max(1, Math.min(widthCap, boardCap)));
@@ -1711,10 +1716,23 @@ function GamePageContent({
       observer.observe(board);
       handObserver.observe(board, { childList: true, subtree: true });
     }
+    // A surface can also move without anything resizing, mounting or leaving: the layout
+    // editor's cell alignment only changes a class. Looked at once per frame.
+    let frame = 0;
+    const surfaceObserver = new MutationObserver(() => {
+      if (frame || !railClearsBoard()) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        publish();
+      });
+    });
+    if (board) surfaceObserver.observe(board, { attributes: true, attributeFilter: ["class", "style"], subtree: true });
     return () => {
       observer.disconnect();
       styleObserver.disconnect();
       handObserver.disconnect();
+      surfaceObserver.disconnect();
+      window.cancelAnimationFrame(frame);
       window.clearTimeout(settle);
       page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");

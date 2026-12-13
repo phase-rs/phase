@@ -31,7 +31,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number) {
+function boardState(seats: number, oneRow = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -45,8 +45,10 @@ function boardState(seats: number) {
     add(bears, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
-    if (seat === 0) add(sorin, seat, "Battlefield");
-    add(commander, seat, "Command");
+    if (!oneRow) {
+      if (seat === 0) add(sorin, seat, "Battlefield");
+      add(commander, seat, "Command");
+    }
     return {
       ...defaults.players[0], id: seat, life: 40,
       library: Array.from({ length: 10 }, () => add(forest, seat, "Library")),
@@ -64,11 +66,12 @@ function boardState(seats: number) {
   };
 }
 
-async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop") {
+async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
+  { oneRow = false, railScale = 1 } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display }) => {
+  await page.addInitScript(({ layout, display, railScale }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
@@ -78,13 +81,16 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
+        ...(railScale === 1 ? {} : { flexLayout: {
+          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale },
+        } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -302,6 +308,34 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
     const { transform } = getComputedStyle(element);
     return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
   })).toBeGreaterThan(1.5);
+});
+
+test("1366x1024 with the log open: the enlarged rail follows a row the layout editor moves", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 2, "art_crop", { oneRow: true, railScale: 2 });
+  await openLog(page);
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  await expect(rail).toBeVisible({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+L");
+  const ownArea = page.getByTestId("player-area-0");
+  const painted = () => rail.evaluate((element) => {
+    const { transform } = getComputedStyle(element);
+    const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    return { scale: a, moved: [e, f] };
+  });
+  // The support cell comes last in the row. Only its alignment class changes: nothing resizes or mounts.
+  // A bare click event: the enlarged rail can sit over the cell's control, and no pointer
+  // movement should give the rail any other reason to look again.
+  const alignSupport = (side: "left" | "right") =>
+    ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().dispatchEvent("click");
+  for (const [side, low, high] of [["left", 1.3, 2], ["right", 1, 1.15], ["left", 1.3, 2]] as const) {
+    await alignSupport(side);
+    await expect.poll(async () => {
+      const { scale, moved } = await painted();
+      return { follows: scale >= low && scale <= high, moved };
+    }, `support ${side}`).toEqual({ follows: true, moved: [0, 0] });
+    await expect.poll(async () => (await geometry(page)).controlOverlaps, `support ${side}`).toEqual([]);
+  }
 });
 
 test.describe("action rail tooltips", () => {
