@@ -29,6 +29,7 @@ import type {
   EngineAdapter,
   EngineSnapshot,
   GameAction,
+  GameEvent,
   SubmitResult,
 } from "../../adapter/types";
 import { nextSnapshotSeq } from "../../adapter/types";
@@ -40,7 +41,7 @@ import {
   buildLegalActionsResult,
   buildPriorityWaitingFor,
 } from "../../test/factories/gameStateFactory";
-import { dispatchAction, dispatchInteraction } from "../dispatch";
+import { dispatchAction, dispatchInteraction, processRemoteUpdate } from "../dispatch";
 
 const PRIORITY = buildPriorityWaitingFor({ data: { player: 0 } });
 
@@ -158,5 +159,68 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     // still 0 — captured BEFORE dispatchAction's own commit, so its result is
     // dropped by the revision gate the instant it finally lands.
     expect(lastCommittedSeqWhenInteractionReachedEngine).toBeGreaterThanOrEqual(1);
+  });
+
+  /**
+   * Matt's review of #12108 (2026-12-13), F1: closing the race above by
+   * holding the mutex across `dispatchInteraction`'s whole call introduced a
+   * new one. A browser P2P host's own AI follow-up (`p2p-adapter.ts`'s
+   * `runAiLoop`) publishes its own `stateChanged` frame — via
+   * `processRemoteUpdate`, same as any opponent update — while
+   * `adapter.submitInteraction` above is still in flight. With the mutex
+   * already held for this interaction, that frame used to queue and then get
+   * dropped: by the time it was finally drained, this interaction's own
+   * (chronologically later) `getSnapshot`/commit had already advanced
+   * `lastCommittedSeq` past it, so the revision gate rejected it as stale —
+   * no event notice, no animation, for the AI's own move.
+   */
+  it("still presents a browser P2P host's AI follow-up frame published during the interaction", async () => {
+    const aiEvent: GameEvent = { type: "LifeChanged", data: { player_id: 1, amount: -1 } };
+    let aiSnapshotSeq = -1;
+    let interactionSnapshotSeq = -1;
+    const committedSeqs: number[] = [];
+    let previousCommittedSeq = 0;
+
+    const adapter: EngineAdapter = {
+      ...baseAdapter(),
+      submitAction: vi.fn(async (): Promise<SubmitResult> => ({ events: [], log_entries: [] })),
+      getState: vi.fn(async () => STATE),
+      getLegalActions: vi.fn(async () => LEGAL),
+      submitInteraction: vi.fn(async (): Promise<SubmitResult> => {
+        // Mirrors `p2p-adapter.ts`'s `submitInteraction`: its own
+        // `runAiLoop()` publishes the AI's move via the host's `stateChanged`
+        // listener (`GameProvider.tsx`'s `wireP2PEvents`) before this call's
+        // own promise resolves. Not awaited by the adapter, exactly like the
+        // real listener's `processRemoteUpdate(...).catch(...)`.
+        aiSnapshotSeq = nextSnapshotSeq();
+        void processRemoteUpdate({ state: STATE, legalResult: LEGAL, seq: aiSnapshotSeq }, [aiEvent]);
+        return { events: [], log_entries: [] };
+      }),
+      getSnapshot: vi.fn(async (): Promise<EngineSnapshot> => {
+        interactionSnapshotSeq = nextSnapshotSeq();
+        return { state: STATE, legalResult: LEGAL, seq: interactionSnapshotSeq };
+      }),
+    };
+    seedStore(adapter);
+
+    const unsubscribe = useGameStore.subscribe(() => {
+      const seq = useGameStore.getState().lastCommittedSeq;
+      if (seq !== previousCommittedSeq) {
+        committedSeqs.push(seq);
+        previousCommittedSeq = seq;
+      }
+    });
+
+    const outcome = await dispatchInteraction(SUBMISSION, 0);
+    await vi.runAllTimersAsync();
+    unsubscribe();
+
+    expect(outcome).toEqual({ status: "applied" });
+    expect(aiSnapshotSeq).toBeGreaterThan(0);
+    expect(interactionSnapshotSeq).toBeGreaterThan(aiSnapshotSeq);
+    // Both commits landed, in arrival order: the AI's own follow-up accepted
+    // on its own (lower) seq first, never superseded by this interaction's
+    // own (higher, chronologically later) commit.
+    expect(committedSeqs).toEqual([aiSnapshotSeq, interactionSnapshotSeq]);
   });
 });

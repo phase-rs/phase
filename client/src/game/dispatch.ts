@@ -1601,7 +1601,36 @@ async function runInteraction(
         false,
       );
     }
+    const queuedBefore = pendingQueue.length;
     const result = await adapter.submitInteraction(submission, actor);
+    if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
+
+    // A browser P2P host's own AI follow-up (the engine playing an AI seat
+    // right after this interaction, e.g. `p2p-adapter.ts`'s `runAiLoop`)
+    // publishes its own `stateChanged` frames while `submitInteraction` above
+    // is still in flight. With this interaction already holding the mutex,
+    // `processRemoteUpdate` queues each one instead of presenting it live.
+    // Drain that leading run now, in arrival order, so every AI move still
+    // gets its own event notice and animation — otherwise this interaction's
+    // own (chronologically later) snapshot commits first below and the
+    // revision gate (`commitEngineSnapshot`) finds every queued AI frame
+    // already superseded, dropping its presentation silently.
+    while (pendingQueue.length > queuedBefore && pendingQueue[queuedBefore].kind === "remote") {
+      const followUp = pendingQueue.splice(queuedBefore, 1)[0] as PendingRemoteUpdate;
+      try {
+        await processRemoteUpdateInner(
+          followUp.snapshot,
+          followUp.events,
+          followUp.logEntries,
+          generation,
+          followUp.rewindTargets,
+          followUp.hiddenAtArrival || followUp.merged,
+        );
+        followUp.resolve();
+      } catch (followUpErr) {
+        followUp.reject(followUpErr);
+      }
+    }
     if (!isDispatchContextCurrent(generation, session)) return { status: "stale" };
 
     const snapshot = await adapter.getSnapshot();
