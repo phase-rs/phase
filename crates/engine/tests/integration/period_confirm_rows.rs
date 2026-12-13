@@ -2863,8 +2863,9 @@ fn a_defender_run_resumed_at_its_stop_reaches_what_its_run_from_the_frame_reache
     assert_eq!(offer_of(runner.state()).1, IterationCount::Fixed(32));
 }
 
-/// CR 732.2a: the board above's defender walk keeps where its candidates' repetitions started, and
-/// taking the offer, which nothing resumes from, keeps none.
+/// CR 732.2a: on the Blood Artist, Spiteful Prankster and Palisade Giant board, the defender walk
+/// keeps where its candidates' repetitions started, and taking the offer, which nothing resumes
+/// from, keeps none.
 #[test]
 fn a_take_keeps_no_repetition_start() {
     use engine::game::period_batch::repetition_starts_kept;

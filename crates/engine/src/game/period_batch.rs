@@ -583,7 +583,8 @@ pub(crate) struct Performance {
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
     pub(crate) last_events: Vec<GameEvent>,
-    /// Where the last repetition attempted started; `None` when none was performed.
+    /// Under `Starts::KeepLast`, where the last repetition attempted started; `None` when none was
+    /// performed or starts are dropped.
     pub(crate) started: Option<RepetitionStart>,
 }
 
