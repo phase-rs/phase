@@ -15376,7 +15376,7 @@ impl GameState {
     }
 
     /// CR 701.20e: `player` looks at `cards`, which are shown only to them (and to
-    /// whoever makes their decisions, CR 723.5). The one authority for a private
+    /// whoever makes their decisions, CR 723.4). The one authority for a private
     /// look: the audience remembers the identities and the journal records the
     /// look, which closes the local Undo's window (`game::undo_window`) and bars a
     /// CR 733.1 cast reversal while the cards are still in a library. It never

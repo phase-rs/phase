@@ -444,7 +444,7 @@ fn a_manually_paid_cast_is_reversible_until_its_payment_completes() {
         "every step so far is reversible"
     );
 
-    // CR 601.2h: confirming the payment pays the cost, and the spell becomes cast.
+    // CR 601.2h + CR 601.2i: confirming the payment pays the cost, and the spell becomes cast.
     assert_eq!(
         act(&mut runner, GameAction::PassPriority),
         Some(UndoBoundary::StackCommitted),
@@ -1088,7 +1088,7 @@ fn a_face_down_permanent_revealed_as_it_leaves_closes_the_window() {
     );
 }
 
-/// CR 701.40b + CR 708.9: turning a face-down permanent face up reveals it
+/// CR 702.37e: turning a face-down permanent face up reveals it
 /// to all players, closing the local Undo window.
 #[test]
 fn a_face_down_permanent_turned_face_up_closes_the_window() {
