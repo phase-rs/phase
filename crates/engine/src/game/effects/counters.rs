@@ -1,23 +1,27 @@
-use std::collections::{HashSet, VecDeque};
+use crate::types::ability::{InstructionResultDeclaration, ReturnResultId};
+use crate::types::game_state::{InstructionResult, ReturnResultOccurrenceId};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::game::engine_replacement::CopyEntryResumption;
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::play_trace::AnswerOptionality;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
-    AbilityTag, CounterMoveSelection, CounterTransferMode, DelayedTriggerCondition,
-    DelayedTriggerKind, Duration, Effect, EffectError, EffectKind, EffectScope,
+    AbilityTag, CounterMoveSelection, CounterRemovalScope, CounterTransferMode,
+    DelayedTriggerCondition, DelayedTriggerKind, Duration, Effect, EffectError, EffectKind,
     EventCounterReproductionCount, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
     TargetRef,
 };
 #[cfg(test)]
 use crate::types::counter::parse_counter_type;
-use crate::types::counter::CounterType;
+use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    BattlefieldDepartureSourceContext, CounterAddedRecord, CounterMoveChoice, CounterRemoveChoice,
-    DelayedTrigger, GameState, PendingCounterAddition, PendingCounterAdditionQueue,
-    PendingCounterMove, PendingCounterMoveQueue, PendingCounterPostAction, PendingCounterRemoval,
+    BattlefieldDepartureSourceContext, CounterAddedRecord, CounterCostChoice, CounterMoveChoice,
+    CounterRemovalBudget, CounterRemovalResponse, DelayedTrigger, GameState,
+    PendingCounterAddition, PendingCounterAdditionQueue, PendingCounterMove,
+    PendingCounterMoveQueue, PendingCounterPostAction, PendingCounterRemoval,
     PendingCounterRemovalInFlight, PendingCounterRemovalQueue, PendingEffectResolutionEvent,
     PendingEffectResolved, WaitingFor,
 };
@@ -2683,6 +2687,9 @@ pub(crate) fn remove_counter_optional_is_infeasible(
     let Effect::RemoveCounter { counter_type, .. } = &ability.effect else {
         return false;
     };
+    if removal_owns_optional_choice(ability) {
+        return false;
+    }
     // The resolver's own recipient binding: a mass population, a tracked set,
     // or the chosen/anaphoric targets.
     let targets = counter_removal_targets(state, ability);
@@ -2831,23 +2838,25 @@ pub(super) fn counter_removal_targets(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> Vec<crate::types::identifiers::ObjectId> {
-    match &ability.effect {
-        // CR 122.1 + CR 115.10a + CR 608.2h: a mass removal names no target; its
-        // population is every phased-in battlefield object the filter matches,
-        // determined once, before any counter is removed. Chain-propagated object
-        // targets never narrow it (`resolved_battlefield_population_ids` does not
-        // read `ability.targets`): Oblivion Stone's removal follows a Destroy node.
-        Effect::RemoveCounter {
-            scope: EffectScope::All,
-            target,
-            ..
-        } => super::resolved_battlefield_population_ids(state, ability, target),
-        Effect::RemoveCounter {
-            target:
-                target @ (TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }),
-            ..
-        } => crate::game::targeting::resolved_object_ids_for_filter(state, ability, target),
-        _ => resolve_defined_or_targets(state, ability),
+    let Effect::RemoveCounter { scope, target, .. } = &ability.effect else {
+        return resolve_defined_or_targets(state, ability);
+    };
+    match scope {
+        // CR 122.1 + CR 115.10a + CR 608.2h: Determine the population as the
+        // instruction applies. Earlier clauses' targets do not narrow it.
+        CounterRemovalScope::All | CounterRemovalScope::Among => {
+            super::resolved_battlefield_population_ids(state, ability, target)
+        }
+        CounterRemovalScope::Single => {
+            if matches!(
+                target,
+                TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+            ) {
+                crate::game::targeting::resolved_object_ids_for_filter(state, ability, target)
+            } else {
+                resolve_defined_or_targets(state, ability)
+            }
+        }
     }
 }
 
@@ -3802,59 +3811,43 @@ pub fn resolve_remove(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    // CR 107.1c + CR 608.2d: "remove any number of counters" and "remove up to N
-    // counters" are resolution-time interactive choices; the parser encodes them
-    // as `UpTo { Fixed{-1} }` and `UpTo { N }`. Discriminate on the peel FLAG
-    // (never on the scalar): if the count wrapper is present, route to the
-    // interactive per-type selection. The board-derived per-type `available`
-    // counts ARE the legal domain (each type 0..=available; total 0..=Σ, incl.
-    // zero, CR 107.1c), further capped at N for "up to N" — see
-    // `remove_counter_choice_cap`. Resolving the scalar here would collapse into
-    // the non-interactive branch below and skip the player's choice.
-    if let Effect::RemoveCounter {
-        count,
+    let Effect::RemoveCounter {
         counter_type,
+        count,
+        scope,
         ..
     } = &ability.effect
-    {
-        if let (max, true) = count.peel_up_to() {
-            let max_total = remove_counter_choice_cap(state, max, ability);
-            return resolve_remove_interactive(
-                state,
-                ability,
-                counter_type.clone(),
-                max_total,
-                events,
-            );
-        }
-    }
-
-    let (counter_type, raw_count, scope) = match &ability.effect {
-        Effect::RemoveCounter {
-            counter_type,
-            count,
-            scope,
-            ..
-        } => {
-            // CR 122.1: Resolve the count against game state so dynamic amounts
-            // compose — "remove that many +1/+1 counters" (Protean Hydra class)
-            // picks up the prevented-damage amount via `EventContextAmount`.
-            // The `-1` "remove all" sentinel survives resolution as `Fixed{-1}`
-            // and is keyed off `< 0` below, exactly as before.
-            let resolved =
-                crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
-            (counter_type.clone(), resolved, *scope)
-        }
-        _ => (Some(CounterType::Plus1Plus1), 1, EffectScope::Single),
+    else {
+        return Err(EffectError::InvalidParam("expected counter removal".into()));
     };
+    let scope = *scope;
+    // CR 107.1c + CR 608.2d: UpTo preserves the chooser's election even
+    // when the evaluated maximum is zero.
+    if let (max, true) = count.peel_up_to() {
+        let max_total = remove_counter_choice_cap(state, max, ability);
+        return resolve_remove_interactive(
+            state,
+            ability,
+            scope,
+            counter_type.clone(),
+            max_total,
+            events,
+        );
+    }
+    if scope == CounterRemovalScope::Among {
+        return Err(EffectError::InvalidParam(
+            "from-among counter removal requires an up-to count".into(),
+        ));
+    }
+    let raw_count = crate::game::quantity::resolve_quantity_with_targets(state, count, ability);
 
     let targets = counter_removal_targets(state, ability);
     let mut remaining = VecDeque::new();
     for obj_id in targets {
         // Build the list of (counter_type, count) pairs to remove.
-        let removals: Vec<(CounterType, u32)> = if let Some(counter_type) = &counter_type {
+        let removals: Vec<(CounterType, u32)> = if let Some(counter_type) = counter_type {
             let available = counter_count(state, obj_id, counter_type);
-            if available == 0 && scope == EffectScope::All {
+            if available == 0 && scope == CounterRemovalScope::All {
                 // CR 609.3: removing a counter from an object that has none of
                 // that kind is impossible, so a mass removal ("remove a -1/-1
                 // counter from each creature you control") queues a row only for
@@ -3927,6 +3920,7 @@ pub fn resolve_remove(
         total,
         applied_total: 0,
         in_flight: None,
+        result_producer: counter_removal_producer(state, ability)?,
     });
     drain_pending_counter_removals(state, events);
 
@@ -3937,7 +3931,7 @@ pub fn resolve_remove(
 ///
 /// `obj.counters` is a `HashMap`, whose iteration order changes from run to
 /// run, and the printed instruction fixes no order among the kinds a
-/// remove-all removes. A mass removal (`EffectScope::All`) or a remove-all
+/// remove-all removes. A mass removal (`CounterRemovalScope::All`) or a remove-all
 /// (`raw_count < 0`) walks the kinds in `CounterType` order so the event order
 /// is deterministic. A finite untyped single removal ("remove a counter from
 /// target permanent", Thrull Parasite) is not remove-all processing: CR 608.2d
@@ -3945,10 +3939,10 @@ pub fn resolve_remove(
 /// kind its budget removes, and its kinds are left as read.
 fn order_untyped_removal_kinds(
     counters: &mut [(CounterType, u32)],
-    scope: EffectScope,
+    scope: CounterRemovalScope,
     raw_count: i32,
 ) {
-    if scope == EffectScope::All || raw_count < 0 {
+    if scope == CounterRemovalScope::All || raw_count < 0 {
         counters.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     }
 }
@@ -3973,83 +3967,148 @@ fn remove_counter_choice_cap(
 }
 
 /// CR 608.2c + CR 608.2h: publish how many counters an interactive removal
-/// removed, for both "this way" channels a later instruction can read: the
+/// removed. Keep both legacy "this way" channels available: the
 /// `EventContextAmount` count ("create that many", Tetravus) and the
 /// `PreviousEffectAmount` amount ("for each counter removed this way", Hex
-/// Parasite). A removal that paused for the controller's choice finishes after
-/// the chain walker's own amount stamp has already run, so the removal itself
-/// is the authority for its result.
-fn publish_counter_removal_total(state: &mut GameState, total: u32) {
+/// Parasite). A named producer also publishes the settled amount to
+/// its pinned occurrence for readers later in the same resolution.
+pub(super) fn publish_counter_removal_total(
+    state: &mut GameState,
+    total: u32,
+    producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
+) {
     let total = crate::game::arithmetic::u32_to_i32_saturating(total);
     state.last_effect_count = Some(total);
     state.last_effect_amount = Some(total);
+    if let Some((occurrence, id)) = producer {
+        super::publish_instruction_result(state, occurrence, id, InstructionResult::Amount(total))
+            .expect("settled counter removal publishes once to its pinned occurrence");
+    }
 }
 
-/// CR 107.1c + CR 608.2d: Resolve "remove any number of counters from [source]"
-/// and "remove up to N counters from [source]" as a resolution-time interactive
-/// choice. Derives the public per-type counter budget from the single removal
-/// source (the ability's target for Rhys, the Evermore and Hex Parasite;
-/// `SelfRef` for Tetravus) and raises `WaitingFor::RemoveCountersChoice` so the
-/// controller picks any per-type subset (0..=available, incl. the empty set)
-/// totalling at most `max_total` when the removal is capped. When no counters
-/// are available, or the cap is zero, the only legal selection is empty, so we
-/// resolve immediately with a published total of 0 (CR 608.2h) and no prompt.
-///
-/// ponytail: single-source only — multi-source "from among" removals (Galloping
-/// Lizrog, Eventide's Shadow) are out of scope and keep hitting the parser's
-/// existing paths.
+fn counter_removal_producer(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Result<Option<(ReturnResultOccurrenceId, ReturnResultId)>, EffectError> {
+    match ability.declares_return_result {
+        Some(InstructionResultDeclaration::Amount(id)) => state
+            .active_return_result_occurrence
+            .map(|occurrence| Some((occurrence, id)))
+            .ok_or_else(|| EffectError::MissingParam("counter removal result occurrence".into())),
+        Some(
+            InstructionResultDeclaration::ZoneChanges(_)
+            | InstructionResultDeclaration::Choice { .. },
+        )
+        | None => Ok(None),
+    }
+}
+
+/// CR 608.2d: The distribution answer is the player's resolution-time choice, including the choice to remove nothing.
+pub(crate) fn removal_owns_optional_choice(ability: &ResolvedAbility) -> bool {
+    ability.optional
+        && ability.optional_for.is_none()
+        && ability.optional_player.is_none()
+        && matches!(&ability.effect, Effect::RemoveCounter {
+            scope: CounterRemovalScope::Among, count, ..
+        } if count.peel_up_to().1)
+}
+
+/// CR 122.1 + CR 101.2: Counter kinds on the object that can be chosen for removal.
+pub(crate) fn removable_counter_entries<'a>(
+    state: &'a GameState,
+    object: &'a GameObject,
+    counter_type: &'a CounterMatch,
+) -> impl Iterator<Item = (&'a CounterType, u32)> + 'a {
+    object.counters.iter().filter_map(move |(kind, &count)| {
+        (count > 0
+            && counter_type.matches(kind)
+            && !counter_removal_blocked(state, object.id, kind))
+        .then_some((kind, count))
+    })
+}
+
+/// CR 122.1 + CR 608.2h: Public, removable counter budgets on the chosen objects.
+pub(crate) fn counter_removal_budgets(
+    state: &GameState,
+    objects: impl IntoIterator<Item = ObjectId>,
+    counter_type: &CounterMatch,
+) -> Vec<CounterRemovalBudget> {
+    let mut seen = HashSet::new();
+    objects
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .filter_map(|object_id| {
+            let object = state.objects.get(&object_id)?;
+            let mut counters: Vec<_> = removable_counter_entries(state, object, counter_type)
+                .map(|(kind, count)| (kind.clone(), count))
+                .collect();
+            if counters.is_empty() {
+                return None;
+            }
+            counters.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            Some(CounterRemovalBudget {
+                object_id,
+                counters,
+            })
+        })
+        .collect()
+}
+
+/// CR 608.2d + CR 101.2: Rebuild the parked offer after rehydration.
+/// The saved rows identify the objects chosen when the instruction suspended.
+/// An empty offer still accepts an elected zero through the continuation.
+pub(crate) fn restore_counter_removal_choice(state: &mut GameState) {
+    let WaitingFor::RemoveCountersChoice {
+        available,
+        pending_effect,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let Effect::RemoveCounter { counter_type, .. } = &pending_effect.effect else {
+        return;
+    };
+    let counter_type = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let budgets = counter_removal_budgets(
+        state,
+        available.iter().map(|budget| budget.object_id),
+        &counter_type,
+    );
+    if let WaitingFor::RemoveCountersChoice { available, .. } = &mut state.waiting_for {
+        *available = budgets;
+    }
+}
+
+/// CR 107.1c + CR 608.2d: The controller chooses a distribution within the
+/// public budgets and the total cap fixed as the instruction is applied.
 fn resolve_remove_interactive(
     state: &mut GameState,
     ability: &ResolvedAbility,
+    scope: CounterRemovalScope,
     counter_type: Option<CounterType>,
     max_total: Option<u32>,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let Some(source_id) = resolve_defined_or_targets(state, ability)
-        .into_iter()
-        .next()
-    else {
-        // No legal source (target left the battlefield, etc.) — finish cleanly.
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
+    let targets = counter_removal_targets(state, ability);
+    let limit = match scope {
+        CounterRemovalScope::Single => 1,
+        CounterRemovalScope::All | CounterRemovalScope::Among => targets.len(),
     };
-
-    // CR 122.1: derive the public per-type counts on the source, honoring the
-    // effect's counter-type filter (`Some` → that single type; `None` → every
-    // type present, e.g. Rhys "any number of counters").
-    let available: Vec<(CounterType, u32)> = state
-        .objects
-        .get(&source_id)
-        .map(|obj| {
-            obj.counters
-                .iter()
-                .filter(|(ct, &v)| {
-                    v > 0 && counter_type.as_ref().is_none_or(|filter| filter == *ct)
-                })
-                .map(|(ct, &v)| (ct.clone(), v))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    // CR 608.2d: "up to N" bounds the total across every kind; the per-kind
-    // bounds stay the counters actually there. Publishing the cap already
-    // bounded by what is available keeps every consumer on one number.
+    let counter_type = counter_type.map_or(CounterMatch::Any, CounterMatch::OfType);
+    let available = counter_removal_budgets(state, targets.into_iter().take(limit), &counter_type);
     let available_total = available
         .iter()
+        .flat_map(|budget| &budget.counters)
         .fold(0u32, |total, (_, count)| total.saturating_add(*count));
     let max_total = max_total.map(|cap| cap.min(available_total));
+    let result_producer = counter_removal_producer(state, ability)?;
 
-    // CR 107.1c: "any number" includes zero — an empty board (or an "up to 0"
-    // cap, Hex Parasite with X = 0) means the only legal choice is the empty
-    // set. Resolve without a prompt and publish 0 so a downstream "create that
-    // many" / "for each counter removed this way" rider reads 0, not a stale
-    // count.
-    if available.is_empty() || max_total == Some(0) {
-        publish_counter_removal_total(state, 0);
+    let optional = removal_owns_optional_choice(ability);
+    if !optional && (available.is_empty() || max_total == Some(0)) {
+        publish_counter_removal_total(state, 0, result_producer);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -4060,93 +4119,113 @@ fn resolve_remove_interactive(
 
     state.waiting_for = WaitingFor::RemoveCountersChoice {
         player: ability.controller,
-        source_id,
-        counter_type,
         available,
         max_total,
+        optionality: if optional {
+            crate::game::play_trace::AnswerOptionality::Optional
+        } else {
+            crate::game::play_trace::AnswerOptionality::Mandatory
+        },
+        result_producer,
         pending_effect: Box::new(ability.clone()),
     };
     Ok(())
 }
 
-/// CR 107.1c: Validate a submitted "remove any number of counters" selection
-/// against the per-type `available` budget and return the total requested.
-///
-/// Shared single authority for the per-type constraints of both the effect-path
-/// handler (`RemoveCountersChoice`) and the cost-path handler
-/// (`handle_remove_counter_distribution_for_cost`, which projects its per-object
-/// distribution to per-type first). Enforces: every selected type exists in
-/// `available`, per entry `count <= available[type]`, positive counts, and no
-/// duplicate type. The empty selection (remove zero) is legal, and omitting an
-/// available type is legal.
+/// Validate cost and effect distributions against the same per-object, per-type budget.
 pub(crate) fn validate_counter_selection(
-    available: &[(CounterType, u32)],
-    selections: &[CounterRemoveChoice],
+    available: &[CounterRemovalBudget],
+    selections: &[CounterCostChoice],
 ) -> Result<u32, EffectError> {
+    let budgets: HashMap<_, _> = available
+        .iter()
+        .flat_map(|budget| {
+            budget
+                .counters
+                .iter()
+                .map(move |(kind, count)| ((budget.object_id, kind), *count))
+        })
+        .collect();
     let mut seen = HashSet::new();
     let mut total = 0u32;
-    for selection in selections {
-        if selection.count == 0 {
+    for row in selections {
+        let key = (row.object_id, &row.counter_type);
+        if row.count == 0 {
             return Err(EffectError::InvalidParam(
-                "counter removal selections must have positive counts".to_string(),
+                "counter removal selections must have positive counts".into(),
             ));
         }
-        if !seen.insert(selection.counter_type.clone()) {
+        if !seen.insert(key) {
             return Err(EffectError::InvalidParam(
-                "counter removal selections must have distinct counter types".to_string(),
+                "counter removal selections must have distinct object and counter type pairs"
+                    .into(),
             ));
         }
-        let available_count = available
-            .iter()
-            .find(|(ct, _)| *ct == selection.counter_type)
-            .map(|(_, count)| *count)
-            .unwrap_or(0);
-        if selection.count > available_count {
+        if row.count > budgets.get(&key).copied().unwrap_or(0) {
             return Err(EffectError::InvalidParam(
-                "counter removal request exceeds available counters".to_string(),
+                "counter removal request exceeds available counters".into(),
             ));
         }
-        total = total.saturating_add(selection.count);
+        total = total.checked_add(row.count).ok_or_else(|| {
+            EffectError::InvalidParam("counter removal total exceeds the supported amount".into())
+        })?;
     }
     Ok(total)
 }
 
-/// CR 107.1c + CR 608.2d: Validate a submitted `RemoveCountersChoice` answer
-/// and park the per-type removals in the typed `CounterRemovals` frame for
-/// `drain_pending_counter_removals` to apply. Beyond the shared per-kind
-/// constraints, a capped "remove up to N counters" prompt refuses a selection
-/// totalling more than its `max_total`. Mirrors
-/// `validate_and_queue_counter_move_distribution` so the `apply()` handler stays
-/// a thin dispatcher.
 pub(crate) fn validate_and_queue_counter_removal(
     state: &mut GameState,
-    selections: &[CounterRemoveChoice],
-    source_id: ObjectId,
-    available: &[(CounterType, u32)],
+    response: &CounterRemovalResponse,
+    available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    optionality: AnswerOptionality,
     pending_effect: &ResolvedAbility,
+    result_producer: Option<(ReturnResultOccurrenceId, ReturnResultId)>,
 ) -> Result<(), EffectError> {
+    let selections = match (response, optionality) {
+        (CounterRemovalResponse::Decline, AnswerOptionality::Optional) => &[][..],
+        (CounterRemovalResponse::Decline, AnswerOptionality::Mandatory) => {
+            return Err(EffectError::InvalidParam(
+                "counter removal cannot be declined".into(),
+            ));
+        }
+        (CounterRemovalResponse::Remove(rows), _) => rows.as_slice(),
+    };
     let total = validate_counter_selection(available, selections)?;
     if max_total.is_some_and(|cap| total > cap) {
         return Err(EffectError::InvalidParam(
-            "counter removal request exceeds the most counters the effect may remove".to_string(),
+            "counter removal request exceeds the most counters the effect may remove".into(),
         ));
     }
-    let remaining: VecDeque<PendingCounterRemoval> = selections
-        .iter()
-        .map(|s| PendingCounterRemoval {
-            object_id: source_id,
-            counter_type: s.counter_type.clone(),
-            count: s.count,
-        })
-        .collect();
+
+    // CR 118.12: The elected payment is independent of the settled counter total.
+    if optionality == AnswerOptionality::Optional && pending_effect.sub_ability.is_some() {
+        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+            frame
+                .pending
+                .chain
+                .set_optional_effect_performed_recursive(matches!(
+                    response,
+                    CounterRemovalResponse::Remove(_)
+                ));
+        }
+    }
+
     state.push_counter_removals(PendingCounterRemovalQueue {
-        remaining,
+        remaining: selections
+            .iter()
+            .map(|row| PendingCounterRemoval {
+                object_id: row.object_id,
+                counter_type: row.counter_type.clone(),
+                count: row.count,
+            })
+            .collect(),
         effect_kind: EffectKind::from(&pending_effect.effect),
         source_ability_id: pending_effect.source_id,
         total,
         applied_total: 0,
         in_flight: None,
+        result_producer,
     });
     Ok(())
 }
@@ -4210,7 +4289,8 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
             // CR 608.2h: ordering invariant — stamp the actual removed total before the
             // terminating EffectResolved (and thus before the continuation drains).
             let applied_total = queue.applied_total;
-            publish_counter_removal_total(state, applied_total);
+            let producer = queue.result_producer;
+            publish_counter_removal_total(state, applied_total, producer);
             let queue = state
                 .take_active_counter_removals()
                 .expect("settled counter-removals queue must own the active frame")
@@ -4245,6 +4325,115 @@ pub(crate) fn drain_pending_counter_removals(state: &mut GameState, events: &mut
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn counter_removal_invalid_distributions_preserve_prompt_and_counters() {
+        let mut state = GameState::new_two_player(1);
+        let left = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Left".into(),
+            Zone::Battlefield,
+        );
+        let right = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Right".into(),
+            Zone::Battlefield,
+        );
+        let row = |object_id, count| CounterCostChoice {
+            object_id,
+            counter_type: CounterType::Plus1Plus1,
+            count,
+        };
+        for (id, count) in [(left, u32::MAX), (right, 2)] {
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .counters
+                .insert(CounterType::Plus1Plus1, count);
+        }
+        let budgets = counter_removal_budgets(&state, [left, right], &CounterMatch::Any);
+        let ability = make_counter_ability(
+            Effect::RemoveCounter {
+                counter_type: None,
+                count: QuantityExpr::UpTo {
+                    max: Box::new(QuantityExpr::Fixed { value: 3 }),
+                },
+                target: TargetFilter::Any,
+                scope: CounterRemovalScope::Among,
+            },
+            left,
+        );
+        let wrong_type = CounterCostChoice {
+            counter_type: CounterType::Loyalty,
+            ..row(left, 1)
+        };
+        let cases = [
+            (CounterRemovalResponse::Decline, "cannot be declined"),
+            (
+                CounterRemovalResponse::Remove(vec![row(ObjectId(u64::MAX), 1)]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![wrong_type]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(right, 3)]),
+                "available counters",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 0)]),
+                "positive counts",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 1), row(left, 1)]),
+                "distinct object and counter type",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, u32::MAX), row(right, 1)]),
+                "supported amount",
+            ),
+            (
+                CounterRemovalResponse::Remove(vec![row(left, 2), row(right, 2)]),
+                "most counters",
+            ),
+        ];
+        state.waiting_for = WaitingFor::RemoveCountersChoice {
+            player: PlayerId(0),
+            available: budgets.clone(),
+            max_total: Some(3),
+            optionality: Default::default(),
+            result_producer: None,
+            pending_effect: Box::new(ability),
+        };
+        let prompt = state.waiting_for.clone();
+        let before = [left, right].map(|id| counter_count(&state, id, &CounterType::Plus1Plus1));
+        for (response, message) in cases {
+            let error = crate::game::engine::apply(
+                &mut state,
+                PlayerId(0),
+                GameAction::ChooseCountersToRemove { response },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            assert_eq!(state.waiting_for, prompt);
+            assert_eq!(
+                [left, right].map(|id| counter_count(&state, id, &CounterType::Plus1Plus1)),
+                before
+            );
+            assert!(state.active_counter_removals().is_none());
+        }
+        assert_eq!(
+            validate_counter_selection(&budgets, &[row(left, 1), row(right, 2)]).unwrap(),
+            3
+        );
+        assert_eq!(validate_counter_selection(&budgets, &[]).unwrap(), 0);
+    }
+
     use crate::types::ability::{ContinuousModification, StaticCondition};
     use crate::types::counter::CounterMatch;
     use crate::types::game_state::TransientContinuousEffectBindings;
@@ -6378,7 +6567,7 @@ mod tests {
                     counter_type: Some(CounterType::Plus1Plus1),
                     count: QuantityExpr::Fixed { value: 3 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 obj_id,
             ),
@@ -7815,16 +8004,19 @@ mod tests {
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -7833,16 +8025,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("production removal choice creates its first replacement prompt");
@@ -7944,7 +8138,7 @@ mod tests {
                 counter_type: Some(CounterType::Minus1Minus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All,
             },
             vec![],
             ids[0],
@@ -8090,16 +8284,19 @@ mod tests {
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -8107,16 +8304,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("production removal choice creates its first replacement prompt");
@@ -8196,16 +8395,19 @@ mod tests {
         install_counter_removal_optional_replacement(&mut state);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            available: vec![crate::types::game_state::CounterRemovalBudget {
+                object_id: source_id,
+                counters: vec![(CounterType::Plus1Plus1, 1), (charge.clone(), 1)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(make_counter_ability(
                 Effect::RemoveCounter {
                     counter_type: None,
                     count: QuantityExpr::Fixed { value: -1 },
                     target: TargetFilter::Any,
-                    scope: crate::types::ability::EffectScope::Single,
+                    scope: CounterRemovalScope::Single,
                 },
                 source_id,
             )),
@@ -8213,16 +8415,18 @@ mod tests {
         apply_as_current(
             &mut state,
             GameAction::ChooseCountersToRemove {
-                selections: vec![
-                    CounterRemoveChoice {
+                response: CounterRemovalResponse::Remove(vec![
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: CounterType::Plus1Plus1,
                         count: 1,
                     },
-                    CounterRemoveChoice {
+                    CounterCostChoice {
+                        object_id: source_id,
                         counter_type: charge.clone(),
                         count: 1,
                     },
-                ],
+                ]),
             },
         )
         .expect("first removal creates its replacement prompt");
@@ -9619,6 +9823,8 @@ mod tests {
             .counters
             .insert(CounterType::Stun, 2);
 
+        assert!(counter_removal_budgets(&state, [target], &CounterMatch::Any).is_empty());
+
         let mut events = Vec::new();
         remove_counter_with_replacement(&mut state, target, CounterType::Stun, 1, &mut events);
 
@@ -10687,15 +10893,15 @@ mod tests {
 
         for read in &read_orders {
             let mut mass_finite = read.clone();
-            order_untyped_removal_kinds(&mut mass_finite, EffectScope::All, 1);
+            order_untyped_removal_kinds(&mut mass_finite, CounterRemovalScope::All, 1);
             assert_eq!(mass_finite, sorted, "mass finite from {read:?}");
 
             let mut single_remove_all = read.clone();
-            order_untyped_removal_kinds(&mut single_remove_all, EffectScope::Single, -1);
+            order_untyped_removal_kinds(&mut single_remove_all, CounterRemovalScope::Single, -1);
             assert_eq!(single_remove_all, sorted, "single remove-all from {read:?}");
 
             let mut single_finite = read.clone();
-            order_untyped_removal_kinds(&mut single_finite, EffectScope::Single, 1);
+            order_untyped_removal_kinds(&mut single_finite, CounterRemovalScope::Single, 1);
             assert_eq!(&single_finite, read, "single finite keeps {read:?}");
         }
     }

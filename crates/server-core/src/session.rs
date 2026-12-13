@@ -3073,6 +3073,7 @@ pub fn generate_player_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::types::game_state::CounterRemovalResponse;
     use std::collections::{BTreeMap, BTreeSet};
 
     use engine::ai_support::legal_actions_for_viewer;
@@ -8244,7 +8245,7 @@ mod tests {
             Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
         };
         use engine::types::counter::CounterType;
-        use engine::types::game_state::{CounterRemoveChoice, GameState, WaitingFor};
+        use engine::types::game_state::{CounterCostChoice, GameState, WaitingFor};
         use engine::types::identifiers::CardId;
         use engine::types::zones::Zone;
 
@@ -8270,7 +8271,7 @@ mod tests {
                 counter_type: None,
                 count: QuantityExpr::up_to(QuantityExpr::Fixed { value: -1 }),
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             },
             vec![TargetRef::Object(bearer)],
             bearer,
@@ -8279,10 +8280,13 @@ mod tests {
         state.priority_player = PlayerId(0);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id: bearer,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 3)],
+            available: vec![engine::types::game_state::CounterRemovalBudget {
+                object_id: bearer,
+                counters: vec![(CounterType::Plus1Plus1, 3)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(pending),
         };
         mgr.try_session(&code).unwrap().state = state;
@@ -8291,10 +8295,11 @@ mod tests {
         // candidate set ({[], remove-all}) but is legal under the engine's
         // structural validation.
         let intermediate_removal = GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: bearer,
                 counter_type: CounterType::Plus1Plus1,
                 count: 2,
-            }],
+            }]),
         };
         let session = mgr.try_session(&code).unwrap();
         let (candidates, _, _) = engine_legal_actions_full(&session.state);
