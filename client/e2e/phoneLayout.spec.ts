@@ -59,7 +59,7 @@ async function startRoll(page: Page, seats: number): Promise<void> {
   await page.addInitScript((playerCount) => {
     // The match seed is drawn from Math.random, as are the menu's particles: one constant pins the seed however many
     // draws come before it, and this one rolls no tie at these seat counts, so every seat's die is shown.
-    Math.random = () => 0.25;
+    Math.random = () => 0.5;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
@@ -178,11 +178,22 @@ for (const { width, height } of PHONES) {
         for (const die of items) die.querySelector("span")!.textContent = "W".repeat(20);
         return items.map((die) => {
           const { left, right, top, bottom } = die.getBoundingClientRect();
-          return { inside: left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight, middle: (top + bottom) / 2 };
+          const name = die.querySelector("span")!;
+          return {
+            inside: left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight,
+            middle: (top + bottom) / 2,
+            overflow: getComputedStyle(name).textOverflow,
+            cut: name.scrollWidth > name.clientWidth,
+          };
         });
       });
       expect(dice.every((die) => die.inside)).toBe(true);
-      if (height < 500) for (const die of dice) expect(Math.abs(die.middle - dice[0].middle)).toBeLessThan(2);
+      if (height < 500) for (const die of dice) {
+        expect(Math.abs(die.middle - dice[0].middle)).toBeLessThan(2);
+        expect(die.overflow).toBe("ellipsis");
+        // Four shares are narrower than the name, so it ends in the ellipsis.
+        if (seats === 4) expect(die.cut).toBe(true);
+      }
     });
 
     test("the opening-hand prompt keeps its buttons on screen at 44px", async ({ page }) => {
@@ -311,18 +322,25 @@ for (const { width, height } of PHONES) {
 }
 
 // Below the gate sizes, the four top-right buttons (with an account) start 184px in from the right edge: the social
-// links stay left of them. From 360px that includes the 8px a link's 44px tap area reaches past its face.
-for (const { width, reach } of [{ width: 320, reach: 0 }, { width: 360, reach: 8 }]) {
+// links stay left of them, and get no larger tap area that would reach over a neighbour 2px away.
+for (const width of [320, 360]) {
   test.describe(`phone ${width}px wide`, () => {
     test.use({ viewport: { width, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-    test("the social links keep their spacing, clear of the top-right buttons", async ({ page }) => {
+    test("the social links keep their spacing, their own taps and clear of the top-right buttons", async ({ page }) => {
       await page.route("**/card-data.json", (route) => route.fulfill({ json: {} }));
       await page.goto("/");
       const sponsor = page.getByRole("link", { name: "Sponsor", exact: true });
       await expect(sponsor).toBeVisible();
-      await expect.poll(async () => { const box = (await sponsor.boundingBox())!; return box.x + box.width + reach; })
+      await expect.poll(async () => { const box = (await sponsor.boundingBox())!; return box.x + box.width; })
         .toBeLessThanOrEqual(width - 184);
+      // A finger just inside either edge of a link's face lands on that link.
+      const links = page.getByRole("link", { name: /^(GitHub|Discord|Ko-fi|Sponsor)$/ });
+      await expect(links).toHaveCount(4);
+      expect(await links.evaluateAll((all) => all.map((link) => {
+        const { left, right, top, height } = link.getBoundingClientRect();
+        return [left + 1, right - 1].every((x) => link.contains(document.elementFromPoint(x, top + height / 2)));
+      }))).toEqual([true, true, true, true]);
     });
   });
 }
