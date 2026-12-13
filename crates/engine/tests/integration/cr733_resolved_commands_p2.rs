@@ -359,6 +359,9 @@ fn apply_semantic_command(state: &mut GameState, command: &ResolvedRulesCommand)
         ResolvedRulesCommand::StackRemoval(command) => {
             engine::game::stack::apply_resolved_stack_removal(state, command.as_ref()).unwrap();
         }
+        // A private look changes only per-viewer knowledge; replay applies no
+        // game-state mutation for it.
+        ResolvedRulesCommand::PrivateLook(_) => {}
     }
 }
 
@@ -461,6 +464,7 @@ fn exact_mana_spend_rejects_a_second_removal() {
             | ResolvedRulesCommand::StackPush(_)
             | ResolvedRulesCommand::StackEntryFinalize(_)
             | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
+            | ResolvedRulesCommand::PrivateLook(_)
             | ResolvedRulesCommand::StackRemoval(_) => apply_semantic_command(&mut replay, command),
         }
     }

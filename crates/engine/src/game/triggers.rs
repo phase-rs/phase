@@ -16053,8 +16053,7 @@ fn assign_pending_trigger_entry_ability(
         return false;
     };
     // trigger_event may be None for state triggers (CR 603.8) which trigger on
-    // a game state condition rather than an event. Handle gracefully.
-    let trigger_event = trigger_event;
+    // a game state condition rather than an event; every use below is optional.
 
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential

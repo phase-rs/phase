@@ -1918,6 +1918,9 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // The Undo window is local-checkpoint bookkeeping; the browser-local adapter reads it from
     // the authoritative state (`local_game_position`), so no viewer projection carries it.
     filtered.undo_window = 0;
+    // Same authority-only bookkeeping: the completed-round witness is read from
+    // the authoritative state by the Undo boundary scan, never by a viewer.
+    filtered.priority_rounds_completed = 0;
     // Resolve All consent's frozen authority and priority restoration snapshot
     // are server-private. The public WaitingFor state is sufficient to render
     // the current consent or ready status.

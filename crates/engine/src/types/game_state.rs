@@ -48013,6 +48013,8 @@ impl GameState {
         clone.priority_windows_opened = 0;
         // Monotone Undo-window counter, not game position.
         clone.undo_window = 0;
+        // Monotone completed-priority-round witness, not game position.
+        clone.priority_rounds_completed = 0;
         clone.next_timestamp = 0;
         clone.next_object_id = 0;
         clone.next_spell_announcement = 0;

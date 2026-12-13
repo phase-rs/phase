@@ -10,7 +10,8 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::undo_window::{
-    admit_undo_checkpoint, crossed_boundary, UndoBoundary, UndoCheckpointRefusal,
+    admit_turn_checkpoint, admit_undo_checkpoint, crossed_boundary, UndoBoundary,
+    UndoCheckpointRefusal,
 };
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -559,10 +560,15 @@ fn a_round_completing_pass_closes_the_window_even_when_the_endpoints_match() {
     );
     assert_priority(&runner, P0);
     assert_eq!(runner.state().phase, Phase::CombatDamage);
+    // Reach guard: every endpoint the pre-witness scan compared (phase, pass
+    // records, acting player, stack) is unchanged, so only the completed-round
+    // witness distinguishes the endpoints.
+    assert!(before.priority_passes.is_empty() && runner.state().priority_passes.is_empty());
+    assert_eq!(before.phase, runner.state().phase);
     assert_eq!(
         crossed_boundary(&before, runner.state(), journal_start),
-        None,
-        "reach guard: the endpoints alone show no boundary"
+        Some(UndoBoundary::PriorityPassed),
+        "reach guard: the completed-round witness carries the boundary"
     );
     assert_eq!(
         runner.state().undo_window,
@@ -947,7 +953,7 @@ fn a_turn_restore_crosses_closed_windows_but_a_step_back_does_not() {
         admit_undo_checkpoint(&installed, &checkpoint),
         Err(UndoCheckpointRefusal::WindowClosed)
     );
-    assert_eq!(admit_undo_checkpoint(&installed, &checkpoint), Ok(()));
+    assert_eq!(admit_turn_checkpoint(&installed, &checkpoint), Ok(()));
     let mut other_game = checkpoint;
     other_game.game_number += 1;
     assert_eq!(
@@ -956,3 +962,115 @@ fn a_turn_restore_crosses_closed_windows_but_a_step_back_does_not() {
     );
 }
 
+/// CR 701.23a + CR 701.20e: a scoped group search shows the candidates only
+/// to the searching player. They must never enter the public reveal sets
+/// (opponents and spectators would read them there), and the look journals a
+/// private-look boundary so Undo cannot step back across it.
+#[test]
+fn a_scoped_search_look_is_private_and_closes_the_window() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::game::visibility::{
+        filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+    };
+    use engine::types::resolved_commands::ResolvedRulesCommand;
+
+    let mut scenario = main_phase();
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let spell = scenario.add_real_card(P0, "Scheming Symmetry", Zone::Hand, db);
+    let swamp = scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
+    scenario.with_library_top(P0, &["Forest", "Forest", "Forest", "Forest"]);
+    scenario.with_library_top(P1, &["Forest", "Forest", "Forest", "Forest"]);
+    let mut runner = scenario.build();
+    let tap = tap_for_mana(&runner, swamp);
+    runner.act(tap).expect("tap the Swamp for {B}");
+    let card_id = runner.state().objects[&spell].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        },
+    );
+    act(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        },
+    );
+    drive(&mut runner, |waiting_for| {
+        matches!(waiting_for, WaitingFor::SearchChoice { .. })
+    });
+    let WaitingFor::SearchChoice {
+        player: searcher,
+        cards: candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("reach guard: a search prompt is open");
+    };
+    let searcher = *searcher;
+    let candidates = candidates.clone();
+    assert!(
+        !candidates.is_empty(),
+        "reach guard: candidates were offered"
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .any(|entry| {
+                matches!(
+                    &entry.command,
+                    Some(ResolvedRulesCommand::PrivateLook(look))
+                        if look.player == searcher
+                            && candidates.iter().all(|c| look.card_ids.contains(c))
+                )
+            }),
+        "reach guard: the scoped look journaled a private look for {searcher:?}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|c| !runner.state().revealed_cards.contains(c)
+                && !runner.state().public_revealed_cards.contains(c)),
+        "scoped candidates must not enter either public reveal set"
+    );
+    let other = if searcher == P0 { P1 } else { P0 };
+    for name in [
+        filter_state_for_viewer(runner.state(), other)
+            .objects
+            .iter()
+            .filter(|(id, _)| candidates.contains(id))
+            .map(|(_, object)| object.name.clone())
+            .collect::<Vec<_>>(),
+        filter_state_for_unseated_viewer(runner.state())
+            .objects
+            .iter()
+            .filter(|(id, _)| candidates.contains(id))
+            .map(|(_, object)| object.name.clone())
+            .collect::<Vec<_>>(),
+    ] {
+        assert_eq!(name.len(), candidates.len());
+        assert!(
+            name.iter().all(|n| n == HIDDEN_CARD_NAME),
+            "non-searching viewers must see hidden cards, got {name:?}"
+        );
+    }
+    let own = filter_state_for_viewer(runner.state(), searcher);
+    assert!(
+        candidates
+            .iter()
+            .all(|c| own.objects[c].name != HIDDEN_CARD_NAME),
+        "the searching player sees the real candidates"
+    );
+}

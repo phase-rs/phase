@@ -152,7 +152,6 @@ pub enum UndoCheckpointRefusal {
     WindowClosed,
 }
 
-
 /// Which kind of local rewind the client is requesting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LocalRewind {
@@ -168,11 +167,30 @@ pub fn admit_undo_checkpoint(
     installed: &LocalCheckpointBoundary,
     checkpoint: &LocalCheckpointBoundary,
 ) -> Result<(), UndoCheckpointRefusal> {
-    if !checkpoint.playable || checkpoint.game_number != installed.game_number {
-        return Err(UndoCheckpointRefusal::OutsideGame);
-    }
+    admit_same_game(installed, checkpoint)?;
     if checkpoint.undo_window != installed.undo_window {
         return Err(UndoCheckpointRefusal::WindowClosed);
+    }
+    Ok(())
+}
+
+/// Whether the debug panel may restore a turn-start checkpoint: a playable
+/// state of the same game, across any number of closed Undo windows. This is
+/// a deliberate developer rewind, not the product Undo step, so it is the
+/// one admission that does not consult the window.
+pub fn admit_turn_checkpoint(
+    installed: &LocalCheckpointBoundary,
+    checkpoint: &LocalCheckpointBoundary,
+) -> Result<(), UndoCheckpointRefusal> {
+    admit_same_game(installed, checkpoint)
+}
+
+fn admit_same_game(
+    installed: &LocalCheckpointBoundary,
+    checkpoint: &LocalCheckpointBoundary,
+) -> Result<(), UndoCheckpointRefusal> {
+    if !checkpoint.playable || checkpoint.game_number != installed.game_number {
+        return Err(UndoCheckpointRefusal::OutsideGame);
     }
     Ok(())
 }
@@ -233,20 +251,37 @@ pub(crate) fn is_reversal_barrier(
         }
         ResolvedRulesCommand::Information(info) => {
             info.edit == ResolvedInformationEdit::Reveal
-                && info.occurrences.iter().any(|occurrence| {
+                && (info.occurrences.iter().any(|occurrence| {
                     state
                         .objects
                         .get(&occurrence.object_id)
                         .is_some_and(|object| scope.covers(object.zone))
                 })
-                // CR 708.9: A face-down permanent leaving the battlefield is revealed
-                // to all players. The reveal uses Public audience + UntilZoneChange
-                // lifetime, but by the time we check, the object has moved zones.
-                // Treat any Public+UntilZoneChange reveal as a boundary since it
-                // discloses hidden information tied to the object's prior zone.
-                || (info.edit == ResolvedInformationEdit::Reveal
+                // CR 708.9: A face-down permanent leaving the battlefield is
+                // revealed to all players as it moves, so by the time this
+                // scan runs the object sits in its destination zone. A
+                // journaled public Reveal is by construction a *new*
+                // disclosure (`resolve_and_apply_information` journals only
+                // inactive-to-active transitions), so for local Undo it is a
+                // barrier regardless of destination. It is NOT a library
+                // barrier: CR 733.1's cast-reversal exception covers only
+                // cards from a library, and a battlefield/stack departure
+                // must not block cancelling the cast it paid for.
+                || (scope == HiddenZoneScope::HiddenZones
                     && info.audience == ResolvedInformationAudience::Public
-                    && info.lifetime == ResolvedInformationLifetime::UntilZoneChange)
+                    && info.lifetime == ResolvedInformationLifetime::UntilZoneChange))
+        }
+        // CR 733.1: a private look at library cards during an announcement
+        // bars cast reversal in the library scope; local Undo already
+        // treats every private look as its own boundary.
+        ResolvedRulesCommand::PrivateLook(look) => {
+            scope == HiddenZoneScope::Library
+                && look.card_ids.iter().any(|object_id| {
+                    state
+                        .objects
+                        .get(object_id)
+                        .is_some_and(|object| object.zone == Zone::Library)
+                })
         }
         ResolvedRulesCommand::ManaInsert(_)
         | ResolvedRulesCommand::ManaSpend(_)
@@ -269,16 +304,17 @@ pub(crate) fn is_reversal_barrier(
         | ResolvedRulesCommand::StackPush(_)
         | ResolvedRulesCommand::StackEntryFinalize(_)
         | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-        | ResolvedRulesCommand::StackRemoval(_)
-        | ResolvedRulesCommand::PrivateLook(_) => false,
+        | ResolvedRulesCommand::StackRemoval(_) => false,
     }
 }
-
 
 /// Whether an action counts as an Undo step (reversible action) rather than a
 /// pure bookkeeping mutation such as rearranging one's hand.
 pub fn is_undo_step(action: &crate::types::actions::GameAction) -> bool {
-    !matches!(action, crate::types::actions::GameAction::ReorderHand { .. })
+    !matches!(
+        action,
+        crate::types::actions::GameAction::ReorderHand { .. }
+    )
 }
 
 /// Preserve the hand arrangement made after a stepped-back action when restoring
@@ -286,5 +322,68 @@ pub fn is_undo_step(action: &crate::types::actions::GameAction) -> bool {
 pub fn keep_hand_arrangements(checkpoint: &mut GameState, installed: &GameState) {
     for (cp, inst) in checkpoint.players.iter_mut().zip(&installed.players) {
         cp.hand = inst.hand.clone();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::game_object::GameObject;
+    use crate::types::format::FormatConfig;
+    use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
+    use crate::types::resolved_commands::{ResolvedInformationCommand, ResolvedRulesJournal};
+
+    /// CR 708.9 + CR 733.1: a face-down permanent revealed as it leaves for
+    /// the graveyard closes local Undo (HiddenZones) but is not a library
+    /// barrier for cast reversal. A public reveal whose object is still in
+    /// the library bars both.
+    #[test]
+    fn face_down_departure_reveal_bars_local_undo_but_not_library_reversal() {
+        let mut state = GameState::new(FormatConfig::standard(), 2, 7);
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        for (id, zone) in [
+            (ObjectId(9), Zone::Graveyard),
+            (ObjectId(10), Zone::Library),
+        ] {
+            let object =
+                GameObject::new(id, CardId(1), state.players[0].id, "Mountain".into(), zone);
+            state.objects.insert(id, object);
+        }
+        let departure = ResolvedRulesCommand::Information(ResolvedInformationCommand {
+            occurrences: vec![ObjectIncarnationRef::of(ObjectId(9), 0)],
+            audience: ResolvedInformationAudience::Public,
+            lifetime: ResolvedInformationLifetime::UntilZoneChange,
+            edit: ResolvedInformationEdit::Reveal,
+            cause,
+        });
+        assert!(is_reversal_barrier(
+            &state,
+            &departure,
+            HiddenZoneScope::HiddenZones
+        ));
+        assert!(!is_reversal_barrier(
+            &state,
+            &departure,
+            HiddenZoneScope::Library
+        ));
+
+        let library_reveal = ResolvedRulesCommand::Information(ResolvedInformationCommand {
+            occurrences: vec![ObjectIncarnationRef::of(ObjectId(10), 0)],
+            audience: ResolvedInformationAudience::Public,
+            lifetime: ResolvedInformationLifetime::UntilZoneChange,
+            edit: ResolvedInformationEdit::Reveal,
+            cause,
+        });
+        assert!(is_reversal_barrier(
+            &state,
+            &library_reveal,
+            HiddenZoneScope::Library
+        ));
+        assert!(is_reversal_barrier(
+            &state,
+            &library_reveal,
+            HiddenZoneScope::HiddenZones
+        ));
     }
 }
