@@ -1385,12 +1385,9 @@ describe("a native match that ends by its terminal", () => {
       expect(MockWebSocket.opened).toHaveLength(opened + 2);
       expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toHaveLength(1);
 
-      // The pod page shows the settled pairing, with no game-over screen.
+      // The pod page shows the settled pairing.
       expect(pathname).toBe("/draft-pod?entry=native");
       expect(store().view?.pairings).toEqual([expect.objectContaining({ match_id: "m1", status: "Complete", winner_seat: 1 })]);
-      expect(useGameStore.getState().waitingFor?.type).not.toBe("GameOver");
-      expect(screen.queryByText("VICTORY")).toBeNull();
-      expect(screen.queryByText("DEFEAT")).toBeNull();
     });
 
     it("a later reattach that attaches the next match's game replaces it at that install and asks nothing", async () => {

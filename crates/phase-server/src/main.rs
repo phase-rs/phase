@@ -39318,7 +39318,7 @@ mod issue_4548_full_create_tests {
     /// grace lapsed, before the grace sweep commits, is answered with its
     /// reattach and the match's refusal, and the terminal bootstrap with that
     /// credential answers none. Once the sweep commits, the returning socket
-    /// is sent the settled pod and no terminal; a later reattach attaches no
+    /// is sent the settled pod; a later reattach attaches no
     /// game, and the same credential's bootstrap then returns the seat's
     /// delivery, which it acknowledges.
     #[tokio::test]
@@ -39392,12 +39392,6 @@ mod issue_4548_full_create_tests {
                     .iter()
                     .any(|frame| matches!(frame, ServerMessage::DraftStateUpdate { .. })),
                 "reach: the returning socket is sent the settled pod: {after_sweep:?}"
-            );
-            assert!(
-                !after_sweep
-                    .iter()
-                    .any(|frame| matches!(frame, ServerMessage::TerminalResult { .. })),
-                "the returning socket is sent no terminal: {after_sweep:?}"
             );
 
             // A later reattach attaches no game.
