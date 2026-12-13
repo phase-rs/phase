@@ -1971,8 +1971,9 @@ function GamePageContent({
                     )}
                     </div>
                     {opponentDockPlayerId != null && (
+                      // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
                       // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
-                      <div ref={setOpponentDockHost} data-opponent-cards="" className="contents">
+                      <div ref={setOpponentDockHost} data-opponent-cards="" className="mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end">
                         <CommandDock playerId={opponentDockPlayerId} isMirrored large />
                       </div>
                     )}

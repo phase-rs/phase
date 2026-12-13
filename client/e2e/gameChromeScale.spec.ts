@@ -3190,6 +3190,8 @@ type DockMeasure = {
   piles: Box | null;
   /** Where the dock's "Commander" label starts: it rises above the card. */
   labelTop: number | null;
+  /** The lowest point the pile row paints: its count badges hang below the row's own box. */
+  pilePaintBottom: number | null;
   /** The card width the dock's new scale gives, and the width the old inline scale (0.68) gives. */
   cardWidthAt: { large: number; old: number };
   inOpponentArea: boolean;
@@ -3244,6 +3246,12 @@ async function measureDock(page: Page): Promise<DockMeasure> {
     return {
       dock: rect(dock), card: rect(card), pileRow: rect(piles?.firstElementChild ?? null), piles: rect(piles),
       labelTop: label ? label.getBoundingClientRect().top : null,
+      pilePaintBottom: piles?.firstElementChild
+        ? Math.max(...Array.from(piles.firstElementChild.querySelectorAll("*"), (el) => {
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 ? r.bottom : 0;
+        }))
+        : null,
       cardWidthAt: { large: widthOf(0.9), old: widthOf(0.68) },
       inOpponentArea: !!dock?.closest('[data-testid^="player-area-"]'),
       takesTap: !!hit && !!card && (hit === card || card.contains(hit)),
@@ -3476,7 +3484,7 @@ for (const { width, height, touch } of [
         expect(card.w / m.cardWidthAt.old, "commander card against the old inline size").toBeCloseTo(0.9 / 0.68, 1);
         // Under the piles and right-aligned with them; the label that rises above the card stays clear of the piles.
         expect(dock.y, "dock starts below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
-        expect(m.labelTop!, "the Commander label stays below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
+        expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the Commander label").toBeGreaterThanOrEqual(4);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeLessThanOrEqual(piles.x + piles.w + 1);
         expect(dock.x + dock.w, "dock is right-aligned with the piles").toBeGreaterThanOrEqual(piles.x + piles.w - 8);
         // On screen, nothing under it, and a tap reaches the card.
