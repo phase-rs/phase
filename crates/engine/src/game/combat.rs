@@ -8891,8 +8891,8 @@ pub fn is_landwalk_unblockable(
     }
 
     // CR 702.14c + CR 805.10e: only an attacker with a surviving qualifier needs
-    // the defending player, so this is the pair's first — and only —
-    // attacker-vector lookup (see the deferral note on this function).
+    // the defending player, so the landwalk gate does its attacker-vector lookup
+    // here and nowhere earlier (see the deferral note on this function).
     let defending_player = defending_player_for_landwalk(state, attacker.id, blocker_controller);
 
     // CR 702.14c: Check every land the defending player controls on the battlefield.
@@ -18790,10 +18790,10 @@ mod tests {
     /// With ONE landwalker (Plains) among the 8 attackers and no Plains anywhere,
     /// every blocker's pair with the landwalker reaches the defender resolution —
     /// 8 resolutions, one per blocker — and the landwalker stays a legal block
-    /// target for all of them. Reverting the deferral can only raise the count
-    /// (64), never lower it; deleting the resolution would leave the landwalker
-    /// unblockable after it gained a matching land, which the counters here catch
-    /// because the resolution would then never run.
+    /// target for all of them. Moving the lookup ahead of the qualifier gate raises
+    /// the count to 64; bypassing `defending_player_for_landwalk` (for example,
+    /// reading the blocker's controller directly) drops it to 0 while the offered
+    /// pairs stay the same, so the count of 8 distinguishes both mutations.
     #[test]
     fn landwalk_defender_lookup_runs_for_a_landwalk_attacker() {
         let mut state = setup();

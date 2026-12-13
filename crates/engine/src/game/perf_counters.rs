@@ -36,7 +36,9 @@ thread_local! {
 
 /// Recorded once per landwalk defending-player resolution. The landwalk gate must
 /// reach that resolution only for an attacker that still holds a Landwalk
-/// qualifier, so an ordinary block pair costs zero attacker-record comparisons.
+/// qualifier, so for an ordinary block pair the landwalk gate itself does no
+/// attacker-vector lookup. (Other checks, such as the submitted-block team
+/// eligibility scan, are outside this count.)
 #[cfg(feature = "test-support")]
 pub(crate) fn record_landwalk_defender_resolution() {
     LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(count.get() + 1));
