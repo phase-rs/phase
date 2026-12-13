@@ -15,6 +15,7 @@ use engine::game::casting::{
     base_auto_cast_option, current_casting_variant_choice_options, default_cast_election,
     same_cast_option_but_instance, spell_objects_available_to_cast,
 };
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
 use engine::game::effects::matches_player_scope;
 use engine::game::filter::player_matches_target_filter_in_state;
 use engine::game::game_object::GameObject;
@@ -29,7 +30,7 @@ use engine::game::targeting::{extract_player_from_event, player_is_legal_target}
 use engine::game::{extract_mana_leg, max_x_value};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CostCategory, Effect, PlayerFilter, QuantityExpr,
-    QuantityRef, ResolvedAbility, TargetFilter,
+    QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -815,13 +816,13 @@ fn chain_loss<'a>(
     trigger_event: Option<&GameEvent>,
     nodes: impl Iterator<Item = ChainNode<'a>>,
 ) -> ChainLoss {
-    // CR 702.16e: protection prevents damage from a source with the stated
-    // quality. CR 120.3b + CR 702.90b: damage from an infect source gives
-    // poison counters instead of costing life.
-    let damage_lands = || {
-        !player_protection_from(state, opponent, Some(source_id))
-            && !object_has_effective_keyword_kind(state, source_id, KeywordKind::Infect)
+    // CR 120.3a + CR 120.3b: each recipient can take a different damage result.
+    let damage_costs_life = |recipient| {
+        !damage_would_result_in_counters(state, source_id, &TargetRef::Player(recipient), None)
     };
+    // CR 702.16e: protection prevents damage from a source with the stated quality.
+    let damage_reaches_opponent =
+        || !player_protection_from(state, opponent, Some(source_id)) && damage_costs_life(opponent);
     // CR 702.15b: damage from a lifelink source gains its controller life.
     let lifelink = object_has_effective_keyword_kind(state, source_id, KeywordKind::Lifelink);
     let targetable = |filter: &TargetFilter| {
@@ -867,7 +868,7 @@ fn chain_loss<'a>(
                 target,
                 damage_source: None,
                 ..
-            } if damage_lands() && targetable(target) => {
+            } if damage_reaches_opponent() && targetable(target) => {
                 reaches = true;
                 if lifelink {
                     loss.controller_gain = Gain::Unread;
@@ -914,7 +915,7 @@ fn chain_loss<'a>(
                 damage_source: None,
                 ..
             } => {
-                let hits_opponent = in_scope(player_filter, opponent) && damage_lands();
+                let hits_opponent = in_scope(player_filter, opponent) && damage_reaches_opponent();
                 let hits_controller = in_scope(player_filter, ai_player);
                 reaches |= hits_opponent;
                 if lifelink && (hits_opponent || hits_controller) {
@@ -924,7 +925,7 @@ fn chain_loss<'a>(
                     if hits_opponent {
                         loss.opponent = loss.opponent.plus(amount);
                     }
-                    if hits_controller {
+                    if hits_controller && damage_costs_life(ai_player) {
                         loss.controller = loss.controller.plus(amount);
                     }
                 }

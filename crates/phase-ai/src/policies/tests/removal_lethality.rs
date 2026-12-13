@@ -315,6 +315,91 @@ fn with_pending_and_source<R>(
     probe(&ctx, target, target_obj)
 }
 
+#[test]
+fn torment_makes_shock_lethal_to_tajic() {
+    use engine::game::scenario::GameScenario;
+    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::phase::Phase;
+
+    for torment in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            AI,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(AI, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let target = scenario
+            .add_creature_from_oracle(
+                OPP,
+                "Tajic, Blade of the Legion",
+                2,
+                2,
+                "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
+            )
+            .id();
+        if torment {
+            scenario.add_enchantment_from_oracle(
+                AI,
+                "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: Vec::new(),
+                payment_mode: Default::default(),
+            })
+            .expect("announce Shock");
+        let state = runner.state();
+        let decision = engine::ai_support::build_decision_context(state);
+        assert!(matches!(
+            decision.waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|candidate| {
+                matches!(&candidate.action, GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(id)),
+            } if *id == target)
+            })
+            .expect("Tajic is a legal Shock target");
+        let config = AiConfig::default();
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: AI,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: SearchDepth::Root,
+        };
+        let target_obj = &state.objects[&target];
+        assert!(target_obj.has_keyword(&Keyword::Indestructible));
+        let PendingDamage::Dealt(damage) = pending_damage_to_object(&ctx, target) else {
+            panic!("Shock should produce a two-point damage outcome");
+        };
+        // CR 704.5f + CR 702.12b: two counters kill Tajic, while two marked damage leave it alive.
+        assert_eq!(damage.marked + damage.minus_counters, 2);
+        assert_eq!(
+            outcome_is_lethal(target_obj, &damage),
+            torment,
+            "Shock lethality with Torment = {torment}",
+        );
+    }
+}
+
 fn bonus_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> f64 {
     with_pending(spell_keywords, body, effect, |ctx, id, target| {
         lethality_bonus(ctx, id, target)
@@ -322,8 +407,8 @@ fn bonus_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> f64 {
 }
 
 fn pending_for(spell_keywords: &[Keyword], body: Body, effect: Effect) -> PendingDamage {
-    with_pending(spell_keywords, body, effect, |ctx, id, target| {
-        pending_damage_to_object(ctx, id, target)
+    with_pending(spell_keywords, body, effect, |ctx, id, _| {
+        pending_damage_to_object(ctx, id)
     })
 }
 
@@ -341,7 +426,7 @@ fn pending_for_with_source(
         body,
         effect,
         Some(Body::new(1).power(source_power)),
-        pending_damage_to_object,
+        |ctx, id, _| pending_damage_to_object(ctx, id),
     )
 }
 

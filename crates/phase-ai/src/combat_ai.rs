@@ -9,9 +9,11 @@ use engine::game::combat::{
 };
 use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
+use engine::game::game_object::GameObject;
 use engine::game::players;
 use engine::types::ability::{
-    is_loyalty_ability_cost, AbilityCost, StaticDefinition, TargetFilter,
+    is_loyalty_ability_cost, AbilityCost, StaticDefinition, TargetFilter, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -29,7 +31,7 @@ use crate::config::{AiConfig, AiProfile, CombatEvModel, ExecutionMode};
 use crate::damage_reflection::has_damage_reflection_to_controller;
 use crate::eval::{creature_combat_value, evaluate_creature, threat_level, KeywordBonuses};
 use crate::features::DeckFeatures;
-use crate::manland::{self, AnimatedBody};
+use crate::manland;
 use crate::projection::{project_to, projection_deadline, Projection, ProjectionHorizon};
 use crate::session::AiSession;
 use crate::zone_eval::available_mana;
@@ -525,7 +527,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
     let evaluated_defender = selected_defender
         .or_else(|| preferred_attack_opponent(state, player, defender_pool, &candidates));
     let downside_weighted = matches!(profile.combat_ev_model, CombatEvModel::DownsideWeighted);
-    let latent_blocker_bodies: Vec<AnimatedBody> = if downside_weighted {
+    let latent_blocker_bodies: Vec<GameObject> = if downside_weighted {
         evaluated_defender
             .map(|opponent| latent_blockers(state, opponent))
             .unwrap_or_default()
@@ -2395,7 +2397,7 @@ pub fn choose_blockers_with_profile(
                             return None;
                         }
                         let attacker = state.objects.get(&aid)?;
-                        let (kills, survives) = evaluate_block_outcome(blocker, attacker);
+                        let (kills, survives) = evaluate_block_outcome(state, blocker, attacker);
                         if !kills {
                             return None;
                         }
@@ -2462,7 +2464,7 @@ pub fn choose_blockers_with_profile(
             })
             .filter_map(|&bid| {
                 let blocker = state.objects.get(&bid)?;
-                let (kills, survives) = evaluate_block_outcome(blocker, attacker);
+                let (kills, survives) = evaluate_block_outcome(state, blocker, attacker);
                 // Prefer: survives and kills > survives > kills > neither
                 let priority = (survives as u8) * 2 + (kills as u8);
                 // This blocker can only chump here, but it kills a still-unblocked
@@ -2600,7 +2602,7 @@ pub fn choose_blockers_with_profile(
                     .objects
                     .get(&bid)
                     .map(|b| {
-                        let (kills, _) = evaluate_block_outcome(b, attacker);
+                        let (kills, _) = evaluate_block_outcome(state, b, attacker);
                         kills
                     })
                     .unwrap_or(false)
@@ -3656,7 +3658,7 @@ where
             // CR 702.7b + CR 702.4b + CR 702.2c: keyword-aware outcome (first
             // strike, double strike, deathtouch), not a raw P/T comparison.
             let (blocker_kills_attacker, blocker_survives) =
-                evaluate_block_outcome(blocker, attacker);
+                evaluate_block_outcome(state, blocker, attacker);
             // Defender utility: the attacker value it removes (only if the block
             // is lethal) minus the value of its own blocker (only if that blocker
             // dies). A free kill scores `attacker_value`; a trade nets the
@@ -3703,33 +3705,26 @@ struct BlockStats {
 }
 
 impl BlockStats {
-    fn from_object(obj: &engine::game::game_object::GameObject) -> Self {
+    fn for_exchange(
+        state: &GameState,
+        source: &GameObject,
+        recipient: ObjectId,
+        projected_object: Option<&GameObject>,
+    ) -> Self {
         Self {
-            power: obj.power.unwrap_or(0),
-            toughness: obj.toughness.unwrap_or(0),
-            damage_marked: i32::try_from(obj.damage_marked).unwrap_or(i32::MAX),
-            first_strike: obj.has_keyword(&Keyword::FirstStrike),
-            double_strike: obj.has_keyword(&Keyword::DoubleStrike),
-            deathtouch: obj.has_keyword(&Keyword::Deathtouch),
-            damage_as_counters: obj.has_keyword(&Keyword::Wither)
-                || obj.has_keyword(&Keyword::Infect),
-            indestructible: obj.has_keyword(&Keyword::Indestructible),
-        }
-    }
-
-    /// Synthetic body for a latent man-land — a hypothetical future permanent
-    /// with no damage marked yet.
-    fn from_body(body: &AnimatedBody) -> Self {
-        Self {
-            power: body.power,
-            toughness: body.toughness,
-            damage_marked: 0,
-            first_strike: body.has_keyword(&Keyword::FirstStrike),
-            double_strike: body.has_keyword(&Keyword::DoubleStrike),
-            deathtouch: body.has_keyword(&Keyword::Deathtouch),
-            damage_as_counters: body.has_keyword(&Keyword::Wither)
-                || body.has_keyword(&Keyword::Infect),
-            indestructible: body.has_keyword(&Keyword::Indestructible),
+            power: source.power.unwrap_or(0),
+            toughness: source.toughness.unwrap_or(0),
+            damage_marked: i32::try_from(source.damage_marked).unwrap_or(i32::MAX),
+            first_strike: source.has_keyword(&Keyword::FirstStrike),
+            double_strike: source.has_keyword(&Keyword::DoubleStrike),
+            deathtouch: source.has_keyword(&Keyword::Deathtouch),
+            damage_as_counters: damage_would_result_in_counters(
+                state,
+                source.id,
+                &TargetRef::Object(recipient),
+                projected_object,
+            ),
+            indestructible: source.has_keyword(&Keyword::Indestructible),
         }
     }
 }
@@ -3833,12 +3828,13 @@ fn block_exchange(blocker: &BlockStats, attacker: &BlockStats) -> (bool, bool) {
 
 /// Evaluate whether a single blocker kills the attacker and/or survives combat.
 fn evaluate_block_outcome(
-    blocker: &engine::game::game_object::GameObject,
-    attacker: &engine::game::game_object::GameObject,
+    state: &GameState,
+    blocker: &GameObject,
+    attacker: &GameObject,
 ) -> (bool, bool) {
     block_exchange(
-        &BlockStats::from_object(blocker),
-        &BlockStats::from_object(attacker),
+        &BlockStats::for_exchange(state, blocker, attacker.id, None),
+        &BlockStats::for_exchange(state, attacker, blocker.id, None),
     )
 }
 
@@ -3849,7 +3845,7 @@ fn evaluate_block_outcome(
 /// tapped (CR 508.1a / CR 509.1a). Summoning sickness is irrelevant: CR 302.6
 /// restricts attacking and tap-abilities, never blocking, so a land animated
 /// this turn still blocks.
-fn latent_blockers(state: &GameState, defender: PlayerId) -> Vec<AnimatedBody> {
+fn latent_blockers(state: &GameState, defender: PlayerId) -> Vec<GameObject> {
     let open_mana = available_mana(state, defender);
     if open_mana == 0 {
         return Vec::new();
@@ -3879,7 +3875,12 @@ fn latent_blockers(state: &GameState, defender: PlayerId) -> Vec<AnimatedBody> {
             // `None` = a modal ability with mutually exclusive bodies; skip
             // rather than credit a body no legal activation produces.
             if let Some(body) = manland::extract_body(&ability) {
-                bodies.push(body);
+                let mut projected = obj.clone();
+                projected.card_types.core_types.push(CoreType::Creature);
+                projected.power = Some(body.power);
+                projected.toughness = Some(body.toughness);
+                projected.keywords.extend(body.keywords);
+                bodies.push(projected);
             }
             break;
         }
@@ -3887,16 +3888,12 @@ fn latent_blockers(state: &GameState, defender: PlayerId) -> Vec<AnimatedBody> {
     bodies
 }
 
-/// CR 509.1b: a synthetic animated body has no `ObjectId`, so it can't consult
-/// the block-legality static slices. Approximate the common evasion gates:
+/// CR 509.1b: approximate the common evasion gates for a latent blocker:
 /// CR 702.9b flying (needs flying or CR 702.17 reach), CR 702.28b shadow,
 /// CR 702.111b menace. Evasion this doesn't model falls through as "can block",
 /// which can only ever over-credit a latent blocker in a rare corner — the EV
 /// math already discounts latent blocks by `latent_blocker_credence`.
-fn latent_body_can_block(
-    body: &AnimatedBody,
-    attacker: &engine::game::game_object::GameObject,
-) -> bool {
+fn latent_body_can_block(body: &GameObject, attacker: &GameObject) -> bool {
     if attacker.has_keyword(&Keyword::Flying)
         && !body.has_keyword(&Keyword::Flying)
         && !body.has_keyword(&Keyword::Reach)
@@ -3920,22 +3917,23 @@ fn latent_defender_best_block(
     state: &GameState,
     attacker_id: ObjectId,
     attacker_value: f64,
-    latent: &[AnimatedBody],
+    latent: &[GameObject],
 ) -> Option<DefenderBlock> {
     let attacker = state.objects.get(&attacker_id)?;
-    let attacker_stats = BlockStats::from_object(attacker);
     latent
         .iter()
         .filter(|body| latent_body_can_block(body, attacker))
         .map(|body| {
             let blocker_value = creature_combat_value(
-                body.power,
-                body.toughness,
+                body.power.unwrap_or(0),
+                body.toughness.unwrap_or(0),
                 |keyword| body.has_keyword(keyword),
                 &KeywordBonuses::default(),
             );
-            let (blocker_kills_attacker, blocker_survives) =
-                block_exchange(&BlockStats::from_body(body), &attacker_stats);
+            let (blocker_kills_attacker, blocker_survives) = block_exchange(
+                &BlockStats::for_exchange(state, body, attacker.id, Some(body)),
+                &BlockStats::for_exchange(state, attacker, body.id, Some(body)),
+            );
             let defender_gain = (if blocker_kills_attacker {
                 attacker_value
             } else {
@@ -10010,7 +10008,7 @@ mod tests {
             1,
             "an open, payable man-land is a latent blocker"
         );
-        assert_eq!((bodies[0].power, bodies[0].toughness), (3, 3));
+        assert_eq!((bodies[0].power, bodies[0].toughness), (Some(3), Some(3)));
     }
 
     #[test]
@@ -10218,7 +10216,8 @@ mod tests {
         let attacker = state.objects.get(&atk).unwrap();
         let blocker = state.objects.get(&blk).unwrap();
 
-        let (blocker_kills_attacker, blocker_survives) = evaluate_block_outcome(blocker, attacker);
+        let (blocker_kills_attacker, blocker_survives) =
+            evaluate_block_outcome(&state, blocker, attacker);
         assert!(
             blocker_kills_attacker,
             "the 3/3 first striker kills the 2/2 double striker in the first step"
@@ -10238,6 +10237,7 @@ mod tests {
         state.objects.get_mut(&blk).unwrap().damage_marked = 2;
 
         let (_, blocker_survives) = evaluate_block_outcome(
+            &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         );
@@ -10245,6 +10245,40 @@ mod tests {
             !blocker_survives,
             "2 marked + 2 combat = 4 >= 3 toughness — the blocker must not be reported as surviving"
         );
+    }
+
+    #[test]
+    fn torment_block_exchange_lets_white_knight_survive_hill_giant() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        for torment in [false, true] {
+            let mut scenario = GameScenario::new();
+            let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+            let knight = scenario
+                .add_creature(P1, "White Knight", 2, 2)
+                .from_oracle_text_with_keywords(
+                    &["First strike", "Protection"],
+                    "First strike (This creature deals combat damage before creatures without first strike.)\nProtection from black (This creature can't be blocked, targeted, dealt damage, or enchanted by anything black.)",
+                )
+                .id();
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    P0,
+                    "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            assert!(state.objects[&knight].has_keyword(&Keyword::FirstStrike));
+            // CR 702.7b + CR 120.3d: the Knight hits first, shrinking the Giant's return hit.
+            assert_eq!(
+                evaluate_block_outcome(state, &state.objects[&knight], &state.objects[&giant]),
+                (false, torment),
+                "White Knight survival with Torment = {torment}",
+            );
+        }
     }
 
     #[test]
@@ -10262,6 +10296,7 @@ mod tests {
         );
 
         let (blocker_kills_attacker, blocker_survives) = evaluate_block_outcome(
+            &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         );
@@ -10299,6 +10334,7 @@ mod tests {
         );
 
         let (_, blocker_survives) = evaluate_block_outcome(
+            &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         );
@@ -10325,6 +10361,7 @@ mod tests {
         let blk = add_creature(&mut state, PlayerId(1), "Bear", 3, 3, vec![]);
 
         let (blocker_kills_attacker, blocker_survives) = evaluate_block_outcome(
+            &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
         );

@@ -49,6 +49,7 @@
 use engine::ai_support::{current_target_selection_targets, legal_actions};
 use engine::game::combat::AttackTarget;
 use engine::game::combat_damage::preview_unblocked_combat_damage;
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
 use engine::game::effects::player_counter::{
     preview_player_counter_addition, PlayerCounterAdditionPreview,
 };
@@ -384,10 +385,20 @@ fn combat_contribution<'a>(
             return None;
         };
         let attacker = ctx.state.objects.get(attacker_id)?;
+        let damage_as_poison = if damage_would_result_in_counters(
+            ctx.state,
+            *attacker_id,
+            &TargetRef::Player(*defender),
+            None,
+        ) {
+            u32::try_from(attacker.power.unwrap_or(0)).unwrap_or(0)
+        } else {
+            0
+        };
         let yielded = poison_yield_parts(
             &attacker.card_types.core_types,
             &attacker.keywords,
-            attacker.power.unwrap_or(0),
+            damage_as_poison,
         );
         (yielded > 0).then_some((*defender, yielded))
     });

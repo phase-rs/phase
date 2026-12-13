@@ -69,7 +69,11 @@ fn wire_target(target: AttackTarget) -> serde_json::Value {
 }
 
 fn preview(damage: u32, life_loss: u32) -> UnblockedAttackPreview {
-    UnblockedAttackPreview { damage, life_loss }
+    UnblockedAttackPreview {
+        damage,
+        life_loss,
+        life_loss_by_player: Default::default(),
+    }
 }
 
 /// Plain power, double strike (CR 702.4b), infect (CR 120.3b), and the `valid_attacker_ids`
@@ -213,4 +217,65 @@ fn attack_targets_drop_a_planeswalker_removed_from_combat() {
         after[at_player.0.to_string()],
         wire_target(AttackTarget::Player(P1))
     );
+}
+
+#[test]
+fn recipient_scoped_infect_changes_only_the_matching_players_damage_result() {
+    use engine::types::ability::{StaticDefinition, TargetFilter};
+    use engine::types::statics::{DamageResultKeyword, StaticMode};
+
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    scenario.with_mana_pool(
+        P0,
+        vec![
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+            ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]),
+        ],
+    );
+    let sizzle = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Sizzle",
+            false,
+            "Sizzle deals 3 damage to each opponent.",
+        )
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{R}"))
+        .id();
+    // A recipient-scoped infect rule exercises the typed mode directly.
+    scenario
+        .add_enchantment_from_oracle(P1, "Scoped damage rule", "")
+        .with_static_definition(
+            StaticDefinition::new(StaticMode::DamageAsThoughSourceHad {
+                keyword: DamageResultKeyword::Infect,
+            })
+            .affected(TargetFilter::Controller),
+        );
+
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+    let outcome = runner.cast(sizzle).resolve();
+    // CR 609.4 + CR 120.3a + CR 120.3b: one Sizzle gives poison only to P1.
+    assert!(matches!(
+        outcome.final_waiting_for(),
+        WaitingFor::Priority { .. }
+    ));
+    outcome.assert_life_delta(P1, 0);
+    outcome.assert_life_delta(p2, -3);
+    assert_eq!(outcome.state().players[1].poison_counters, 3);
+    assert_eq!(outcome.state().players[2].poison_counters, 0);
+
+    drive_to_declare_attackers(&mut runner);
+    let wire = serde_json::to_value(derive_views(runner.state(), Some(P0))).unwrap();
+    let preview = &wire["unblocked_attack_previews"][bears.0.to_string()];
+    let projected_loss = |player: PlayerId| {
+        preview["life_loss_by_player"][player.0.to_string()]
+            .as_u64()
+            .or_else(|| preview["life_loss"].as_u64())
+    };
+    assert_eq!(projected_loss(p2), Some(2));
+    assert_eq!(projected_loss(P1), Some(0));
 }

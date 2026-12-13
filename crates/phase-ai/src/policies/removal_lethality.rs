@@ -44,6 +44,7 @@
 //! modelled damage to the target, so `-X/-X`, destroy, and exile removal are
 //! untouched.
 
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::object_has_effective_keyword_kind;
@@ -55,7 +56,7 @@ use engine::types::ability::{
     TypedFilter,
 };
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{DistributionUnit, WaitingFor};
+use engine::types::game_state::{DistributionUnit, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, KeywordKind};
 
@@ -249,16 +250,11 @@ fn resolve_damage_amount(
 /// single typed [`PendingDamage`].
 ///
 /// CR 120.3d / CR 120.3e: each effect's amount is routed to -1/-1 counters or
-/// to marked damage according to ITS OWN source's wither/infect, so a spell
-/// mixing sources aggregates correctly.
+/// to marked damage according to the source and recipient of each hit.
 pub(crate) fn pending_damage_to_object(
     ctx: &PolicyContext<'_>,
     target_id: ObjectId,
-    target: &GameObject,
 ) -> PendingDamage {
-    // CR 120.3d: only a creature converts wither/infect damage into -1/-1
-    // counters; other permanents take the damage by their own rules.
-    let is_creature = target.card_types.core_types.contains(&CoreType::Creature);
     let mut outcome = DamageOutcome::default();
     let mut found = false;
 
@@ -282,17 +278,12 @@ pub(crate) fn pending_damage_to_object(
                 let dealt = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
                 // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
                 // creature is dealt as -1/-1 counters and is never marked.
-                if is_creature
-                    && (object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Wither,
-                    ) || object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Infect,
-                    ))
-                {
+                if damage_would_result_in_counters(
+                    ctx.state,
+                    source_id,
+                    &TargetRef::Object(target_id),
+                    None,
+                ) {
                     outcome.minus_counters = outcome.minus_counters.saturating_add(dealt);
                 } else {
                     // CR 120.3e: otherwise the damage is marked on the creature.
@@ -386,7 +377,7 @@ pub(crate) fn lethality_bonus(
     target_id: ObjectId,
     target: &GameObject,
 ) -> f64 {
-    let PendingDamage::Dealt(outcome) = pending_damage_to_object(ctx, target_id, target) else {
+    let PendingDamage::Dealt(outcome) = pending_damage_to_object(ctx, target_id) else {
         return 0.0;
     };
     if outcome.marked == 0 && outcome.minus_counters == 0 {
@@ -432,9 +423,7 @@ fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
 struct DividedDamageFacts {
     /// CR 601.2d: the WHOLE pool being divided, not a per-target share.
     total: u32,
-    /// CR 120.3d + CR 702.80a + CR 702.90c: the source has wither or infect, so
-    /// its damage to a creature becomes -1/-1 counters instead of marked damage.
-    wither_or_infect: bool,
+    source_id: ObjectId,
     /// CR 702.2b: the source has deathtouch, so any damage it deals is lethal.
     deathtouch: bool,
 }
@@ -469,15 +458,7 @@ fn divided_damage_facts(
         };
         Some(DividedDamageFacts {
             total: resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
-            wither_or_infect: object_has_effective_keyword_kind(
-                ctx.state,
-                source_id,
-                KeywordKind::Wither,
-            ) || object_has_effective_keyword_kind(
-                ctx.state,
-                source_id,
-                KeywordKind::Infect,
-            ),
+            source_id,
             deathtouch: object_has_effective_keyword_kind(
                 ctx.state,
                 source_id,
@@ -485,29 +466,6 @@ fn divided_damage_facts(
             ),
         })
     })
-}
-
-/// CR 120.3d / CR 120.3e: route `dealt` points of a divided pool onto one
-/// recipient according to the hoisted source facts.
-fn divided_outcome(facts: &DividedDamageFacts, target: &GameObject, dealt: u32) -> DamageOutcome {
-    // CR 120.3d: only a creature converts wither/infect damage into -1/-1
-    // counters; other permanents take the damage by their own rules.
-    let is_creature = target.card_types.core_types.contains(&CoreType::Creature);
-    DamageOutcome {
-        marked: if is_creature && facts.wither_or_infect {
-            0
-        } else {
-            dealt
-        },
-        minus_counters: if is_creature && facts.wither_or_infect {
-            dealt
-        } else {
-            0
-        },
-        // CR 702.2b: the deathtouch flag comes from the source that actually
-        // dealt damage, so a zero share carries none.
-        deathtouch: facts.deathtouch && dealt > 0,
-    }
 }
 
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
@@ -520,13 +478,28 @@ fn divided_outcome(facts: &DividedDamageFacts, target: &GameObject, dealt: u32) 
 /// scan is therefore bounded by the toughness, never by the pool: a 100-point
 /// Fireball still costs O(toughness), not O(100).
 fn divided_lethal_requirement(
+    state: &GameState,
     facts: &DividedDamageFacts,
     target: &GameObject,
     budget: u32,
 ) -> Option<u32> {
     let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
-    (1..=budget.min(toughness))
-        .find(|&dealt| outcome_is_lethal(target, &divided_outcome(facts, target, dealt)))
+    let as_counters = damage_would_result_in_counters(
+        state,
+        facts.source_id,
+        &TargetRef::Object(target.id),
+        None,
+    );
+    (1..=budget.min(toughness)).find(|&dealt| {
+        outcome_is_lethal(
+            target,
+            &DamageOutcome {
+                marked: if as_counters { 0 } else { dealt },
+                minus_counters: if as_counters { dealt } else { 0 },
+                deathtouch: facts.deathtouch,
+            },
+        )
+    })
 }
 
 /// CR 601.2d: how much of the pool the ALREADY-DECLARED targets have committed.
@@ -554,7 +527,9 @@ fn declared_targets_reserve(
                 .objects
                 .get(id)
                 .filter(|object| object.card_types.core_types.contains(&CoreType::Creature))
-                .and_then(|object| divided_lethal_requirement(facts, object, facts.total))
+                .and_then(|object| {
+                    divided_lethal_requirement(ctx.state, facts, object, facts.total)
+                })
                 .unwrap_or(1),
             _ => 1,
         })
@@ -626,7 +601,7 @@ pub(crate) fn divided_damage_verdict(
         .total
         .saturating_sub(declared_targets_reserve(ctx, &declared, &facts));
     Some(
-        if divided_lethal_requirement(&facts, target, remaining).is_some() {
+        if divided_lethal_requirement(ctx.state, &facts, target, remaining).is_some() {
             DividedDamage::Lethal
         } else {
             DividedDamage::CannotKill
@@ -742,7 +717,7 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
             }) else {
                 continue;
             };
-            match pending_damage_to_object(ctx, object_id, object) {
+            match pending_damage_to_object(ctx, object_id) {
                 // CR 120.3: source not resolvable at cast-commit, or this is
                 // non-damage removal — inconclusive, no veto.
                 PendingDamage::Unresolved | PendingDamage::None => return true,

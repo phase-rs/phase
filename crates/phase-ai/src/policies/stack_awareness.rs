@@ -1,3 +1,4 @@
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
@@ -20,7 +21,7 @@ use super::context::{collect_resolved_abilities, PolicyContext};
 use super::effect_classify::{effect_polarity, is_spell_beneficial, EffectPolarity};
 use super::registry::{DecisionKind, PolicyId, PolicyReason, PolicyVerdict, TacticalPolicy};
 use super::removal_lethality::{outcome_is_lethal, DamageOutcome};
-use super::self_protection_classify::{damage_becomes_marked, source_has_effective_deathtouch};
+use super::self_protection_classify::source_has_effective_deathtouch;
 
 pub struct StackAwarenessPolicy;
 
@@ -545,8 +546,13 @@ pub(crate) fn node_damage(
         return Some(DamageOutcome::default());
     }
     // CR 120.3d: wither and infect damage is dealt to a creature as counters.
-    let as_counters = object.card_types.core_types.contains(&CoreType::Creature)
-        && damage_becomes_marked(state, source) == Some(false);
+    let as_counters = damage_source.is_none()
+        && damage_would_result_in_counters(
+            state,
+            node.source_id,
+            &TargetRef::Object(object.id),
+            None,
+        );
     Some(DamageOutcome {
         marked: if as_counters { 0 } else { amount },
         minus_counters: if as_counters { amount } else { 0 },

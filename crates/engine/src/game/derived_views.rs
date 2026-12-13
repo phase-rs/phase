@@ -24,7 +24,7 @@ use crate::game::combat_damage::{
     combat_damage_to_defender, compute_pw_loyalty_threshold, lethal_first_split,
     normal_assignment_total, ExcessRoute,
 };
-use crate::game::effects::deal_damage::DamageContext;
+use crate::game::effects::deal_damage::damage_would_result_in_counters;
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
@@ -766,12 +766,15 @@ pub enum UnlessDrawPaymentStage {
 /// and is not blocked. Computed before replacement and prevention effects
 /// (CR 614.1 / CR 615.1), which apply only as the damage event happens.
 /// Not a game action; recomputed on every snapshot.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnblockedAttackPreview {
     /// CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in.
     pub damage: u32,
     /// CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect).
     pub life_loss: u32,
+    /// CR 609.4 + CR 120.3b: overrides when the damage result varies by player.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub life_loss_by_player: BTreeMap<PlayerId, u32>,
 }
 
 /// CR 117.4: what consecutive passes would do, not a promise that the
@@ -3088,7 +3091,10 @@ fn storm_count(state: &GameState) -> u32 {
 /// declaration prompt lets attack; empty in every other state (just-in-time).
 fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAttackPreview> {
     let WaitingFor::DeclareAttackers {
-        valid_attacker_ids, ..
+        valid_attacker_ids,
+        valid_attack_targets,
+        valid_attack_targets_by_attacker,
+        ..
     } = &state.waiting_for
     else {
         return HashMap::new();
@@ -3096,18 +3102,44 @@ fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAt
     valid_attacker_ids
         .iter()
         .filter_map(|&id| {
-            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps — the
-            // shared authority.
+            state.objects.get(&id)?;
+            // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps.
             let damage = combat_damage_to_defender(state, id, &[]).max(0) as u32;
-            let has_infect = DamageContext::from_source(state, id)?.has_infect;
-            let life_loss = if has_infect {
-                // CR 120.3b: infect damage to a player is poison counters, not life loss.
-                0
-            } else {
-                // CR 120.3a: damage to a player without infect is that much life loss.
-                damage
+            let targets = match valid_attack_targets_by_attacker {
+                Some(by_attacker) => by_attacker.get(&id).map_or(&[][..], Vec::as_slice),
+                None => valid_attack_targets.as_slice(),
             };
-            Some((id, UnblockedAttackPreview { damage, life_loss }))
+            let mut life_loss_by_player = BTreeMap::new();
+            for target in targets {
+                if let AttackTarget::Player(player) = *target {
+                    // CR 120.3a + CR 120.3b: a hit yields life loss or poison for this player.
+                    let life_loss = if damage_would_result_in_counters(
+                        state,
+                        id,
+                        &TargetRef::Player(player),
+                        None,
+                    ) {
+                        0
+                    } else {
+                        damage
+                    };
+                    life_loss_by_player.insert(player, life_loss);
+                }
+            }
+            let life_loss = life_loss_by_player
+                .values()
+                .copied()
+                .max()
+                .unwrap_or(damage);
+            life_loss_by_player.retain(|_, projected| *projected != life_loss);
+            Some((
+                id,
+                UnblockedAttackPreview {
+                    damage,
+                    life_loss,
+                    life_loss_by_player,
+                },
+            ))
         })
         .collect()
 }

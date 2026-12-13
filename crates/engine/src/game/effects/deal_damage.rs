@@ -1332,27 +1332,66 @@ pub(crate) fn owed_toxic_poison(ctx: &DamageContext, actual_amount: u32, is_comb
     }
 }
 
-/// CR 609.4 + CR 120.3b + CR 120.3d: Whether this recipient gets a counter placement
-/// in place of life loss or marked damage. Read the functioning statics against
-/// the final recipient, using the static's own source to anchor its filter.
+/// CR 609.4 + CR 120.3b + CR 120.3d: predict whether damage to this recipient
+/// produces poison or -1/-1 counters. A projected object supplies hypothetical
+/// characteristics when it is the source or recipient, as for an animated land.
+pub fn damage_would_result_in_counters(
+    state: &GameState,
+    source: ObjectId,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+) -> bool {
+    let projected_source = projected_object.filter(|object| object.id == source);
+    classify_damage_result(state, target, projected_object, |keyword| {
+        let kind = match keyword {
+            DamageResultKeyword::Infect => KeywordKind::Infect,
+            DamageResultKeyword::Wither => KeywordKind::Wither,
+        };
+        projected_source.map_or_else(
+            || keywords::object_has_effective_keyword_kind(state, source, kind),
+            |object| keywords::has_keyword_kind(object, kind),
+        )
+    })
+}
+
 pub(crate) fn damage_results_in_counters(
     state: &GameState,
     ctx: &DamageContext,
     target: &TargetRef,
 ) -> bool {
+    classify_damage_result(state, target, None, |kind| match kind {
+        DamageResultKeyword::Infect => ctx.has_infect,
+        DamageResultKeyword::Wither => ctx.has_wither,
+    })
+}
+
+/// CR 609.4 + CR 120.3b + CR 120.3d: read functioning statics against the
+/// final recipient, using each static's own source to anchor its filter.
+fn classify_damage_result(
+    state: &GameState,
+    target: &TargetRef,
+    projected_object: Option<&crate::game::game_object::GameObject>,
+    source_has_keyword: impl Fn(DamageResultKeyword) -> bool,
+) -> bool {
+    let projected_recipient =
+        projected_object.filter(|object| *target == TargetRef::Object(object.id));
     // CR 120.3c + CR 120.3e: a noncreature permanent never takes counters here.
     let creature = match target {
         TargetRef::Object(id)
-            if !state.objects.get(id).is_some_and(|object| {
-                object.card_types.core_types.contains(&CoreType::Creature)
-            }) =>
+            if !projected_recipient
+                .or_else(|| state.objects.get(id))
+                .is_some_and(|object| {
+                    object.card_types.core_types.contains(&CoreType::Creature)
+                }) =>
         {
             return false;
         }
         TargetRef::Object(_) => true,
         TargetRef::Player(_) => false,
     };
-    if ctx.has_infect || (creature && ctx.has_wither) {
+    if source_has_keyword(DamageResultKeyword::Infect)
+        || (creature && source_has_keyword(DamageResultKeyword::Wither))
+    {
         return true;
     }
 
@@ -1375,12 +1414,15 @@ pub(crate) fn damage_results_in_counters(
             .affected
             .as_ref()
             .is_none_or(|affected| match target {
-                TargetRef::Object(id) => filter::matches_target_filter(
-                    state,
-                    *id,
-                    affected,
-                    &filter::FilterContext::from_source(state, source.id),
-                ),
+                TargetRef::Object(id) => {
+                    let ctx = filter::FilterContext::from_source(state, source.id);
+                    projected_recipient.map_or_else(
+                        || filter::matches_target_filter(state, *id, affected, &ctx),
+                        |object| {
+                            filter::matches_target_filter_on_object(state, object, affected, &ctx)
+                        },
+                    )
+                }
                 TargetRef::Player(player) => filter::player_matches_target_filter_in_state(
                     state,
                     affected,

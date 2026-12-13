@@ -6,6 +6,7 @@
 //! `SacrificeLandProtectionPolicy` (land-sacrifice defensive outlets such as
 //! Sylvan Safekeeper — issue #771).
 
+use engine::game::effects::deal_damage::damage_would_result_in_counters;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, ContinuousModification, ControllerRef, Effect,
     StaticDefinition, TargetFilter,
@@ -1005,7 +1006,8 @@ fn grant_answers_targeted_effect(
                 ..
             } => None,
             Effect::DealDamage { .. } => {
-                if damage_becomes_marked(state, source) == Some(false) {
+                let marked = damage_becomes_marked(state, source, recipient_id);
+                if marked == Some(false) {
                     return if source_has_effective_deathtouch(state, source) {
                         None
                     } else {
@@ -1013,7 +1015,7 @@ fn grant_answers_targeted_effect(
                     };
                 }
                 match lethal_to_creature(state, recipient_id, &[effect]) {
-                    Some(true) if damage_becomes_marked(state, source) == Some(true) => Some(true),
+                    Some(true) if marked == Some(true) => Some(true),
                     Some(true) | Some(false) | None => None,
                 }
             }
@@ -1037,8 +1039,9 @@ pub(super) fn source_has_effective_deathtouch(
 fn damage_may_make_indestructible_relevant(
     state: &GameState,
     source: Option<&engine::game::game_object::GameObject>,
+    recipient_id: ObjectId,
 ) -> bool {
-    damage_becomes_marked(state, source) != Some(false)
+    damage_becomes_marked(state, source, recipient_id) != Some(false)
         || source_has_effective_deathtouch(state, source)
 }
 
@@ -1047,15 +1050,17 @@ fn damage_may_make_indestructible_relevant(
 /// CR 120.3d-e: wither/infect damage to creatures becomes -1/-1 counters;
 /// other creature damage is marked. CR 702.12b does not let indestructible
 /// prevent a creature from dying for having toughness 0 or less.
-pub(super) fn damage_becomes_marked(
+fn damage_becomes_marked(
     state: &GameState,
     source: Option<&engine::game::game_object::GameObject>,
+    recipient_id: ObjectId,
 ) -> Option<bool> {
-    let source = source?;
-    Some(
-        !object_has_effective_keyword_kind(state, source.id, KeywordKind::Wither)
-            && !object_has_effective_keyword_kind(state, source.id, KeywordKind::Infect),
-    )
+    Some(!damage_would_result_in_counters(
+        state,
+        source?.id,
+        &TargetRef::Object(recipient_id),
+        None,
+    ))
 }
 
 fn harmful_mass_filter(effect: &Effect) -> Option<&TargetFilter> {
@@ -1091,7 +1096,8 @@ fn grant_answers_mass_effect(
             },
         ) => None,
         (DefensiveGrant::Indestructible, Effect::DamageAll { .. }) => {
-            if damage_becomes_marked(state, source) == Some(false) {
+            let marked = damage_becomes_marked(state, source, recipient_id);
+            if marked == Some(false) {
                 return if source_has_effective_deathtouch(state, source) {
                     None
                 } else {
@@ -1099,7 +1105,7 @@ fn grant_answers_mass_effect(
                 };
             }
             match lethal_to_creature(state, recipient_id, &[effect]) {
-                Some(true) if damage_becomes_marked(state, source) == Some(true) => Some(true),
+                Some(true) if marked == Some(true) => Some(true),
                 Some(true) | Some(false) | None => None,
             }
         }
@@ -1269,6 +1275,7 @@ fn combat_payoff_for_opportunity(
                             damage_may_make_indestructible_relevant(
                                 state,
                                 state.objects.get(paired_id),
+                                *recipient_id,
                             )
                         });
                     }
@@ -1321,6 +1328,7 @@ fn combat_payoff_for_opportunity(
                             damage_may_make_indestructible_relevant(
                                 state,
                                 state.objects.get(paired_id),
+                                *recipient_id,
                             )
                         });
                     }
