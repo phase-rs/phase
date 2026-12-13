@@ -13,7 +13,7 @@ import {
   UNPLAYABLE_ROSE_SHADOW,
   UNPLAYABLE_SHAKE_MS,
 } from "../../animation/unplayableCard.ts";
-import { GAME_Z_LAYER } from "../../constants/ui.ts";
+import { GAME_Z, GAME_Z_LAYER } from "../../constants/ui.ts";
 import { CARD_RETURN_TRANSITION, RETURN_SETTLE_FALLBACK_MS, settleWhenDone } from "../../hooks/useCardGesture.ts";
 import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import type { GameObject } from "../../adapter/types.ts";
@@ -168,6 +168,8 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
       ref={overlayRef}
       className={`pointer-events-none fixed ${GAME_Z_LAYER.mobileHeldCard} overflow-visible rounded-lg ${carry.enabled ? "" : "drop-shadow-[0_16px_22px_rgba(0,0,0,0.58)]"}`}
       style={{
+        // A let-go card glides home below any dialog its release opened.
+        zIndex: returning && !refused ? GAME_Z.handReturn : undefined,
         height: sourceOrigin.height,
         left: sourceOrigin.centerX - sourceOrigin.width / 2 + gesture.offsetX,
         top: sourceOrigin.top + gesture.offsetY,

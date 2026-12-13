@@ -6,6 +6,7 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import type { MobileHandGesture } from "../../../stores/uiStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
 import { useCardImage } from "../../../hooks/useCardImage.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { MobileHeldHandCard } from "../MobileHeldHandCard.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -65,6 +66,15 @@ describe("MobileHeldHandCard", () => {
     // The refused return fades the edge out over the glide; a held (not refused) card never does.
     const edge = heldCard!.querySelector<HTMLElement>(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`);
     expect(edge?.style.boxShadow).toContain("0 0 14px 3px");
+  });
+
+  it("drops below dialogs only while a released card glides home unrefused", () => {
+    const returning = { ...gesture, phase: "return" as const, castReady: false, refused: false };
+    const layer = () => document.querySelector<HTMLElement>("[data-mobile-held-card]")!.style.zIndex;
+    const { rerender } = render(<MobileHeldHandCard gesture={gesture} object={object} />);
+    expect(layer()).toBe("");
+    rerender(<MobileHeldHandCard gesture={returning} object={object} />);
+    expect(Number(layer())).toBeLessThan(GAME_Z.dialogHost);
   });
 
   it("keeps the rose edge whole, with no fade, while an unoffered card is merely held above the line", () => {
