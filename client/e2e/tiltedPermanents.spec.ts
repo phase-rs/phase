@@ -1672,7 +1672,7 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
     return { left, top, width };
   });
   await card.evaluate((el) => (el as HTMLElement).click());
-  const frames: { seat: number; obstacle: number; resting: number; reach: number }[] = [];
+  const frames: { seat: number; obstacle: number; reach: number }[] = [];
   // 960 ms in frames of `every`; `during` acts 160 ms after the pick.
   for (let step = 0; step < 960 / every; step++) {
     await page.clock.runFor(every);
@@ -1691,16 +1691,7 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
-      // The same, against where each card in front rests: its own transform (the slide of a reflow) undone.
-      const resting = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
-        const next = other.getBoundingClientRect();
-        const moved = new DOMMatrixReadOnly(getComputedStyle(other).transform).m42;
-        const centre = next.top + next.height / 2 - moved;
-        const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
-          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && centre < slot - box.height / 2;
-        return ahead ? centre + other.offsetHeight / 2 - box.top : -Infinity;
-      }));
-      return { seat: area.getBoundingClientRect().top - box.top, obstacle, resting, reach };
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, reach };
     }, id!));
   }
   return frames;
@@ -1774,18 +1765,25 @@ test("1920x1080: a card appearing in front mid wind-up holds the running lunge, 
 });
 
 // A real reflow mid wind-up: the screen turns to a phone's width, the row wraps and the attacker ends up in a line behind another
-// card. Every card shrinks from 200 px to 59 px and slides to its new place over some 200 ms, during which positions say nothing; so
-// this case judges the settled row. The card that appears above is what holds a running lunge to its new room frame by frame.
-test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps comes to rest behind the card now in front and inside their own seat", async ({ page }) => {
+// card. The same run goes on: it thrusts on its own schedule, without pulling back a second time, and comes to rest inside its new
+// room. Every card shrinks from 200 px to 59 px and slides to its new place until about 440 ms, so bounds are judged after that;
+// the card that appears above is what holds a running lunge to its new room frame by frame.
+test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps still strikes, and rests behind the card now in front", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "serra angel" }, "last", async () => {
     await page.setViewportSize({ width: 375, height: 812 });
     // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
-  }, 40);
+  }, 40, 20);
   await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Serra An" }), "one Serra Angel, the attacker").toHaveCount(1);
-  // Frame `index` (from 3 on) is taken (index + 1) * 40 + 80 ms after the pick.
-  const settledRow = frames.slice(9);
+  // Frame `index` is taken (index + 1) * 20 ms after the pick, and 80 ms later still from the resize (index 7) on.
+  const index = (ms: number) => (ms - 80) / 20 - 1;
+  const reach = (from: number, to: number) => frames.slice(index(from), index(to) + 1).map((frame) => frame.reach);
+  // The thrust, due at about 385 ms, shows on top of the slide: the card comes forward again. A dropped lunge only slides to rest.
+  expect(Math.max(...reach(380, 420)) - Math.min(...reach(300, 360)), "it thrusts on schedule after the wrap").toBeGreaterThan(3);
+  // A restarted lunge would pull back behind its rest again.
+  expect(Math.min(...frames.slice(7).map((frame) => frame.reach)), "it does not wind up a second time").toBeGreaterThan(settled(frames) - 3);
+  const settledRow = frames.slice(index(480));
   expect(settledRow.every((frame) => Number.isFinite(frame.obstacle)), "a card is in front after the wrap").toBe(true);
   expect(worst(settledRow, "obstacle"), "the attacker does not end up over the card now in front").toBeLessThanOrEqual(0.5);
   expect(worst(settledRow, "seat"), "the attacker does not end up past the seat's edge").toBeLessThanOrEqual(0.5);
