@@ -52,7 +52,6 @@ import { useDebugHandReveal } from "../hooks/useDebugHandReveal";
 import { isValidFinalView } from "../services/fullTerminalResult";
 import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
-import { usePhonePilesReserve } from "../hooks/usePhonePilesReserve.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -1053,7 +1052,6 @@ function GamePageContent({
   const dispatch = useGameDispatch();
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
-  usePhonePilesReserve();
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;

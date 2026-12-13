@@ -70,36 +70,6 @@ for (const { width, height } of PHONES) {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
     for (const seats of SEATS) {
-      if (width < height) {
-        test(`${seats} seats: the library, graveyard and exile are clear of every land`, async ({ page }) => {
-          await openScene(page, "piles", seats);
-          const piles = page.locator('[data-flex-zone="playerPiles"] > div > *');
-          await expect(piles).toHaveCount(3);
-          // The lane must hold seat 0's lands, or the overlap check below proves nothing.
-          const lands = page.locator('[data-flex-zone="lands-col"] [data-object-id]');
-          expect(await lands.count(), "the lands lane holds seat 0's lands").toBeGreaterThan(0);
-          const overlaps = await page.evaluate(() => {
-            const rects = (selector: string) => Array.from(document.querySelectorAll(selector)).map((el) => ({ el, box: el.getBoundingClientRect() }));
-            const pileBoxes = rects('[data-flex-zone="playerPiles"] > div > *');
-            // Seat 0's permanents: the lands lane cell holds its lands; the hand and the opponents' rows are not in it.
-            const lands = rects('[data-flex-zone="lands-col"] [data-object-id]');
-            return lands.flatMap((land) => pileBoxes
-              .filter((pile) => land.box.left < pile.box.right && land.box.right > pile.box.left && land.box.top < pile.box.bottom && land.box.bottom > pile.box.top)
-              .map((pile) => `${land.el.getAttribute("data-object-id")} over ${pile.el.textContent?.trim().slice(0, 12)}`));
-          });
-          expect(overlaps).toEqual([]);
-          // Each pile takes a tap on its middle.
-          for (let index = 0; index < 3; index++) {
-            const hit = await piles.nth(index).evaluate((pile) => {
-              const box = pile.getBoundingClientRect();
-              const top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-              return !!top && (top === pile || pile.contains(top));
-            });
-            expect(hit, `pile ${index} takes a tap on its middle`).toBe(true);
-          }
-        });
-      }
-
       test(`${seats} seats: board controls are 44px to a finger and the library is reachable`, async ({ page }) => {
         await openScene(page, "board", seats);
         const menu = page.getByRole("button", { name: "Game menu", exact: true });
@@ -113,7 +83,8 @@ for (const { width, height } of PHONES) {
         await expectReach44(menu);
         await expectTall44(phase);
         await expectReach44(hand);
-        // A tap on the library's middle lands on the library, not on a land lying over it.
+        // The engine projects the revealed top card, so the pile is enabled; its middle takes the tap, not a land under it.
+        await expect(library).toBeEnabled();
         await expectReach44(library);
         if (seats > 2) {
           await expectReach44(page.getByRole("button", { name: /active opponent/ }));
@@ -136,10 +107,15 @@ for (const { width, height } of PHONES) {
           const hit = document.elementFromPoint(x, y);
           return !!hit && hit.closest("[role=img]")?.getAttribute("aria-label") === "Monarch";
         }, centre)).toBe(true);
+        // A finger 2px past the library's drawn face, in the area only the phone rule adds, opens the library viewer.
+        const face = (await library.boundingBox())!;
+        expect(face.width).toBeLessThan(44);
+        await page.touchscreen.tap(face.x + face.width + 2, face.y + face.height / 2);
+        await expect(page.getByRole("dialog", { name: /^Library/ })).toBeVisible();
       });
     }
 
-    test("the starting-player roll fits the screen, with its heading, dice, winner and hint", async ({ page }) => {
+    for (const seats of SEATS) test(`the ${seats}-seat starting-player roll fits the screen, with its heading, dice, winner and hint`, async ({ page }) => {
       await page.emulateMedia({ reducedMotion: "reduce" });
       await page.route("**/card-data.json", (route) => route.fulfill({ json: MOMIR_BASICS }));
       await page.addInitScript(() => {
@@ -147,9 +123,17 @@ for (const { width, height } of PHONES) {
           version: 42,
           state: { language: "en", nativeEngineEnabled: false, boardBackground: "none", logPanelLastChoice: "closed" },
         }));
+        // Every seat of the four-seat game plays this deck: sixty basic lands.
+        localStorage.setItem("phase-deck:Basics", JSON.stringify({ main: [{ count: 60, name: "Snow-Covered Mountain" }], sideboard: [] }));
+        localStorage.setItem("phase-active-deck", "Basics");
       });
-      await page.goto("/setup?format=Momir");
-      await page.getByRole("main").getByRole("button", { name: "Start Match", exact: true }).click();
+      // Momir is a two-seat format; four seats roll in a free-for-all.
+      if (seats === 2) {
+        await page.goto("/setup?format=Momir");
+        await page.getByRole("main").getByRole("button", { name: "Start Match", exact: true }).click();
+      } else {
+        await page.goto(`/game/${crypto.randomUUID()}?mode=ai&difficulty=VeryEasy&format=FreeForAll&players=4&match=bo1`);
+      }
       // One snapshot of every part of the roll, taken together: the overlay goes away on its own after a while.
       const snapshot = await (await page.waitForFunction(() => {
         const leaf = (pattern: RegExp) => Array.from(document.querySelectorAll("body *"))
@@ -170,7 +154,8 @@ for (const { width, height } of PHONES) {
         };
       }, undefined, { timeout: 60_000 })).jsonValue();
       if (!snapshot) throw new Error("the roll never showed all its parts at once");
-      expect(snapshot.parts.length).toBeGreaterThanOrEqual(5);
+      // The heading, the hint, the winner caption and one die for each seat.
+      expect(snapshot.parts).toHaveLength(3 + seats);
       for (const part of snapshot.parts) {
         expect({ what: part.what, left: part.left >= 0, top: part.top >= 0, right: part.right <= snapshot.width, bottom: part.bottom <= snapshot.height })
           .toEqual({ what: part.what, left: true, top: true, right: true, bottom: true });
@@ -228,11 +213,22 @@ for (const { width, height } of PHONES) {
         if (inside) whole += 1;
       }
       expect(whole).toBeGreaterThanOrEqual(2);
+      if (height > 500) return;
+      // On a short screen the footer is one row. Below 40rem its buttons share the whole width; from 40rem it was a row
+      // already, so its buttons keep their own width at the right edge.
+      const footer = await dialog.locator(".dialog-footer > .dialog-actions").evaluate((group) => {
+        const row = group.getBoundingClientRect();
+        const boxes = Array.from(group.children).map((button) => button.getBoundingClientRect());
+        return { oneRow: boxes.every((box) => Math.abs(box.top - boxes[0].top) < 1), leftGap: boxes[0].left - row.left };
+      });
+      expect(footer.oneRow).toBe(true);
+      if (width < 640) expect(footer.leftGap).toBeLessThan(1);
+      else expect(footer.leftGap).toBeGreaterThan(100);
     });
 
-    test("the scry reorder arrows are fully reachable", async ({ page }) => {
-      await openScene(page, "scry", 2);
-      const dialog = page.getByRole("dialog", { name: /^Scry/ });
+    for (const [scene, title] of [["scry", /^Scry/], ["surveil", /^Surveil/]] as const) test(`the ${scene} reorder arrows are fully reachable`, async ({ page }) => {
+      await openScene(page, scene, 2);
+      const dialog = page.getByRole("dialog", { name: title });
       const arrows = dialog.getByRole("button", { name: /^Move .* (earlier|later)$/ });
       await expect(arrows).toHaveCount(6);
       // At an endpoint the arrow is disabled, so its box is not a reachable control.
@@ -245,6 +241,20 @@ for (const { width, height } of PHONES) {
       // The first enabled arrow moves the first card one place later.
       await enabled.first().click();
       await expect.poll(() => rows.evaluateAll((groups) => groups.map((group) => group.getAttribute("aria-label")))).toEqual([before[1], before[0], before[2]]);
+    });
+
+    for (const seats of SEATS) test(`${seats} seats: the declare-attackers buttons are 44px high and on screen`, async ({ page }) => {
+      await openScene(page, "attackers", seats);
+      const tall = async (name: string | RegExp) => {
+        const button = page.getByRole("button", { name }).first();
+        expect((await expectOnScreen(page, button, String(name))).height, `${name} is 44px high`).toBeGreaterThanOrEqual(44);
+        return button;
+      };
+      await tall("Attack with None");
+      await (await tall("Attack with All")).tap();
+      // With attackers picked the panel shows its other two buttons.
+      await tall("Clear Attackers");
+      await tall(/^Confirm Attackers/);
     });
 
     test("the menu page's header icons and social links are 44px to a finger", async ({ page }) => {
@@ -279,10 +289,12 @@ for (const { width, height } of PHONES) {
 test.describe("phone with a right safe-area inset", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-  test("the Restore tab's tap area grows into the inset, not toward the stack's tab", async ({ page }) => {
-    await openScene(page, "mode", 2);
-    await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
+  test("the Restore tab's tap area grows into the inset, not over the stack's tab", async ({ page }) => {
+    await openScene(page, "stack", 2);
+    await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).tap();
     const restore = page.getByRole("button", { name: "Restore dialog", exact: true });
+    const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
+    const tab = page.getByTestId("stack-collapsed-tab");
     await expectReach44(restore);
     // Whether a finger 3px left of the tab's drawn face lands on the tab.
     const takesLeftOfFace = () => restore.evaluate((button) => {
@@ -295,6 +307,22 @@ test.describe("phone with a right safe-area inset", () => {
     await session.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: 44 } });
     await expect.poll(takesLeftOfFace).toBe(false);
     await expectReach44(restore);
+    await collapse.tap();
+    // The collapsed stack's tab settles just inside the inset.
+    await expect.poll(async () => {
+      const box = await tab.boundingBox();
+      return box && Math.round(box.x + box.width);
+    }).toBe(812 - 44);
+    // A point near the stack tab's right edge, level with both tabs: the tab's own, just left of the Restore tab's face.
+    const [stackBox, restoreBox] = [(await tab.boundingBox())!, (await restore.boundingBox())!];
+    const top = Math.max(stackBox.y, restoreBox.y), bottom = Math.min(stackBox.y + stackBox.height, restoreBox.y + restoreBox.height);
+    expect(bottom - top, "the two tabs are level with each other").toBeGreaterThan(10);
+    const point = { x: stackBox.x + stackBox.width - 6, y: (top + bottom) / 2 };
+    expect(point.x).toBeLessThan(restoreBox.x);
+    await page.touchscreen.tap(point.x, point.y);
+    await expect(collapse).toBeVisible();
+    await restore.tap();
+    await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
   });
 });
 

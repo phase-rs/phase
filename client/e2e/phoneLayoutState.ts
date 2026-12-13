@@ -98,36 +98,35 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "piles" | "mulligan" | "bottom" | "gameover" | "mode" | "scry" | "target" | "cost";
+export type PhoneScene = "board" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+
+/** Cryptic Command's mode picker. */
+function modeChoice(state: Record<string, unknown>) {
+  const modal = { min_choices: 2, max_choices: 2, mode_count: 4, allow_repeat_modes: false, mode_descriptions: ["Counter target spell.", "Return target permanent to its owner's hand.", "Tap all creatures your opponents control.", "Draw a card."] };
+  return waiting(state, "ModeChoice", { player: 0, modal, pending_cast: pendingCast });
+}
 
 export function sceneState(scene: PhoneScene, seats: number): Record<string, unknown> {
   const { state, libraryIds } = buildState(seats);
   switch (scene) {
     case "board":
       // Seat 1 is the monarch: its tab carries a badge with a tap of its own.
-      return { ...state, monarch: 1 };
-    case "piles": {
-      // Seat 0 has a graveyard of two, an exile of one and eight lands: the library, graveyard and exile all show.
-      const objects = state.objects as Record<number, ReturnType<typeof objectFor>>;
-      for (const [key, id, zone] of [["lightning bolt", 970, "Graveyard"], ["counterspell", 971, "Graveyard"], ["giant growth", 972, "Exile"]] as const) {
-        objects[id] = objectFor(key, id, 0, zone);
-      }
-      const lands = (["forest", "island", "mountain", "forest", "island"] as const).map((key, index) => {
-        objects[980 + index] = objectFor(key, 980 + index, 0, "Battlefield");
-        return 980 + index;
-      });
-      const players = (state.players as Array<Record<string, unknown>>).map((player, index) => (index === 0 ? { ...player, graveyard: [970, 971] } : player));
-      return { ...state, players, exile: [972], objects, battlefield: [...(state.battlefield as number[]), ...lands] };
-    }
+      // The top card of seat 0's library is revealed, so its pile opens the library viewer.
+      return { ...state, monarch: 1, revealed_cards: [libraryIds[0]] };
     case "mulligan":
       return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: 0, phase: { type: "Declare" } }], free_first_mulligan: seats > 2 }, { turn_number: 0, phase: "Untap" });
     case "bottom":
       return waiting(state, "MulliganDecision", { pending: [{ player: 0, mulligan_count: 1, phase: { type: "BottomCards", count: 1, then: { type: "Keep" } } }], free_first_mulligan: seats > 2 }, { turn_number: 0, phase: "Untap" });
     case "gameover":
       return waiting(state, "GameOver", { winner: 0 });
-    case "mode": {
-      const modal = { min_choices: 2, max_choices: 2, mode_count: 4, allow_repeat_modes: false, mode_descriptions: ["Counter target spell.", "Return target permanent to its owner's hand.", "Tap all creatures your opponents control.", "Draw a card."] };
-      return waiting(state, "ModeChoice", { player: 0, modal, pending_cast: pendingCast });
+    case "mode":
+      return modeChoice(state);
+    case "stack": {
+      // The mode picker with an opponent's Lightning Bolt already on the stack, so the stack panel and its tab show.
+      const objects = state.objects as Record<number, ReturnType<typeof objectFor>>;
+      objects[940] = objectFor("lightning bolt", 940, 1, "Stack");
+      const stack = [{ id: 940, source_id: 940, controller: 1, kind: { type: "Spell", data: { card_id: 940, actual_mana_spent: 1, casting_variant: "Normal" } } }];
+      return modeChoice({ ...state, objects, stack });
     }
     case "cost": {
       // An optional kicker-style cost: a dialog that has both a Close button and the move-out-of-the-way tab.
@@ -136,6 +135,15 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
     }
     case "scry":
       return waiting(state, "ScryChoice", { player: 0, cards: libraryIds });
+    case "surveil":
+      return waiting(state, "SurveilChoice", { player: 0, cards: libraryIds });
+    case "attackers": {
+      // Seat 0's untapped creatures may attack seat 1.
+      const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { tapped?: boolean }>;
+      const attackers = (state.battlefield as number[]).filter((id) =>
+        objects[id].controller === 0 && !objects[id].tapped && objects[id].card_types.core_types.includes("Creature"));
+      return waiting(state, "DeclareAttackers", { player: 0, valid_attacker_ids: attackers, valid_attack_targets: [{ type: "Player", data: 1 }] }, { phase: "DeclareAttackers" });
+    }
     case "target": {
       const legal = [...Array.from({ length: seats }, (_, p) => ({ Player: p })), ...[100, 101, 102].map((id) => ({ Object: id }))];
       const slot = { effect_detail: { type: "None" }, effect_kind: "DealDamage", legal_targets: legal, optional: false };
