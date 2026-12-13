@@ -29405,7 +29405,7 @@ pub enum WaitingFor {
     RemoveCountersChoice {
         player: PlayerId,
         available: Vec<CounterRemovalBudget>,
-        /// CR 118.12: Whether this prompt offers the player the choice to decline payment.
+        /// CR 608.2d: Whether this resolution-time choice lets the player decline to remove any counters.
         #[serde(default)]
         optionality: crate::game::play_trace::AnswerOptionality,
         /// Total cap across all objects and types, or no cap for "any number".

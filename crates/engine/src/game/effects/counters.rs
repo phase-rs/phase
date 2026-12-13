@@ -4003,7 +4003,7 @@ fn counter_removal_producer(
     }
 }
 
-/// CR 118.12: The distribution answer is the optional payment decision.
+/// CR 608.2d: The distribution answer is the player's resolution-time choice, including the choice to remove nothing.
 pub(crate) fn removal_owns_optional_choice(ability: &ResolvedAbility) -> bool {
     ability.optional
         && ability.optional_for.is_none()
