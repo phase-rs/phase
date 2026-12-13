@@ -209,7 +209,11 @@ pub fn resolve(
                     chosen: Vec::new(),
                 })
             }
-            Some(InstructionResultDeclaration::ZoneChanges(_)) | None => None,
+            Some(
+                InstructionResultDeclaration::ZoneChanges(_)
+                | InstructionResultDeclaration::Amount(_),
+            )
+            | None => None,
         };
         let anchor = match chooser {
             ZoneChoiceChooser::Each(_) => distributed_choice_anchor(state, ability),

@@ -2576,7 +2576,7 @@ pub(crate) enum ZoneCounterImperativeAst {
         /// permanents", "from each creature you control"); see
         /// `Effect::RemoveCounter::scope`. Always `Single` when
         /// `exact_selection` or `multi_target` is set.
-        scope: EffectScope,
+        scope: crate::types::ability::CounterRemovalScope,
         /// CR 115.1d + CR 122.1: A fixed `each of N <permanents>` phrase is
         /// an untargeted resolution-time selection, not N target slots.
         exact_selection: Option<u32>,

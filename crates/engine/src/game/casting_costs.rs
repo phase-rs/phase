@@ -21,14 +21,13 @@ use crate::types::events::{GameEvent, ManaTapState};
 use crate::types::game_state::{
     ActivationResidual, ActivationTargetSelection, AssistState, CastOccurrence,
     CastOpponentChoicePurpose, CastPaymentMode, CastTimingRoute, CastingPermissionIndex,
-    CastingVariant, ConvokeMode, CostResume, CounterCostChoice, CounterRemoveChoice,
-    DeferredHandDiscardCost, DeferredLifeGainCost, DeferredSpellSacrifice, DistributionUnit,
-    FinalizePrePaymentChecks, GameState, ManaAbilityCostParent, ManaAbilityResume,
-    ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind, PendingCast,
-    PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterRemoval,
-    PendingDiscardForCostResume, PendingSacrificeCostCompletion, PrepaidSpellFinalization,
-    SpellCostSource, StackEntry, StackEntryKind, StackPaidSnapshot, StagedLifeGains,
-    TargetSelectionSlot, WaitingFor,
+    CastingVariant, ConvokeMode, CostResume, CounterCostChoice, DeferredHandDiscardCost,
+    DeferredLifeGainCost, DeferredSpellSacrifice, DistributionUnit, FinalizePrePaymentChecks,
+    GameState, ManaAbilityCostParent, ManaAbilityResume, ManaTriggerFixedPointResume,
+    PausedCounterCostRemoval, PayCostKind, PendingCast, PendingCostMoveCompletion,
+    PendingCostMoveResume, PendingCounterRemoval, PendingDiscardForCostResume,
+    PendingSacrificeCostCompletion, PrepaidSpellFinalization, SpellCostSource, StackEntry,
+    StackEntryKind, StackPaidSnapshot, StagedLifeGains, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
@@ -8967,92 +8966,18 @@ pub(crate) fn handle_remove_counter_distribution_for_cost(
         ));
     }
 
-    let mut seen = HashSet::new();
-    let mut total = 0u32;
-    for choice in distribution {
-        if choice.count == 0 {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution amounts must be positive".to_string(),
-            ));
-        }
-        if !seen.insert((choice.object_id, choice.counter_type.clone())) {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution contains duplicate counter choices".to_string(),
-            ));
-        }
-        if !legal_permanents.contains(&choice.object_id) {
-            return Err(EngineError::InvalidAction(
-                "Selected permanent not eligible for counter removal".to_string(),
-            ));
-        }
-        if matches!(
-            &counter_type,
-            crate::types::counter::CounterMatch::OfType(required) if required != &choice.counter_type
-        ) {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution uses the wrong counter type".to_string(),
-            ));
-        }
-        let removable = state
-            .objects
-            .get(&choice.object_id)
-            .and_then(|obj| obj.counters.get(&choice.counter_type))
-            .copied()
-            .unwrap_or(0);
-        if removable < choice.count {
-            return Err(EngineError::InvalidAction(
-                "Counter distribution exceeds removable counters".to_string(),
-            ));
-        }
-        total = total.saturating_add(choice.count);
-    }
+    let available = super::effects::counters::counter_removal_budgets(
+        state,
+        legal_permanents.iter().copied(),
+        &counter_type,
+    );
+    let total = super::effects::counters::validate_counter_selection(&available, distribution)
+        .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
     if total != count {
         return Err(EngineError::InvalidAction(format!(
             "Counter distribution must total {count}, got {total}",
         )));
     }
-
-    // CR 107.1c: shared single-authority per-type budget invariant. Project the
-    // per-object distribution to per-type totals and validate against the per-type
-    // available budget summed across the eligible permanents, using the same
-    // `validate_counter_selection` the effect-path `RemoveCountersChoice` handler
-    // uses. This keeps one authority for "count <= available per type" across both
-    // counter-removal surfaces. It is a strictly non-regressing guard: the
-    // per-object `removable` checks above are tighter (each choice.count is bounded
-    // by a single object's counters, and choice objects are distinct legal
-    // permanents), so any distribution they accept also satisfies this aggregate.
-    let mut per_type: Vec<CounterRemoveChoice> = Vec::new();
-    for choice in distribution {
-        if let Some(entry) = per_type
-            .iter_mut()
-            .find(|e| e.counter_type == choice.counter_type)
-        {
-            entry.count = entry.count.saturating_add(choice.count);
-        } else {
-            per_type.push(CounterRemoveChoice {
-                counter_type: choice.counter_type.clone(),
-                count: choice.count,
-            });
-        }
-    }
-    let mut available_by_type: Vec<(crate::types::counter::CounterType, u32)> = Vec::new();
-    for &obj_id in legal_permanents {
-        let Some(obj) = state.objects.get(&obj_id) else {
-            continue;
-        };
-        for (ct, &n) in &obj.counters {
-            if n == 0 {
-                continue;
-            }
-            if let Some(entry) = available_by_type.iter_mut().find(|(t, _)| t == ct) {
-                entry.1 = entry.1.saturating_add(n);
-            } else {
-                available_by_type.push((ct.clone(), n));
-            }
-        }
-    }
-    super::effects::counters::validate_counter_selection(&available_by_type, &per_type)
-        .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
 
     // CR 118.3 + CR 601.2h: every choice is validated above against the
     // counters present, and each names a distinct (object, counter type), so
@@ -10978,6 +10903,7 @@ fn surface_next_interactive_activation_cost_leg(
                 .filter_map(|object_id| state.objects.get(object_id))
                 .map(|obj| {
                     super::casting::removable_counter_count_for_cost_selection(
+                        state,
                         obj,
                         counter_type,
                         selection,
@@ -15538,6 +15464,7 @@ fn pay_additional_cost_with_source(
                     .filter_map(|object_id| state.objects.get(object_id))
                     .map(|obj| {
                         super::casting::removable_counter_count_for_cost_selection(
+                            state,
                             obj,
                             counter_type,
                             selection,
@@ -16412,6 +16339,7 @@ fn additional_cost_x_max(
                 .filter_map(|object_id| state.objects.get(&object_id))
                 .map(|obj| {
                     super::casting::removable_counter_count_for_cost_selection(
+                        state,
                         obj,
                         counter_type,
                         *selection,

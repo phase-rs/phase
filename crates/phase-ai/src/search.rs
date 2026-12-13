@@ -2910,7 +2910,10 @@ pub fn fallback_action(
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
         WaitingFor::RemoveCountersChoice { .. } => {
-            issued(|action| matches!(action, GameAction::ChooseCountersToRemove { .. }))
+            use engine::types::game_state::CounterRemovalResponse;
+            issued(|action| matches!(action, GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Decline | CounterRemovalResponse::Remove(_),
+            }))
         }
 
         // Remaining pending-cast states are caught by the has_pending_cast

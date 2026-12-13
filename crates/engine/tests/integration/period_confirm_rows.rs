@@ -17469,8 +17469,8 @@ fn a_standing_passing_mode_keeps_the_take_batched_and_survives_it() {
     ] {
         let Some(runner) =
             altar_payoffs_offered_after(&["Genesis Chamber", "Aetherflux Reservoir"], |state| {
-                engine::game::engine::apply(state, P1, GameAction::SetPriorityPassingMode { mode })
-                    .expect("P1 sets its passing mode");
+                let pick = GameAction::pick_priority_passing_mode(state, P1, mode);
+                engine::game::engine::apply(state, P1, pick).expect("P1 sets its passing mode");
             })
         else {
             return;

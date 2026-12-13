@@ -223,7 +223,14 @@ test("dragging the action rail itself still moves it", async ({ page }) => {
   await editLayout(page, 2);
   const widget = page.locator('[data-flex-zone="actionRail"]');
   const before = await placement(widget, "actionRail");
-  await mouseDrag(page, { x: before.left + before.width / 2, y: before.bottom - before.height / 2 }, -200, -100);
+  // Grab the rail itself: the middle of the widget, or the nearest point to it that the rail owns
+  // (the taller two-row panel puts its middle under the hand's full-width resize handle).
+  const grabY = await widget.evaluate((node, [x, ys]) => {
+    const hit = (ys as number[]).find((y) => node.contains(document.elementFromPoint(x as number, y)));
+    return hit ?? null;
+  }, [before.left + before.width / 2, [0.5, 0.35, 0.65, 0.2, 0.8].map((f) => before.bottom - before.height * f)] as const);
+  expect(grabY, "some point of the rail is the rail's own").not.toBeNull();
+  await mouseDrag(page, { x: before.left + before.width / 2, y: grabY! }, -200, -100);
   const after = await placement(widget, "actionRail");
   expect(after.offset.dx).toBeLessThan(before.offset.dx - 150);
   expect(after.offset.dy).toBeLessThan(before.offset.dy - 50);

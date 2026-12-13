@@ -4193,6 +4193,7 @@ mod recorded_niv_table {
                 P2,
                 GameAction::SetPriorityPassingMode {
                     mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                    boundary: None,
                 },
             ),
             (P0, clear_may_choices()),
@@ -4232,6 +4233,7 @@ mod recorded_niv_table {
                 P2,
                 GameAction::SetPriorityPassingMode {
                     mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                    boundary: None,
                 },
             ),
         ] {
@@ -4516,14 +4518,12 @@ mod recorded_niv_table {
             return;
         };
         let auto_pass = |runner: &mut GameRunner| {
-            engine::game::engine::apply(
-                runner.state_mut(),
+            let pick = GameAction::pick_priority_passing_mode(
+                runner.state(),
                 P2,
-                GameAction::SetPriorityPassingMode {
-                    mode: PriorityPassingMode::AutoPass,
-                },
-            )
-            .expect("P2 sets AutoPass");
+                PriorityPassingMode::AutoPass,
+            );
+            engine::game::engine::apply(runner.state_mut(), P2, pick).expect("P2 sets AutoPass");
         };
         let to_offer = |runner: &mut GameRunner| {
             for _ in 0..BEAT_CAP {

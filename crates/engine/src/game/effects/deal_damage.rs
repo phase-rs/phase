@@ -10938,7 +10938,7 @@ mod tests {
                                 qty: QuantityRef::EventContextAmount,
                             },
                             target: TargetFilter::SelfRef,
-                            scope: crate::types::ability::EffectScope::Single,
+                            scope: crate::types::ability::CounterRemovalScope::Single,
                         },
                     ))
                     .description("Protean Hydra prevention shield".to_string()),

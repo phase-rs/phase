@@ -3738,6 +3738,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             (*id == clause_ir.id).then(|| {
                 let id = ReturnResultId(id.0);
                 match spec {
+                    InstructionResultRead::Amount => InstructionResultDeclaration::Amount(id),
                     InstructionResultRead::ZoneChanges(_) => {
                         InstructionResultDeclaration::ZoneChanges(id)
                     }
@@ -3750,6 +3751,7 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         def.reads_return_result = clause_ir
             .reads_return_result
             .as_ref()
+            .filter(|(_, spec)| !matches!(spec, InstructionResultRead::Amount))
             .map(|(id, spec)| (ReturnResultId(id.0), spec.clone()));
         // CR 702.26a: Preserve clause provenance on parent-target tap riders so
         // host-bound phase-in rewrites can match the exact printed phrase without
@@ -4020,6 +4022,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
             && !is_join_forces_pay_any_amount_mana_cost
             && !is_pay_to_end_effect_termination
         {
+            // CR 118.12: An optional from-among removal uses this flag on
+            // the removal itself. Its distribution prompt also owns decline.
             def.optional = true;
             def.optional_for = clause_ir.opponent_may_scope;
             // CR 118.12 + CR 115.10a: the shell's subject is the responder, so
@@ -4442,6 +4446,11 @@ pub(crate) fn assemble_effect_chain_with_provenance(
         }
         for current in &mut current_defs {
             apply_where_x_ability_expression(current, clause_ir.where_x_binding());
+        }
+        if let Some((id, InstructionResultRead::Amount)) = clause_ir.reads_return_result {
+            for current in &mut current_defs {
+                bind_instruction_amount_reader(current, ReturnResultId(id.0));
+            }
         }
         // Bind the declared producer before delayed wrapping and spine linking move it.
         // A compound follower may have become a separate current_defs entry.
@@ -6254,6 +6263,33 @@ fn instead_replaces_optional_payment_continuation(root: &AbilityDefinition) -> b
 /// binding wherever the definition finally lands.
 fn carry_linked_exile_return(def: &mut AbilityDefinition, clause_ir: &ClauseIr) {
     def.linked_exile_return = clause_ir.parsed.linked_exile_return;
+}
+
+// CR 608.2h: every consumer in the clause owns a read of the same occurrence.
+fn bind_instruction_amount_reader(def: &mut AbilityDefinition, id: ReturnResultId) {
+    let mut reads_amount = false;
+    def.effect.for_each_quantity_expr_mut(&mut |expr| {
+        expr.each_ref_mut(&mut |qty| {
+            if let QuantityRef::InstructionResultAmount {
+                producer: producer @ None,
+            } = qty
+            {
+                *producer = Some(id);
+                reads_amount = true;
+            }
+        });
+    });
+    if reads_amount {
+        def.reads_return_result = Some((id, crate::types::ability::InstructionResultRead::Amount));
+    }
+    def.effect
+        .for_each_nested_definition_mut(&mut |_, child| bind_instruction_amount_reader(child, id));
+    if let Some(child) = def.sub_ability.as_deref_mut() {
+        bind_instruction_amount_reader(child, id);
+    }
+    if let Some(child) = def.else_ability.as_deref_mut() {
+        bind_instruction_amount_reader(child, id);
+    }
 }
 
 #[cfg(test)]

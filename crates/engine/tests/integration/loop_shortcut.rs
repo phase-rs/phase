@@ -14453,6 +14453,7 @@ fn refused_shortens_between_preferences_perform_once() {
             P0,
             GameAction::SetPriorityPassingMode {
                 mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                boundary: None,
             },
         ),
         (

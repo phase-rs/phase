@@ -2658,12 +2658,8 @@ fn a_seat_with_nothing_to_do_or_a_standing_auto_pass_is_batched_through_resolve_
         (2, PriorityPassingMode::AutoPass),
     ] {
         let (mut board, boomerang, _, _) = boomerang_board(islands);
-        apply(
-            &mut board.state,
-            P1,
-            GameAction::SetPriorityPassingMode { mode },
-        )
-        .expect("P1 sets its passing mode");
+        let pick = GameAction::pick_priority_passing_mode(&board.state, P1, mode);
+        apply(&mut board.state, P1, pick).expect("P1 sets its passing mode");
         engine::game::perf_counters::reset();
         resolve_all(&mut board.state);
         let counters = engine::game::perf_counters::snapshot();
@@ -2782,12 +2778,8 @@ fn drain_under_resolve_all(
         .find(|id| name_of(&state, *id) == "Kiki-Jiki, Mirror Breaker")
         .expect("Kiki-Jiki");
     let kiki_tapped = state.objects[&kiki].tapped;
-    apply(
-        &mut state,
-        P1,
-        GameAction::SetPriorityPassingMode { mode: p1_mode },
-    )
-    .expect("P1 sets its passing mode");
+    let pick = GameAction::pick_priority_passing_mode(&state, P1, p1_mode);
+    apply(&mut state, P1, pick).expect("P1 sets its passing mode");
     engine::game::perf_counters::reset();
     resolve_all(&mut state);
     for passer in [P1, P2, P3] {
@@ -3113,6 +3105,7 @@ fn resolve_all_batches_the_sacrifices_and_stops_at_the_first_cauldron_trigger() 
         P3,
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .expect("P3 takes Full Control");
@@ -3132,6 +3125,7 @@ fn resolve_all_batches_the_sacrifices_and_stops_at_the_first_cauldron_trigger() 
             P3,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .expect("P3 passes in Standard");

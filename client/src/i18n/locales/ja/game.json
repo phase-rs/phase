@@ -239,7 +239,9 @@
     "resolveAllTooltip": "スタックが解決される間、優先権をパスし続けます。必須の選択や停止で中断されることがあります。",
     "priorityTooltip": "優先権をパスします。スタックが空なら、現在の優先権ウィンドウを進めます。ショートカット: Space。",
     "pass": "ターンをパス",
-    "stopPassing": "自動パスを停止",
+    "stopPassing": "自動パス停止",
+    "passHint": "優先権をパス",
+    "spaceKey": "Space",
     "passToEndTooltip": "選択、停止、フルコントロールで中断されない限り、終了ステップまで自動的にパスします。ショートカット: Enter。",
     "autoPassing": "終了ステップまで自動パス中…",
     "resolvingStack": "スタック解決中…"
@@ -2835,8 +2837,9 @@
     "subtitle": "{{source}}には{{count}}個あります。残り：{{remaining}}"
   },
   "counterRemoval": {
-    "title": "{{counter}}カウンターを取り除く",
-    "subtitle": "{{source}}には{{count}}個あります。残り：{{remaining}}",
+    "title": "カウンターを取り除く",
+    "remaining": "残り：{{remaining}}",
+    "decline": "辞退する",
     "removeLabel": "取り除く"
   },
   "coinFlip": {
@@ -2896,6 +2899,7 @@
     "close": "AI判断オーバーレイを閉じる"
   },
   "status": {
+    "chooseAttackers": "攻撃クリーチャー選択",
     "yourPriority": "あなたの優先権",
     "yourPriorityReason": "あなたの優先権 — {{reason}}",
     "waitingFor": "<player>{{player}}</player>を待機中",
@@ -3187,8 +3191,8 @@
     "description": {
       "FullControl": "優先権を得るたびに停止します。",
       "Standard": "行動できるときと、指定したステップで停止します。",
-      "SkipLowUseWindows": "スタックが空なら、どのターンでもアップキープ、ドロー、終了ステップをパスします。使えるインスタントや能力があっても同様です。指定した停止位置は有効です。",
-      "AutoPass": "優先権を得るたびにパスします。対戦相手の呪文や能力への応答も含みます。ゲームがあなたに求める選択でのみ止まり、設定を解除するまで続きます。"
+      "SkipLowUseWindows": "空のアップキープ、ドロー、終了ステップをパスします。行動できる場合も同様です。指定した停止位置は有効です。",
+      "AutoPass": "あなたの次のターンが始まるまでパスし、その後は直前の設定に戻ります。"
     }
   },
   "playerBar": {

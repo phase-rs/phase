@@ -5039,6 +5039,7 @@ fn in_class(qty: &crate::types::ability::QuantityRef) -> bool {
         | Q::FilteredTrackedSetSize { .. }
         | Q::ExiledFromHandThisResolution
         | Q::PreviousEffectAmount { .. }
+        | Q::InstructionResultAmount { .. }
         | Q::PreviousEffectCount
         | Q::EventContextAmount
         | Q::EventContextPlayerCount { .. }

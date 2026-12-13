@@ -249,9 +249,10 @@ pub enum PlayLocus {
 }
 
 /// Whether the instruction an answer responds to let its chooser decline or choose none.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnswerOptionality {
     Optional,
+    #[default]
     Mandatory,
 }
 
@@ -1206,6 +1207,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         | WaitingFor::ChooseUntapSubset { .. }
         | WaitingFor::RedistributeLifeTotals { .. }
         | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        // A removal distribution can elect zero even when it cannot decline.
         | WaitingFor::RemoveCountersChoice { .. } => Optional,
         // CR 115.7d: choosing new targets may leave every target unchanged.
         WaitingFor::RetargetChoice { scope, .. } => optional_if(*scope == RetargetScope::All),
@@ -2653,10 +2655,13 @@ mod tests {
                 "remove any number of counters",
                 WaitingFor::RemoveCountersChoice {
                     player,
-                    source_id: source,
-                    counter_type: None,
-                    available: vec![(CounterType::Plus1Plus1, 2)],
+                    available: vec![crate::types::game_state::CounterRemovalBudget {
+                        object_id: source,
+                        counters: vec![(CounterType::Plus1Plus1, 2)],
+                    }],
                     max_total: None,
+                    optionality: Mandatory,
+                    result_producer: None,
                     pending_effect: effect(source),
                 },
                 Optional,
