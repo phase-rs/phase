@@ -15386,7 +15386,7 @@ impl GameState {
     }
 
     /// CR 701.20e: `player` looks at `cards`, shown to `audience` (which must
-    /// include `player` and any controller making their decisions, CR 723.5).
+    /// include `player` and any controller of that player, CR 723.4).
     /// This variant allows callers that have already latched the correct audience
     /// (e.g. a library search under a control effect) to avoid a second live scan
     /// that could pick up a superseded controller.

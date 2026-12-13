@@ -1274,8 +1274,8 @@ pub fn turn_face_up(
         zone: Some(Zone::Battlefield),
     });
 
-    // CR 701.40b + CR 708.9: Turning a face-down permanent face up reveals it
-    // to all players. Record this as a public reveal so it closes the local
+    // CR 702.37e / CR 702.168d / CR 701.40b / CR 701.58b: Turning a face-down
+    // permanent face up shows it to all players. Record this as a public reveal so it closes the local
     // Undo window (HiddenZones scope) and prevents stepping back across the
     // disclosure.
     let _ = state.resolve_and_apply_information(
