@@ -114,6 +114,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * above the bottom edge, so it ends above the hand button on the row's highest
  * line and, from 375px of height up, starts below the collapsed stack's tab. It
  * never goes above the piles at the top, and a right safe-area inset moves it
- * inside the safe area. */
+ * inside the safe area. It is 10px in rather than 12px there, so that its added
+ * strip stays off an expanded stack's card. */
 export const PEEK_RESTORE_TAB =
-  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.75rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;
+  `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))] [@media(max-height:499px)]:right-[calc(0.625rem_+_env(safe-area-inset-right,0px))] [@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 ${HIT_INWARD}`;

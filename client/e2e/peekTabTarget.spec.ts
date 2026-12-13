@@ -372,6 +372,8 @@ for (const inset of [0, 44]) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: inset } });
       await page.getByLabel(PEEK).click();
       await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.waitForTimeout(700);
+      expect((await probe(page, RESTORE)).stolen, "beside the expanded stack the tab takes no control's tap").toEqual([]);
       await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
       const stackTab = page.getByTestId("stack-collapsed-tab");
       await expect.poll(async () => {
