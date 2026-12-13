@@ -24393,24 +24393,117 @@ fn static_unrelated_text_not_must_attack() {
 }
 
 #[test]
-fn map_keyword_all_creature_types_returns_changeling() {
-    // CR 702.73a: "all creature types" is the Changeling CDA effect.
-    assert_eq!(map_keyword("all creature types"), Some(Keyword::Changeling));
-    assert_eq!(map_keyword("All Creature Types"), Some(Keyword::Changeling));
+fn map_keyword_all_creature_types_is_not_a_keyword() {
+    // CR 205.3 + CR 613.1d: "all creature types" is a layer-4 type grant, not
+    // the Changeling keyword. Explicit "changeling" still maps to the keyword.
+    assert_eq!(map_keyword("all creature types"), None);
+    assert!(is_all_creature_types_phrase("All Creature Types"));
+    // The phrase must be the whole member: Mutavault's "all creature types
+    // until end of turn" is not.
+    assert!(!is_all_creature_types_phrase(
+        "all creature types until end of turn"
+    ));
+    assert_eq!(map_keyword("changeling"), Some(Keyword::Changeling));
 }
 
 #[test]
-fn gain_all_creature_types_produces_add_keyword_changeling() {
+fn gain_all_creature_types_produces_add_all_creature_types() {
     let mods = parse_continuous_modifications("gain all creature types");
     assert!(
-        mods.iter().any(|m| matches!(
+        mods.contains(&ContinuousModification::AddAllCreatureTypes),
+        "Should produce AddAllCreatureTypes, got: {mods:?}"
+    );
+    assert!(
+        !mods.iter().any(|m| matches!(
             m,
             ContinuousModification::AddKeyword {
                 keyword: Keyword::Changeling
             }
         )),
-        "Should produce AddKeyword(Changeling), got: {mods:?}"
+        "must not grant the Changeling keyword, got: {mods:?}"
     );
+}
+
+/// CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct yields one
+/// layer-4 grant in every position of a coordinated predicate, beside the
+/// conjuncts around it, and never the Changeling keyword.
+#[test]
+fn all_creature_types_grant_conjunct_in_every_position() {
+    for (text, keyword) in [
+        // The sole conjunct.
+        ("Target creature gains all creature types until end of turn", None),
+        // The tail after a pump (Volatile Claws, Blades of Velis Vel).
+        (
+            "Until end of turn, creatures you control get +2/+0 and gain all creature types",
+            None,
+        ),
+        // An interior conjunct before a trailing keyword grant (Wings of Velis Vel).
+        (
+            "Until end of turn, target creature has base power and toughness 4/4, gains all creature types, and gains flying",
+            Some(Keyword::Flying),
+        ),
+    ] {
+        let mods = parse_continuous_modifications(text);
+        assert_eq!(
+            mods.iter()
+                .filter(|m| **m == ContinuousModification::AddAllCreatureTypes)
+                .count(),
+            1,
+            "{text}: {mods:?}"
+        );
+        assert!(
+            !mods.contains(&ContinuousModification::AddKeyword {
+                keyword: Keyword::Changeling
+            }),
+            "{text}: {mods:?}"
+        );
+        if let Some(keyword) = keyword {
+            assert!(
+                mods.contains(&ContinuousModification::AddKeyword { keyword }),
+                "{text}: {mods:?}"
+            );
+        }
+    }
+}
+
+/// CR 205.1a + CR 613.1d: "loses all creature types" removes the creature
+/// subtypes in layer 4. It neither grants them nor strips a printed Changeling
+/// ability (CR 702.73a), which keeps applying first as a CDA (CR 613.3).
+#[test]
+fn lose_all_creature_types_is_a_type_removal_only() {
+    let mods = parse_continuous_modifications(
+        "Target creature loses all creature types until end of turn",
+    );
+    assert_eq!(
+        mods.iter()
+            .filter(|m| **m
+                == ContinuousModification::RemoveAllSubtypes {
+                    set: crate::types::card_type::SubtypeSet::Creature
+                })
+            .count(),
+        1,
+        "{mods:?}"
+    );
+    assert!(
+        !mods.contains(&ContinuousModification::AddAllCreatureTypes),
+        "{mods:?}"
+    );
+    assert!(
+        !mods.iter().any(|m| matches!(
+            m,
+            ContinuousModification::RemoveKeyword { .. }
+                | ContinuousModification::AddKeyword { .. }
+        )),
+        "{mods:?}"
+    );
+}
+
+#[test]
+fn has_changeling_still_grants_keyword() {
+    let mods = parse_continuous_modifications("has changeling");
+    assert!(mods.contains(&ContinuousModification::AddKeyword {
+        keyword: Keyword::Changeling
+    }));
 }
 
 #[test]
@@ -28950,6 +29043,7 @@ fn static_players_may_spend_mana_as_any_color() {
         StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
@@ -28965,6 +29059,7 @@ fn static_you_may_spend_mana_as_any_color_still_parses() {
         StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: None,
+            input_type: None,
             concession: crate::types::ability::ManaSpendPermission::AnyColor,
         }
     );
@@ -40747,6 +40842,14 @@ fn conditional_cant_win_lose_compound_attaches_condition_to_each_static() {
 /// proves the same sentence shape parses when the gate is parseable.
 #[test]
 fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for the printed Gideon of the Trials
+    // emblem/Platinum Angel outcome-lock shape. Verify the recognized suffix
+    // independently so this rejection test cannot pass merely because the
+    // compound outcome parser declined the whole sentence.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
     let defs = parse_static_line_multi(
         "As long as the froopiness is maximal, you can't lose the game and your opponents can't win the game",
     );
@@ -40763,6 +40866,98 @@ fn conditional_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
                 )
         ),
         "no outcome lock may ride on an Unrecognized (always-true) condition: {defs:?}"
+    );
+}
+
+/// CR 104.2b + CR 104.3e + CR 611.3a: a conditional static's leading condition may use
+/// an Oxford-comma list of control predicates (Platinum Angel Avatar). The
+/// compound outcome lock must retain that gate on both emitted statics.
+#[test]
+fn leading_if_cant_win_lose_compound_attaches_control_list_condition() {
+    let defs = parse_static_line_multi(
+        "If you control an artifact, a creature, an enchantment, and a land, you can't lose the game and your opponents can't win the game.",
+    );
+    assert_eq!(defs.len(), 2, "one static per outcome lock: {defs:?}");
+    assert_eq!(defs[0].mode, StaticMode::CantLoseTheGame);
+    assert_eq!(defs[1].mode, StaticMode::CantWinTheGame);
+    assert!(matches!(
+        defs[0].affected,
+        Some(TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::You),
+            ..
+        }))
+    ));
+    assert!(matches!(
+        defs[1].affected,
+        Some(TargetFilter::Typed(TypedFilter {
+            controller: Some(ControllerRef::Opponent),
+            ..
+        }))
+    ));
+    for def in &defs {
+        let Some(StaticCondition::And { conditions }) = &def.condition else {
+            panic!("each outcome lock must retain the leading control-list gate: {def:?}");
+        };
+        assert_eq!(
+            conditions.len(),
+            4,
+            "all four permanents must gate the lock: {conditions:?}"
+        );
+        for (condition, expected_type) in conditions.iter().zip([
+            TypeFilter::Artifact,
+            TypeFilter::Creature,
+            TypeFilter::Enchantment,
+            TypeFilter::Land,
+        ]) {
+            let StaticCondition::IsPresent {
+                filter: Some(TargetFilter::Typed(filter)),
+            } = condition
+            else {
+                panic!("control-list member must be a typed presence condition: {condition:?}");
+            };
+            assert_eq!(filter.controller, Some(ControllerRef::You));
+            assert_eq!(filter.type_filters, vec![expected_type]);
+            assert!(filter.properties.iter().any(|property| matches!(
+                property,
+                FilterProp::InZone {
+                    zone: Zone::Battlefield
+                }
+            )));
+        }
+    }
+}
+
+/// CR 611.3a: an unrecognized leading-if condition must fail closed rather
+/// than turn the outcome locks into unconditional game rules.
+#[test]
+fn leading_if_cant_win_lose_compound_fails_closed_on_unrecognized_condition() {
+    // Synthetic malformed condition for Platinum Angel Avatar's printed
+    // conditional outcome-lock shape. The suffix is a real, independently
+    // recognized compound before the invalid gate is tested.
+    let suffix = "you can't lose the game and your opponents can't win the game";
+    let suffix_defs = parse_cant_win_lose_compound_statics(suffix, suffix);
+    assert_eq!(suffix_defs.as_ref().map(Vec::len), Some(2));
+
+    let defs = parse_static_line_multi(
+        "If the froopiness is maximal, you can't lose the game and your opponents can't win the game.",
+    );
+    assert!(
+        defs.iter().all(|def| !matches!(
+            def.mode,
+            StaticMode::CantLoseTheGame | StaticMode::CantWinTheGame
+        )),
+        "an unrecognized leading gate must not emit an unconditional outcome lock: {defs:?}"
+    );
+
+    let malformed = parse_static_line_multi(
+        "If you control a creature, and, a land, you can't lose the game and your opponents can't win the game.",
+    );
+    assert!(
+        malformed.iter().all(|def| !matches!(
+            def.mode,
+            StaticMode::CantLoseTheGame | StaticMode::CantWinTheGame
+        )),
+        "a malformed control-list separator must not export an outcome lock: {malformed:?}"
     );
 }
 

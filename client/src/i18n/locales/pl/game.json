@@ -770,6 +770,7 @@
     "fillHint": "(shift+klik dodaje wszystkie z jednego źródła)"
   },
   "hand": {
+    "reorderCard": "Przeciągnij {{card}}, aby zmienić kolejność",
     "viewFullHand_one": "Zobacz całą rękę ({{count}} karta)",
     "viewFullHand_other": "Zobacz całą rękę ({{count}} kart)",
     "handLabel": "Ręka {{count}}",
@@ -966,8 +967,9 @@
       "orPlayer": "{{noun}} lub gracza"
     },
     "confirmTap": "Potwierdź obrócenie ({{selected}}/{{count}})",
-    "keepCurrentTargets": "Zachowaj bieżące cele",
+    "keepRemainingCopyTargets": "Zachowaj wszystkie pozostałe cele",
     "keepCurrentTarget": "Zachowaj ten cel",
+    "keepCurrentTargetAndContinue": "Zachowaj ten cel i przejdź dalej",
     "skip": "Pomiń",
     "opponentChoice": "(wybór przeciwnika)",
     "sacrificeExact_one": "Sacrifice {{count}} permanent",
@@ -1555,6 +1557,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Przeciągnij, aby zmienić kolejność · karta na wierzchu jest dobierana pierwsza",
+    "moveCardEarlier": "Przesuń {{card}} wcześniej",
+    "moveCardLater": "Przesuń {{card}} później",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Spójrz na {{count}} kartę z wierzchu swojej biblioteki",
@@ -1568,6 +1572,8 @@
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
       "subtitleUpTo_other": "Wybierz do {{count}} kart, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_one": "Wybierz do {{count}} karty o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
+      "subtitleManaValueUpTo_other": "Wybierz do {{count}} kart o łącznej wartości many {{value}} lub mniejszej, aby położyć {{destination}}",
       "destinationTop": "na wierzchu twojej biblioteki",
       "destinationBattlefield": "na pole bitwy",
       "destinationHand": "do twojej ręki",

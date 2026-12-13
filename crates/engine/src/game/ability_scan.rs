@@ -650,7 +650,7 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
     }
 }
 
-/// CR 115.1 / CR 601.2c: cross-target legality constraints. Only `TotalManaValue`
+/// CR 115.1 / CR 601.2c: cross-target legality constraints. `Total`
 /// carries a read — its `value` is a `QuantityExpr` documented to hold the where-X
 /// `EventContextAmount` (axis 1); the `Different*` variants are pure structural
 /// predicates over the chosen set with no dynamic read.
@@ -659,10 +659,19 @@ fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMod
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
         TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
-        TargetSelectionConstraint::TotalManaValue {
+        TargetSelectionConstraint::Total {
+            property,
             value,
             comparator: _,
-        } => scan_quantity_expr(value, mode),
+        } => {
+            let bound = scan_quantity_expr(value, mode);
+            match property {
+                crate::types::ability::ObjectProperty::Power
+                | crate::types::ability::ObjectProperty::Toughness => bound.or(Axes::CONSERVATIVE),
+                crate::types::ability::ObjectProperty::ManaValue
+                | crate::types::ability::ObjectProperty::ManaSymbolCount(_) => bound,
+            }
+        }
     }
 }
 
@@ -1324,6 +1333,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             rest_split_top_count,
             enter_with_counters,
             second_keep,
+            constraint: _,
         } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(player, target_ctx, mode));
@@ -1673,6 +1683,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::GainActivatedAbilitiesOfTarget {
             target,
             recipient,
+            mana_spend_concession: _,
             // `scope` is a static compile-time selector of WHICH donor ability
             // categories to snapshot (activated-only vs. all-other); it reads no
             // game state, so it contributes no projected-resource/choice axis.
@@ -2163,9 +2174,9 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         }
         Effect::ReduceNextSpellCost {
             spell_filter,
-            amount: _,
+            amount,
         } => {
-            let mut acc = Axes::NONE;
+            let mut acc = scan_quantity_expr(amount, mode);
             if let Some(x) = spell_filter {
                 acc = acc.or(scan_target_filter(x, target_ctx, mode));
             }
@@ -2477,6 +2488,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             filter,
             candidate_source,
             reciprocal_role,
+            constraint,
             // `..` covers `gather_role`: it names only the tracked set the pick
             // is published into; the pool is read via `candidate_source`, and
             // neither role reads the set.
@@ -2489,6 +2501,17 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities, relation: _,
+            }) if qualities.iter().any(|quality| matches!(
+                    quality,
+                    crate::types::ability::SharedQuality::Power
+                    | crate::types::ability::SharedQuality::Toughness
+                    | crate::types::ability::SharedQuality::TotalPowerToughness
+                )))
+            {
+                acc = acc.or(Axes::CONSERVATIVE);
+            }
             acc
         }
         // CR 608.2c: `target` is a SINGLE-OBJECT slot — the one recorded card
@@ -3095,11 +3118,13 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             mode: _,
             frequency,
             source_id: _,
+            source_name: _,
             exiled_by_ability_controller: _,
             mana_spend_permission: _,
             card_filter,
             single_use_group: _,
             single_use: _,
+            graveyard_replacement,
             cast_cost_modifier: _,
             alt_ability_cost,
             without_paying_mana_cost: _,
@@ -3126,6 +3151,9 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(cost) = alt_ability_cost {
                 acc = acc.or(scan_ability_cost(cost, mode));
+            }
+            if let Some(zone) = graveyard_replacement {
+                acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
             }
             acc
         }
@@ -6253,10 +6281,23 @@ fn scan_delayed_trigger_condition(c: &DelayedTriggerCondition, mode: ScanMode) -
         DelayedTriggerCondition::WhenLeavesPlay { object_id: _ } => Axes::NONE,
         // CR 603.7c: under the loop firewall a matcher naming one particular object reads no
         // population; every other matcher, and every matcher under `Conservative`, is a census.
-        DelayedTriggerCondition::WhenDies { filter }
-        | DelayedTriggerCondition::WhenLeavesPlayFiltered { filter }
-        | DelayedTriggerCondition::WhenEntersBattlefield { filter }
-        | DelayedTriggerCondition::WhenDiesOrExiled { filter } => {
+        // `lifetime` is the CR 603.7b stated-duration axis, not a read.
+        DelayedTriggerCondition::WhenDies {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenLeavesPlayFiltered {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenEntersBattlefield {
+            filter,
+            lifetime: _,
+        }
+        | DelayedTriggerCondition::WhenDiesOrExiled {
+            filter,
+            lifetime: _,
+        } => {
             let ctx = match mode {
                 ScanMode::Conservative => FilterReadContext::LiveBoardCensus,
                 ScanMode::LoopFirewall => particular_object_ctx(filter),
@@ -7822,6 +7863,8 @@ fn ability_definition_axes(def: &AbilityDefinition, mode: ScanMode) -> Axes<'_> 
         activation_restrictions: _,
         // Payment-time only; it cannot create a resolution-time dependency.
         activation_mana_payment_restriction: _,
+        activation_mana_spend_concession: _,
+        activated_ability_grant: _,
         activator_filter: _,
         activation_zone: _,
         ability_tag: _,
@@ -9322,7 +9365,9 @@ fn static_mode_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
         StaticMode::SpendManaAsAnyColor {
             spell_filter,
             activation_source_filter,
-            ..
+            // Printed mana types and the substitution category are constants.
+            input_type: _,
+            concession: _,
         } => census_opt(spell_filter, mode).or(census_opt(activation_source_filter, mode)),
         StaticMode::Continuous
         | StaticMode::DamageNotRemovedDuringCleanup
@@ -9547,6 +9592,7 @@ fn replacement_definition_axes<'a>(
         choice_authority: _,
         // Fixed recipient identity, not a dynamic quantity or history read.
         triggering_spell: _,
+        purpose: _,
         description: _,
         destination_zone: _,
         active_zones: _,
@@ -9716,6 +9762,7 @@ pub(crate) fn transient_effect_history(
         bound_actor: _,
         timestamp: _,
         affected_recipient: _,
+        fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
         end_permission: _,
@@ -13633,6 +13680,7 @@ mod tests {
                 target: f(),
                 recipient: f(),
                 scope: GrantedAbilityScope::ActivatedOnly,
+                mana_spend_concession: None,
                 duration: None,
             },
             Effect::BecomeCopy {
@@ -14260,7 +14308,8 @@ mod tests {
         // The ONLY read is the TotalManaValue where-X bound (EventContextAmount).
         // Revert-fail: drop the `target_constraints` traversal ⇒ this flips to inert.
         let mut a = fixed_drain();
-        a.target_constraints = vec![TargetSelectionConstraint::TotalManaValue {
+        a.target_constraints = vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -15159,24 +15208,28 @@ mod tests {
                 "WhenDies",
                 DelayedTriggerCondition::WhenDies {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenLeavesPlayFiltered",
                 DelayedTriggerCondition::WhenLeavesPlayFiltered {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenEntersBattlefield",
                 DelayedTriggerCondition::WhenEntersBattlefield {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
                 "WhenDiesOrExiled",
                 DelayedTriggerCondition::WhenDiesOrExiled {
                     filter: filter.clone(),
+                    lifetime: DelayedTriggerLifetime::Persistent,
                 },
             ),
             (
@@ -15311,24 +15364,28 @@ mod tests {
                     "WhenDies",
                     DelayedTriggerCondition::WhenDies {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenLeavesPlayFiltered",
                     DelayedTriggerCondition::WhenLeavesPlayFiltered {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenEntersBattlefield",
                     DelayedTriggerCondition::WhenEntersBattlefield {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
                 (
                     "WhenDiesOrExiled",
                     DelayedTriggerCondition::WhenDiesOrExiled {
                         filter: filter.clone(),
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                 ),
             ];
@@ -15413,6 +15470,7 @@ mod tests {
         let filter_bearing = delayed_node(
             DelayedTriggerCondition::WhenDies {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
+                lifetime: DelayedTriggerLifetime::Persistent,
             },
             inert_delayed_body(),
         );
@@ -16008,6 +16066,34 @@ mod tests {
                 .or(HistoryReads::of(HistoryMember::ExileCastPermissionsUsed))
         );
         assert_eq!(history("Aang, Swift Savior", 0), HistoryReads::ALL);
+    }
+
+    #[test]
+    fn play_from_exile_redirect_scans_the_library_depth() {
+        let mut permission: CastingPermission = serde_json::from_value(serde_json::json!({
+            "type": "PlayFromExile",
+            "duration": "UntilEndOfTurn",
+            "granted_to": 0
+        }))
+        .expect("normal play grant");
+        assert!(!casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
+        let CastingPermission::PlayFromExile {
+            graveyard_replacement,
+            ..
+        } = &mut permission
+        else {
+            unreachable!("deserialized a play grant");
+        };
+        *graveyard_replacement = Some(SpellStackToGraveyardReplacement::Library {
+            position: LibraryPosition::BeneathTop {
+                depth: QuantityExpr::Ref {
+                    qty: QuantityRef::LifeTotal {
+                        player: PlayerScope::Controller,
+                    },
+                },
+            },
+        });
+        assert!(casting_permission_axes(&permission, ScanMode::LoopFirewall).projected);
     }
 
     /// The phase trigger of a printed card with a player scope, and its built ability.

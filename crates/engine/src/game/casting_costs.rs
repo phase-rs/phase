@@ -9,11 +9,11 @@ use crate::types::ability::{
     AbilityKind, AdditionalCost, AdditionalCostInstance, AdditionalCostOrigin, AggregateFunction,
     BeholdCostAction, CastTimingPermission, Comparator, CostMoveOutcome, CostObjectCount,
     CostPaidObjectRecord, CostPaidObjectSnapshot, CounterCostSelection, Duration, Effect,
-    KickerVariant, NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr,
-    QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
-    SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
-    StaticCondition, TapCreaturesSelectionMode, TargetFilter, TargetRef, ThisWayCause, TypeFilter,
-    TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    KickerVariant, ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost,
+    QuantityExpr, QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility,
+    SacrificeCost, SacrificeRequirement, SpellCastingOptionKind, SpellContext,
+    SpellStackToGraveyardReplacement, StaticCondition, TapCreaturesSelectionMode, TargetFilter,
+    TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -32,7 +32,10 @@ use crate::types::game_state::{
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{GiftKind, Keyword};
-use crate::types::mana::{ManaCost, ManaCostShard, ManaSupertype, ManaType, PaymentContext};
+use crate::types::mana::{
+    CostPermissionContext, ManaCost, ManaCostShard, ManaPool, ManaSpendPolicy, ManaSupertype,
+    ManaType, ManaUnit, PaymentContext,
+};
 use crate::types::player::PlayerId;
 use crate::types::replacements::ReplacementEvent;
 use crate::types::resolution::OptionalEffectFrame;
@@ -2835,17 +2838,20 @@ fn activation_tap_mana_exclusions(
     let reach = super::mana_sources::player_mana_ability_reach(state, player);
     let all_interact = reach.other_objects != super::mana_sources::OtherObjectUse::None
         || reach.production == super::mana_sources::ProductionAmount::BoardDependent;
-    let activation_context = super::casting::activation_payment_context(
+    let activation_context = super::casting::pending_activation_payment_context(state, pending);
+    let activation_ctx = activation_context.as_payment_context();
+    let permission = super::casting::player_mana_spend_permission_for_payment(
         state,
-        pending.object_id,
-        pending.activation_ability_index,
+        player,
+        Some(pending.object_id),
+        Some(&activation_ctx),
     );
     let pool_can_pay = mana_payment::select_mana_payment(
         &state.players[player.0 as usize].mana_pool,
         mana,
         None,
-        Some(&activation_context.as_payment_context()),
-        None,
+        Some(&activation_ctx),
+        permission,
         None,
         crate::types::mana::LifePaymentColors::EMPTY,
         &[],
@@ -2868,12 +2874,12 @@ fn activation_tap_mana_exclusions(
         &|held| {
             let excluded: HashSet<_> = held.iter().map(|(id, _)| *id).collect();
             if !pool_can_pay
-                && !super::casting::can_pay_ability_mana_cost_after_auto_tap_excluding(
-                    state,
+                && !super::casting::can_pay_mana_cost_after_auto_tap_with_context(
+                    state.clone(),
                     player,
-                    pending.object_id,
-                    pending.activation_ability_index,
+                    Some(pending.object_id),
                     mana,
+                    Some(&activation_ctx),
                     &excluded,
                 )
             {
@@ -2897,15 +2903,8 @@ fn activation_tap_mana_exclusions(
 /// as it was before the cards were held; the real payment decides.
 const CARD_HOLD_PROBE_BUDGET: usize = 64;
 
-/// CR 118.3 + CR 601.2g-h: search the assignments of `legs`' objects for one
-/// that leaves `base`'s priced total payable by the castability authority with
-/// those objects and `pricing.reserved`'s life held.
-///
-/// Holding objects only removes resources, so a total unpayable with nothing
-/// held is rejected at once. A candidate is inert when it makes no mana now (no
-/// mana-source selection), no other mana ability or tap-payment mode can use
-/// it, and no production reads the board: holding any of them changes no probe,
-/// so a leg takes inert candidates first and enumerates only the rest.
+/// The reservation search at the production budget, [`RESERVATION_PROBE_BUDGET`].
+/// See [`reserved_alternative_verdict_with_budget`] for what it searches.
 fn reserved_alternative_verdict(
     state: &GameState,
     player: PlayerId,
@@ -2913,6 +2912,38 @@ fn reserved_alternative_verdict(
     base: &ManaCost,
     pricing: &super::casting::CastPricing<'_>,
     legs: &[super::cost_payability::ReservableLeg],
+) -> ReservationVerdict {
+    reserved_alternative_verdict_with_budget(
+        state,
+        player,
+        object_id,
+        base,
+        pricing,
+        legs,
+        RESERVATION_PROBE_BUDGET,
+    )
+}
+
+/// CR 118.3 + CR 601.2g-h: search the assignments of `legs`' objects for one
+/// that leaves `base`'s priced total payable by the castability authority with
+/// those objects and `pricing.reserved`'s life held, exploring at most `budget`
+/// assignments. Production passes [`RESERVATION_PROBE_BUDGET`] through
+/// [`reserved_alternative_verdict`]; a test passes a smaller one to exercise the
+/// same search on a small board.
+///
+/// Holding objects only removes resources, so a total unpayable with nothing
+/// held is rejected at once. A candidate is inert when it makes no mana now (no
+/// mana-source selection), no other mana ability or tap-payment mode can use
+/// it, and no production reads the board: holding any of them changes no probe,
+/// so a leg takes inert candidates first and enumerates only the rest.
+fn reserved_alternative_verdict_with_budget(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    base: &ManaCost,
+    pricing: &super::casting::CastPricing<'_>,
+    legs: &[super::cost_payability::ReservableLeg],
+    budget: usize,
 ) -> ReservationVerdict {
     let totals = super::casting::cast_mana_totals(
         state,
@@ -2960,7 +2991,7 @@ fn reserved_alternative_verdict(
         &|id| !mana_sources.contains(&id),
         &mut held,
         &mut explored,
-        RESERVATION_PROBE_BUDGET,
+        budget,
         &payable,
     ) {
         Some(true) => ReservationVerdict::Witness,
@@ -3051,14 +3082,20 @@ pub fn alternative_mana_payable_with_nothing_held(
         &super::casting::PaymentReservation::NONE,
     )
 }
-/// The reservation search's verdict on `object_id`'s Oracle alternative, for
-/// tests that assert an offer the search left to the payment.
+/// `object_id`'s Oracle alternative's mana, pricing and reservable legs, handed
+/// to `search`, for the test-support verdict entries. `None` when `object_id`
+/// has no Oracle alternative cost.
 #[cfg(feature = "test-support")]
-pub fn oracle_alternative_reservation_verdict(
+fn with_oracle_alternative_search<R>(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
-) -> Option<ReservationVerdict> {
+    search: impl FnOnce(
+        &ManaCost,
+        &super::casting::CastPricing<'_>,
+        &[super::cost_payability::ReservableLeg],
+    ) -> R,
+) -> Option<R> {
     let obj = state.objects.get(&object_id)?;
     let cost = obj.casting_options.iter().find_map(|option| {
         (option.kind == SpellCastingOptionKind::AlternativeCost)
@@ -3083,14 +3120,41 @@ pub fn oracle_alternative_reservation_verdict(
     };
     let object_legs =
         super::cost_payability::reservable_battlefield_legs(state, player, object_id, &legs);
-    Some(reserved_alternative_verdict(
-        state,
-        player,
-        object_id,
+    Some(search(
         &mana.unwrap_or_else(ManaCost::zero),
         &pricing,
         &object_legs,
     ))
+}
+
+/// The reservation search's verdict on `object_id`'s Oracle alternative, for
+/// tests that assert an offer the search left to the payment. It runs the
+/// production entry, so it searches at [`RESERVATION_PROBE_BUDGET`].
+#[cfg(feature = "test-support")]
+pub fn oracle_alternative_reservation_verdict(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Option<ReservationVerdict> {
+    with_oracle_alternative_search(state, player, object_id, |base, pricing, legs| {
+        reserved_alternative_verdict(state, player, object_id, base, pricing, legs)
+    })
+}
+
+/// [`oracle_alternative_reservation_verdict`] with the search's probe budget
+/// given, for tests that exercise the budget's boundary on a small board.
+#[cfg(feature = "test-support")]
+pub fn oracle_alternative_reservation_verdict_with_budget(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    budget: usize,
+) -> Option<ReservationVerdict> {
+    with_oracle_alternative_search(state, player, object_id, |base, pricing, legs| {
+        reserved_alternative_verdict_with_budget(
+            state, player, object_id, base, pricing, legs, budget,
+        )
+    })
 }
 
 /// CR 118.9 + CR 601.2g + CR 119.7: whether one non-mana leg of an alternative
@@ -6081,13 +6145,15 @@ fn finish_cost_object_moves(
     //
     // TAGGED `Relocation`, and that is the ONLY correct tag here even though
     // this function is shared: its `destination` parameter is `Zone::Exile`
-    // (CR 701.13a) or `Zone::Hand` — never a discard (CR 701.9a moves a card
-    // from hand to graveyard; nothing routes that through here). CR 701.9c is
-    // discard-scoped, so it cannot reach either caller. That matters most for
-    // the HAND destination, which is hidden EVERY time: demoting there would
-    // destroy the captured `lki` that CR 608.2h makes the correct reading for a
-    // returned permanent, on every single return-to-hand cost payment. The
-    // `Relocation` arm instead leaves the entry `Captured` with a stale pin, so
+    // (CR 701.13a), `Zone::Hand`, or `Zone::Library` (a self-to-library
+    // activation cost resumed after a replacement-choice pause) — never a
+    // discard (CR 701.9a moves a card from hand to graveyard; nothing routes
+    // that through here). CR 701.9c is discard-scoped, so it cannot reach
+    // either caller. That matters most for the HAND destination, which is
+    // hidden EVERY time: demoting there would destroy the captured `lki` that
+    // CR 608.2h makes the correct reading for a returned permanent, on every
+    // single return-to-hand cost payment. The LIBRARY destination is hidden too
+    // and keeps the same `Relocation` reading. The `Relocation` arm instead leaves the entry `Captured` with a stale pin, so
     // the `lki` survives while `live_object_id` still refuses the hidden
     // referent (CR 400.7j licenses finding only a public-zone delivery).
     //
@@ -6257,8 +6323,7 @@ fn finish_selected_return_to_hand_after_automatic(
             pending.object_id,
             &cost,
             Some(ability_index),
-            &mut pending.ability.context.cost_removed_counter_amount,
-            &mut pending.ability.context.loyalty_counters_removed,
+            &mut pending.ability.context,
             events,
         )? {
             super::casting::PaymentOutcome::Paid => {}
@@ -8166,8 +8231,7 @@ pub(crate) fn handle_sacrifice_for_cost(
                 pending.object_id,
                 &source_legs,
                 pending.activation_ability_index,
-                &mut pending.ability.context.cost_removed_counter_amount,
-                &mut pending.ability.context.loyalty_counters_removed,
+                &mut pending.ability.context,
                 events,
             )? {
                 super::casting::PaymentOutcome::Paid => {}
@@ -8733,8 +8797,7 @@ pub(crate) fn handle_return_to_hand_for_cost(
                     pending.object_id,
                     &cost,
                     Some(ability_index),
-                    &mut pending.ability.context.cost_removed_counter_amount,
-                    &mut pending.ability.context.loyalty_counters_removed,
+                    &mut pending.ability.context,
                     events,
                 )? {
                     super::casting::PaymentOutcome::Paid => {}
@@ -9095,8 +9158,7 @@ fn finish_counter_cost_payment(
                 pending.object_id,
                 &cost,
                 Some(ability_index),
-                &mut pending.ability.context.cost_removed_counter_amount,
-                &mut pending.ability.context.loyalty_counters_removed,
+                &mut pending.ability.context,
                 events,
             )? {
                 super::casting::PaymentOutcome::Paid => {}
@@ -10119,11 +10181,7 @@ pub(crate) fn finish_activated_ability_at_payment_boundary(
 
     if !pending.cost.is_without_paying_mana() {
         return super::casting::finalize_pending_activation_mana_payment(
-            state,
-            player,
-            pending,
-            ability_index,
-            events,
+            state, player, pending, events,
         );
     }
 
@@ -10688,8 +10746,7 @@ fn surface_next_interactive_activation_cost_leg(
                     source_id,
                     &tier_one,
                     ability_index,
-                    &mut pending.ability.context.cost_removed_counter_amount,
-                    &mut pending.ability.context.loyalty_counters_removed,
+                    &mut pending.ability.context,
                     events,
                 )? {
                     super::casting::PaymentOutcome::Paid => {}
@@ -11741,8 +11798,7 @@ pub(super) fn push_activated_ability_to_stack(
                 source_id,
                 cost,
                 Some(ability_index),
-                &mut resolved.context.cost_removed_counter_amount,
-                &mut resolved.context.loyalty_counters_removed,
+                &mut resolved.context,
                 events,
             )?
         {
@@ -12634,6 +12690,7 @@ pub(super) fn begin_required_cost_before_targets(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -12658,8 +12715,9 @@ pub(super) fn begin_required_cost_before_targets(
 }
 
 /// CR 601.2a + CR 118.9a: a card cast from the graveyard for its OWN alternative
-/// cost (Blitz, Bestow) records that rider in `casting_variant`, so the
-/// permission that admitted it is elected here — once, as costs begin and
+/// cost (Blitz, Bestow) records that rider in `casting_variant`. An indexed
+/// object grant is already elected. A static permission that admitted the
+/// cast is elected here — once, as costs begin and
 /// before any mana ability can change the board — and carried on the ability's
 /// context. The extra-cost lookup and `finalize_cast` read this record instead
 /// of re-electing, so a permission source that leaves during payment
@@ -12679,10 +12737,12 @@ fn record_graveyard_rider_authority(
     player: PlayerId,
     object_id: ObjectId,
     casting_variant: CastingVariant,
+    casting_permission_index: Option<CastingPermissionIndex>,
     origin_zone: Zone,
     ability: &mut ResolvedAbility,
 ) -> Result<(), EngineError> {
     if origin_zone != Zone::Graveyard
+        || casting_permission_index.is_some()
         || !casting_variant.is_independent_alternative_cost_rider()
         || ability.context.graveyard_permission_authority.is_some()
     {
@@ -12767,12 +12827,14 @@ fn cast_permission_additional_extra_cost(
         // CR 601.2a: read from the permission this cast commits to, the same
         // election `finalize_cast` spends, so the rider charged here is the
         // rider of the permission actually used.
-        Some(Zone::Graveyard) => super::casting::graveyard_static_permission_extra_cost(
-            state,
-            player,
-            object_id,
-            casting_variant,
-        ),
+        Some(Zone::Graveyard) if casting_permission_index.is_none() => {
+            super::casting::graveyard_static_permission_extra_cost(
+                state,
+                player,
+                object_id,
+                casting_variant,
+            )
+        }
         // CR 601.2a: Bind to the source this cast commits to so the additional
         // rider is read from the elected permission, never a second active
         // permission for the same exiled spell. A non-`ExilePermission` exile
@@ -13203,6 +13265,7 @@ fn check_additional_cost_or_pay_with_kept_cost(
         player,
         object_id,
         casting_variant,
+        casting_permission_index,
         origin_zone,
         &mut ability,
     )?;
@@ -18619,6 +18682,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
                 state,
                 obj,
                 player,
+                casting_variant,
                 casting_permission_index,
             )
         })
@@ -18633,16 +18697,15 @@ fn finalize_cast_with_phyrexian_choices_inner(
     // still spends its slot and its "enters with a counter" rider still applies,
     // even if the board changed during payment. Re-electing here would hand the
     // cast to another permission when the recorded one's source left mid-payment.
-    // A rider cast with no record is refused rather than finalized unattributed
-    // (the action boundary rolls the whole cast back). Every other graveyard
-    // cast already names its authority in `casting_variant`, either as
-    // `GraveyardPermission` or as a keyword route that is its own authority
-    // (flashback, escape, …), so it is left alone.
+    // A rider cast must have either its elected object grant index or a
+    // recorded static authority. Other graveyard casts name their authority
+    // in `casting_variant` (for example, flashback or escape).
     //
     // CR 601.2a + CR 601.2b: a printed-cost `GraveyardPermission` cast spends
     // the authority recorded as it was announced too, the same one its
     // `casting_variant` names.
     let permission_authority = if source_zone == Zone::Graveyard
+        && casting_permission_index.is_none()
         && casting_variant.is_independent_alternative_cost_rider()
     {
         recorded_graveyard_authority.ok_or_else(|| {
@@ -18735,27 +18798,16 @@ fn finalize_cast_with_phyrexian_choices_inner(
             budget_permission_index,
         );
 
-    // CR 614.1a + CR 608.2n + CR 400.7 / CR 113.6e: Capture the `CastFromZone`
-    // grant's graveyard-redirect destination BEFORE the Exile→Stack move. For an
-    // exile-origin cast (a card "exiled with it" then cast — Kylox's Voltstrider),
-    // the Exile→Stack move runs `apply_zone_exit_cleanup` (zones.rs), which drops
-    // every `ExileWithAltCost` permission on leaving exile (CR 400.7 / CR 113.6e).
-    // Reading the rider after the move would return `None` and the redirect would
-    // never install, wrongly sending the spell to the graveyard instead of the
-    // library bottom. Mirrors the sibling exile-scoped captures above
-    // (`exile_play_permission_source`, `elected_library_grant`,
-    // `single_use_play_group`), all read pre-move for the same reason. The
-    // destination is read from the selected-permission authority (the permission
-    // that actually supports THIS cast) so a non-consumed sibling `ExileWithAltCost`
-    // permission's redirect cannot leak onto this cast (CR 608.2c). The rider is
-    // applied AFTER the move so it attaches to the object once it lives on the stack.
-    let graveyard_replacement_dest =
-        super::casting::selected_exile_alt_cost_permission_graveyard_replacement(
-            state,
-            object_id,
-            player,
-            casting_permission_index,
-        );
+    // CR 400.7h + CR 614.1a: the stack move can drop the elected permission.
+    // Capture its rider from the origin object and attach it to the spell only
+    // once the cast commits.
+    let graveyard_replacement_dest = super::casting::cast_authority_graveyard_replacement(
+        state,
+        object_id,
+        player,
+        casting_variant,
+        casting_permission_index,
+    );
     // CR 603.2h + CR 601.2i: capture the elected resolution cast's "Do this only once
     // each turn" limit BEFORE the stack move, whose zone-exit cleanup drops the
     // `ExileWithAltCost` permission carrying it. Spent below, once the spell is cast.
@@ -18805,17 +18857,12 @@ fn finalize_cast_with_phyrexian_choices_inner(
         crate::game::zone_pipeline::ZoneMoveRequest::casting_to_stack(object_id, object_id, player);
     crate::game::zone_pipeline::move_object(state, stack_req, events);
 
-    // CR 614.1a + CR 608.2n: install the graveyard-redirect rider captured above
-    // now that the spell lives on the stack. This is the application point for
-    // normal casts from exile/graveyard/hand (Kylox's Voltstrider, Emry,
-    // Electrodominance). During-resolution casts (Quistis/Tinybones paid,
-    // Torrential/Cascade free) carry `resolution_cleanup: Some(_)`, so
-    // `evaluate_cascade_constraint_with_resulting_mv` strips their rider-bearing
-    // permission earlier in this function — `graveyard_replacement_dest` is `None`
-    // for them here, and they install the rider in `initiate_cast_during_resolution`
-    // instead. The two application points are therefore mutually exclusive per cast
-    // (no double-install).
-    if let Some(dest) = graveyard_replacement_dest {
+    if let Some(dest) = graveyard_replacement_dest.filter(|_| {
+        state
+            .objects
+            .get(&object_id)
+            .is_some_and(|object| object.zone == Zone::Stack)
+    }) {
         apply_spell_graveyard_replacement_rider(state, object_id, dest);
     }
 
@@ -19426,6 +19473,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
         mana_spend_permission,
         granted_to,
         alt_ability_cost,
+        graveyard_replacement,
     ) = match permission {
         CastingPermission::ExileWithAltCost {
             cost,
@@ -19436,6 +19484,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             mana_spend_permission,
             granted_to,
             alt_ability_cost,
+            graveyard_replacement,
             ..
         } => (
             cost,
@@ -19446,6 +19495,7 @@ fn evaluate_cascade_constraint_with_resulting_mv(
             mana_spend_permission,
             granted_to,
             alt_ability_cost,
+            graveyard_replacement,
         ),
         _ => unreachable!("position() already filtered to this variant"),
     };
@@ -19488,7 +19538,9 @@ fn evaluate_cascade_constraint_with_resulting_mv(
                 duration: None,
                 // CR 611.2a: no duration, so no host to bind to.
                 source_id: None,
-                graveyard_replacement: None,
+                // CR 400.7h + CR 614.1a: keep the selected offer's rider on
+                // this slot until the spell is committed to the stack.
+                graveyard_replacement,
                 enters_with_counter: None,
                 enters_with_modifications: Default::default(),
                 mana_spend_permission,
@@ -19611,11 +19663,8 @@ fn handle_resolution_cast_success(
                 }))
             }
         }
-        // CR 608.2g + CR 601.2 + CR 202.3: Invoke Calamity — the spell cast this
-        // way has finished announcement and is on the stack. Apply the exile-
-        // instead rider (CR 614.1a) to the cast spell, then reduce the running
-        // MV budget by this spell's resulting mana value, decrement the cast
-        // count, and re-open the window if any casts remain and candidates fit.
+        // CR 608.2g + CR 601.2 + CR 202.3: account for this cast in the
+        // free-cast window, and re-open it if another eligible cast can fit.
         ResolutionCastSuccessAction::FreeCastOfferRemaining {
             controller,
             remaining_casts,
@@ -19626,10 +19675,6 @@ fn handle_resolution_cast_success(
             enters_with_modifications,
             member_pool,
         } => {
-            if let Some(destination) = graveyard_replacement.clone() {
-                // CR 614.1a: Carry the exact printed replacement destination.
-                apply_spell_graveyard_replacement_rider(state, cast_object, destination);
-            }
             // CR 608.2c: only a bound the card actually prints counts down.
             // `None` is the unbounded "any number of spells" form and stays
             // `None` across every re-offer rather than decrementing toward an
@@ -19684,43 +19729,115 @@ fn handle_resolution_cast_success(
     }
 }
 
-/// CR 614.1a + CR 608.2n + CR 614.6: Install the "if this spell would be put
-/// into your graveyard, exile it instead" rider on a spell cast during
-/// resolution via `Effect::FreeCastFromZones` (Invoke Calamity) as a synthetic
-/// per-object `Moved` replacement on the cast spell rather than a bespoke
-/// boolean marker. The rider is exactly a self-scoped graveyard→exile redirect
-/// — the same class as Rest in Peace / Leyline of the Void, just scoped to this
-/// one spell (`valid_card: SelfRef`) — so it routes through the standard
-/// replacement pipeline when the spell leaves the stack (the stack-self-move
-/// scan exception discovers it). `destination_zone: Graveyard` gates it to the
-/// CR 608.2n default destination, so a flashback/aftermath/harmonize spell that
-/// already resolves to Exile (a static destination rule, not a replacement)
-/// never double-applies: its proposed move is stack→Exile, which the
-/// Graveyard-scoped def does not match.
-///
-/// Applied here (not by mutating the casting variant) because the
-/// during-resolution cast has not yet pushed its resolvable `StackEntry::Spell`
-/// (that happens at finalize, after this cascade-check point), and the rider
-/// must apply regardless of the spell's origin zone or casting variant.
-///
-/// Known scope gap (behavior-preserving vs the deleted boolean flag): the
-/// printed rider is "this turn"-scoped, but the synthetic def carries no
-/// duration — `ReplacementDefinition` has no duration field and
-/// `revert_layered_characteristics_to_base` only runs for battlefield exits, so
-/// the def lingers on the exiled card. Inert in practice (an exiled card's
-/// graveyard moves are rare and re-casting mints a new object per CR 400.7),
-/// but a `Duration` field on `ReplacementDefinition` is the eventual fix for
-/// the rider's "this turn" scope.
+/// CR 400.7h + CR 614.1a: install a replacement on the committed spell.
 pub(crate) fn apply_spell_graveyard_replacement_rider(
     state: &mut GameState,
     cast_object: ObjectId,
     dest: SpellStackToGraveyardReplacement,
 ) {
     if let Some(obj) = state.objects.get_mut(&cast_object) {
-        obj.replacement_definitions
-            .push(spell_graveyard_replacement_def(dest));
+        obj.replacement_definitions.retain(|replacement| {
+            replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
+        });
+        let mut replacement = spell_graveyard_replacement_def(dest);
+        replacement.source_object = Some(cast_object);
+        obj.install_resolution_replacement(replacement);
     }
 }
+
+/// CR 400.7 + CR 614.1a: retire only the replacement installed for this
+/// spell's departure. Other self-replacements have independent lifetimes.
+pub(super) fn retire_spell_graveyard_replacement_rider(
+    obj: &mut crate::game::game_object::GameObject,
+) {
+    let source = obj.id;
+    obj.replacement_definitions.retain(|replacement| {
+        replacement.source_object.is_some_and(|host| host != source)
+            || !is_spell_graveyard_replacement(replacement)
+    });
+}
+
+/// CR 601.2: Older paused casts may carry a synthetic redirect dating from
+/// face selection. Rewinding those casts must discard that tentative rider.
+pub(super) fn withdraw_legacy_spell_graveyard_replacement(state: &mut GameState, spell: ObjectId) {
+    if let Some(obj) = state
+        .objects
+        .get_mut(&spell)
+        .filter(|obj| obj.zone != Zone::Stack)
+    {
+        obj.replacement_definitions.retain(|replacement| {
+            replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
+        });
+    }
+}
+
+/// CR 400.7h: upgrade an older committed cast's live redirect before any
+/// restore step refreshes the spell's printed characteristics.
+pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState) {
+    use crate::types::ability::ReplacementPurpose;
+
+    for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
+        if !matches!(entry.kind, StackEntryKind::Spell { .. }) {
+            continue;
+        }
+        let Some(obj) = state
+            .objects
+            .get_mut(&entry.id)
+            .filter(|obj| obj.zone == Zone::Stack)
+        else {
+            continue;
+        };
+        let Some(mut rider) = obj
+            .replacement_definitions
+            .iter_all()
+            .find(|replacement| {
+                // The released writer installed the untyped redirect without
+                // active zones or a source. The labeled self-move shape below
+                // distinguishes it from printed replacements on the spell.
+                let unscoped_legacy_rider = replacement.active_zones.is_empty()
+                    && replacement.purpose.is_none()
+                    && replacement.source_object.is_none();
+                !replacement.is_resolution_installed()
+                    && (unscoped_legacy_rider
+                        || replacement.active_zones.as_slice() == [Zone::Stack])
+                    && replacement.source_object.is_none_or(|host| host == obj.id)
+                    && is_spell_graveyard_replacement(replacement)
+            })
+            .cloned()
+        else {
+            continue;
+        };
+        obj.replacement_definitions
+            .retain(|replacement| replacement != &rider);
+        rider.active_zones = vec![Zone::Stack];
+        rider.purpose = Some(ReplacementPurpose::CastGrantedGraveyardRedirect);
+        rider.source_object = Some(obj.id);
+        obj.install_resolution_replacement(rider);
+    }
+}
+
+fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
+    use crate::types::ability::ReplacementPurpose;
+
+    match replacement.purpose {
+        Some(ReplacementPurpose::CastGrantedGraveyardRedirect) => true,
+        // Saved riders from before purpose was serialized used this label.
+        None => {
+            replacement.event == ReplacementEvent::Moved
+                && replacement.destination_zone == Some(Zone::Graveyard)
+                && replacement.valid_card == Some(TargetFilter::SelfRef)
+                && replacement
+                    .description
+                    .as_deref()
+                    .is_some_and(|description| {
+                        description.starts_with(SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX)
+                    })
+        }
+    }
+}
+
+const SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX: &str =
+    "CR 614.1a: if this spell would be put into its owner's graveyard, ";
 
 /// CR 614.1a + CR 608.2n: The synthetic self-scoped redirect installed by a
 /// `CastFromZone` / free-cast graveyard-redirect rider (Torrential Gearhulk →
@@ -19734,14 +19851,12 @@ fn spell_graveyard_replacement_def(
     dest: SpellStackToGraveyardReplacement,
 ) -> ReplacementDefinition {
     let (execute_effect, description) = match dest {
-        SpellStackToGraveyardReplacement::Exile => (
-            self_ref_change_zone(Zone::Exile),
-            "CR 614.1a: if this spell would be put into its owner's graveyard, exile it instead.",
-        ),
+        SpellStackToGraveyardReplacement::Exile => {
+            (self_ref_change_zone(Zone::Exile), "exile it instead.")
+        }
         SpellStackToGraveyardReplacement::Hand => (
             self_ref_change_zone(Zone::Hand),
-            "CR 614.1a: if this spell would be put into its owner's graveyard, return it to its \
-             owner's hand instead.",
+            "return it to its owner's hand instead.",
         ),
         SpellStackToGraveyardReplacement::Library { position } => (
             Effect::PutAtLibraryPosition {
@@ -19750,15 +19865,20 @@ fn spell_graveyard_replacement_def(
                 position,
                 arranger: None,
             },
-            "CR 614.1a: if this spell would be put into its owner's graveyard, put it on its \
-             owner's library instead.",
+            "put it on its owner's library instead.",
         ),
     };
-    ReplacementDefinition::new(ReplacementEvent::Moved)
+    let mut replacement = ReplacementDefinition::new(ReplacementEvent::Moved)
         .valid_card(TargetFilter::SelfRef)
         .destination_zone(Zone::Graveyard)
+        .active_zones(vec![Zone::Stack])
         .execute(AbilityDefinition::new(AbilityKind::Spell, execute_effect))
-        .description(description.to_string())
+        .description(format!(
+            "{SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX}{description}"
+        ));
+    replacement.purpose =
+        Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect);
+    replacement
 }
 
 /// CR 614.1a: a self-scoped `ChangeZone` move to `destination` — the redirect
@@ -19817,6 +19937,7 @@ fn handle_resolution_cast_rejection(
     // finishes entering the stack because we abort before the Hand→Stack
     // zone move in `finalize_cast_with_phyrexian_choices`.
     super::casting::remove_announced_spell_from_stack(state, object_id);
+    withdraw_legacy_spell_graveyard_replacement(state, object_id);
 
     let needs_choice = match reject_action {
         // CR 702.85a: Cascade — misses + the hit (declined at cast time) all
@@ -20432,20 +20553,23 @@ pub(super) fn pending_cost_is_payable_from_pool(state: &GameState, player: Playe
 #[derive(Debug, Clone)]
 pub(super) struct AutoTapSourceCache {
     player: PlayerId,
+    snapshot: AutoTapSourceSnapshot,
+}
+
+#[derive(Debug, Clone)]
+struct AutoTapSourceSnapshot {
     sources: Vec<ManaSourceOption>,
+    mana_trigger_sources: Vec<ObjectId>,
 }
 
 impl AutoTapSourceCache {
-    fn sources(&self) -> &[ManaSourceOption] {
-        &self.sources
-    }
-
     fn is_for_player(&self, player: PlayerId) -> bool {
         self.player == player
     }
 
     pub(super) fn contains_source(&self, source_id: ObjectId) -> bool {
-        self.sources
+        self.snapshot
+            .sources
             .iter()
             .any(|option| option.object_id == source_id)
     }
@@ -20464,6 +20588,7 @@ pub(super) fn auto_tap_sources_beyond_mana(state: &GameState, player: PlayerId) 
     let every_tap_has_effects = mana_sources::taps_for_mana_trigger_has_non_mana_effect(state);
     let mut seen: HashSet<ObjectId> = HashSet::new();
     collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None)
+        .sources
         .iter()
         .filter(|option| {
             every_tap_has_effects || mana_sources::mana_source_option_has_drawback(state, option)
@@ -20479,7 +20604,13 @@ pub(super) fn build_auto_tap_source_cache(
     crate::game::perf_counters::record_auto_tap_source_cache_build();
     AutoTapSourceCache {
         player,
-        sources: collect_sorted_auto_tap_source_options(state, player, None, &HashSet::new(), None),
+        snapshot: collect_sorted_auto_tap_source_options(
+            state,
+            player,
+            None,
+            &HashSet::new(),
+            None,
+        ),
     }
 }
 
@@ -20517,13 +20648,13 @@ fn collect_sorted_auto_tap_source_options(
     deprioritize_source: Option<ObjectId>,
     excluded_sources: &HashSet<ObjectId>,
     excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
-) -> Vec<ManaSourceOption> {
+) -> AutoTapSourceSnapshot {
     use crate::types::card_type::{CoreType, Supertype};
 
     // Loop-invariant hoist: the TapsForMana trigger-source list and the activation-prohibition
     // presence gates are identical for every permanent in this board-global sweep, so compute
     // them once instead of re-scanning the whole battlefield per source.
-    let aura_sources = mana_sources::taps_for_mana_trigger_sources(state);
+    let mana_trigger_sources = mana_sources::taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute(state);
 
     // Build list of activatable mana options for ALL permanents this player controls.
@@ -20566,7 +20697,7 @@ fn collect_sorted_auto_tap_source_options(
                     state,
                     oid,
                     player,
-                    &aura_sources,
+                    &mana_trigger_sources,
                     Some(&gates),
                 ))
             } else {
@@ -20654,7 +20785,10 @@ fn collect_sorted_auto_tap_source_options(
     };
     available.sort_by_key(source_sort_key);
 
-    available
+    AutoTapSourceSnapshot {
+        sources: available,
+        mana_trigger_sources,
+    }
 }
 
 fn cached_auto_tap_sources<'a>(
@@ -20664,7 +20798,7 @@ fn cached_auto_tap_sources<'a>(
     excluded_sources: &HashSet<ObjectId>,
     excluded_penalty: Option<mana_sources::ManaSourcePenalty>,
     sub_cost_demand: Option<&crate::game::mana_payment::ColorDemand>,
-) -> Option<&'a [ManaSourceOption]> {
+) -> Option<&'a AutoTapSourceSnapshot> {
     let cache = source_cache?;
     if cache.is_for_player(player)
         && excluded_sources.is_empty()
@@ -20673,7 +20807,7 @@ fn cached_auto_tap_sources<'a>(
         && deprioritize_source.is_none_or(|source_id| !cache.contains_source(source_id))
     {
         crate::game::perf_counters::record_cached_auto_tap_source_reuse();
-        Some(cache.sources())
+        Some(&cache.snapshot)
     } else {
         crate::game::perf_counters::record_cached_auto_tap_source_reject();
         None
@@ -20785,8 +20919,8 @@ fn auto_tap_mana_sources_inner(
         ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => return,
         ManaCost::Cost { .. } => {}
     }
-    let available_buf;
-    let available: &[ManaSourceOption] = if let Some(cached) = cached_auto_tap_sources(
+    let snapshot_buf;
+    let snapshot = if let Some(cached) = cached_auto_tap_sources(
         source_cache,
         player,
         deprioritize_source,
@@ -20797,15 +20931,16 @@ fn auto_tap_mana_sources_inner(
         cached
     } else {
         crate::game::perf_counters::record_post_apply_uncached_source_collection();
-        available_buf = collect_sorted_auto_tap_source_options(
+        snapshot_buf = collect_sorted_auto_tap_source_options(
             state,
             player,
             deprioritize_source,
             excluded_sources,
             excluded_penalty,
         );
-        &available_buf
+        &snapshot_buf
     };
+    let available = snapshot.sources.as_slice();
     // CR 304.5 + CR 605.3a: Do not auto-activate instant-only mana while paying a cost.
     let allowed = |option: &ManaSourceOption| {
         option.ability_index.is_none_or(|index| {
@@ -20844,7 +20979,7 @@ fn auto_tap_mana_sources_inner(
     let residual_plans: std::cell::RefCell<Vec<(ManaCost, (AutoTapPlan, AutoTapRowPolicy))>> =
         std::cell::RefCell::new(Vec::new());
     let fundable = |candidate: &ManaCost| {
-        let ManaCost::Cost { shards, generic } = candidate else {
+        let Some(requirements) = AutoTapRequirements::new(candidate, mana_spend_permission) else {
             return matches!(candidate, ManaCost::NoCost);
         };
         #[cfg(test)]
@@ -20862,12 +20997,11 @@ fn auto_tap_mana_sources_inner(
         {
             return plan.covers_cost;
         }
-        let (needs, deferred) = auto_tap_needs(shards, mana_spend_permission);
         let plan = choose_auto_tap_plan(
             state,
+            &snapshot.mana_trigger_sources,
             available,
-            &needs,
-            *generic as usize + deferred,
+            &requirements,
             effective_ctx,
             row_policy,
             floating_mana,
@@ -20885,14 +21019,23 @@ fn auto_tap_mana_sources_inner(
         residual_plans.borrow_mut().push((candidate.clone(), plan));
         covers_cost
     };
-    // CR 107.4e + CR 107.4h: pool allocations are scratch continuations;
+    // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
-    let ambiguous_hybrid = matches!(cost, ManaCost::Cost { shards, .. }
-        if shards.iter().any(|shard| matches!(mana_payment::shard_to_mana_type(*shard),
-            mana_payment::ShardRequirement::Hybrid(..)
-            | mana_payment::ShardRequirement::HybridPhyrexian(..)
-            | mana_payment::ShardRequirement::ColorlessHybrid(..))));
-    let residual = if ambiguous_hybrid && pool_residual != *cost {
+    let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
+        shards.iter().any(|&shard| {
+            use mana_payment::ShardRequirement;
+            let requirement = mana_payment::shard_to_mana_type(shard);
+            matches!(
+                requirement,
+                ShardRequirement::Hybrid(..)
+                    | ShardRequirement::HybridPhyrexian(..)
+                    | ShardRequirement::ColorlessHybrid(..)
+            ) || mana_payment::filtered_single_policy(&requirement, mana_spend_permission).is_some()
+        })
+    } else {
+        false
+    };
+    let residual = if alternate_pool_assignment && pool_residual != *cost {
         #[cfg(test)]
         PHASE_ONE_RESIDUAL_PLAN_WORK.with_borrow_mut(|counts| {
             if let (Some(counts), Some(invocation)) = (counts, invocation) {
@@ -20917,17 +21060,12 @@ fn auto_tap_mana_sources_inner(
     } else {
         pool_residual
     };
-    let (shards, generic) = match &residual {
-        ManaCost::NoCost
-        | ManaCost::SelfManaCost
-        | ManaCost::SelfManaValue
-        | ManaCost::SelfManaCostReduced { .. } => return,
-        ManaCost::Cost { shards, generic } if shards.is_empty() && *generic == 0 => return,
-        ManaCost::Cost { shards, generic } => (shards.as_slice(), *generic),
+    let Some(requirements) = AutoTapRequirements::new(&residual, mana_spend_permission) else {
+        return;
     };
-    // Build the typed shard-requirements list first — used by both the
-    // combination pre-pass and the main MCV/LCV loop.
-    let (needs, deferred_generic) = auto_tap_needs(shards, mana_spend_permission);
+    if requirements.needs.is_empty() && requirements.generic_units == 0 {
+        return;
+    }
     // The row policy is decided once for the whole payment and inherited by every
     // nested mana sub-cost payment, so sibling sub-costs are funded under the plan
     // that was verified for them together.
@@ -20960,9 +21098,9 @@ fn auto_tap_mana_sources_inner(
         .unwrap_or_else(|| {
             let plan = choose_auto_tap_plan(
                 state,
+                &snapshot.mana_trigger_sources,
                 available,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 effective_ctx,
                 row_policy,
                 floating_mana,
@@ -21061,8 +21199,14 @@ fn auto_tap_mana_sources_inner(
                 // so the sub-cost's generic pips are funded from non-demanded mana,
                 // never a floated color the outer cost still needs (the Dimir/Gruul
                 // Signet over-consumption bug).
-                let demand: Option<mana_payment::ColorDemand> =
-                    sub_cost.map(|_| mana_payment::outer_cost_color_demand(cost));
+                let demand = sub_cost.map(|_| {
+                    mana_payment::outer_cost_pool_color_demand(
+                        cost,
+                        &state.players[player.0 as usize].mana_pool,
+                        effective_ctx,
+                        mana_spend_permission,
+                    )
+                });
                 let excluded: &HashSet<ObjectId> = if sub_cost.is_some() {
                     excluded_buf = excluded_sources
                         .union(&used_sources)
@@ -21133,10 +21277,9 @@ fn auto_tap_mana_sources_inner(
                 };
                 if let Some(sub_cost) = sub_cost {
                     let prepared_parent = prepared.cost_parent();
-                    let activation_context = super::casting::activation_payment_context(
+                    let activation_context = super::casting::pending_mana_ability_payment_context(
                         state,
-                        option.object_id,
-                        Some(idx),
+                        &prepared_parent.pending,
                     );
                     let activation_ctx = activation_context.as_payment_context();
                     auto_tap_mana_sources_inner(
@@ -21522,7 +21665,7 @@ fn auto_tap_need_priority(
 /// requirements and the number of shards deferred to generic payment.
 fn auto_tap_needs(
     shards: &[crate::types::mana::ManaCostShard],
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> (Vec<AutoTapNeed>, usize) {
     // CR 107.4f: Phyrexian shards can be paid with 2 life, so they should
     // not block using flexible mana sources (dual lands) for strict colored
@@ -21530,61 +21673,47 @@ fn auto_tap_needs(
     // them after strict colored shards (MCV will sort them as least constrained).
     let mut deferred_generic: usize = 0;
     let mut needs: Vec<AutoTapNeed> = Vec::new();
+    let acceptable_types = |required: &[ManaType]| {
+        let substitutes = mana_spend_permission
+            .unwrap_or_default()
+            .substitutions_for(required);
+        let mut acceptable = required.to_vec();
+        acceptable.extend(
+            substitutes
+                .iter()
+                .filter(|actual| !required.contains(actual)),
+        );
+        if acceptable.len() == ManaType::ALL.len() {
+            Vec::new()
+        } else {
+            acceptable
+        }
+    };
     for shard in shards {
         use crate::game::mana_payment::{shard_to_mana_type, ShardRequirement};
         match shard_to_mana_type(*shard) {
             ShardRequirement::Single(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::Phyrexian(color) => {
                 // CR 107.4f: Mark as phyrexian (4th field = true) so MCV deprioritizes it
                 // compared to strict Single color requirements. Phyrexian can be paid with
                 // life, so we should consume other mana sources for strict requirements first.
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, false, false, true, None));
             }
             ShardRequirement::Hybrid(a, b) => {
-                let acceptable = if mana_spend_permission.is_some_and(|permission| {
-                    permission.allows_payment_as(a) || permission.allows_payment_as(b)
-                }) {
-                    Vec::new()
-                } else {
-                    vec![a, b]
-                };
+                let acceptable = acceptable_types(&[a, b]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::HybridPhyrexian(a, b) => {
                 // CR 107.4f: Hybrid Phyrexian also allows life payment, so deprioritize.
-                let acceptable = if mana_spend_permission.is_some_and(|permission| {
-                    permission.allows_payment_as(a) || permission.allows_payment_as(b)
-                }) {
-                    Vec::new()
-                } else {
-                    vec![a, b]
-                };
+                let acceptable = acceptable_types(&[a, b]);
                 needs.push((acceptable, false, false, true, None));
             }
             ShardRequirement::TwoGenericHybrid(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, true, false, false, None));
             }
             // CR 107.4f: K'rrik promotion never reaches the auto-tap
@@ -21593,23 +21722,11 @@ fn auto_tap_needs(
             // tap-planning shape as the unpromoted `TwoGenericHybrid` but
             // with potential life payment, so deprioritize.
             ShardRequirement::TwoGenericHybridPhyrexian(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![color]
-                };
+                let acceptable = acceptable_types(&[color]);
                 needs.push((acceptable, true, false, true, None));
             }
             ShardRequirement::ColorlessHybrid(color) => {
-                let acceptable = if mana_spend_permission
-                    .is_some_and(|permission| permission.allows_payment_as(color))
-                {
-                    Vec::new()
-                } else {
-                    vec![ManaType::Colorless, color]
-                };
+                let acceptable = acceptable_types(&[ManaType::Colorless, color]);
                 needs.push((acceptable, false, false, false, None));
             }
             ShardRequirement::TwoOrMoreColorSource => {
@@ -21626,6 +21743,30 @@ fn auto_tap_needs(
     }
 
     (needs, deferred_generic)
+}
+
+/// The mana still owed after the floating pool's contribution, with the
+/// greedy planner's requirements derived from that same cost.
+struct AutoTapRequirements<'a> {
+    cost: &'a ManaCost,
+    mana_spend_permission: Option<ManaSpendPolicy>,
+    needs: Vec<AutoTapNeed>,
+    generic_units: usize,
+}
+
+impl<'a> AutoTapRequirements<'a> {
+    fn new(cost: &'a ManaCost, mana_spend_permission: Option<ManaSpendPolicy>) -> Option<Self> {
+        let ManaCost::Cost { shards, generic } = cost else {
+            return None;
+        };
+        let (needs, deferred_generic) = auto_tap_needs(shards, mana_spend_permission);
+        Some(Self {
+            cost,
+            mana_spend_permission,
+            needs,
+            generic_units: *generic as usize + deferred_generic,
+        })
+    }
 }
 
 /// The rows one auto-tap plan activates (Phases 0-2 of
@@ -21662,6 +21803,12 @@ enum AutoTapSourceOrder {
     FullOutput,
 }
 
+#[derive(Clone, Copy)]
+enum BundleNeedOrder {
+    Scarcity,
+    Original,
+}
+
 /// CR 106.3: classify the counted single-color bundles whose newly visible
 /// width must not displace a complete ordinary-source payment.
 fn counted_single_color_bundle(
@@ -21695,23 +21842,45 @@ fn single_color_choice_source(state: &GameState, option: &ManaSourceOption) -> b
 /// with a fixed one-unit yield can use its already resolved scalar row. A
 /// conditional/subchain or live amount still needs the live-output authority.
 fn proven_scalar_single_color_choice(state: &GameState, option: &ManaSourceOption) -> bool {
-    option
-        .ability_index
-        .and_then(|index| state.objects.get(&option.object_id)?.abilities.get(index))
-        .is_some_and(|ability| {
-            matches!(&*ability.effect,
-                Effect::Mana { produced, target: None, .. }
-                    if matches!(mana_sources::single_color_production_count(produced),
-                        Some(QuantityExpr::Fixed { value: 1 })))
-                && ability.condition.is_none()
-                && ability.sub_ability.is_none()
-                && ability.else_ability.is_none()
-                && ability.repeat_for.is_none()
-                && ability.repeat_until.is_none()
-                && ability.modal.is_none()
-                && ability.mode_abilities.is_empty()
-                && !ability.optional
+    source_mana_ability(state, option)
+        .and_then(standalone_mana_production)
+        .is_some_and(|produced| {
+            matches!(
+                mana_sources::single_color_production_count(produced),
+                Some(QuantityExpr::Fixed { value: 1 })
+            )
         })
+}
+
+fn source_mana_ability<'a>(
+    state: &'a GameState,
+    option: &ManaSourceOption,
+) -> Option<&'a AbilityDefinition> {
+    state
+        .objects
+        .get(&option.object_id)?
+        .abilities
+        .get(option.ability_index?)
+}
+
+fn standalone_mana_production(ability: &AbilityDefinition) -> Option<&ManaProduction> {
+    let Effect::Mana {
+        produced,
+        target: None,
+        ..
+    } = &*ability.effect
+    else {
+        return None;
+    };
+    (ability.condition.is_none()
+        && ability.sub_ability.is_none()
+        && ability.else_ability.is_none()
+        && ability.repeat_for.is_none()
+        && ability.repeat_until.is_none()
+        && ability.modal.is_none()
+        && ability.mode_abilities.is_empty()
+        && !ability.optional)
+        .then_some(produced)
 }
 
 /// CR 118.1 + CR 118.10: output used to pay this activation cannot also
@@ -21733,6 +21902,102 @@ fn mana_source_has_mana_sub_cost(state: &GameState, option: &ManaSourceOption) -
     })
 }
 
+/// CR 601.2g + CR 601.2h: validate the chosen activations together so the
+/// selector can reassign a unit across sources and hybrid shards. This pool
+/// supplies only the residual mana cost, with no additional life payments.
+fn fixed_auto_tap_plan_covers_cost(
+    state: &GameState,
+    mana_trigger_sources: &[ObjectId],
+    plan: &AutoTapPlan,
+    requirements: &AutoTapRequirements<'_>,
+    payment_context: Option<&PaymentContext<'_>>,
+) -> Option<bool> {
+    // Fixed source rows describe complete, concrete output when no
+    // replacement can alter their production and no tapped-for-mana trigger
+    // fires for one of the planned activations (CR 106.12a + CR 605.4a: it
+    // resolves immediately after the producing mana ability resolves).
+    // A trigger that matches no planned tap, like Wild Growth on an
+    // opponent's Forest, leaves the output fixed.
+    if plan.to_tap.is_empty()
+        || plan
+            .to_tap
+            .iter()
+            .any(|option| !fixed_free_auto_tap_source(state, option))
+        || super::replacement::produced_mana_may_be_replaced(state)
+        || mana_trigger_sources
+            .iter()
+            .filter_map(|id| state.objects.get(id))
+            .any(|trigger_source| {
+                plan.to_tap.iter().any(|option| {
+                    let controller = state.objects[&option.object_id].controller;
+                    mana_sources::firing_taps_for_mana_triggers(
+                        state,
+                        trigger_source,
+                        option.object_id,
+                        controller,
+                    )
+                    .next()
+                    .is_some()
+                })
+            })
+    {
+        return None;
+    }
+    let pool: ManaPool = plan
+        .to_tap
+        .iter()
+        .flat_map(|option| {
+            let types = option
+                .atomic_combination
+                .as_deref()
+                .unwrap_or(std::slice::from_ref(&option.mana_type));
+            let snow = mana_sources::source_is_snow(state, option.object_id);
+            types.iter().map(move |&mana_type| {
+                let mut unit = ManaUnit::new(
+                    mana_type,
+                    option.object_id,
+                    snow,
+                    option.restrictions.clone(),
+                );
+                unit.source_could_produce_two_or_more_colors =
+                    option.source_could_produce_two_or_more_colors;
+                unit
+            })
+        })
+        .collect();
+    Some(mana_payment::can_pay_for_spell(
+        &pool,
+        requirements.cost,
+        payment_context,
+        CostPermissionContext {
+            mana_spend_permission: requirements.mana_spend_permission,
+            ..Default::default()
+        },
+    ))
+}
+
+fn fixed_free_auto_tap_source(state: &GameState, option: &ManaSourceOption) -> bool {
+    if mana_sources::mana_source_option_has_drawback(state, option) {
+        return false;
+    }
+    option.ability_index.is_none()
+        || matches!(
+            source_mana_ability(state, option).and_then(standalone_mana_production),
+            Some(
+                ManaProduction::Fixed { .. }
+                    | ManaProduction::Mixed { .. }
+                    | ManaProduction::Colorless {
+                        count: QuantityExpr::Fixed { .. }
+                    }
+                    | ManaProduction::AnyOneColor {
+                        count: QuantityExpr::Fixed { .. },
+                        ..
+                    }
+                    | ManaProduction::ChoiceAmongCombinations { .. }
+            )
+        )
+}
+
 /// CR 601.2g + CR 106.4: retain ordinary source order when it pays the whole
 /// cost without a counted bundle. A partial ordinary plan must not consume
 /// sources before a required bundle (or its activation cost) is selected.
@@ -21740,9 +22005,9 @@ fn mana_source_has_mana_sub_cost(state: &GameState, option: &ManaSourceOption) -
 /// sub-costs here: row-policy verification owns their funding/order separately.
 fn plan_auto_tap_rows(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     funding: AutoTapFunding,
     output_projection: Option<&AutoTapOutput>,
@@ -21753,9 +22018,9 @@ fn plan_auto_tap_rows(
     {
         let ordinary = plan_auto_tap_rows_in_order(
             state,
+            mana_trigger_sources,
             available,
-            needs,
-            generic_units,
+            requirements,
             payment_context,
             AutoTapSourceOrder::LeastFlexible,
             funding,
@@ -21776,9 +22041,9 @@ fn plan_auto_tap_rows(
     }
     plan_auto_tap_rows_in_order(
         state,
+        mana_trigger_sources,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapSourceOrder::FullOutput,
         funding,
@@ -21792,6 +22057,64 @@ fn plan_auto_tap_rows(
 #[allow(clippy::too_many_arguments)]
 fn plan_auto_tap_rows_in_order(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
+    available: &[ManaSourceOption],
+    requirements: &AutoTapRequirements<'_>,
+    payment_context: Option<&PaymentContext<'_>>,
+    source_order: AutoTapSourceOrder,
+    funding: AutoTapFunding,
+    output_projection: Option<&AutoTapOutput>,
+) -> AutoTapPlan {
+    let plan = |bundle_need_order| {
+        plan_auto_tap_rows_with_bundle_order(
+            state,
+            available,
+            &requirements.needs,
+            requirements.generic_units,
+            payment_context,
+            source_order,
+            funding,
+            output_projection,
+            bundle_need_order,
+        )
+    };
+    let (mut preferred, reordered_bundle_needs) = plan(BundleNeedOrder::Scarcity);
+    if reordered_bundle_needs
+        || !preferred.covers_cost
+        || matches!(source_order, AutoTapSourceOrder::LeastFlexible)
+    {
+        preferred.covers_cost = fixed_auto_tap_plan_covers_cost(
+            state,
+            mana_trigger_sources,
+            &preferred,
+            requirements,
+            payment_context,
+        )
+        .unwrap_or(preferred.covers_cost);
+    }
+    // CR 601.2g + CR 601.2h: Try another assignment before activating any
+    // mana sources. A bundle can cover the same number of shards in either
+    // order while leaving different shards for the rest of the board.
+    if !preferred.covers_cost && reordered_bundle_needs {
+        let (mut retry, _) = plan(BundleNeedOrder::Original);
+        retry.covers_cost = fixed_auto_tap_plan_covers_cost(
+            state,
+            mana_trigger_sources,
+            &retry,
+            requirements,
+            payment_context,
+        )
+        .unwrap_or(retry.covers_cost);
+        if retry.covers_cost {
+            return retry;
+        }
+    }
+    preferred
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_auto_tap_rows_with_bundle_order(
+    state: &GameState,
     available: &[ManaSourceOption],
     needs: &[AutoTapNeed],
     generic_units: usize,
@@ -21799,7 +22122,8 @@ fn plan_auto_tap_rows_in_order(
     source_order: AutoTapSourceOrder,
     funding: AutoTapFunding,
     output_projection: Option<&AutoTapOutput>,
-) -> AutoTapPlan {
+    bundle_need_order: BundleNeedOrder,
+) -> (AutoTapPlan, bool) {
     let mut to_tap: Vec<ManaSourceOption> = Vec::new();
     let mut used_sources: HashSet<ObjectId> = HashSet::new();
     let mut assigned = vec![false; needs.len()];
@@ -21809,7 +22133,7 @@ fn plan_auto_tap_rows_in_order(
     // Phase 0: preserve the fixed-output/filter-land pre-pass. Any-one-color
     // rows use Phase 1's scarcity/source ranking: Lotus must supply green
     // when an Island can supply the other blue pip.
-    let mut combination_surplus = assign_combination_sources(
+    let (mut combination_surplus, mut reordered_bundle_needs) = assign_combination_sources(
         state,
         available,
         needs,
@@ -21818,6 +22142,7 @@ fn plan_auto_tap_rows_in_order(
         &mut to_tap,
         payment_context,
         output_projection,
+        bundle_need_order,
     );
 
     // Preserve a free, colorless source for each generic slot when another
@@ -21898,11 +22223,8 @@ fn plan_auto_tap_rows_in_order(
                 to_tap.push(option);
                 continue;
             }
-            // CR 106.3 + CR 106.4: consume one unit for the selected scarce shard,
-            // then allocate the rest of this activation exactly once. Reserve
-            // the selected shard first so an earlier hybrid cannot steal it.
-            let mut units = option_units_for_context(&option, payment_context, output_projection);
-            let Some(unit) = auto_tap_matching_unit(&units, &needs[idx]) else {
+            let units = option_units_for_context(&option, payment_context, output_projection);
+            if auto_tap_matching_unit(&units, &needs[idx]).is_none() {
                 // CR 601.2h: a plan cannot credit a source without a payable
                 // unit. Preserve the normal fallback without activating it.
                 if *two_generic_fallback {
@@ -21912,14 +22234,20 @@ fn plan_auto_tap_rows_in_order(
                 }
                 assigned[idx] = true;
                 continue;
-            };
-            assigned[idx] = true;
-            units.remove(unit);
+            }
             used_sources.insert(option.object_id);
-            // CR 106.3: an exhausted activation has no further units to assign.
-            if !units.is_empty() {
-                let mut remaining: Vec<_> = (0..needs.len()).filter(|&i| !assigned[i]).collect();
-                remaining.sort_by_key(|&i| {
+            if units.len() == 1 {
+                assigned[idx] = true;
+                to_tap.push(option);
+                continue;
+            }
+            // Keep the selected scarce shard covered, but let a later shard
+            // move it to a different unit of this activation.
+            let mut remaining: Vec<_> = (0..needs.len())
+                .filter(|&i| i != idx && !assigned[i])
+                .collect();
+            if matches!(bundle_need_order, BundleNeedOrder::Scarcity) {
+                remaining.sort_by_cached_key(|&i| {
                     auto_tap_need_priority(
                         available,
                         &used_sources,
@@ -21928,17 +22256,14 @@ fn plan_auto_tap_rows_in_order(
                         payment_context,
                     )
                 });
-                for index in remaining {
-                    if units.is_empty() {
-                        break;
-                    }
-                    if let Some(unit) = auto_tap_matching_unit(&units, &needs[index]) {
-                        units.remove(unit);
-                        assigned[index] = true;
-                    }
-                }
+                reordered_bundle_needs |= !remaining.is_sorted();
             }
-            combination_surplus += units.len();
+            let covered =
+                match_auto_tap_output(&units, needs, std::iter::once(idx).chain(remaining));
+            combination_surplus += units.len() - covered.len();
+            for index in covered {
+                assigned[index] = true;
+            }
             to_tap.push(option);
         } else if *two_generic_fallback {
             remaining_generic += 2;
@@ -22074,12 +22399,15 @@ fn plan_auto_tap_rows_in_order(
         }
     }
 
-    AutoTapPlan {
-        to_tap,
-        used_sources,
-        activation_order: AutoTapActivationOrder::FreeSourcesFirst,
-        covers_cost: unfilled_shards == 0 && remaining_generic == 0,
-    }
+    (
+        AutoTapPlan {
+            to_tap,
+            used_sources,
+            activation_order: AutoTapActivationOrder::FreeSourcesFirst,
+            covers_cost: unfilled_shards == 0 && remaining_generic == 0,
+        },
+        reordered_bundle_needs,
+    )
 }
 
 /// CR 601.2g + CR 605.3b: Which mana-source rows an auto-tap plans with.
@@ -22142,9 +22470,9 @@ pub(crate) enum AutoTapRowPolicy {
 #[allow(clippy::too_many_arguments)]
 fn choose_auto_tap_plan(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     policy: AutoTapRowPolicy,
     floating_mana: bool,
@@ -22154,9 +22482,9 @@ fn choose_auto_tap_plan(
         (
             plan_all_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 available,
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 floating_mana,
                 output_projection,
@@ -22174,9 +22502,9 @@ fn choose_auto_tap_plan(
             };
             let mut plan = plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &rows,
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -22184,6 +22512,7 @@ fn choose_auto_tap_plan(
             if plan.covers_cost
                 && planned_mana_sub_costs_fundable(
                     state,
+                    mana_trigger_sources,
                     &rows,
                     &plan,
                     &mut plan.used_sources.clone(),
@@ -22207,9 +22536,9 @@ fn choose_auto_tap_plan(
                 rows_without_avoidable_drawback_combinations(state, available, output_projection);
             let mut plan = plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 rows.as_deref().unwrap_or(available),
-                needs,
-                generic_units,
+                requirements,
                 payment_context,
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -22232,18 +22561,18 @@ fn choose_auto_tap_plan(
 /// retain their existing accounting and activation order.
 fn plan_all_auto_tap_rows(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     available: &[ManaSourceOption],
-    needs: &[AutoTapNeed],
-    generic_units: usize,
+    requirements: &AutoTapRequirements<'_>,
     payment_context: Option<&PaymentContext<'_>>,
     floating_mana: bool,
     output_projection: Option<&AutoTapOutput>,
 ) -> AutoTapPlan {
     let plan = plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::Conservative,
         output_projection,
@@ -22261,9 +22590,9 @@ fn plan_all_auto_tap_rows(
     }
     let mut expanded = plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::IndependentSubCosts,
         output_projection,
@@ -22271,6 +22600,7 @@ fn plan_all_auto_tap_rows(
     if expanded.covers_cost
         && planned_mana_sub_costs_fundable(
             state,
+            mana_trigger_sources,
             available,
             &expanded,
             &mut expanded.used_sources.clone(),
@@ -22291,9 +22621,9 @@ fn plan_all_auto_tap_rows(
     }
     plan_auto_tap_rows(
         state,
+        mana_trigger_sources,
         available,
-        needs,
-        generic_units,
+        requirements,
         payment_context,
         AutoTapFunding::Conservative,
         Some(&scalar_output),
@@ -22376,8 +22706,10 @@ fn rows_without_avoidable_drawback_combinations(
 /// activation order; fixed/filter-only nested payments keep their existing
 /// free-first order and cannot support this proof. A shape the planner cannot
 /// prove falls back to all rows with conservative counted-output estimates.
+#[allow(clippy::too_many_arguments)]
 fn planned_mana_sub_costs_fundable(
     state: &GameState,
+    mana_trigger_sources: &[ObjectId],
     rows: &[ManaSourceOption],
     plan: &AutoTapPlan,
     consumed: &mut HashSet<ObjectId>,
@@ -22426,14 +22758,9 @@ fn planned_mana_sub_costs_fundable(
         else {
             continue;
         };
-        let (shards, generic) = match sub_cost {
-            ManaCost::NoCost => continue,
-            ManaCost::Cost { shards, generic } => (shards.as_slice(), *generic),
-            ManaCost::SelfManaCost
-            | ManaCost::SelfManaValue
-            | ManaCost::SelfManaCostReduced { .. } => return false,
-        };
-        let (needs, deferred_generic) = auto_tap_needs(shards, None);
+        if matches!(sub_cost, ManaCost::NoCost) {
+            continue;
+        }
         let remaining: Vec<ManaSourceOption> = rows
             .iter()
             .filter(|row| !consumed.contains(&row.object_id))
@@ -22445,7 +22772,16 @@ fn planned_mana_sub_costs_fundable(
             Some(ability_index),
         );
         let activation_ctx = activation_context.as_payment_context();
-        let required_supertype = needs.iter().find_map(|need| need.4);
+        let permission = super::casting::player_mana_spend_permission_for_payment(
+            state,
+            state.objects[&option.object_id].controller,
+            Some(option.object_id),
+            Some(&activation_ctx),
+        );
+        let Some(requirements) = AutoTapRequirements::new(sub_cost, permission) else {
+            return false;
+        };
+        let required_supertype = requirements.needs.iter().find_map(|need| need.4);
         let needs_projection = required_supertype.is_some()
             && remaining
                 .iter()
@@ -22457,18 +22793,18 @@ fn planned_mana_sub_costs_fundable(
         let nested = match policy {
             AutoTapRowPolicy::AllRows => plan_all_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &remaining,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 Some(&activation_ctx),
                 false,
                 output_projection,
             ),
             AutoTapRowPolicy::WithoutAvoidableDrawbacks => plan_auto_tap_rows(
                 state,
+                mana_trigger_sources,
                 &remaining,
-                &needs,
-                generic as usize + deferred_generic,
+                &requirements,
                 Some(&activation_ctx),
                 AutoTapFunding::Conservative,
                 output_projection,
@@ -22492,6 +22828,7 @@ fn planned_mana_sub_costs_fundable(
         consumed.extend(nested.used_sources.iter().copied());
         if !planned_mana_sub_costs_fundable(
             state,
+            mana_trigger_sources,
             rows,
             &nested,
             consumed,
@@ -22602,8 +22939,10 @@ fn assign_combination_sources(
     to_tap: &mut Vec<ManaSourceOption>,
     payment_context: Option<&PaymentContext<'_>>,
     output_projection: Option<&AutoTapOutput>,
-) -> usize {
+    bundle_need_order: BundleNeedOrder,
+) -> (usize, bool) {
     let mut surplus = 0;
+    let mut reordered_needs = false;
     // Keep fixed output and filter combinations in their existing pre-pass.
     // Flexible one-color choices stay in the scarce-shard loop even when
     // an Aura adds a separate color; fixed output retains this pre-pass.
@@ -22647,19 +22986,30 @@ fn assign_combination_sources(
             continue;
         }
 
-        // Score each candidate combo by the number of still-unfilled shards
-        // it can satisfy. A combo's colors are consumed in sequence against
-        // unmet needs: the same color unit can only satisfy one shard.
-        let mut best_score = 0usize;
+        // Cover the scarcest shards first so a fixed bundle leaves the
+        // better-supported shards for the remaining sources.
+        let mut outstanding: Vec<_> = outstanding_combination_needs(needs, assigned).collect();
+        if outstanding.is_empty() {
+            break;
+        }
+        if matches!(bundle_need_order, BundleNeedOrder::Scarcity) && outstanding.len() > 1 {
+            outstanding.sort_by_cached_key(|&index| {
+                auto_tap_need_priority(
+                    available,
+                    used_sources,
+                    &needs[index],
+                    output_projection,
+                    payment_context,
+                )
+            });
+        }
+
+        // Choose the candidate whose complete output covers the most shards.
         let mut best_combo: Option<(&ManaSourceOption, Vec<usize>)> = None;
         for cand in &candidates {
             let combo = option_units_for_context(cand, payment_context, output_projection);
-            if combo.is_empty() {
-                continue;
-            }
-            let (score, covered) = score_combination(&combo, needs, assigned);
-            if score > best_score {
-                best_score = score;
+            let covered = match_auto_tap_output(&combo, needs, outstanding.iter().copied());
+            if covered.len() > best_combo.as_ref().map_or(0, |(_, best)| best.len()) {
                 best_combo = Some((cand, covered));
             }
         }
@@ -22667,6 +23017,7 @@ fn assign_combination_sources(
         // Only commit the combo if it covers at least one non-generic shard.
         // Leave purely generic demand to Phase 2's existing source ranking.
         if let Some((chosen, covered_indices)) = best_combo {
+            reordered_needs |= !outstanding.is_sorted();
             // CR 106.4 + CR 107.4b: collect unused units once. The caller
             // checks the whole plan's activation costs before crediting them
             // toward generic demand (CR 118.10).
@@ -22679,53 +23030,79 @@ fn assign_combination_sources(
             }
         }
     }
-    surplus
+    (surplus, reordered_needs)
 }
 
-/// Simulate applying a combination's mana to still-unfilled shard needs.
-/// Returns `(count_of_shards_covered, indices_of_covered_needs)` — each unit
-/// of mana in the combination may cover at most one shard. Preference is
-/// first-match in need order, mirroring Phase 1's MCV behaviour at a coarser
-/// grain (Phase 1 already re-orders per-shard scarcity, so here a naive
-/// first-fit is sufficient for the filter-land class).
+/// Score only non-generic coverage for source ranking.
 fn score_combination(
     combo: &[AutoTapUnit],
     needs: &[AutoTapNeed],
     assigned: &[bool],
 ) -> (usize, Vec<usize>) {
-    let mut locally_consumed: Vec<bool> = assigned.to_vec();
-    let mut covered = Vec::new();
-    // CR 107.4h: spend non-snow units first so a same-color snow unit remains
-    // available for a later snow requirement, including separate Aura output.
-    let mut units = std::borrow::Cow::Borrowed(combo);
-    if combo.iter().any(|unit| unit.supertype.is_some()) {
-        units.to_mut().sort_by_key(|unit| unit.supertype.is_some());
-    }
-    for unit in units.iter() {
-        for (i, (acceptable, _, requires_two_or_more_color_source, _, required_supertype)) in
-            needs.iter().enumerate()
-        {
-            if locally_consumed[i] {
+    let covered =
+        match_auto_tap_output(combo, needs, outstanding_combination_needs(needs, assigned));
+    (covered.len(), covered)
+}
+
+fn outstanding_combination_needs<'a>(
+    needs: &'a [AutoTapNeed],
+    assigned: &'a [bool],
+) -> impl Iterator<Item = usize> + 'a {
+    needs.iter().enumerate().filter_map(
+        move |(index, (acceptable, _, requires_multicolor, _, supertype))| {
+            (!assigned[index]
+                && (!acceptable.is_empty() || *requires_multicolor || supertype.is_some()))
+            .then_some(index)
+        },
+    )
+}
+
+/// CR 106.3 + CR 609.4b: each unit can fund one shard. An augmenting path can
+/// move an earlier shard to another eligible unit while keeping it covered.
+fn match_auto_tap_output(
+    units: &[AutoTapUnit],
+    needs: &[AutoTapNeed],
+    outstanding: impl IntoIterator<Item = usize>,
+) -> Vec<usize> {
+    fn assign(
+        index: usize,
+        units: &[AutoTapUnit],
+        needs: &[AutoTapNeed],
+        owners: &mut [Option<usize>],
+        visited: &mut [bool],
+    ) -> bool {
+        let (acceptable, _, requires_multicolor, _, supertype) = &needs[index];
+        for (slot, unit) in units.iter().enumerate() {
+            if visited[slot] || !unit.satisfies(acceptable, *requires_multicolor, *supertype) {
                 continue;
             }
-            // CR 106.3 + CR 106.7 + CR 118.10: credit a qualified producer's
-            // unit once, preserving the existing non-generic coverage rule.
-            if (!acceptable.is_empty()
-                || required_supertype.is_some()
-                || *requires_two_or_more_color_source)
-                && unit.satisfies(
-                    acceptable,
-                    *requires_two_or_more_color_source,
-                    *required_supertype,
-                )
-            {
-                locally_consumed[i] = true;
-                covered.push(i);
+            visited[slot] = true;
+            if owners[slot].is_none_or(|other| assign(other, units, needs, owners, visited)) {
+                owners[slot] = Some(index);
+                return true;
+            }
+        }
+        false
+    }
+
+    // CR 107.4h: prefer using non-snow units for ordinary shards.
+    let mut units = std::borrow::Cow::Borrowed(units);
+    if units.iter().any(|unit| unit.supertype.is_some()) {
+        units.to_mut().sort_by_key(|unit| unit.supertype.is_some());
+    }
+    let mut owners = vec![None; units.len()];
+    let mut visited = vec![false; units.len()];
+    let mut covered = Vec::new();
+    for index in outstanding {
+        visited.fill(false);
+        if assign(index, &units, needs, &mut owners, &mut visited) {
+            covered.push(index);
+            if covered.len() == units.len() {
                 break;
             }
         }
     }
-    (covered.len(), covered)
+    covered
 }
 
 /// Compute the maximum legal value of X the caster can choose for a pending cast.
@@ -23679,7 +24056,7 @@ fn finalize_mana_payment_with_resume(
             {
                 return Ok(waiting);
             }
-        } else if let Some(ability_index) = pending_ref.activation_ability_index {
+        } else if pending_ref.activation_ability_index.is_some() {
             let excluded_sources = pending_ref
                 .activation_cost
                 .as_ref()
@@ -23691,7 +24068,7 @@ fn finalize_mana_payment_with_resume(
                 })
                 .unwrap_or_default();
             let activation_context =
-                super::casting::activation_payment_context(state, source_id, Some(ability_index));
+                super::casting::pending_activation_payment_context(state, pending_ref);
             let activation_ctx = activation_context.as_payment_context();
             if let Some(waiting) = maybe_pause_for_phyrexian_choice(
                 state,
@@ -23850,6 +24227,7 @@ fn finalize_mana_payment_with_resume(
                     None,
                     &mana_resume,
                     manual_payment.is_some(),
+                    &pending,
                 )? {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -24298,6 +24676,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     None,
                     &mana_resume,
                     manual_payment.is_some(),
+                    &pending,
                 )? {
                     super::casting::ManaCostPayment::Paid(()) => {}
                     super::casting::ManaCostPayment::Paused {
@@ -24903,9 +25282,9 @@ fn manual_activation_phyrexian_prompt(
     let Some(pending) = state.pending_cast.as_deref() else {
         return Ok(None);
     };
-    let Some(ability_index) = pending.activation_ability_index else {
+    if pending.activation_ability_index.is_none() {
         return Ok(None);
-    };
+    }
     // A root whose mana is already paid has no Phyrexian payment left to make.
     if pending.cost.is_without_paying_mana()
         || pending
@@ -24925,8 +25304,7 @@ fn manual_activation_phyrexian_prompt(
         .as_ref()
         .map(|cost| super::casting::ability_mana_payment_excluded_sources(cost, source_id))
         .unwrap_or_default();
-    let activation_context =
-        super::casting::activation_payment_context(state, source_id, Some(ability_index));
+    let activation_context = super::casting::pending_activation_payment_context(state, pending);
     let activation_ctx = activation_context.as_payment_context();
     let announced_life = |shard_index: usize| {
         native.iter().any(|record| {
@@ -25355,7 +25733,8 @@ mod tests {
                 None,
                 &HashSet::new(),
                 None,
-            );
+            )
+            .sources;
             let selected: Vec<_> = available
                 .into_iter()
                 .filter(|row| {
@@ -25453,7 +25832,8 @@ mod tests {
         let mut runner = scenario.build();
         runner.state_mut().objects.get_mut(&land).unwrap().tapped = false;
         let available =
-            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
+            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None)
+                .sources;
         let row = available
             .iter()
             .find(|row| row.object_id == land)
@@ -25564,8 +25944,10 @@ mod tests {
             Some(*experiment_index),
         );
         let context = activation.as_payment_context();
-        let available =
-            collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
+        let AutoTapSourceSnapshot {
+            sources: available,
+            mana_trigger_sources,
+        } = collect_sorted_auto_tap_source_options(runner.state(), P0, None, &HashSet::new(), None);
         let maze_rows: Vec<_> = available
             .iter()
             .filter(|row| row.object_id == maze)
@@ -25688,9 +26070,9 @@ mod tests {
         );
         let plan = plan_auto_tap_rows(
             runner.state(),
+            &mana_trigger_sources,
             &available,
-            &needs,
-            *generic as usize,
+            &AutoTapRequirements::new(cost, None).unwrap(),
             Some(&context),
             AutoTapFunding::Conservative,
             Some(&output),
@@ -25777,7 +26159,10 @@ mod tests {
                 Some(*index),
             );
             let context = activation.as_payment_context();
-            let available = collect_sorted_auto_tap_source_options(
+            let AutoTapSourceSnapshot {
+                sources: available,
+                mana_trigger_sources,
+            } = collect_sorted_auto_tap_source_options(
                 runner.state(),
                 P0,
                 None,
@@ -25885,9 +26270,9 @@ mod tests {
             );
             let plan = plan_auto_tap_rows(
                 runner.state(),
+                &mana_trigger_sources,
                 &available,
-                &needs,
-                *generic as usize,
+                &AutoTapRequirements::new(cost, None).unwrap(),
                 Some(&context),
                 AutoTapFunding::Conservative,
                 Some(&output),
@@ -25896,7 +26281,7 @@ mod tests {
             let mut assigned = vec![false; needs.len()];
             let mut used = HashSet::new();
             let mut selected = Vec::new();
-            let surplus = assign_combination_sources(
+            let (surplus, _) = assign_combination_sources(
                 runner.state(),
                 std::slice::from_ref(row),
                 &needs,
@@ -25905,6 +26290,7 @@ mod tests {
                 &mut selected,
                 Some(&context),
                 Some(&output),
+                BundleNeedOrder::Scarcity,
             );
             assert_eq!(assigned, vec![with_fertile]);
             assert_eq!(selected.len(), usize::from(with_fertile));

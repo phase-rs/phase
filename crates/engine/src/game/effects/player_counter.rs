@@ -449,13 +449,14 @@ pub fn resolve(
 
 /// CR 122.1: Remove every counter of every kind from the resolving
 /// target player(s). Covers "target opponent loses all counters" (Suncleanser)
-/// and "each opponent loses all counters" (Final Act). Clears both the
-/// dedicated `poison_counters` field (CR 104.3d routing, mirrored here) and
-/// every entry in the generic `player_counters` map. One
-/// `PlayerCounterChanged` event is emitted per journaled edit so animations and
-/// logs see an itemized record of the removal; a kind above `i32::MAX` is
-/// drained in several edits of at most `i32::MAX` each (the edit delta is
-/// `i32`).
+/// and "each opponent loses all counters" (Final Act). Clears the dedicated
+/// `poison_counters` field (CR 104.3d routing, mirrored here), the dedicated
+/// `energy` field (CR 107.14: energy counters are counters too), and every
+/// entry in the generic `player_counters` map. One `PlayerCounterChanged` (or,
+/// for energy, `EnergyChanged`) event is emitted per journaled edit so
+/// animations and logs see an itemized record of the removal; a kind above
+/// `i32::MAX` is drained in several edits of at most `i32::MAX` each (the edit
+/// delta is `i32`).
 pub fn resolve_lose_all(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -506,15 +507,19 @@ pub fn resolve_lose_all(
 }
 
 /// CR 122.1: Zero out every counter kind on a single player. Poison counters
-/// live in their own field (CR 104.3d state-based action routing); every other
-/// kind is tracked in the `player_counters` map. Both paths drain to zero
-/// through `drain_player_counter_kind`, which emits one `PlayerCounterChanged`
-/// event per journaled edit so replay and UI can itemize what was removed.
+/// live in their own field (CR 104.3d state-based action routing), energy
+/// counters in theirs (CR 107.14), and every other kind in the
+/// `player_counters` map. Poison and the map drain through
+/// `drain_player_counter_kind` (one `PlayerCounterChanged` per journaled
+/// edit); energy drains through `drain_player_energy` (one `EnergyChanged` per
+/// journaled edit), so replay and UI can itemize what was removed.
 fn clear_all_player_counters(
     state: &mut GameState,
     player_id: PlayerId,
     events: &mut Vec<GameEvent>,
 ) {
+    drain_player_energy(state, player_id, events);
+
     let poison = state
         .players
         .iter()
@@ -537,6 +542,54 @@ fn clear_all_player_counters(
         .collect();
     for (counter_kind, count) in drained {
         drain_player_counter_kind(state, player_id, counter_kind, count, events);
+    }
+}
+
+/// CR 122.1 + CR 107.14: Remove every energy counter from a player. The removal
+/// goes through the same energy edit a payment of {E} uses, so it counts toward
+/// the player's "{E} you've paid or lost this turn" tally (Blaster Hulk, Izzet
+/// Generatorium). Each edit removes at most `life::max_representable_energy_spend`,
+/// which bounds both the `i32` edit delta and the tally's remaining room, with
+/// one `EnergyChanged` event per edit. When the tally has no room left, the
+/// rest cannot be recorded: that is the engine's numeric capacity, not a rules
+/// outcome, and it settles under the ordinary `IgnoreImpossible` policy.
+fn drain_player_energy(state: &mut GameState, player_id: PlayerId, events: &mut Vec<GameEvent>) {
+    loop {
+        let player = state
+            .players
+            .iter()
+            .find(|player| player.id == player_id)
+            .expect("counter target must be a live player");
+        if player.energy == 0 {
+            return;
+        }
+        let step = life::max_representable_energy_spend(player);
+        let applied = if step == 0 {
+            Err(LifeChangeUnrepresentable { player: player_id })
+        } else {
+            let delta = -crate::game::arithmetic::u32_to_i32_saturating(step);
+            life::apply_final_player_resource_edit(
+                state,
+                player_id,
+                ResolvedPlayerEdit::Energy { delta },
+            )
+            .map(|()| delta)
+        };
+        match applied {
+            Ok(delta) => events.push(GameEvent::EnergyChanged {
+                player: player_id,
+                delta,
+            }),
+            Err(unrepresentable) => {
+                let _ = life::settle_unrepresentable(
+                    state,
+                    unrepresentable,
+                    UnrepresentablePolicy::IgnoreImpossible,
+                    "lose all energy",
+                );
+                return;
+            }
+        }
     }
 }
 
@@ -945,6 +998,8 @@ mod tests {
         state.players[1]
             .player_counters
             .insert(PlayerCounterKind::Ticket, 1);
+        // CR 107.14: energy counters are counters too (Suncleanser's targeted route).
+        state.players[1].energy = 3;
 
         let mut ability = make_lose_all(TargetFilter::Any, PlayerId(0));
         ability.targets = vec![TargetRef::Player(PlayerId(1))];
@@ -970,8 +1025,91 @@ mod tests {
                 }
             )
         });
+        let energy_event = events.iter().any(|e| {
+            matches!(
+                e,
+                GameEvent::EnergyChanged {
+                    player: PlayerId(1),
+                    delta: -3,
+                }
+            )
+        });
         assert!(poison_event, "expected poison -5 event");
         assert!(ticket_event, "expected ticket -1 event");
+        assert!(energy_event, "expected energy -3 event");
+        assert_eq!(state.players[1].energy, 0);
+    }
+
+    fn energy_deltas(events: &[GameEvent], player: PlayerId) -> Vec<i32> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::EnergyChanged { player: p, delta } if *p == player => Some(*delta),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// CR 122.1 + CR 107.14: energy counters are counters, so losing all counters
+    /// removes them (Final Act ruling: "Counters that players could have include
+    /// energy counters ..."). Removing them is losing them, so the amount counts
+    /// toward "{E} you've paid or lost this turn".
+    #[test]
+    fn lose_all_clears_energy_and_counts_it_as_lost() {
+        let mut state = GameState::default();
+        let mut events = Vec::new();
+        state.players[0].energy = 5;
+        state.players[0].poison_counters = 2;
+
+        let ability = make_lose_all(TargetFilter::Controller, PlayerId(0));
+        resolve_lose_all(&mut state, &ability, &mut events).unwrap();
+
+        assert_eq!(state.players[0].energy, 0);
+        assert_eq!(state.players[0].poison_counters, 0);
+        assert_eq!(state.players[0].energy_paid_or_lost_this_turn, 5);
+        assert_eq!(energy_deltas(&events, PlayerId(0)), vec![-5]);
+        // The other player is not in scope and keeps nothing it never had.
+        assert_eq!(state.players[1].energy_paid_or_lost_this_turn, 0);
+    }
+
+    /// CR 122.1 + CR 107.14: more energy than one `i32` edit can carry is removed in
+    /// several edits of at most `i32::MAX`, whose deltas sum to the true count, and the
+    /// whole amount counts as lost.
+    #[test]
+    fn lose_all_drains_energy_above_i32_max_in_bounded_edits() {
+        let mut state = GameState::default();
+        let mut events = Vec::new();
+        let energy = i32::MAX as u32 + 3;
+        state.players[0].energy = energy;
+
+        let ability = make_lose_all(TargetFilter::Controller, PlayerId(0));
+        resolve_lose_all(&mut state, &ability, &mut events).unwrap();
+
+        assert_eq!(state.players[0].energy, 0);
+        assert_eq!(energy_deltas(&events, PlayerId(0)), vec![-i32::MAX, -3]);
+        assert_eq!(state.players[0].energy_paid_or_lost_this_turn, energy);
+    }
+
+    /// CR 107.14: the per-turn paid-or-lost tally is a `u32`. When it has room for only
+    /// part of the energy, that part is removed and the rest is the engine's numeric
+    /// capacity limit (not a rules outcome): it is skipped under the ordinary
+    /// `IgnoreImpossible` policy, without a panic, and the other counter kinds are still
+    /// cleared.
+    #[test]
+    fn lose_all_energy_stops_at_a_saturated_paid_or_lost_tally() {
+        let mut state = GameState::default();
+        let mut events = Vec::new();
+        state.players[0].energy = 5;
+        state.players[0].energy_paid_or_lost_this_turn = u32::MAX - 2;
+        state.players[0].poison_counters = 4;
+
+        let ability = make_lose_all(TargetFilter::Controller, PlayerId(0));
+        resolve_lose_all(&mut state, &ability, &mut events).unwrap();
+
+        assert_eq!(energy_deltas(&events, PlayerId(0)), vec![-2]);
+        assert_eq!(state.players[0].energy, 3);
+        assert_eq!(state.players[0].energy_paid_or_lost_this_turn, u32::MAX);
+        assert_eq!(state.players[0].poison_counters, 0);
     }
 
     #[test]

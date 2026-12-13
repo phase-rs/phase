@@ -244,6 +244,10 @@ pub struct CardDatabase {
     /// first use so repeated deck-compatibility requests do not rescan every
     /// face; the database is immutable once loaded.
     pub(crate) valid_subtypes: OnceLock<HashSet<String>>,
+    /// Lazily-built card-name universe (see `card_names`): every face header's name, sorted
+    /// and deduplicated. Built on first use and shared by every game seeded from this
+    /// database; the database is immutable once loaded.
+    pub(crate) card_names: OnceLock<Arc<[String]>>,
 }
 
 impl CardDatabase {
@@ -466,6 +470,7 @@ impl CardDatabase {
             bracket_signals_by_name,
             creature_type_vocabulary,
             valid_subtypes: OnceLock::new(),
+            card_names: OnceLock::new(),
         }
     }
 
@@ -810,15 +815,19 @@ impl CardDatabase {
         self.face_index.typed_face_count()
     }
 
-    /// Returns all card names (title-cased as stored in face data), sorted.
-    pub fn card_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .face_headers()
-            .map(|(_, header)| header.name.to_string())
-            .collect();
-        names.sort();
-        names.dedup();
-        names
+    /// Returns all card names (title-cased as stored in face data), sorted and deduplicated.
+    /// Computed once per database and cached: every call returns the same shared allocation,
+    /// which games store in `GameState::all_card_names`. Reads face headers only.
+    pub fn card_names(&self) -> Arc<[String]> {
+        Arc::clone(self.card_names.get_or_init(|| {
+            let mut names: Vec<String> = self
+                .face_headers()
+                .map(|(_, header)| header.name.to_string())
+                .collect();
+            names.sort();
+            names.dedup();
+            names.into()
+        }))
     }
 
     /// Attach loaded `BracketLists` to the database. Returns `Self` so it can
@@ -1613,7 +1622,40 @@ mod tests {
         expected.sort();
         expected.dedup();
         assert!(expected.len() < db.face_index.len());
-        assert_eq!(db.card_names(), expected);
+        assert_eq!(db.card_names().to_vec(), expected);
+    }
+
+    #[test]
+    fn card_names_are_built_once_per_database_and_shared() {
+        let record = |name: &str| serde_json::to_value(test_face(name)).unwrap();
+        let export = serde_json::json!({
+            "Zephyr Drake": record("Zephyr Drake"),
+            "Lightning Bolt": record("Lightning Bolt"),
+            "Lightning Bolt Alias": record("Lightning Bolt"),
+            "Ancestral Recall": record("Ancestral Recall"),
+        })
+        .to_string();
+        let db = CardDatabase::from_export_bytes(export.clone().into_bytes()).unwrap();
+        // Reach guard: the duplicate name is stored under two keys, so dedup runs.
+        assert_eq!(db.face_index.len(), 4);
+
+        let first = db.card_names();
+        let second = db.card_names();
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "the list is built once and shared"
+        );
+        assert_eq!(
+            first.to_vec(),
+            ["Ancestral Recall", "Lightning Bolt", "Zephyr Drake"]
+        );
+
+        // The cache belongs to the instance: another database built from the same bytes
+        // builds its own equal list.
+        let other = CardDatabase::from_export_bytes(export.into_bytes()).unwrap();
+        let theirs = other.card_names();
+        assert_eq!(theirs, first);
+        assert!(!Arc::ptr_eq(&theirs, &first));
     }
 
     #[test]

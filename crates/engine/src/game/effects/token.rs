@@ -2483,7 +2483,7 @@ pub fn apply_resolved_token_creation(
 /// already skips objects that carry this CDA, so the token must carry the same
 /// one printed cards synthesize. Idempotent: the two materialization seams
 /// (spec statics, then the keyword merge) may both run.
-fn ensure_changeling_cda(object: &mut GameObject) {
+pub(crate) fn ensure_changeling_cda(object: &mut GameObject) {
     if !object
         .keywords
         .iter()
@@ -2498,12 +2498,7 @@ fn ensure_changeling_cda(object: &mut GameObject) {
         .base_static_definitions
         .iter()
         .chain(object.static_definitions.iter_all())
-        .any(|definition| {
-            definition.characteristic_defining
-                && definition
-                    .modifications
-                    .contains(&ContinuousModification::AddAllCreatureTypes)
-        });
+        .any(crate::database::synthesis::is_changeling_cda);
     if already_present {
         return;
     }
@@ -2765,6 +2760,10 @@ pub(crate) fn grant_copy_extra_keywords(object: &mut GameObject, keywords: &[Key
             object.base_keywords.push(kw.clone());
         }
     }
+    // CR 702.73a + CR 604.3a: Changeling acquired through a copy effect is the
+    // characteristic-defining ability (Dominion Infiltration's "a copy of that
+    // creature, except it has changeling").
+    ensure_changeling_cda(object);
 }
 
 pub(crate) fn reserve_liminal_token_object(
@@ -5777,6 +5776,7 @@ fn junk_ability() -> AbilityDefinition {
         AbilityKind::Activated,
         Effect::GrantCastingPermission {
             permission: CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilEndOfTurn,
@@ -5784,6 +5784,7 @@ fn junk_ability() -> AbilityDefinition {
                 frequency: CastFrequency::Unlimited,
                 source_id: None,
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: None,
                 mana_spend_permission: None,
                 card_filter: None,

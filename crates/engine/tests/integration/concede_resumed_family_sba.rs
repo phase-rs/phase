@@ -4,8 +4,9 @@
 use engine::game::game_object::BackFaceData;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition, Effect,
-    QuantityExpr, ReplacementDefinition, ReplacementMode, TargetFilter,
+    AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, DelayedTriggerCondition,
+    DelayedTriggerLifetime, Effect, QuantityExpr, ReplacementDefinition, ReplacementMode,
+    TargetFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CardType, CoreType};
@@ -327,6 +328,7 @@ fn staged_death_keeps_a_typed_delayed_observer_once_after_concession() {
                 Effect::CreateDelayedTrigger {
                     condition: DelayedTriggerCondition::WhenDies {
                         filter: TargetFilter::SpecificObject { id: bear },
+                        lifetime: DelayedTriggerLifetime::Persistent,
                     },
                     effect: Box::new(AbilityDefinition::new(
                         AbilityKind::Spell,

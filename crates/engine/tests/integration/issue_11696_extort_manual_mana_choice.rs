@@ -1014,6 +1014,67 @@ fn the_undo_affordance_drops_a_land_whose_mana_paid_for_the_signet() {
 /// Treasure, the offer's frame is gone, and the surviving players play on.
 #[test]
 fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
+    let (mut runner, birds) = smothering_tithe_offer(|scenario| {
+        let db = shared_card_db().expect("the checked-in fixture contains Birds of Paradise");
+        scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db)
+    });
+    let activation = offered_activation(&runner, birds)
+        .expect("the engine offers the Birds' mana ability at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("the Birds' mana ability activates at the Tithe offer");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseManaColor { .. }
+        ),
+        "the Birds ask their own color question, got {:?}",
+        runner.state().waiting_for
+    );
+
+    concede_at_tithe_offer_and_assert_decline(&mut runner);
+}
+
+/// CR 104.3a + CR 800.4f: P1 can concede while choosing the recipient of
+/// Victory Chimes' mana. The Tithe payment goes unpaid and P0 gets a Treasure.
+#[test]
+fn conceding_at_mana_recipient_choice_declines_tithe_offer() {
+    let (mut runner, chimes) = smothering_tithe_offer(|scenario| {
+        scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Victory Chimes",
+                "Untap this artifact during each other player's untap step.\n{T}: A player of your choice adds {C}.",
+            )
+            .id()
+    });
+    let activation = offered_activation(&runner, chimes)
+        .expect("the engine offers Victory Chimes at the Tithe offer");
+    runner
+        .act(activation)
+        .expect("Victory Chimes activates at the Tithe offer");
+    let prompt = &runner.state().waiting_for;
+    let WaitingFor::NamedChoice {
+        player: P1,
+        options,
+        source: Some(_),
+        ..
+    } = prompt
+    else {
+        panic!("P1 must be choosing the mana recipient, got {prompt:?}");
+    };
+    assert!(
+        prompt.is_mana_ability_continuation(),
+        "the mana activation owns the recipient prompt"
+    );
+    assert_eq!(options, &["0", "1", "2"]);
+
+    concede_at_tithe_offer_and_assert_decline(&mut runner);
+}
+
+fn smothering_tithe_offer(
+    add_mana_source: impl FnOnce(&mut GameScenario) -> ObjectId,
+) -> (GameRunner, ObjectId) {
     let db = shared_card_db().expect("the checked-in fixture contains the cards");
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -1021,7 +1082,7 @@ fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
     scenario.add_basic_land(P1, ManaColor::Blue);
     let plains = scenario.add_basic_land(P1, ManaColor::White);
     let second_plains = scenario.add_basic_land(P1, ManaColor::White);
-    let birds = scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db);
+    let source = add_mana_source(&mut scenario);
     let mists = scenario.add_real_card(P1, "Reach Through Mists", Zone::Hand, db);
     scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
     let mut runner = scenario.build();
@@ -1062,27 +1123,18 @@ fn conceding_at_a_mana_abilitys_own_question_declines_the_offer() {
         "two usable Plains are untapped at the offer"
     );
 
-    let activation = offered_activation(&runner, birds)
-        .expect("the engine offers the Birds' mana ability at the Tithe offer");
-    runner
-        .act(activation)
-        .expect("the Birds' mana ability activates at the Tithe offer");
-    assert!(
-        matches!(
-            runner.state().waiting_for,
-            WaitingFor::ChooseManaColor { .. }
-        ),
-        "the Birds ask their own color question, got {:?}",
-        runner.state().waiting_for
-    );
+    (runner, source)
+}
 
-    let treasures_before = treasures(&runner, P0);
+fn concede_at_tithe_offer_and_assert_decline(runner: &mut GameRunner) {
+    assert!(runner.state().active_optional_effect_frame().is_some());
+    let treasures_before = treasures(runner, P0);
     runner
         .act(GameAction::Concede { player_id: P1 })
-        .expect("P1 concedes at the color choice");
+        .expect("P1 concedes at the mana ability's prompt");
 
     assert_eq!(
-        treasures(&runner, P0),
+        treasures(runner, P0),
         treasures_before + 1,
         "the unpaid cost gives the Tithe's controller exactly one Treasure"
     );

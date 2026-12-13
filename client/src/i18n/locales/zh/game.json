@@ -597,6 +597,8 @@
       "subtitleSplit_other": "安排这些牌：{{count}}张置于你牌库顶，其余的{{remaining}}张置于牌库底",
       "subtitleUpTo_one": "至多选择{{count}}张牌置于{{destination}}",
       "subtitleUpTo_other": "至多选择{{count}}张牌置于{{destination}}",
+      "subtitleManaValueUpTo_one": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
+      "subtitleManaValueUpTo_other": "至多选择{{count}}张总法术力费用不超过{{value}}的牌置于{{destination}}",
       "title": "选择牌",
       "titleReorder": "重新排列牌",
       "titleSplit": "分配剩余的牌"
@@ -844,6 +846,8 @@
       "title": "移除指示物"
     },
     "reorderHint": "拖动以重新排序 · 最上面的牌最先被抓取",
+    "moveCardEarlier": "将{{card}}前移",
+    "moveCardLater": "将{{card}}后移",
     "repeatProcess": {
       "subtitle": "要再次重复此流程吗？",
       "title": "重复此流程"
@@ -1861,6 +1865,7 @@
     "title": "选择赠礼接收者"
   },
   "hand": {
+    "reorderCard": "拖动{{card}}来调整顺序",
     "cardBack": "牌背",
     "handLabel": "手牌{{count}}",
     "handTitle": "手牌（{{count}}）",
@@ -2826,7 +2831,8 @@
     "descriptionDisclosure": "{{action}}：{{description}}",
     "expandDescription": "显示完整描述",
     "keepCurrentTarget": "保留此目标",
-    "keepCurrentTargets": "保留当前目标",
+    "keepCurrentTargetAndContinue": "保留此目标并继续",
+    "keepRemainingCopyTargets": "保留所有剩余目标",
     "noLegalTargets": "没有合法的目标",
     "one": {
       "creature": "一个生物",

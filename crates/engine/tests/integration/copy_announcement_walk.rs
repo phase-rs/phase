@@ -8,7 +8,9 @@
 //! Oracle text is verbatim from Scryfall (Mizzix's Mastery, Frost Breath,
 //! Volcanic Offering, Baron Helmut Zemo).
 
+use engine::game::derived_views::ClientGameStateRef;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, EffectKind, QuantityExpr, TargetFilter, TargetRef,
 };
@@ -20,6 +22,8 @@ use engine::types::mana::{ManaCost, ManaCostShard};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const DEATH_FRENZY: &str = "All creatures get -2/-2 until end of turn. Whenever a creature dies this turn, you gain 1 life.";
 const KAMBAL: &str =
@@ -257,10 +261,8 @@ fn frost_breath(copy: bool, first: bool) {
     let a = s.add_creature(P1, "Creature A", 2, 9).id();
     let b = s.add_creature(P1, "Creature B", 2, 9).id();
     let (mut r, mastery, entry) = if copy {
-        let frost = s
-            .add_spell_to_graveyard(P0, "Frost Breath", true)
-            .from_oracle_text(FROST_BREATH)
-            .id();
+        let db = shared_card_db().expect("the integration card fixture");
+        let frost = s.add_real_card(P0, "Frost Breath", Zone::Graveyard, db);
         let (r, mastery, copy_id) = mastery_copy(s, frost);
         (r, Some(mastery), copy_id)
     } else {
@@ -291,8 +293,18 @@ fn frost_breath(copy: bool, first: bool) {
             );
         }
     }
+    if copy {
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(r.state(), Some(P0)))
+            .expect("client view serializes");
+        assert_eq!(
+            wire["state"]["waiting_for"]["data"]["target_slots"][usize::from(first)]["can_decline"],
+            serde_json::json!(true),
+            "CR 707.12 + CR 601.2c: the copy may finish announcing with the targets chosen so far"
+        );
+        assert!(wire["derived"].get("copy_retarget_keep_controls").is_none());
+    }
     r.act(GameAction::ChooseTarget { target: None })
-        .expect("CR 115.6: declining the optional slot is accepted");
+        .expect("CR 601.2c: the chosen target count is accepted");
     assert!(
         !matches!(
             r.state().waiting_for,

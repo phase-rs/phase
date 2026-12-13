@@ -2492,7 +2492,7 @@ impl GameAction {
 
     /// Engine-side authoritative mapping from action → permanent it acts on.
     ///
-    /// Used by `legal_actions_with_costs` to group `legal_actions` by source
+    /// Used by `legal_actions_full` to group legal actions by source
     /// permanent so the frontend can look up "what can I do with this card?"
     /// via a single map lookup instead of introspecting `GameAction` variants
     /// (which would push engine-owned structural knowledge into the client).

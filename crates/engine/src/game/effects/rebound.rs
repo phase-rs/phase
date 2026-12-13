@@ -5,9 +5,11 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 
 /// CR 702.88a: Rebound — on-resolution arming hook for an instant/sorcery
-/// spell cast from its owner's hand. Called from `stack.rs::resolve_top` after
-/// it has confirmed the spell carries `Keyword::Rebound`, was cast from hand,
-/// is not a token, and is not a permanent spell.
+/// spell cast from its owner's hand. Called from
+/// `stack.rs::arm_on_resolution_hooks` after it has confirmed the spell carries
+/// `Keyword::Rebound`, was cast from hand, is not a token, is not a permanent
+/// spell, and is still on the stack. Rebound cannot replace the final graveyard
+/// move after the spell has already left the stack (CR 608.2n).
 // CR 603.7a: Creates the rebound delayed triggered ability when the spell
 // resolves.
 // CR 603.7d: Source of the delayed trigger is the exiled spell card; the
