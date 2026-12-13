@@ -194,11 +194,9 @@ export function DialogShell({
   // the top instead of spilling off both edges.
   const wrapperClass = ["relative z-10 m-auto w-full", SIZE_CLASS[size]].join(" ");
 
-  // On a phone a dialog with a close button moves the peek tab clear of the
-  // button's 44px tap area: the bottom tab sits at `right-3`, under it, and the
-  // side tab of a short dialog reaches up into it.
-  const phonePeekClearance = isNarrow ? "touch-phone:right-[3.5rem]" : "touch-phone:mt-3";
-  const peekClearanceClass = onClose ? phonePeekClearance : undefined;
+  // On a phone the narrow tab moves clear of the close button's 44px tap area,
+  // which it sits under at `right-3`.
+  const peekClearanceClass = onClose && isNarrow ? "touch-phone:right-[3.5rem]" : undefined;
 
   const overlay = (
     onKeyDown?: (event: ReactKeyboardEvent<HTMLElement>) => void,
@@ -372,8 +370,7 @@ export function PeekTab({
 
   const positionClass =
     direction === "right"
-      ? // The phone tap area grows outward only: inward are the dialog's own choices.
-        "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3 touch-phone:before:!left-0 touch-phone:before:!-right-[10px]"
+      ? "right-0 top-1/2 h-24 w-9 -translate-y-1/2 translate-x-1/3"
       : // On a phone the tab is drawn as elsewhere, above the dialog's title. Its tap area
         // reaches down, so 44px of it stay on screen under a dialog at the screen's top.
         "right-3 top-1 h-9 w-9 -translate-y-1/3 touch-phone:before:!-top-px touch-phone:before:!-bottom-[17px]";
@@ -400,7 +397,7 @@ export function PeekTab({
           ? undefined
           : { duration: 2.4, repeat: Infinity, ease: "easeInOut" }
       }
-      className={`phone-hit group absolute z-20 flex items-center justify-center rounded-2xl border border-cyan-400/50 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:border-cyan-300 hover:bg-cyan-500/20 hover:text-white ${positionClass}${className ? ` ${className}` : ""}`}
+      className={`${direction === "bottom" ? "phone-hit " : ""}group absolute z-20 flex items-center justify-center rounded-2xl border border-cyan-400/50 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:border-cyan-300 hover:bg-cyan-500/20 hover:text-white ${positionClass}${className ? ` ${className}` : ""}`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"
