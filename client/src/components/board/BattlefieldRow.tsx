@@ -66,6 +66,8 @@ const ROW_JUSTIFY: Record<string, string> = {
 const ART_CROP_AR = 4 / 3;
 /** The split pane's mini-card height. */
 const MINI_CARD_H = 44;
+/** Floor for wrapped creatures in a row narrowed beside the action rail: none may scroll out of sight. */
+const RAIL_CARD_H = 24;
 /** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
 const TIGHT_GAP_PX = 2;
 /** The gap an expanded pile keeps between its own cards (`gap-1`). */
@@ -119,7 +121,7 @@ export function BattlefieldRow({
   const { blockableAttackerIds } = useBoardInteractionState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number; besideRail: boolean } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
 
   // groups.length in deps ensures the observer is set up after the first
@@ -145,6 +147,7 @@ export function BattlefieldRow({
       setContainerSize({
         width: entry.contentRect.width * zoom,
         height: (entry.contentRect.height + gap) * zoom,
+        besideRail: el.closest("[data-rail-padded]") !== null,
       });
     });
     observer.observe(el);
@@ -425,7 +428,7 @@ export function BattlefieldRow({
         const rowGap = 12; // gap-y-3
         // Wrapped rows may not spill into the rows beside them, so they shrink past the readability floor when that is what fits
         // them (never past the split pane's mini-card height).
-        const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);
+        const wrapFloor = Math.min(MIN_CARD_H, containerSize.besideRail ? RAIL_CARD_H : MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;
         let bestGap = gap;

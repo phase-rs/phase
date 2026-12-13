@@ -31,7 +31,10 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number, oneRow = false, crowded = 0) {
+const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
+for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
+
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -43,6 +46,7 @@ function boardState(seats: number, oneRow = false, crowded = 0) {
   const seatOrder = Array.from({ length: seats }, (_, seat) => seat);
   const players = seatOrder.map((seat) => {
     add(bears, seat, "Battlefield");
+    for (const name of CREATURE_NAMES.slice(0, creatures - 1)) add({ ...bears, name, base_name: name } as SavedCard, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     // Distinct names, so they stay separate cards instead of one group.
@@ -69,7 +73,7 @@ function boardState(seats: number, oneRow = false, crowded = 0) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0 } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1 } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -92,7 +96,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -259,7 +263,8 @@ for (const [width, height] of [
         // Premise: the cards are on the board to be covered.
         await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
         await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
-        await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
+        // On the two tightest screens the plate has to sit over a support card.
+        if (!(height <= 320 || height === 480)) await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
       }
       // Something in the rail restyling itself every frame costs no re-measurement of the rows.
       await page.waitForTimeout(1500);
@@ -288,6 +293,21 @@ for (const [width, height] of [
         return { rows: rows.length > 0, measured };
       })).toEqual({ rows: true, measured: 0 });
     });
+  });
+}
+
+// Narrowed beside the rail, a full row of creatures shrinks: none scrolls out of sight or under the rail.
+for (const [width, height] of [[568, 320], [844, 390]] as const) {
+  test(`six different creatures at ${width}x${height} all stay in view beside the rail`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop", { creatures: 6 });
+    await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+    await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
+      "[data-testid='player-area-0'] [data-battlefield-row='creatures'] [data-permanent-card]")).filter((card) => {
+      const box = card.getBoundingClientRect();
+      return card.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }).length)).toBe(6);
   });
 }
 

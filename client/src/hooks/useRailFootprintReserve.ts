@@ -6,10 +6,20 @@ const RAIL_PARTS =
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
-/** A padded row stays padded until it is this far clear, so a small shift cannot flip it. */
-const RELEASE_PX = 24;
+/** Long enough for a card that is sliding into place to arrive. */
+const SETTLE_MS = 450;
 
 interface Footprint { left: number; top: number; bottom: number }
+
+/** A card as painted, with the badges that hang outside its own box. */
+function painted(card: Element): { left: number; right: number; top: number; bottom: number } {
+  const rects = [card, ...card.querySelectorAll("*")].map((part) => part.getBoundingClientRect())
+    .filter((rect) => rect.width && rect.height);
+  return {
+    left: Math.min(...rects.map((rect) => rect.left)), right: Math.max(...rects.map((rect) => rect.right)),
+    top: Math.min(...rects.map((rect) => rect.top)), bottom: Math.max(...rects.map((rect) => rect.bottom)),
+  };
+}
 
 /**
  * The rail's parts on the board's right-hand side, each where the player has put the rail but at
@@ -23,9 +33,9 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   // reserving the enlarged box would push them away and let it grow again.
   const column = rail.querySelector("[data-corner-controls]");
   const limited = column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
-  const painted = limited ? 1 / scale : 1;
-  const x = (at: number) => box.right - (box.right - at) * painted;
-  const y = (at: number) => box.bottom - (box.bottom - at) * painted;
+  const unscale = limited ? 1 / scale : 1;
+  const x = (at: number) => box.right - (box.right - at) * unscale;
+  const y = (at: number) => box.bottom - (box.bottom - at) * unscale;
   return Array.from(rail.querySelectorAll(RAIL_PARTS)).flatMap((part) => {
     const rect = part.getBoundingClientRect();
     // A first-run hint is transient: the board does not make room for it.
@@ -37,8 +47,8 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
 }
 
 /**
- * Pads the rows of the viewer's battlefield (`[data-rail-yield]`) that reach down into the action
- * rail, so their cards lay out beside it instead of under it. Rows above the rail keep the full width.
+ * Pads a row of the viewer's battlefield (`[data-rail-yield]`) whose cards would lie under the
+ * action rail, so they lay out beside it. A row whose cards are clear of the rail is left alone.
  */
 export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, enabled: boolean, seat: number): void {
   useLayoutEffect(() => {
@@ -74,23 +84,30 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const footprints = rail ? railFootprints(rail, area.getBoundingClientRect()) : [];
       for (const row of rows()) {
         resized.observe(row);
+        const cards = row.querySelectorAll("[data-permanent-card]");
+        for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
+        // Making room shrinks and moves the cards, which would then look clear of the rail. So a
+        // padded row is decided again only when the rail, the row or its cards have changed.
+        const question = [box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round).join();
+        if (row.dataset.railPadded === question) continue;
+        const before = row.style.paddingRight;
+        row.style.paddingRight = "";
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
-        const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
-        // Cards that wrap past a height-capped row still reach down.
-        const reachDown = Math.max(box.bottom, box.top + row.scrollHeight * zoom);
-        const slack = row.dataset.railPadded === undefined ? 0 : RELEASE_PX;
-        // Each row makes room only for the parts level with it.
-        const reach = Math.max(0, ...footprints
-          .filter(({ top, bottom }) => reachDown > top - slack && box.top < bottom)
-          .map(({ left }) => box.right - left + RAIL_GAP_PX));
+        const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
+        const boxes = Array.from(cards, painted);
+        const under = footprints.some((part) => boxes.some((card) =>
+          card.right > part.left - RAIL_GAP_PX && card.top < part.bottom && card.bottom > part.top));
+        // Then make room for every part level with the row, wherever its cards move to.
+        const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
+        const reach = under ? Math.max(0, ...footprints
+          .filter((part) => bottom > part.top && box.top < part.bottom)
+          .map((part) => box.right - part.left + RAIL_GAP_PX)) : 0;
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
-        if (row.style.paddingRight === padding) continue;
         row.style.paddingRight = padding;
-        delete row.dataset.railCrowded;
-        // The CSS keeps a narrowed row's support cards side by side (index.css).
-        if (padding) row.dataset.railPadded = "";
+        if (padding) row.dataset.railPadded = question;
         else delete row.dataset.railPadded;
+        if (padding !== before) delete row.dataset.railCrowded;
       }
       // Where the support cards' own width would push the row's end back under the rail, let them wrap.
       for (const row of rows()) {
@@ -123,15 +140,27 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         .map((card) => card.bottom - part.top));
       if (under().length === 0) return;
       const box = plate.getBoundingClientRect();
+      // Only a row that made room can have moved a card under the plate.
       const shift = Math.max(0, ...Array.from(rows(), (row) => {
         const { top, bottom } = row.getBoundingClientRect();
         return box.bottom > top && box.top < bottom ? Number.parseFloat(row.style.paddingRight) / 2 || 0 : 0;
       }));
+      if (shift === 0) return;
       plate.style.setProperty("--rail-shift", `${shift}px`);
-      // Never off the screen.
-      const drop = Math.min(Math.max(0, ...under()), window.innerHeight - Math.max(0, ...drawn().map((rect) => rect.bottom)));
+      // Never off the screen, nor down over the hand.
+      const floor = Math.min(window.innerHeight, ...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top));
+      const drop = Math.min(Math.max(0, ...under()), floor - Math.max(0, ...drawn().map((rect) => rect.bottom)));
       if (drop > 0) plate.style.setProperty("--rail-drop", `${drop}px`);
     };
+
+    // A card arriving or leaving need not resize its row.
+    let settle = 0;
+    const arrived = new MutationObserver(() => {
+      schedule();
+      window.clearTimeout(settle);
+      settle = window.setTimeout(schedule, SETTLE_MS);
+    });
+    arrived.observe(area, { childList: true, subtree: true });
 
     resized.observe(area);
     reserve();
@@ -140,6 +169,8 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     return () => {
       resized.disconnect();
       changed.disconnect();
+      arrived.disconnect();
+      window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
       for (const row of rows()) {
         row.style.paddingRight = "";
