@@ -40115,9 +40115,26 @@ mod issue_4548_full_create_tests {
             }
             lapse_full_seat(&app, &game, PlayerId(0)).await;
             fault_terminals(&path);
+            let (log, subscriber) = super::game_submission_tests::ServerLog::capture();
+            drop(lock_session(&app.sessions, &game).await.unwrap());
             full_grace_sweep(&app).await;
+            drop(subscriber);
             drop_trigger(&path, "fault_terminal");
-            // Reach: the binding stands, and no terminal was committed.
+            // Reach: the tick's grace terminal failed to commit.
+            let game_field = format!("game={game}");
+            assert!(
+                log.lines().iter().any(|line| {
+                    line.contains("disconnect terminal preparation failed")
+                        && line.contains(&game_field)
+                        && line.contains("Failed to prepare terminal result: injected")
+                }),
+                "reach: the sweep's tick met its failed terminal"
+            );
+            // The game and its binding stand, and no terminal was committed.
+            assert!(
+                app.sessions.lock().await.contains_game(&game),
+                "the game stays"
+            );
             assert!(row_matches(&app, &code).contains_key(&target.match_id));
             assert!(app
                 .game_db
@@ -41083,16 +41100,28 @@ mod issue_4548_full_create_tests {
                 HeldLifetime::SweepUnread => {
                     rename("game_sessions", "game_sessions_away");
                     lapse_full_seat(&app, &game, PlayerId(1)).await;
+                    let (log, subscriber) = super::game_submission_tests::ServerLog::capture();
+                    drop(lock_session(&app.sessions, &game).await.unwrap());
                     full_grace_sweep(&app).await;
+                    drop(subscriber);
                     rename("game_sessions_away", "game_sessions");
+                    // Reach: the tick's terminal preparation failed, and so
+                    // did its read of the lifetime.
+                    let game_field = format!("game={game}");
+                    assert!(
+                        log.lines().iter().any(|line| {
+                            line.contains("disconnect terminal lifetime read failed")
+                                && line.contains(&game_field)
+                        }),
+                        "reach: the sweep's tick could not read the lifetime"
+                    );
                     assert_eq!(
                         app.game_db.load_active_full_key(&game).unwrap(),
                         Some(key.clone())
                     );
                     assert_eq!(terminal_rows(&path, &game), 0);
                     assert_still_played(&app, &code, &target, &game).await;
-                    // Reach: the lapse stands, so the tick handed the game to
-                    // the terminal preparation and the next tick does again.
+                    // The lapse stands, so the next tick meets the game again.
                     let reported = {
                         let registry = app.sessions.lock().await;
                         observe_expired_disconnects(&registry)
@@ -45356,7 +45385,7 @@ mod game_submission_tests {
     /// The server's log as this thread writes it while the capture's
     /// subscriber is installed: a test's own awaited routes run here.
     #[derive(Clone, Default)]
-    struct ServerLog(Arc<std::sync::Mutex<Vec<u8>>>);
+    pub(super) struct ServerLog(Arc<std::sync::Mutex<Vec<u8>>>);
 
     impl std::io::Write for ServerLog {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -45371,10 +45400,14 @@ mod game_submission_tests {
 
     impl ServerLog {
         /// Installs a subscriber writing every event on this thread to a new
-        /// log, until the returned guard drops. The interest cache is rebuilt
-        /// once it is installed, so a callsite another thread registered
-        /// meanwhile still reaches it.
-        fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        /// log, until the returned guard drops. A second dispatcher stays
+        /// registered for the process, so a callsite another thread registers
+        /// first is still offered to this subscriber.
+        pub(super) fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+            static PEER: std::sync::OnceLock<tracing::Dispatch> = std::sync::OnceLock::new();
+            PEER.get_or_init(|| {
+                tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
+            });
             let log = Self::default();
             let sink = log.clone();
             let subscriber = tracing_subscriber::fmt()
@@ -45387,7 +45420,7 @@ mod game_submission_tests {
             (log, guard)
         }
 
-        fn lines(&self) -> Vec<String> {
+        pub(super) fn lines(&self) -> Vec<String> {
             String::from_utf8_lossy(&self.0.lock().unwrap())
                 .lines()
                 .map(str::to_string)
