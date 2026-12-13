@@ -343,13 +343,14 @@ describe("useFitSeatZoom", () => {
     const nativePointer = (node: Element, type: string, pointerId: number) =>
       node.dispatchEvent(new Touch(type, { pointerId, bubbles: true, cancelable: true }));
 
-    it.each(["Tab", "timeout", "unmount"])("cancels a live capture and rejects its late lift and click after %s", async (teardown) => {
+    it.each(["Tab", "timeout", "unmount"])("cancels a stale capture and rejects its late lift and click after %s", async (teardown) => {
       const { live, touch, seen, hold, unmount } = await setup();
       live.addEventListener("pointerdown", (e) => live.setPointerCapture(e.pointerId));
       touch("pointerdown", 7);
       await pass(60);
       expect(live.hasPointerCapture(7)).toBe(true);
       let target: HTMLElement = live;
+      if (teardown !== "unmount") live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
       if (teardown === "Tab") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
       else if (teardown === "timeout") await pass(3700);
       else {
@@ -358,10 +359,135 @@ describe("useFitSeatZoom", () => {
         for (const type of ["pointerup", "click"]) target.addEventListener(type, () => seen.push(type));
       }
       expect(hold()).toBeNull();
+      expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
       nativePointer(target, "pointerup", 7);
       nativePointer(target, "click", 7);
       expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
       expect(live.hasPointerCapture(7)).toBe(false);
+    });
+
+    it.each(["Tab", "timeout"])("keeps a fresh replayed capture after the picture ends via %s", async (teardown) => {
+      const { live, touch, seen, hold } = await setup();
+      live.addEventListener("pointerdown", (e) => live.setPointerCapture(e.pointerId));
+      touch("pointerdown", 7);
+      await pass(60);
+      if (teardown === "Tab") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      else await pass(3700);
+      expect(hold()).toBeNull();
+      expect(live.hasPointerCapture(7)).toBe(true);
+      nativePointer(live, "pointerup", 7);
+      nativePointer(live, "click", 7);
+      expect(seen).toEqual(["pointerdown:7", "pointerup:7", "click:7"]);
+    });
+
+    it.each(["unchanged", "stale during trial", "stale after trial"])(
+      "keeps authority for an ordinary press across a routine refit: %s", async (change) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const { container, getByTestId } = render(<Seat strayLand />);
+        await pass(5000);
+        const content = getByTestId("content");
+        const live = content.querySelector("button")!;
+        const card = live.closest("[data-permanent-card]")!;
+        const seen: string[] = [];
+        for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => seen.push(type));
+        nativePointer(live, "pointerdown", 8);
+        live.setPointerCapture(8);
+        // The *other* row regroups. The picture runs to completion without
+        // receiving an event or taking ownership of the existing capture.
+        content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        expect(container.querySelector("[data-seat-hold]")).not.toBeNull();
+        if (change === "stale during trial") card.setAttribute("data-object-incarnation", "2");
+        await pass(500);
+        expect(container.querySelector("[data-seat-hold]")).toBeNull();
+        expect(live.hasPointerCapture(8)).toBe(change !== "stale during trial");
+        expect(seen).toEqual(change === "stale during trial" ? ["pointercancel"] : []);
+        if (change === "stale after trial") card.setAttribute("data-object-incarnation", "2");
+        nativePointer(live, "pointerup", 8);
+        nativePointer(live, "click", 8);
+        expect(seen).toEqual(change === "unchanged" ? ["pointerup", "click"] : ["pointercancel"]);
+      },
+    );
+
+    it.each(["before", "during"])("does not evict another seat's newer capture started %s deferred picture replay", async (when) => {
+      const { touch, seen, hold, live: first } = await setup();
+      const other = render(<Seat strayLand={false} />).container;
+      other.firstElementChild!.setAttribute("data-play-surface", "1");
+      const live = other.querySelector("button")!;
+      const received: string[] = [];
+      for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => received.push(type));
+      const start = () => {
+        nativePointer(live, "pointerdown", 31);
+        live.setPointerCapture(31);
+      };
+      if (when === "during") first.addEventListener("pointerdown", start, { once: true });
+      for (const type of ["pointerdown", "pointerup", "click"]) touch(type, 31);
+      if (when === "before") start();
+      await pass(60);
+      expect(received).toEqual([]);
+      expect(live.hasPointerCapture(31)).toBe(true);
+      expect(hold()).toBeNull();
+      expect(seen).toEqual(when === "before" ? [] : ["pointerdown:31", "pointercancel:31"]);
+      live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
+      nativePointer(live, "pointerup", 31);
+      nativePointer(live, "click", 31);
+      expect(received).toEqual(["pointercancel"]);
+    });
+
+    it.each(["unchanged", "between clicks", "rejected click", "after clicks"])(
+      "validates the control's double-click sequence: %s", async (change) => {
+        vi.stubGlobal("PointerEvent", Touch);
+        const { getByRole } = render(<Seat strayLand={false} />);
+        const live = getByRole("button");
+        live.dataset.objectId = "10";
+        const activate = vi.fn();
+        live.addEventListener("dblclick", activate);
+        for (const detail of [1, 2]) {
+          if (detail === 2 && change === "between clicks") live.dataset.objectId = "11";
+          nativePointer(live, "pointerdown", 32);
+          nativePointer(live, "pointerup", 32);
+          if (detail === 2 && change === "rejected click") live.dataset.objectIncarnation = "2";
+          live.dispatchEvent(new Touch("click", { detail, pointerId: 32, bubbles: true, cancelable: true }));
+        }
+        if (change === "after clicks") live.dataset.objectIncarnation = "2";
+        live.dispatchEvent(new MouseEvent("dblclick", { detail: 2, bubbles: true, cancelable: true }));
+        expect(activate).toHaveBeenCalledTimes(change === "unchanged" ? 1 : 0);
+      },
+    );
+
+    it("does not overwrite a nested down when the superseded outer down reaches the seat", async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const { container } = render(<><Seat strayLand={false} /><Seat strayLand={false} /></>);
+      const [first, second] = container.querySelectorAll("button");
+      const seen: string[] = [];
+      first.addEventListener("pointerdown", () => seen.push("first"));
+      first.addEventListener("pointercancel", () => nativePointer(second, "pointerdown", 34), { once: true });
+      for (const type of ["pointerdown", "pointerup", "click"]) second.addEventListener(type, () => seen.push(type));
+      nativePointer(first, "pointerdown", 34);
+      // A replacement down cancels the old owner in window capture. Its
+      // cancellation handler starts an even newer press before bubbling.
+      nativePointer(first, "pointerdown", 34);
+      nativePointer(second, "pointerup", 34);
+      nativePointer(second, "click", 34);
+      expect(seen).toEqual(["first", "pointerdown", "pointerup", "click"]);
+    });
+
+    it("does not expire a newer press started synchronously by the old press's cancellation", async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const { container } = render(<><Seat strayLand={false} /><Seat strayLand={false} /></>);
+      const [first, second] = container.querySelectorAll("button");
+      const seen: string[] = [];
+      for (const type of ["pointerdown", "pointerup", "pointercancel", "click"]) second.addEventListener(type, () => seen.push(type));
+      first.addEventListener("pointercancel", () => nativePointer(second, "pointerdown", 33), { once: true });
+      nativePointer(first, "pointerdown", 33);
+      first.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
+      nativePointer(first, "pointerup", 33);
+      expect(seen).toEqual(["pointerdown"]);
+      await pass(1100);
+      second.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
+      nativePointer(second, "pointerup", 33);
+      nativePointer(second, "click", 33);
+      expect(seen).toEqual(["pointerdown", "pointercancel"]);
     });
 
     it("checks a native capture that started before the picture existed", async () => {

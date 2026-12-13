@@ -69,11 +69,15 @@ interface Activation {
 // is outstanding. A cancelled press retains its ID, not the unmounted seat,
 // until the physical lift/cancel or the next down reusing that pointer.
 const active = new Map<number, Activation>();
+// dblclick is a separate MouseEvent, often without a pointer ID, after
+// both clicks have retired their presses. Bind the pair to its control.
+const clicks = new WeakMap<Element, { first: LivePress; paired: boolean }>();
 let listeners: AbortController | undefined;
 let cancelling: Event | undefined;
 
 function forget(press: Activation) {
   window.clearTimeout(press.expiry);
+  if (active.get(press.id) !== press) return;
   active.delete(press.id);
   if (!active.size) {
     listeners?.abort();
@@ -86,6 +90,7 @@ function reject(press: Activation) {
   if (!live) return;
   press.live = null;
   const control = live.origin.control;
+  clicks.delete(control);
   const capture = live.capture ?? control;
   if (capture.hasPointerCapture?.(press.id)) capture.releasePointerCapture(press.id);
   const cancel = new PointerEvent("pointercancel", { bubbles: true, pointerId: press.id });
@@ -125,8 +130,20 @@ function onNativeEnd(event: MouseEvent) {
     event.stopImmediatePropagation();
     reject(press);
   }
-  if (click) forget(press);
-  else {
+  // A cancellation handler can synchronously start a new press with the
+  // same pointer ID. Never arm a timer or retire that newer activation.
+  if (active.get(press.id) !== press) return;
+  if (click) {
+    if (press.live) {
+      const control = press.live.origin.control;
+      const pair = clicks.get(control);
+      if (event.detail === 1) clicks.set(control, { first: press.live, paired: false });
+      else if (event.detail === 2 && pair && pair.first.current(pair.first.origin, target)) pair.paired = true;
+      else clicks.delete(control);
+    }
+    forget(press);
+  } else {
+    window.clearTimeout(press.expiry);
     press.released = true;
     // A compatibility click can follow the lift well after the picture's
     // grace period. A drag with no click must not keep its seat alive.
@@ -160,14 +177,33 @@ export function trackSeatActivations(content: HTMLElement) {
     const seat = content.parentElement;
     const control = event.target instanceof Element && event.target.closest(PRESS_TARGET);
     if (!seat || !control || !content.contains(control)) return;
-    watchWindow();
     const id = event.pointerId ?? 0;
+    // Window capture retired the previous owner. If another down arrived
+    // during this event's propagation, the nested (newer) press wins.
+    if (active.has(id)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (clicks.get(control)?.paired) clicks.delete(control);
+    watchWindow();
     active.set(id, {
       id, released: false,
       live: { content, origin: pressIdentity(control), current: seatAuthority(content, seat), capture: null },
     });
   };
+  const doubleClick = (event: MouseEvent) => {
+    const target = event.target instanceof Element ? event.target : null;
+    const control = target?.closest(PRESS_TARGET);
+    if (!control) return;
+    const pair = clicks.get(control);
+    clicks.delete(control);
+    if (pair?.paired && pair.first.current(pair.first.origin, target)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
   content.addEventListener("pointerdown", down, true);
+  content.addEventListener("dblclick", doubleClick, true);
   return {
     cancel(id: number) {
       const press = active.get(id);
@@ -175,13 +211,15 @@ export function trackSeatActivations(content: HTMLElement) {
       reject(press);
       return true;
     },
-    cancelHeld() {
+    cancelStale() {
       for (const press of active.values()) {
-        if (press.live?.content === content && !press.released) reject(press);
+        const live = press.live;
+        if (!press.released && live?.content === content && !live.current(live.origin, live.origin.control)) reject(press);
       }
     },
     dispose() {
       content.removeEventListener("pointerdown", down, true);
+      content.removeEventListener("dblclick", doubleClick, true);
       for (const press of active.values()) {
         if (press.live?.content !== content) continue;
         if (press.released) press.live = null;
