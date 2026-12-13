@@ -30,9 +30,11 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// attribution. Verified AI passes already carried their owner.
 /// Version 10 preserves the exact seat registrations used to load Limited decks.
 /// Version 11 ends Auto-pass when its owner's next turn begins, and resumes the
-/// beginning-of-game queue when the player it waits on concedes (CR 103.6 + CR
-/// 103.8). Versions 2–10 did neither, so `ReplayPlayer` rejects an older
-/// recording that selects Auto-pass or holds such a concession.
+/// beginning-of-game queue when the player an opening-hand exile choice waits on
+/// concedes (CR 103.6 + CR 103.8). Versions 2–10 did neither, so `ReplayPlayer`
+/// rejects an older recording that selects Auto-pass, or that holds such a
+/// concession while the game continues; a concession that ends the game replays
+/// as before (CR 104.1). A concession at the opt-in prompt is not covered.
 pub const REPLAY_FORMAT_VERSION: u32 = 11;
 
 /// First format version that records the named owner of a priority pass.
