@@ -102,7 +102,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           ...Array.from(row.querySelectorAll("[data-flex-zone]"), (column) => column.className),
         ].join();
         if (row.dataset.railPadded === question) continue;
-        const before = row.style.paddingRight;
         row.style.paddingRight = "";
         // A zoomed seat (split view) paints its pixels smaller than it lays them out.
         const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
