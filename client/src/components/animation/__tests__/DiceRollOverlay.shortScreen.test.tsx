@@ -64,8 +64,8 @@ describe("DiceRollOverlay's starting-player roll on a short screen", () => {
     rowWidth(520);
     render(<DiceRollOverlay />);
     await showRoll(contest(4));
-    // (520 - 24 px margin - three 20 px gaps) / 4.
-    expect(dieSizes()).toEqual(Array(4).fill(109));
+    // (520 - 24 px margin - three 22 px gaps) / 4.
+    expect(dieSizes()).toEqual(Array(4).fill(107));
   });
 
   it("keeps the full gap on a screen that is 500px tall or more", async () => {

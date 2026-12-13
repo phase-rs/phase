@@ -1072,9 +1072,8 @@ select.select-dark option {
 
 /* Opening-hand and bottom-card prompts on a short screen: the cards give up
    height so the title, the card row and the buttons all fit (header, footer
-   and the panel's padding take about 11rem). The cards keep their usual 200px
-   from 376px tall (392px in the bottom-card prompt); only a shorter screen
-   shrinks them. */
+   and the panel's padding take about 11rem). The cards keep main's size
+   (--card-w/--card-h) wherever that fits; only a shorter screen shrinks them. */
 @media (pointer: coarse) and (max-height: 500px) {
   /* The count and the confirm share a line, as the buttons of the opening-hand prompt do. */
   .mulligan-bottom-footer {
@@ -1083,19 +1082,37 @@ select.select-dark option {
     justify-content: space-between;
     gap: 0.5rem;
   }
+  /* The play or draw line (turn position with more players) shares the title's
+     line: on a line of its own it pushes the buttons off a 320px screen. */
+  .mulligan-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 0.5rem;
+  }
+  .mulligan-header > .modal-eyebrow,
+  .mulligan-header > .modal-subtitle {
+    flex-basis: 100%;
+  }
+  .mulligan-header > .modal-subtitle {
+    order: 1;
+  }
+  .mulligan-header > .mulligan-turn-position {
+    margin-top: 0;
+  }
   .mulligan-card {
     --mulligan-chrome: 11rem;
-    height: clamp(96px, calc(100dvh - var(--mulligan-chrome)), 200px);
-    width: clamp(69px, calc((100dvh - var(--mulligan-chrome)) * 0.715), 143px);
+    height: clamp(96px, calc(100dvh - var(--mulligan-chrome)), var(--card-h));
+    width: clamp(69px, calc((100dvh - var(--mulligan-chrome)) * 0.715), var(--card-w));
   }
   /* The bottom-cards prompt has a longer subtitle (two lines on a phone) and a count beside its confirm. */
   .mulligan-card-bottom {
     --mulligan-chrome: 12rem;
   }
-  /* From 640px wide the subtitles take one line: both prompts fit main's 200px cards from 375px tall. */
+  /* From 640px wide the subtitles take one line: both prompts fit main's cards from 375px tall. */
   @media (min-width: 40rem) {
     .mulligan-card {
-      --mulligan-chrome: 10.9rem;
+      --mulligan-chrome: 10.5rem;
     }
   }
 }

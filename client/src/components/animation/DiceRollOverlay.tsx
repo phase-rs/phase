@@ -660,9 +660,10 @@ function InGameDice({
 /** Space between in-game dice (Tailwind `gap-10`) and contest dice (`gap-8`). */
 const IN_GAME_DIE_GAP = 40;
 const CONTEST_DIE_GAP = 32;
-/** The same gap on a short screen, where four dice must fit a phone's width. It is over 14% of
- *  the largest die, so two neighbours stay apart through the 1.14x landing pulse. */
-const CONTEST_DIE_GAP_SHORT = 20;
+/** The same gap on a short screen, where four dice must fit a phone's width. The landing pulse
+ *  overshoots its 1.14 to about 1.155: the gap is over that share of the largest die, so two
+ *  neighbours stay apart. */
+const CONTEST_DIE_GAP_SHORT = 22;
 /** Room kept at a short row's ends for the winner's scale-up and glow. */
 const SHORT_ROW_INSET = 24;
 /** The smallest a die shrinks to; a row narrower than that many dice wraps. */

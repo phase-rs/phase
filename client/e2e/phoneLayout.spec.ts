@@ -79,7 +79,8 @@ type Box = { x: number; y: number; width: number; height: number };
 
 /** The controls whose drawn face loses taps to another control's added tap area: a point of the face that lands on the
  *  other control, outside that control's own box, and would land on this one without it. A battlefield or hand card
- *  may lose a strip beside a control; one that loses more than a third of its face is listed too. */
+ *  may lose a strip to one: a card that loses more than a quarter of its face, or more than 60% of what a finger
+ *  could otherwise reach (chips already lie over some cards), is listed too. */
 async function stolenTaps(page: Page): Promise<string[]> {
   return page.evaluate(() => {
     const controls = 'button, a[href], [role="button"], [role="tab"], [role="switch"], [data-player-hud]';
@@ -88,10 +89,11 @@ async function stolenTaps(page: Page): Promise<string[]> {
     for (const control of Array.from(document.querySelectorAll(`${controls}, [data-object-id]`))) {
       const face = control.getBoundingClientRect();
       const card = !control.matches(controls);
-      let points = 0, taken = 0;
+      let points = 0, taken = 0, all = 0;
       for (let y = face.top + 1; y <= face.bottom - 1; y += 2) {
         for (let x = face.left + 1; x <= face.right - 1; x += 2) {
           const landing = document.elementFromPoint(x, y);
+          all += 1;
           if (card && landing && control.contains(landing)) points += 1;
           const other = landing?.closest<HTMLElement>(controls);
           if (!other || other === control || other.contains(control) || control.contains(other)) continue;
@@ -107,7 +109,7 @@ async function stolenTaps(page: Page): Promise<string[]> {
           else stolen.add(`${name(other)} takes taps from ${name(control)}`);
         }
       }
-      if (taken > points / 3) stolen.add(`added tap areas take over a third of ${name(control)}`);
+      if (taken > all / 4 || taken > points * 0.6) stolen.add(`added tap areas take too much of ${name(control)}`);
     }
     return [...stolen];
   });
@@ -208,10 +210,10 @@ for (const { width, height } of PHONES) {
       if (!snapshot) throw new Error("the roll never showed all its parts at once");
       // The heading, the hint, the winner caption and one die for each seat.
       expect(snapshot.parts).toHaveLength(3 + seats);
-      // A die pulses to 1.14x as it lands: neighbours in a row stay apart even when both peak together.
+      // A die pulses past 1.14x (about 1.155x at the peak) as it lands: neighbours in a row stay apart even so.
       for (const [index, face] of snapshot.faces.entries()) {
         const next = snapshot.faces[index + 1];
-        if (next && Math.abs(next.y - face.y) < face.size / 2) expect(next.x - face.x).toBeGreaterThanOrEqual(face.size * 1.14 - 0.5);
+        if (next && Math.abs(next.y - face.y) < face.size / 2) expect(next.x - face.x).toBeGreaterThanOrEqual(face.size * 1.155);
       }
       for (const part of snapshot.parts) {
         expect({ what: part.what, left: part.left >= 0, top: part.top >= 0, right: part.right <= snapshot.width, bottom: part.bottom <= snapshot.height })
@@ -242,8 +244,10 @@ for (const { width, height } of PHONES) {
       }
     });
 
-    test("the opening-hand prompt keeps its buttons on screen at 44px", async ({ page }) => {
-      await openScene(page, "mulligan", 2);
+    for (const seats of SEATS) test(`${seats} seats: the opening-hand prompt keeps its buttons on screen at 44px`, async ({ page }) => {
+      await openScene(page, "mulligan", seats);
+      // The play or draw line (turn position with more players) is part of the height to fit.
+      await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const keep = page.getByRole("button", { name: "Keep Hand", exact: true });
       const mulligan = page.getByRole("button", { name: /^Mulligan to / });
       await expectOnScreen(page, keep, "Keep Hand");
@@ -258,8 +262,9 @@ for (const { width, height } of PHONES) {
       else expect(Math.abs(cardHeight - mainHeight)).toBeLessThanOrEqual(1);
     });
 
-    test("the bottom-cards prompt keeps its confirm button on screen", async ({ page }) => {
-      await openScene(page, "bottom", 2);
+    for (const seats of SEATS) test(`${seats} seats: the bottom-cards prompt keeps its confirm button on screen`, async ({ page }) => {
+      await openScene(page, "bottom", seats);
+      await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const confirm = page.getByRole("button", { name: "Confirm Selection", exact: true });
       await expectOnScreen(page, confirm, "Confirm Selection");
       // 640px wide and 375px tall or more: main's cards already leave room, and keep their size.
@@ -378,7 +383,7 @@ for (const { width, height } of PHONES) {
     }
 
     for (const scene of ["board", "stack", "target", "attackers", "scry", "mode", "cost", "bottom"] as const) {
-      test(`added tap areas leave controls all their taps and cards most of theirs on the ${scene} screen`, async ({ page }) => {
+      test(`added tap areas leave controls all their taps and cards a usable share on the ${scene} screen`, async ({ page }) => {
         // Four seats: the opponent tabs are there too.
         await openScene(page, scene, 4);
         await expect.poll(() => stolenTaps(page)).toEqual([]);
@@ -468,12 +473,13 @@ test.describe("phone on its side, with and without a right safe-area inset", () 
         const x = stackCentre > box.left + box.width / 2 ? box.right + 2 : box.left - 2;
         return document.elementFromPoint(x, box.top + box.height / 2) === button;
       }, stackBox.x + stackBox.width / 2), `at a ${inset}px inset`).toBe(false);
+      // Both tabs work by touch: the stack's opens the stack, this one brings the dialog back.
+      await tab.tap();
+      await collapse.tap();
+      await restore.tap();
+      await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
+      await page.getByRole("button", { name: "Move dialog out of the way", exact: true }).tap();
     }
-    // Both tabs still work by touch.
-    await tab.tap();
-    await expect(collapse).toBeVisible();
-    await restore.tap();
-    await expect(page.getByRole("dialog", { name: /^Choose 2/ })).toBeVisible();
   });
 });
 

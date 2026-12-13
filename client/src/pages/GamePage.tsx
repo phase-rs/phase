@@ -2984,7 +2984,7 @@ function OpeningTurnPosition() {
       : null;
   if (!label) return null;
   return (
-    <div className="mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
+    <div className="mulligan-turn-position mt-1 inline-flex w-fit items-center rounded-full border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-0.5 text-xs font-semibold text-cyan-200">
       {label}
     </div>
   );
@@ -3048,7 +3048,7 @@ function MulliganPanel({
               and don't zoom nested chrome such as the art fallback twice. */}
           <div className={`relative [zoom:var(--mulligan-panel-scale)] ${scale === "screen" ? "[--screen-scale:1]" : ""}`}>
             <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
-              <div className="modal-header-compact border-b border-white/10">
+              <div className="modal-header-compact mulligan-header border-b border-white/10">
                 <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
                   {eyebrow}
                 </div>
