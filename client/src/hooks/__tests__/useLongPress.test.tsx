@@ -129,7 +129,7 @@ describe("useLongPress", () => {
     expect(onRelease).not.toHaveBeenCalled();
   });
 
-  it("releases a held finger when another pointer takes the press over", () => {
+  it("leaves a held finger in charge when another pointer presses", () => {
     const onFire = vi.fn();
     const onRelease = vi.fn();
     render(<PressSurface onFire={onFire} onRelease={onRelease} />);
@@ -137,8 +137,12 @@ describe("useLongPress", () => {
 
     press("touch");
     act(() => vi.advanceTimersByTime(LONG_PRESS_DELAY_MS));
-    fireEvent.pointerDown(surface, { button: 0, isPrimary: true, pointerId: 7, pointerType: "mouse" });
+    const mouseBeside = { button: 0, isPrimary: true, pointerId: 7, pointerType: "mouse" };
+    fireEvent.pointerDown(surface, mouseBeside);
+    fireEvent.pointerUp(surface, mouseBeside);
+    expect(onRelease).not.toHaveBeenCalled();
 
+    fireEvent.pointerUp(surface, { button: 0, isPrimary: true, pointerId: 1, pointerType: "touch" });
     expect(onRelease).toHaveBeenCalledExactlyOnceWith("touch");
   });
 
