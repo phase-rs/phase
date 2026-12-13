@@ -316,6 +316,16 @@ pub(crate) fn static_functions_in_zone(obj: &GameObject, def: &StaticDefinition)
     }
 }
 
+/// CR 113.6c + CR 604.3: Outside the game, CDAs and statics whose source-zone
+/// conditions establish that they function there can affect their own card.
+pub(super) fn static_functions_outside_game(def: &StaticDefinition) -> bool {
+    def.characteristic_defining
+        || (!def.active_zones.is_empty()
+            && def.condition.as_ref().is_some_and(
+                crate::parser::oracle_static::source_zone_condition_holds_outside_game,
+            ))
+}
+
 /// CR 113.6b: does `def` function from the zone `obj` is currently in?
 ///
 /// The replacement-side twin of [`static_functions_in_zone`], and the single

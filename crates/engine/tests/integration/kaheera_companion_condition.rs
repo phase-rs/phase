@@ -3,11 +3,25 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use engine::database::card_db::CardDatabase;
+use engine::database::{CardDatabase, ComboTable};
+use engine::game::deck_loading::{
+    load_deck_into_state, resolve_deck_list, DeckList, PlayerDeckList,
+};
 use engine::game::deck_validation::companion_eligibility_for_deck;
+use engine::game::scenario::GameRunner;
+use engine::game::start_game_with_starting_player;
+use engine::types::actions::GameAction;
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{
+    CompanionChoiceSource, CompanionDeclaration, CompanionRevealChoice, GameState, WaitingFor,
+};
+use engine::types::PlayerId;
 use serde_json::Value;
 
 const KAHEERA: &str = "Kaheera, the Orphanguard";
+const GRIST: &str = "Grist, the Hunger Tide";
+const PLAINS: &str = "Plains";
+const P0: PlayerId = PlayerId(0);
 const CAT: &str = "Savannah Lions";
 const SPELL: &str = "Giant Growth";
 const OFF_TYPE: &str = "Llanowar Elves";
@@ -24,7 +38,7 @@ fn database() -> &'static CardDatabase {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/mtgjson/test_fixture.json"),
         )
         .expect("raw Oracle fixture");
-        let parsed = raw.export_subset_json(&[KAHEERA.to_owned()].into());
+        let parsed = raw.export_subset_json(&[KAHEERA, GRIST, PLAINS].map(str::to_owned).into());
         let fixtures = crate::support::shared_card_db().expect("integration card fixture");
         let exported = fixtures.export_subset_json(
             &[
@@ -98,4 +112,95 @@ fn kaheera_checks_the_commander_as_part_of_the_starting_deck() {
     let main = &[CAT, SPELL];
     assert_eq!(eligible(main, Some(CAT_COMMANDER)), Some(true));
     assert_eq!(eligible(main, Some(OFF_TYPE_COMMANDER)), Some(false));
+}
+
+fn start_modern_game(card: &str) -> GameRunner {
+    let mut main_deck = vec![PLAINS.to_owned(); 59];
+    main_deck.push(card.to_owned());
+    let list = DeckList {
+        player: PlayerDeckList {
+            main_deck,
+            sideboard: vec![KAHEERA.to_owned()],
+            ..Default::default()
+        },
+        opponent: PlayerDeckList {
+            main_deck: vec![PLAINS.to_owned(); 60],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let payload = resolve_deck_list(database(), &ComboTable::default(), &list);
+    assert_eq!(
+        payload
+            .player
+            .main_deck
+            .iter()
+            .map(|entry| entry.count)
+            .sum::<u32>(),
+        60
+    );
+    assert!(payload
+        .player
+        .main_deck
+        .iter()
+        .any(|entry| entry.card.name == card));
+    assert_eq!(payload.player.sideboard[0].card.name, KAHEERA);
+    let mut state = GameState::new(FormatConfig::modern(), 2, 42);
+    load_deck_into_state(&mut state, &payload);
+    start_game_with_starting_player(&mut state, P0);
+    GameRunner::from_state(state)
+}
+
+fn kaheera_offer() -> CompanionRevealChoice {
+    CompanionRevealChoice {
+        name: KAHEERA.to_owned(),
+        source: CompanionChoiceSource::Sideboard { index: 0 },
+    }
+}
+
+// CR 113.6c + CR 702.139a: Grist is an Insect creature card before the
+// game begins, so the starting deck fails Kaheera's condition.
+#[test]
+fn kaheera_offer_checks_grists_pregame_creature_type() {
+    let cat_game = start_modern_game(CAT);
+    assert_eq!(
+        cat_game.state().waiting_for,
+        WaitingFor::CompanionReveal {
+            player: P0,
+            eligible_companions: vec![kaheera_offer()],
+        }
+    );
+
+    let grist_game = start_modern_game(GRIST);
+    assert!(matches!(
+        grist_game.state().waiting_for,
+        WaitingFor::MulliganDecision { .. }
+    ));
+}
+
+#[test]
+fn kaheera_declaration_checks_grists_pregame_creature_type() {
+    let declare = || GameAction::DeclareCompanion {
+        choice: CompanionDeclaration::Reveal(kaheera_offer()),
+    };
+
+    let mut cat_game = start_modern_game(CAT);
+    let result = cat_game
+        .act(declare())
+        .expect("Kaheera is eligible with a Cat");
+    assert!(matches!(
+        result.waiting_for,
+        WaitingFor::MulliganDecision { .. }
+    ));
+    assert!(cat_game.state().players[0]
+        .companion
+        .as_ref()
+        .is_some_and(|companion| companion.card.card.name == KAHEERA));
+
+    let mut grist_game = start_modern_game(GRIST);
+    assert!(
+        grist_game.act(declare()).is_err(),
+        "Grist makes Kaheera ineligible"
+    );
+    assert!(grist_game.state().players[0].companion.is_none());
 }

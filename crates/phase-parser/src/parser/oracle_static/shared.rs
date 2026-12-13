@@ -1179,7 +1179,7 @@ pub(crate) fn collect_source_in_zones(
     cond: &StaticCondition,
     out: &mut Vec<crate::types::zones::Zone>,
 ) {
-    let truths = Zone::ALL.map(|zone| (zone, source_zone_truth(cond, zone)));
+    let truths = Zone::ALL.map(|zone| (zone, source_zone_truth(cond, Some(zone))));
     if truths
         .iter()
         .all(|(_, truth)| *truth == SourceZoneTruth::Undetermined)
@@ -1340,12 +1340,18 @@ impl SourceZoneTruth {
     }
 }
 
+/// Whether the source-zone tests alone establish that this condition holds
+/// outside the game, where the card is in none of the game's zones.
+pub fn source_zone_condition_holds_outside_game(condition: &StaticCondition) -> bool {
+    source_zone_truth(condition, None) == SourceZoneTruth::True
+}
+
 /// CR 113.6b + CR 113.6c + CR 400.1: the truth of `cond` for a source in `zone`,
 /// as far as its source-zone tests decide it. An empty `And` is true and an
 /// empty `Or` is false (their identities).
-fn source_zone_truth(cond: &StaticCondition, zone: Zone) -> SourceZoneTruth {
+fn source_zone_truth(cond: &StaticCondition, zone: Option<Zone>) -> SourceZoneTruth {
     match ZoneConditionNode::of(cond) {
-        ZoneConditionNode::SourceInZone(tested) if tested == zone => SourceZoneTruth::True,
+        ZoneConditionNode::SourceInZone(tested) if Some(tested) == zone => SourceZoneTruth::True,
         ZoneConditionNode::SourceInZone(_) => SourceZoneTruth::False,
         ZoneConditionNode::And(conditions) => {
             conditions.iter().fold(SourceZoneTruth::True, |acc, c| {
@@ -1366,7 +1372,7 @@ fn source_zone_truth(cond: &StaticCondition, zone: Zone) -> SourceZoneTruth {
 /// CR 400.1: whether an object in `zone` has `prop`, as far as its zone decides
 /// it. `InZone` / `InAnyZone` are decided by the zone; `Not` and `AnyOf` compose
 /// three-valued; every other property is undetermined by the zone.
-fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
+fn prop_zone_truth(prop: &FilterProp, zone: Option<Zone>) -> SourceZoneTruth {
     let decided = |holds: bool| {
         if holds {
             SourceZoneTruth::True
@@ -1375,8 +1381,8 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
         }
     };
     match prop {
-        FilterProp::InZone { zone: required } => decided(*required == zone),
-        FilterProp::InAnyZone { zones } => decided(zones.contains(&zone)),
+        FilterProp::InZone { zone: required } => decided(Some(*required) == zone),
+        FilterProp::InAnyZone { zones } => decided(zone.is_some_and(|zone| zones.contains(&zone))),
         FilterProp::Not { prop } => prop_zone_truth(prop, zone).negate(),
         FilterProp::AnyOf { props } => props.iter().fold(SourceZoneTruth::False, |acc, p| {
             acc.or(prop_zone_truth(p, zone))
@@ -1490,7 +1496,7 @@ fn prop_zone_truth(prop: &FilterProp, zone: Zone) -> SourceZoneTruth {
 // default only if the properties allow it and name no other zone.
 pub(crate) fn properties_allow_only_battlefield(properties: &[FilterProp]) -> bool {
     properties.iter().all(|prop| {
-        prop_zone_truth(prop, Zone::Battlefield) != SourceZoneTruth::False
+        prop_zone_truth(prop, Some(Zone::Battlefield)) != SourceZoneTruth::False
             && !filter_prop_names_non_battlefield_zone(prop)
     })
 }
@@ -1500,7 +1506,7 @@ pub(crate) fn properties_allow_only_battlefield(properties: &[FilterProp]) -> bo
 /// `InAnyZone` property (conjoined with the rest of a typed filter), a stack
 /// spell/ability reference, or an exiled-with-source reference rules out every other
 /// zone; anything else leaves the answer undetermined.
-fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
+fn filter_zone_truth(filter: &TargetFilter, zone: Option<Zone>) -> SourceZoneTruth {
     let unless_required = |allowed: bool| {
         if allowed {
             SourceZoneTruth::Undetermined
@@ -1526,10 +1532,10 @@ fn filter_zone_truth(filter: &TargetFilter, zone: Zone) -> SourceZoneTruth {
         TargetFilter::Not { filter } => filter_zone_truth(filter, zone).negate(),
         // CR 109.2: a stack spell/ability reference denotes an object on the stack.
         TargetFilter::StackSpell | TargetFilter::StackAbility { .. } => {
-            unless_required(zone == Zone::Stack)
+            unless_required(zone == Some(Zone::Stack))
         }
         // CR 607.2a: the cards exiled with the source (mirrors `extract_in_zone`).
-        TargetFilter::ExiledBySource => unless_required(zone == Zone::Exile),
+        TargetFilter::ExiledBySource => unless_required(zone == Some(Zone::Exile)),
         TargetFilter::None
         | TargetFilter::Any
         | TargetFilter::Player

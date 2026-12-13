@@ -64,6 +64,7 @@ PROVENANCE_SIDECAR_NAME = "card-data.provenance.json"
 PARSER_BACKED_FIXTURE_CARDS = {
     "colfenor's urn",
     "dawnhand dissident",
+    "grist, the hunger tide",
     "kaheera, the orphanguard",
     "lion umbra",
     "momentary blink",

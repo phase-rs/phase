@@ -1,9 +1,10 @@
 use std::collections::HashSet;
 
 use crate::game::deck_loading::{self, DeckEntry};
+use crate::types::ability::{ContinuousModification, TargetFilter};
 use crate::types::card::CardFace;
 use crate::types::card_printing::DeckSection;
-use crate::types::card_type::CoreType;
+use crate::types::card_type::{CoreType, SubtypeSet};
 use crate::types::display_only::DisplayOnly;
 use crate::types::events::GameEvent;
 use crate::types::format::{CompanionSlot, GameFormat, SideboardPolicy};
@@ -14,12 +15,14 @@ use crate::types::game_state::{
 use crate::types::keywords::{CompanionCondition, Keyword};
 use crate::types::mana::{ManaCost, ManaCostShard, SpecialAction};
 use crate::types::player::{CompanionInfo, PlayerId};
+use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 
 use super::casting::{self, SpecialActionManaPayment};
 use super::deck_validation::companion_fits_commander_identity;
 use super::engine::{EngineError, PriorityPrincipal};
-use super::layers::defines_all_creature_types;
+use super::functioning_abilities::static_functions_outside_game;
+use super::layers::{apply_type_or_color_values, subtype_set_of};
 use super::zones;
 
 /// CR 702.139: Companion costs {3} generic mana to move to hand.
@@ -51,8 +54,55 @@ fn is_permanent(face: &CardFace) -> bool {
         .any(|ct| ct.is_permanent_type())
 }
 
-fn is_creature(face: &CardFace) -> bool {
-    face.card_type.core_types.contains(&CoreType::Creature)
+/// CR 702.139a + CR 613.1d: Check the starting deck's creature types after
+/// applying the card's own type-changing statics that function before the game.
+fn meets_creature_type_restriction(face: &CardFace, allowed_types: &[String]) -> bool {
+    let mut card_types = face.card_type.clone();
+    let mut colors = Vec::new();
+    // Only the creature subtypes tested by this restriction need to be
+    // materialized when applying an all-creature-types effect.
+    let creature_types: Vec<_> = allowed_types
+        .iter()
+        .filter(|subtype| subtype_set_of(subtype) == SubtypeSet::Creature)
+        .cloned()
+        .collect();
+
+    // CR 702.73a + CR 604.3: Changeling applies even before the game begins.
+    // allow-raw-authority: A deck entry has a printed face before there is a GameState.
+    let changeling = face.keywords.contains(&Keyword::Changeling);
+    let changeling_modification = ContinuousModification::AddAllCreatureTypes;
+    let inherent_modifications = changeling.then_some(&changeling_modification);
+    // CR 613.3: Apply characteristic-defining abilities first in layer 4.
+    let self_statics = face.static_abilities.iter().filter(|def| {
+        def.mode == StaticMode::Continuous
+            && matches!(def.affected, Some(TargetFilter::SelfRef))
+            && static_functions_outside_game(def)
+    });
+    let modifications = inherent_modifications.into_iter().chain(
+        self_statics
+            .clone()
+            .filter(|def| def.characteristic_defining)
+            .chain(self_statics.filter(|def| !def.characteristic_defining))
+            .flat_map(|def| &def.modifications),
+    );
+    for modification in modifications {
+        apply_type_or_color_values(
+            &mut card_types,
+            &mut colors,
+            modification,
+            None,
+            None,
+            &creature_types,
+        );
+    }
+
+    !card_types.core_types.contains(&CoreType::Creature)
+        || card_types.subtypes.iter().any(|subtype| {
+            subtype_set_of(subtype) == SubtypeSet::Creature
+                && allowed_types
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(subtype))
+        })
 }
 
 // ── Condition Validation ────────────────────────────────────────────────
@@ -85,24 +135,9 @@ pub fn validate_companion_condition_with_min_deck_size(
             .iter()
             .all(|entry| !has_repeated_mana_symbols(entry)),
 
-        CompanionCondition::CreatureTypeRestriction(allowed_types) => {
-            main_deck.iter().all(|entry| {
-                if !is_creature(&entry.card) {
-                    return true;
-                }
-                entry
-                    .card
-                    .card_type
-                    .subtypes
-                    .iter()
-                    .any(|st| allowed_types.iter().any(|at| at.eq_ignore_ascii_case(st)))
-                    // CR 702.73a + CR 604.3: Changeling and equivalent CDAs
-                    // define creature types even before the game begins.
-                    // allow-raw-authority: DeckEntry holds the printed face before there is a GameState.
-                    || entry.card.keywords.contains(&Keyword::Changeling)
-                    || entry.card.static_abilities.iter().any(defines_all_creature_types)
-            })
-        }
+        CompanionCondition::CreatureTypeRestriction(allowed_types) => main_deck
+            .iter()
+            .all(|entry| meets_creature_type_restriction(&entry.card, allowed_types)),
 
         CompanionCondition::MinManaValue(min) => main_deck
             .iter()
