@@ -4,7 +4,7 @@ use super::ability::{LibraryPosition, TargetRef};
 use super::counter::CounterType;
 use super::game_state::{
     AutoMayChoice, AutoPassRequest, CastPaymentMode, CombatDamageAssignmentMode,
-    CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemoveChoice,
+    CompanionDeclaration, CounterCostChoice, CounterMoveChoice, CounterRemovalResponse,
     MayTriggerAutoChoiceScope, MayTriggerAutoChoiceSelector, PriorityPassingMode,
     ReplacementAutoChoiceId, ShardChoice, YieldScope, YieldTarget,
 };
@@ -887,10 +887,9 @@ pub enum GameAction {
     },
     /// CR 107.1c + CR 608.2d: Submit the resolution-time "remove any number of
     /// counters" selection (Rhys, the Evermore; Tetravus). Answers a
-    /// `WaitingFor::RemoveCountersChoice`. An empty `selections` vector removes
-    /// nothing (CR 107.1c: choosing zero is always legal).
+    /// `WaitingFor::RemoveCountersChoice`. Removing zero is a legal election.
     ChooseCountersToRemove {
-        selections: Vec<CounterRemoveChoice>,
+        response: CounterRemovalResponse,
     },
     /// CR 107.1c + CR 107.14: Submit the chosen amount for a
     /// `WaitingFor::PayAmountChoice` prompt ("pay any amount of {E}" and

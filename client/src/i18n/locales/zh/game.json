@@ -1313,9 +1313,10 @@
     "title": "移动{{counter}}指示物"
   },
   "counterRemoval": {
-    "removeLabel": "移除",
-    "subtitle": "{{source}}有{{count}}个可用。剩余：{{remaining}}",
-    "title": "移除{{counter}}指示物"
+    "decline": "拒绝",
+    "remaining": "剩余：{{remaining}}",
+    "removeLabel": "移去",
+    "title": "移去指示物"
   },
   "counterTooltip": {
     "descriptions": {

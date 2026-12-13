@@ -2828,9 +2828,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Marken entfernen",
+    "remaining": "Verbleibend: {{remaining}}",
+    "decline": "Ablehnen",
+    "removeLabel": "Entfernen"
   },
   "coinFlip": {
     "keep": {
