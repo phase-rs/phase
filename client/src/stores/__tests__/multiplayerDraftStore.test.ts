@@ -4116,7 +4116,7 @@ describe("multiplayerDraftStore", () => {
     const releasePreference = async (priorSeq: number, cleanupGame: () => Promise<void> | void) => {
       cleanup();
       usePreferencesStore.setState({ priorityPassingMode: "Standard" });
-      useMultiplayerStore.setActivePlayerId(null);
+      useMultiplayerStore.getState().setActivePlayerId(null);
       useGameStore.setState({ lastCommittedSeq: priorSeq });
       submissionIo.face.mockReset();
       submissionIo.printings.mockReset();
@@ -4231,7 +4231,7 @@ describe("multiplayerDraftStore", () => {
       const launch = frozenRoom("return-mode-pod");
       const saved = retainedHost(launch);
       const priorSeq = holdPreference();
-      useMultiplayerStore.setActivePlayerId(0);
+      useMultiplayerStore.getState().setActivePlayerId(0);
       wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
         priority_passing_modes: { 0: "AutoPass" },
         priority_passing_returns: { 0: "FullControl" },
@@ -4295,7 +4295,7 @@ describe("multiplayerDraftStore", () => {
       guestRecovery.inspect.mockReturnValue({ type: "present", meta: locator, capture: locator });
       guestRecovery.loadSession.mockResolvedValue(session);
       const priorSeq = holdPreference();
-      useMultiplayerStore.setActivePlayerId(1);
+      useMultiplayerStore.getState().setActivePlayerId(1);
       useMultiplayerDraftStore.setState({ matchPairing: launch, seatIndex: 1, phase: "pairing" });
       wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
         priority_passing_modes: { 1: "AutoPass" },
@@ -4331,7 +4331,7 @@ describe("multiplayerDraftStore", () => {
       const launch = frozenRoom("fresh-start-pod");
       const priorSeq = holdPreference();
       hostResume.restored = false;
-      useMultiplayerStore.setActivePlayerId(0);
+      useMultiplayerStore.getState().setActivePlayerId(0);
       wasmMatchAdapterMock.adapter.getSnapshot.mockResolvedValueOnce(matchBoard(priorSeq + 1, {
         priority_passing_modes: { 0: "AutoPass" },
         priority_passing_returns: { 0: "FullControl" },
