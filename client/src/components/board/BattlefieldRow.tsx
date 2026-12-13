@@ -344,7 +344,8 @@ export function BattlefieldRow({
   // How far a small tilt paints above (and below) its box, per unit of card height, when no room is reserved for it.
   const spillPerHeight = anyTapped && tapAngleNow <= 45 ? restSpill : 0;
   // A small tilt paints that far past a card's box, and a creature row's cards sit against the seat's edge on the line between the
-  // seats: the row keeps it free on that side, tapped or not, so tapping never moves a card and a turned corner stays on its own side.
+  // seats: the row reserves it on that side before any card taps, so a turned corner stays on its own side. (A crowded row can
+  // still tighten its gaps or shrink cards when a tap adds inline overhang.)
   const lineSpillPerHeight = rowType === "creatures" && !fixedSize && tapAngleNow > 0 && tapAngleNow <= 45 ? restSpill * tallestCardScale : 0;
   // How many tilts can reach into one gap between wrapped lines: one tapped card has nothing tilting back at it.
   const facingTilts = Math.min(2, tappedFaces);

@@ -183,7 +183,7 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
     ...(attackers.length === 0 ? {} : {
       active_player: attackingSeat, phase: "DeclareBlockers",
       combat: {
-        // CR 508.1a: an attacker attacks an opponent, so the viewer's own attackers go at seat 1.
+        // These attackers target a player: seat 1 when seat 0 attacks, otherwise seat 0.
         attackers: attackers.map((attacker) => ({ object_id: attacker.id, defending_player: attackingSeat === 0 ? 1 : 0, attack_target: { type: "Player", data: attackingSeat === 0 ? 1 : 0 }, band_id: null })),
         blocker_assignments: {}, blocker_to_attacker: {}, blockers_declared_by: [], pending_blocker_declaration_events: [],
         damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
