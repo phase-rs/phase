@@ -1672,9 +1672,11 @@ pub(crate) fn eliminate_players(
         }
 
         super::merge::reconcile_mutate_choice(state, events);
-        // CR 800.4a + CR 400.7: the departure may have removed the permanent a turn-up
-        // announcement names, or ended the control effect that let its chooser turn it up.
-        // Nothing was paid, so the chooser is back at priority.
+        // CR 800.4a + CR 118.3: the departure may have removed the permanent a turn-up
+        // announcement names, the control effect that let its chooser turn it up, or the
+        // mana it needs. The prompt is derived again from the surviving board; when the
+        // turn-up is no longer possible, nothing was paid and the chooser is back at
+        // priority.
         let mut retired_turn_up = DepartureResume::Settled;
         if let WaitingFor::PayAmountChoice {
             player,
@@ -1686,13 +1688,14 @@ pub(crate) fn eliminate_players(
             ..
         } = &state.waiting_for
         {
-            let still_theirs = source.is_current(state)
-                && state
-                    .objects
-                    .get(&source.object_id)
-                    .is_some_and(|object| object.controller == *player);
-            if !still_theirs {
-                let player = *player;
+            let player = *player;
+            let rederived = source
+                .is_current(state)
+                .then(|| super::morph::begin_turn_face_up(state, player, source.object_id).ok())
+                .flatten();
+            if let Some(prompt) = rederived {
+                state.waiting_for = prompt;
+            } else {
                 state.waiting_for = WaitingFor::Priority { player };
                 // CR 117.5 + CR 704.3: a player receives priority again, so state-based
                 // actions and waiting triggers are owed first.

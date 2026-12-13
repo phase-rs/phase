@@ -524,6 +524,70 @@ fn turn_face_up_x_prompt_is_withdrawn_when_the_chooser_loses_control() {
     assert_eq!(runner.state().players[2].mana_pool.total(), 3);
 }
 
+/// CR 800.4a + CR 118.3: Urborg leaves with its owner, so an Island stops making
+/// black mana while another player is choosing X. The prompt stays when the turn-up
+/// is still payable (the Island pays the generic X) and is withdrawn when it is not.
+#[test]
+fn turn_face_up_x_prompt_follows_the_mana_a_departure_leaves() {
+    use engine::game::engine::apply;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::PayableResource;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    for (floating, islands, offered, left) in [(2, 1, 1, Some(1)), (0, 2, 0, None)] {
+        let mut scenario = GameScenario::new_n_player(3, 42);
+        scenario.at_phase(Phase::PreCombatMain);
+        let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+        scenario.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
+        for _ in 0..islands {
+            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
+        }
+        let mut runner = scenario.build();
+        play_face_down(&mut runner, bane);
+        add_mana(&mut runner, ManaType::Black, floating);
+        runner
+            .act(GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            })
+            .expect("open the morph X prompt");
+        let maximum = |state: &engine::types::game_state::GameState| match &state.waiting_for {
+            WaitingFor::PayAmountChoice {
+                player,
+                max,
+                resource: PayableResource::Mana { .. },
+                ..
+            } => Some((*player, *max)),
+            _ => None,
+        };
+        assert_eq!(maximum(runner.state()), Some((P0, offered)));
+
+        apply(
+            runner.state_mut(),
+            P1,
+            GameAction::Concede { player_id: P1 },
+        )
+        .expect("Urborg's owner concedes");
+
+        match left {
+            Some(max) => {
+                assert_eq!(maximum(runner.state()), Some((P0, max)));
+                runner
+                    .act(GameAction::SubmitPayAmount { amount: max })
+                    .expect("the offered amount is payable");
+                assert!(!runner.state().objects[&bane].face_down);
+            }
+            None => {
+                assert_eq!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                );
+                assert!(runner.state().objects[&bane].face_down);
+            }
+        }
+    }
+}
+
 /// CR 708.5: the non-controller's interaction view must not advertise a
 /// private turn-face-up announcement, even when given an unfiltered state.
 #[test]
