@@ -1,0 +1,56 @@
+import { cleanup, render } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { useDockRoom, type DockRoom } from "../useDockRoom.ts";
+
+// jsdom lays nothing out: each element reports the box its data attributes name.
+const original = Object.getOwnPropertyDescriptor(Element.prototype, "getBoundingClientRect");
+
+beforeEach(() => {
+  vi.stubGlobal("ResizeObserver", undefined);
+  Element.prototype.getBoundingClientRect = function sized(this: Element) {
+    const top = Number(this.getAttribute("data-top") ?? 0);
+    const height = Number(this.getAttribute("data-h") ?? 0);
+    return { x: 0, y: top, left: 0, top, right: 0, bottom: top + height, width: 0, height, toJSON: () => ({}) } as DOMRect;
+  };
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  if (original) Object.defineProperty(Element.prototype, "getBoundingClientRect", original);
+});
+
+/** A dock `dock` px tall (null: not drawn) whose host starts 100px down a half that ends at 300px. */
+function Probe({ dock, seat, onRoom }: { dock: number | null; seat: number; onRoom: (room: DockRoom | null) => void }) {
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  onRoom(useDockRoom(host, `[data-play-surface="${seat}"]`, seat));
+  return (
+    <div data-game-board-column="">
+      <div data-play-surface={seat} data-h="300" />
+      {dock != null && <div ref={setHost} data-top="100"><div data-h={dock} /></div>}
+    </div>
+  );
+}
+
+describe("useDockRoom", () => {
+  it("bounds a dock taller than the room left above the bound, and leaves one that fits alone", () => {
+    const rooms: (DockRoom | null)[] = [];
+    render(<Probe seat={1} dock={500} onRoom={(room) => rooms.push(room)} />);
+    expect(rooms.at(-1)).toEqual({ height: 200, scrollbar: 0 });
+    cleanup();
+    render(<Probe seat={1} dock={150} onRoom={(room) => rooms.push(room)} />);
+    expect(rooms.at(-1)).toBeNull();
+  });
+
+  it("measures a host drawn again from nothing, never from the last host's room", () => {
+    const rooms: (DockRoom | null)[] = [];
+    const onRoom = (room: DockRoom | null) => rooms.push(room);
+    const { rerender } = render(<Probe seat={1} dock={500} onRoom={onRoom} />);
+    rerender(<Probe seat={1} dock={null} onRoom={onRoom} />);
+    rooms.length = 0;
+    rerender(<Probe seat={2} dock={150} onRoom={onRoom} />);
+    expect(rooms.filter((room) => room !== null)).toEqual([]);
+  });
+});

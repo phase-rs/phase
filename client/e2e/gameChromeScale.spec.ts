@@ -3974,10 +3974,16 @@ for (const { width, height, touch } of [
           await cdp.detach();
         }
       } else {
+        await host.focus();
+        await page.keyboard.press("End");
+        await expect.poll(reached, { message: "the keyboard brings the last entry into view" }).toBe(true);
+        await host.evaluate((node) => { node.scrollTop = 0; });
         await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         await page.mouse.wheel(0, 4000);
       }
       await expect.poll(reached, { message: "scrolling the dock brings its last entry into view" }).toBe(true);
+      expect(await host.evaluate((node) => node.getBoundingClientRect().right
+        - node.closest("[data-game-board-column]")!.getBoundingClientRect().right), "the scrollbar is inside the board").toBeLessThanOrEqual(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
   });

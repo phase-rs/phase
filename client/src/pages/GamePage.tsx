@@ -2067,12 +2067,12 @@ function GamePageContent({
                     {opponentDockPlayerId != null && (
                       // The margin keeps the pile row's count badges clear of the dock's "Commander" ribbon.
                       // The action rail's first-run hint keeps clear of the dock as of an opponent's cards.
-                      // While it scrolls, the padding keeps the ribbon and badge that rise above and beside
-                      // the card inside the scroll box; the negative margin keeps the card where it was.
+                      // While it scrolls, the padding keeps the ribbon above the card and the badge beside it
+                      // inside the scroll box, which ends at the board column's edge so its scrollbar shows.
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-2 touch-pan-y overflow-y-auto overscroll-contain px-2 pt-[calc(1rem*var(--screen-scale))]"}`}
+                        className={`mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >

@@ -14,21 +14,26 @@ export interface DockRoom {
  * tall the child is and where the bound ends, none of which the caller's scroll
  * styling changes, so applying it cannot flip it back.
  *
- * Read before paint, and again when `key` changes or the child, the bound, the
- * host's parent (which moves the host) or the board resizes.
+ * Read before paint, and again when `key` changes or the host, the child, the
+ * bound, the host's parent (which moves the host) or the board resizes. Applying
+ * the bound resizes the host, and that read picks up its scrollbar's width.
  */
 export function useDockRoom(host: HTMLElement | null, boundSelector: string, key?: unknown): DockRoom | null {
   const [room, setRoom] = useState<DockRoom | null>(null);
 
   useLayoutEffect(() => {
-    if (!host) return;
+    if (!host) {
+      // A new host starts from its own measurement, not the last one's.
+      setRoom(null);
+      return;
+    }
     const board = host.closest("[data-game-board-column]") ?? host.ownerDocument.body;
     let resize: ResizeObserver | null = null;
     let watched: (Element | null)[] = [];
     const read = () => {
       const bound = board.querySelector(boundSelector);
       const child = host.firstElementChild;
-      const targets = [child, bound, host.parentElement, board];
+      const targets = [host, child, bound, host.parentElement, board];
       if (resize && targets.some((target, index) => target !== watched[index])) {
         resize.disconnect();
         for (const target of targets) if (target) resize.observe(target);
@@ -54,13 +59,6 @@ export function useDockRoom(host: HTMLElement | null, boundSelector: string, key
       swap.disconnect();
     };
   }, [host, boundSelector, key]);
-
-  // The scrollbar only exists once the caller has applied the bound, so read its width then.
-  useLayoutEffect(() => {
-    if (!host || !room) return;
-    const scrollbar = host.offsetWidth - host.clientWidth;
-    if (scrollbar !== room.scrollbar) setRoom({ height: room.height, scrollbar });
-  }, [host, room]);
 
   return host ? room : null;
 }
