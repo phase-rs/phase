@@ -7537,6 +7537,24 @@ fn build_become_clause(
         });
     }
 
+    // CR 611.2a + CR 611.2c + CR 509.1b: the animation and the restriction
+    // share a subject, but each continuous effect takes its own duration.
+    let restriction = split_become_restriction(&normalized).and_then(|(head, tail)| {
+        let rider = build_restriction_remainder_sub_ability(&application, tail, ctx)?;
+        Some((head, Box::new(rider)))
+    });
+    let (predicate, become_text, duration, sub_ability) = match restriction {
+        Some((head, rider)) => {
+            let (head, duration) = super::strip_trailing_duration(head);
+            (
+                head,
+                head[consumed..].trim(),
+                duration.or(Some(Duration::Permanent)),
+                Some(rider),
+            )
+        }
+        None => (predicate, become_text, duration, None),
+    };
     let (become_text, name_override) = strip_become_name_override(become_text);
     let animation = parse_animation_spec(&become_text, ctx)?;
     // CR 205.1a vs CR 205.1b: a "becomes a [type]" effect REPLACES the creature's
@@ -7600,7 +7618,7 @@ fn build_become_clause(
             end_cost: None,
         },
         duration,
-        sub_ability: None,
+        sub_ability,
         distribute: None,
         multi_target: None,
         condition: None,
@@ -7608,6 +7626,24 @@ fn build_become_clause(
         unless_pay: None,
         entry_onset: ContinuousEffectOnset::WhenFollowed,
     })
+}
+
+/// Split only a complete, unqualified restriction outside a granted ability's
+/// quoted text. Use the original tail for validation and lowering.
+fn split_become_restriction(text: &str) -> Option<(&str, &str)> {
+    let lower = text.to_ascii_lowercase();
+    let masked = nom_primitives::mask_double_quoted_spans_preserving_len(&lower);
+    let (head, tail_len, _) = nom_primitives::scan_preceded(&masked, |input| {
+        let (tail, _) = tag("and ").parse(input)?;
+        let original_tail = &lower[lower.len() - tail.len()..];
+        let (rest, _) = all_consuming(terminated(parse_bare_restriction_modes, opt(tag("."))))
+            .parse(original_tail)?;
+        Ok((rest, tail.len()))
+    })?;
+    Some((
+        text[..head.len()].trim_end(),
+        &text[text.len() - tail_len..],
+    ))
 }
 
 /// Capture a card name following `" named "`, terminating at a trailing
@@ -8963,36 +8999,29 @@ fn parse_cant_block_object_predicate(input: &str) -> OracleResult<'_, TargetFilt
     .parse(input)
 }
 
-/// Parse restriction predicates into one or more `StaticMode` variants.
-/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
-pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
-    // Negation prefix × verb-phrase-list grammar (CLAUDE.md "Compose nom
-    // combinators, don't enumerate permutations"): "can't"/"cannot" applies
-    // once and distributes over a comma/or-separated list of
-    // [`parse_restriction_list_atom`]s, covering every compound wording
-    // without enumerating the cross-product. Parameterized forms that carry
-    // a trailing filter ("… except by <filter>", "… by <filter>") fail the
-    // all_consuming list and fall through to their dedicated arms below.
-    if let Ok((_, atom_modes)) = all_consuming(preceded(
-        (
-            alt((tag::<_, _, OracleError<'_>>("can't"), tag("cannot"))),
-            tag(" "),
-        ),
-        // A static line's terminal period can reach here (the predicate keeps it
-        // when no trailing duration strips it), so absorb an optional trailing
-        // "." in the combinator before `all_consuming`'s eof rather than trimming
-        // the input — mirroring the dedicated `can't be regenerated` arm below.
-        terminated(
+/// The negation applies to the entire comma/or-separated list.
+fn parse_bare_restriction_modes(input: &str) -> OracleResult<'_, Vec<StaticMode>> {
+    map(
+        preceded(
+            alt((tag("can't "), tag("cannot "))),
             separated_list1(
                 alt((tag(", or "), tag(", "), tag(" or "))),
                 parse_restriction_list_atom,
             ),
-            opt(tag(".")),
         ),
-    ))
-    .parse(lower)
+        |modes| modes.concat(),
+    )
+    .parse(input)
+}
+
+/// Parse restriction predicates into one or more `StaticMode` variants.
+/// Handles simple ("can't block") and compound ("can't attack or block") patterns.
+pub(crate) fn parse_restriction_modes(lower: &str) -> Option<Vec<StaticMode>> {
+    // Qualified predicates leave a remainder and reach their dedicated arms.
+    if let Ok((_, modes)) =
+        all_consuming(terminated(parse_bare_restriction_modes, opt(tag(".")))).parse(lower)
     {
-        return Some(atom_modes.concat());
+        return Some(modes);
     }
     // CR 701.19c: "~ can't be regenerated" — marks the subject so regeneration
     // shields are not applied. Backstop for the "cannot" phrasing and any caller
@@ -10446,6 +10475,24 @@ pub(super) fn find_predicate_start(text: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn become_restriction_requires_a_complete_unquoted_tail() {
+        let head = "become a 2/2 artifact creature until end of turn";
+        let bare = format!("{head} and can't be blocked this turn.");
+        assert_eq!(
+            split_become_restriction(&bare),
+            Some((head, "can't be blocked this turn."))
+        );
+        for suffix in [
+            "and can't be blocked by creatures with power 2 or less this turn",
+            "and can't be blocked this turn and gains flying",
+            "with \"It attacks and can't be blocked this turn\"",
+        ] {
+            let text = format!("{head} {suffix}");
+            assert_eq!(split_become_restriction(&text), None, "{text}");
+        }
+    }
 
     /// CR 613.1d + CR 613.1f: the "and gain(s) …" list after a base power and
     /// toughness set classifies each member with the shared animation grant
