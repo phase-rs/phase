@@ -1783,20 +1783,25 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     priority::clear_priority_passes(state);
     state.players_attacked_this_step.clear();
     // Engine policy (not a CR rule): step-scoped LKI tables are cleared on step
-    // transition; the incarnation-keyed tables keep what a pending copy can
-    // still read (below).
+    // transition; the incarnation-keyed tables keep what a pending copy or a
+    // live grant can still read (below).
     //
     // CR 608.2h + CR 707.2 + CR 603.7e: a copy effect that reads its own departed
     // source in a later step (Esoteric Duplicator's delayed copy of "that artifact")
     // uses the source's last known copiable values and its departure snapshot's
-    // token image, so the step clear keeps exactly the incarnations a pending
-    // carrier can still read as its own copy source (the collector loop
-    // normalisation uses), read before either table is pruned; every other
-    // entry is history.
+    // token image, so the step clear keeps the incarnations a pending carrier can
+    // still read as its own copy source (the collector loop normalisation uses),
+    // read before either table is pruned. CR 611.2c + CR 400.7: it also keeps the
+    // last known copiable values of every donor a live grant names. The selected
+    // grant carries the ability's text; a granted ability with activation
+    // restrictions reads its donors' values at announcement to tell its own
+    // restrictions from the grant's (Quicksilver Elemental activating, in main 2,
+    // an ability it gained from a creature that died in main 1). Every other entry
+    // is history.
     let readable = state.readable_own_copy_sources();
     state.lki_cache.clear();
     state.lki_copiable_values.clear();
-    state.retain_own_copy_source_lki(&readable);
+    state.retain_readable_lki_at_step_change(&readable);
     state.clear_departed_stack_records();
     // CR 607.2b + CR 113.7a: linked-exile LKI is likewise step-scoped — it only
     // needs to outlive the resolution of the ability whose source just left.
@@ -2520,9 +2525,6 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     state.current_combat_attacker_restriction_source = None;
     // CR 700.14: Reset cumulative mana spent on spells for Expend triggers.
     state.mana_spent_on_spells_this_turn.clear();
-    // CR 601.2f: Clear one-shot cost reductions and spell modifiers from the previous turn.
-    state.pending_spell_cost_reductions.clear();
-    state.pending_next_spell_modifiers.clear();
     // CR 614.1c: Pending ETB counters are turn-scoped (e.g., "this turn" effects).
     state.pending_etb_counters.clear();
     state.modal_modes_chosen_this_turn.clear();
@@ -4391,6 +4393,9 @@ fn finish_cleanup_actions(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // CR 514.2: Prune "until end of turn" transient continuous effects.
     super::layers::prune_end_of_turn_effects(state);
     end_turn_limited_combat_phase_skips(state);
+    // CR 514.2: Unused "this turn" next-spell effects expire before cleanup can grant priority.
+    state.pending_spell_cost_reductions.clear();
+    state.pending_next_spell_modifiers.clear();
     // CR 514.2: EndOfTurn mana retention survives the End → Cleanup phase
     // boundary and expires as part of this cleanup action. The units remain in
     // the pool until the ordinary CR 500.5 / CR 703.4q cleanup-exit drain.
@@ -12828,6 +12833,7 @@ card into your hand at the beginning of your next end step.";
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 

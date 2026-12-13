@@ -163,6 +163,7 @@ use crate::types::ability::{TurnOrderAnchor, TurnWindow};
 // is the busiest merge point in this file, and a one-name addition inside it
 // conflicts with every sibling branch that adds one too.
 use crate::types::ability::NameDistinctness;
+use crate::types::ability::{CountScope, PlayWindow};
 // `DoubleTarget` has no production use in this module since the counter-doubling
 // discriminator moved to `Effect::is_counter_multiplication()`; the child
 // `tests` module still names it through `use super::*`.
@@ -195,10 +196,7 @@ use self::imperative::{
     lower_zone_counter_ast, parse_imperative_family_ast, parse_shuffle_ast, try_parse_amass,
 };
 use self::search::parse_search_filter;
-use self::search::{
-    classify_search_zone_list, parse_search_library_details, parse_seek_details,
-    parse_total_mana_value_comparator,
-};
+use self::search::{classify_search_zone_list, parse_search_library_details, parse_seek_details};
 use self::sequence::SearchResultReferent;
 use self::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, continuation_absorbs_current,
@@ -7416,38 +7414,41 @@ fn parse_delayed_subject_filter(condition_text: &str, ctx: &mut ParseContext) ->
     }
 }
 
-/// CR 601.2f: Parse "the next spell you cast this turn costs {N} less to cast".
-///
-/// Also handles "for each counter removed this way" variants by falling back to fixed {1}.
-fn try_parse_reduce_next_spell_cost(tp: TextPair) -> Option<ParsedEffectClause> {
-    use nom::sequence::delimited;
-
-    // Match prefix: "the next spell you cast this turn costs "
-    let (rest, _) = tag::<_, _, OracleError<'_>>("the next spell you cast this turn costs ")
-        .parse(tp.lower)
-        .ok()?;
-
-    // Extract the mana amount: "{1}", "{2}", etc.
-    let (after_amount, amount) = delimited(
-        tag::<_, _, OracleError<'_>>("{"),
-        nom::character::complete::u32,
-        tag("}"),
+/// CR 601.2f: Generic mana reduction for the next qualifying spell.
+fn parse_next_spell_reduction_amount(input: &str) -> OracleResult<'_, QuantityExpr> {
+    preceded(
+        tag("costs "),
+        alt((
+            map(
+                (
+                    delimited(
+                        tag("{"),
+                        nom::combinator::map_res(nom::character::complete::u32, i32::try_from),
+                        tag("} less to cast"),
+                    ),
+                    opt(preceded(
+                        // The removal result counts all removed counters, so a typed
+                        // noun such as "charge counter" would overcount.
+                        (tag(" for each "), peek(tag("counter "))),
+                        super::oracle_quantity::parse_counters_removed_this_way,
+                    )),
+                ),
+                |(value, per_counter)| match per_counter {
+                    Some(qty) => QuantityExpr::Ref { qty }.scaled_by(value as u32),
+                    None => QuantityExpr::Fixed { value },
+                },
+            ),
+            value(
+                QuantityExpr::Ref {
+                    qty: QuantityRef::Variable {
+                        name: "X".to_string(),
+                    },
+                },
+                tag("{x} less to cast"),
+            ),
+        )),
     )
-    .parse(rest)
-    .ok()?;
-
-    // Match suffix: " less to cast" with optional trailing clause
-    alt((
-        tag::<_, _, OracleError<'_>>(" less to cast for each counter removed this way"),
-        tag(" less to cast"),
-    ))
-    .parse(after_amount)
-    .ok()?;
-
-    Some(parsed_clause(Effect::ReduceNextSpellCost {
-        amount,
-        spell_filter: None,
-    }))
+    .parse(input)
 }
 
 /// CR 601.2f + CR 115.1: subject of a next-spell limiter — whose next spell is
@@ -7543,16 +7544,29 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
     .ok()?;
 
     let filter_text = filter_text.trim();
-    let type_prefix = if filter_text.is_empty() {
-        None
-    } else {
-        let (filter, _) = parse_type_phrase_folding(filter_text);
-        if matches!(filter, TargetFilter::Any) {
-            None
-        } else {
-            Some(filter)
+    let (filter, type_remainder) = parse_type_phrase_folding(filter_text);
+    // The chunk's where-X binder owns the definition. Parse the reduction
+    // head here, even when the router retains the full clause for diagnostics.
+    let reduction_text = strip_terminal_where_x(TextPair::new(ability_text, ability_text))
+        .map_or(ability_text, |(head, _)| head.lower);
+    if let Ok((_, amount)) = all_consuming(parse_next_spell_reduction_amount)
+        .parse(reduction_text.trim_end_matches('.').trim_end())
+    {
+        if scope != PlayerScope::Controller
+            || chosen_type_subject
+            || !type_remainder.trim().is_empty()
+            || (!filter_text.is_empty() && matches!(filter, TargetFilter::Any))
+        {
+            return None;
         }
-    };
+        return Some(parsed_clause(Effect::ReduceNextSpellCost {
+            amount,
+            spell_filter: (!filter_text.is_empty()).then_some(filter),
+        }));
+    }
+
+    let type_prefix =
+        (!filter_text.is_empty() && !matches!(filter, TargetFilter::Any)).then_some(filter);
     let spell_filter = compose_chosen_type_next_spell_filter(type_prefix, chosen_type_subject);
 
     // Now parse the ability: "can't be countered", "has convoke", "can be cast as though it had flash"
@@ -7615,28 +7629,6 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
                 player: scope,
                 spell_filter,
             }));
-        }
-    }
-
-    // "costs {N} less to cast" — delegate to the existing ReduceNextSpellCost for filtered variants
-    // e.g., "the next face-down creature spell you cast this turn costs {3} less to cast"
-    if let Ok((amount_rest, _)) = tag::<_, _, OracleError<'_>>("costs ").parse(ability_text) {
-        if let Ok((after_amount, amount)) = nom::sequence::delimited(
-            tag::<_, _, OracleError<'_>>("{"),
-            nom::character::complete::u32,
-            tag("}"),
-        )
-        .parse(amount_rest)
-        {
-            if tag::<_, _, OracleError<'_>>(" less to cast")
-                .parse(after_amount)
-                .is_ok()
-            {
-                return Some(parsed_clause(Effect::ReduceNextSpellCost {
-                    amount,
-                    spell_filter,
-                }));
-            }
         }
     }
 
@@ -15049,12 +15041,8 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
-    // CR 601.2f: "the next spell you cast this turn costs {N} less to cast"
-    if let Some(clause) = try_parse_reduce_next_spell_cost(tp) {
-        return clause;
-    }
-
-    // CR 601.2f: "the next [type] spell you cast this turn [has keyword/can't be countered/etc.]"
+    // CR 601.2f: "the next [type] spell you cast this turn [costs {N|X} less
+    // to cast / has keyword / can't be countered / etc.]"
     if let Some(clause) = try_parse_grant_next_spell_ability(tp) {
         return clause;
     }
@@ -20599,6 +20587,7 @@ fn try_parse_per_grantee_play_grant(
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         target: TargetFilter::TrackedSet {
             id: TrackedSetId(0),
@@ -20729,6 +20718,7 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         // CR 603.7 + CR 608.2c: TrackedSet sentinel — the runtime resolver
         // normalizes `TrackedSetId(0)` to the most recently published set
@@ -20746,6 +20736,84 @@ fn try_parse_cast_from_tracked_exile_grant(tp: TextPair<'_>) -> Option<ParsedEff
     } else {
         clause
     })
+}
+
+/// CR 601.3 + CR 611.2a + CR 508.6 + CR 400.7: "During any turn <condition>,
+/// you may play/cast that card/those cards." — a permission over the tracked
+/// exile set that authorizes a play only on a turn its condition holds. It
+/// states no ending, so it lasts while the card stays exiled (CR 611.2a,
+/// ended by the CR 400.7 zone exit); a false condition closes the window
+/// without ending the effect.
+///
+/// `None` only when the head or the condition is not recognized (the base
+/// leading-conditional route keeps the clause, e.g. Summon: Brynhildr). Once the
+/// condition is recognized, every shape without a holder-bound play-window
+/// form fails closed with `Effect::unimplemented`, so a recognized window never
+/// reaches the resolution-time leading-conditional split. A trailing mana-spend
+/// rider is cut by the clause splitter and folded onto this grant by the chunk
+/// loop.
+fn try_parse_turn_window_play_grant(
+    tp: TextPair,
+    ctx: &ParseContext,
+) -> Option<ParsedEffectClause> {
+    let ((), body) = nom_on_lower(tp.original, tp.lower, |i| {
+        value((), tag("during any turn ")).parse(i)
+    })?;
+    let body_lower = body.to_lowercase();
+    let (condition_text, grant) =
+        super::oracle_nom::bridge::split_once_on_lower(body, &body_lower, ", you may ")?;
+    // CR 508.6 + CR 109.5: only the "you attacked with …" attack-history
+    // comparison has a play-time form the grant's holder-bound gate evaluates
+    // for the grantee (`casting::holder_bound_condition_is_modeled`).
+    let condition = match parse_turn_window_condition(condition_text, ctx)? {
+        TurnWindowCondition::Static(
+            condition @ StaticCondition::QuantityComparison {
+                lhs:
+                    QuantityExpr::Ref {
+                        qty:
+                            QuantityRef::AttackedThisTurn {
+                                scope: CountScope::Controller,
+                                ..
+                            },
+                    },
+                rhs: QuantityExpr::Fixed { .. },
+                ..
+            },
+        ) => condition,
+        TurnWindowCondition::Static(_) | TurnWindowCondition::Unbridgeable => {
+            return Some(parsed_clause(Effect::unimplemented(
+                "turn_window_condition",
+                tp.original,
+            )));
+        }
+    };
+    let grant_lower = grant.to_lowercase();
+    let Ok((_, mode)) = all_consuming(terminated(
+        alt((
+            value(CardPlayMode::Play, tag::<_, _, OracleError<'_>>("play ")),
+            value(CardPlayMode::Cast, tag("cast ")),
+        )),
+        (alt((tag("that card"), tag("those cards"))), opt(tag("."))),
+    ))
+    .parse(grant_lower.as_str()) else {
+        return Some(parsed_clause(Effect::unimplemented(
+            "turn_window_play_grant",
+            tp.original,
+        )));
+    };
+    // CR 400.7: the grant's source incarnation is latched when the grant
+    // resolves (`grant_permission::resolve`), not at parse time.
+    Some(object_play_permission_clause(
+        mode,
+        Duration::Permanent,
+        PlayFromExileProvenance::Impulse,
+        tracked_set_filter(),
+        None,
+        Some(PlayWindow {
+            condition,
+            source_incarnation: None,
+        }),
+    ))
 }
 
 /// CR 400.7i: Parse "you may play/cast that card [this turn]" — impulse draw permission.
@@ -20812,6 +20880,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
                     duration,
                     PlayFromExileProvenance::GraveyardAdventure,
                     TargetFilter::SelfRef,
+                    None,
                     None,
                 ));
             }
@@ -21025,6 +21094,7 @@ fn try_parse_play_from_exile(tp: TextPair, ctx: &ParseContext) -> Option<ParsedE
             None => tracked_set_filter(),
         },
         invalidation,
+        None,
     );
 
     Some(match explicit_duration {
@@ -21108,6 +21178,7 @@ fn object_play_permission_clause(
     provenance: PlayFromExileProvenance,
     target: TargetFilter,
     invalidation: Option<PlayPermissionInvalidation>,
+    play_window: Option<PlayWindow>,
 ) -> ParsedEffectClause {
     parsed_clause(Effect::GrantCastingPermission {
         permission: CastingPermission::PlayFromExile {
@@ -21131,6 +21202,7 @@ fn object_play_permission_clause(
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation,
+            play_window,
         },
         target,
         grantee: Default::default(),
@@ -21226,6 +21298,7 @@ fn try_parse_play_the_exiled_card_grant(tp: TextPair) -> Option<ParsedEffectClau
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         // CR 608.2c + CR 701.17a + CR 701.21a: "the exiled card" names only
         // what this ability's exile instruction exiled; a member the chain's
@@ -21452,6 +21525,7 @@ pub(crate) fn parse_exile_top_each_library_with_collection_counter_ir(
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: TargetFilter::TrackedSet {
                 id: TrackedSetId(0),
@@ -41611,6 +41685,7 @@ fn single_use_tracked_set_cast_grant(
             without_paying_mana_cost: without_paying,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
             invalidation: None,
+            play_window: None,
         },
         target: TargetFilter::TrackedSet {
             id: TrackedSetId(0),
@@ -56545,6 +56620,27 @@ fn parse_effect_chain_ir_body(
             continue;
         }
 
+        // CR 601.3 + CR 611.2a: "During any turn <condition>, you may play/cast
+        // that card" — a play window, intercepted before the leading-conditional
+        // split would gate the body once at resolution.
+        if let Some(parsed) = try_parse_turn_window_play_grant(
+            TextPair::new(normalized_text, &normalized_text.to_lowercase()),
+            ctx,
+        ) {
+            builder
+                .clause(
+                    normalized_text,
+                    parsed,
+                    chunk.boundary_after,
+                    ClauseDisposition::Emit {
+                        followup: None,
+                        intrinsic: None,
+                    },
+                )
+                .push();
+            continue;
+        }
+
         // CR 615 + CR 514.2: "If damage would be dealt to <target> this turn,
         // prevent that damage [and put that many <kind> counter(s) on <target>]"
         // — sub-clause of a chain that already chose a target. Emits an
@@ -62666,8 +62762,8 @@ fn try_parse_put_zone_change_parts(
             // suffix, breaking the contiguous "<type> cards from graveyards"
             // parse that `parse_zone_suffix_nom` needs. Strip it here so the
             // remaining text is contiguous; the cap itself is recovered as a
-            // `TargetSelectionConstraint::TotalManaValue` on the lowering path
-            // (see `parse_total_mana_value_target_constraint` in `lower.rs`).
+            // `TargetSelectionConstraint::Total` on the lowering path
+            // (see `parse_total_target_constraint` in `lower.rs`).
             let stripped_mv = strip_total_mana_value_target_phrase(target_text);
             let target_text: &str = stripped_mv.as_deref().unwrap_or(target_text);
             // CR 400.7 + CR 110.2a: Mass put-onto-battlefield text moves every
@@ -63070,28 +63166,9 @@ fn strip_put_resolution_choice_quantifier(target_text: &str) -> (&str, Option<Mu
 /// set is only monotonic-safe for LE (mana value is non-negative), so the
 /// target-side parser never emits GE (no GE target card exists). The matched
 /// comparator value is discarded — the cap is recovered as a typed
-/// `TargetSelectionConstraint::TotalManaValue` on the lowering path.
+/// `TargetSelectionConstraint::Total` on the lowering path.
 fn strip_total_mana_value_target_phrase(target_text: &str) -> Option<String> {
-    let lower = target_text.to_ascii_lowercase();
-    let (before, (comparator, _value), rest) =
-        nom_primitives::scan_preceded(lower.as_str(), |input| {
-            preceded(
-                tag::<_, _, OracleError<'_>>("with total mana value "),
-                parse_total_mana_value_comparator,
-            )
-            .parse(input)
-        })?;
-    if comparator != Comparator::LE {
-        return None;
-    }
-    // Slice the original-case text using the byte offsets from the (length-
-    // preserving, ASCII) lowercase scan: everything before the phrase plus
-    // everything after it.
-    let before_len = before.len();
-    let after_start = lower.len() - rest.len();
-    let before_orig = target_text[..before_len].trim_end();
-    let after_orig = target_text[after_start..].trim_start();
-    Some(format!("{before_orig} {after_orig}").trim().to_string())
+    lower::strip_total_target_phrase(target_text)
 }
 
 fn parse_up_to_one_target_prefix(input: &str) -> bool {

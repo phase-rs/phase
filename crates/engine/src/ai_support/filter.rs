@@ -3022,6 +3022,7 @@ mod tests {
                     affected_recipient: Some(recipient),
                     duration_subject: None,
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             );
         runner.state_mut().layers_dirty.mark_full();

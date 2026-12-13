@@ -17,6 +17,13 @@ export const GAME_Z = {
   combatArrow: 30,
   hudRail: 30,
   boardChoiceGrid: 35,
+  /**
+   * A full-window overlay portaled into the board column (the attack-target
+   * picker's backdrop). It must cover the `hudRail`/action rail whatever the
+   * DOM paint order, while staying below `dialogHost` and the z-40 reconnect
+   * banners, whose Return to Menu action must remain reachable.
+   */
+  boardOverlay: 38,
   dialogHost: 40,
   /** The docked desktop slim bar. Resting hand cards run on behind it. */
   slimBar: 40,
@@ -43,6 +50,7 @@ export const GAME_Z_LAYER = {
   combatArrow: "z-30",
   hudRail: "z-30",
   boardChoiceGrid: "z-[35]",
+  boardOverlay: "z-[38]",
   dialogHost: "z-40",
   handDrag: "z-[45]",
   modal: "z-50",

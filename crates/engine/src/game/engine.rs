@@ -1398,6 +1398,13 @@ pub(super) fn apply_action_boundary_with_stack_limit(
     mode: PublicFinalizeMode,
     stack_resolution_limit: Option<u32>,
 ) -> Result<ActionResult, EngineError> {
+    #[cfg(feature = "test-support")]
+    if matches!(mode, PublicFinalizeMode::RulesOnly)
+        && matches!(state.waiting_for, WaitingFor::ChooseFromZoneChoice { .. })
+        && matches!(action, GameAction::SelectCards { .. })
+    {
+        crate::game::perf_counters::record_zone_selection_simulation();
+    }
     let _boundary = super::play_trace::BoundaryDepth::enter();
     // A zero-count debug create is intentionally a true no-op. It still passes
     // both the ordinary action-authority check and the sandbox capability

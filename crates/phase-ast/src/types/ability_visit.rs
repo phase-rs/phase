@@ -1446,6 +1446,12 @@ fn effect(e: &$($mut_)? Effect, v: &mut impl FnMut(Symbol<'_>)) {
             filter(target, v);
         }
         Effect::GainLife { amount, .. } => quantity(amount, v),
+        Effect::ReduceNextSpellCost { amount, spell_filter } => {
+            quantity(amount, v);
+            if let Some(spell_filter) = spell_filter {
+                filter(spell_filter, v);
+            }
+        }
         Effect::Pump { power, toughness, target, .. } => {
             pt(power, v);
             pt(toughness, v);

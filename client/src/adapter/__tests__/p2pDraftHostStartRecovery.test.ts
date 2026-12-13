@@ -168,8 +168,8 @@ describe("P2PDraftHost start recovery", () => {
     // Queued by something earlier than this start, so the option above cannot
     // be what suppresses it.
     (host as unknown as { pendingDraftSnapshot: unknown }).pendingDraftSnapshot = {
-      persistenceId: "start-recovery",
-      draftSessionJson: "SESSION-STALE",
+      snapshot: { persistenceId: "start-recovery", draftSessionJson: "SESSION-STALE" },
+      deckRevision: undefined,
     };
     saveDraftHostSession
       .mockRejectedValueOnce(new Error("IndexedDB unavailable"))

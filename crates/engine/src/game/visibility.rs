@@ -2528,6 +2528,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 duration: _,
                 affected: _,
                 affected_recipient: _,
+                fixed_affected_set: _,
                 modifications: _,
                 condition: _,
                 duration_subject: _,
@@ -6522,6 +6523,7 @@ fn redact_zone_change_record(record: &mut crate::types::game_state::ZoneChangeRe
 }
 
 fn hide_card(state: &mut GameState, obj_id: ObjectId) {
+    state.attribution.remove(&obj_id);
     if let Some(obj) = state.objects.get_mut(&obj_id) {
         // CR 400.2: library and hand are hidden zones — a viewer without
         // look-permission may not see the card's face or any printed-card
@@ -6533,6 +6535,8 @@ fn hide_card(state: &mut GameState, obj_id: ObjectId) {
         // because a face-down permanent's or spell's base values are its public characteristics.
         obj.base_power = None;
         obj.base_toughness = None;
+        obj.layer_base_power = None;
+        obj.layer_base_toughness = None;
         obj.base_loyalty = None;
         obj.base_printed_loyalty = None;
         obj.base_defense = None;
@@ -7747,6 +7751,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,
@@ -8627,6 +8632,7 @@ mod tests {
                 },
                 affected: TargetFilter::SelfRef,
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: Vec::new(),
                 condition: None,
                 duration_subject: None,

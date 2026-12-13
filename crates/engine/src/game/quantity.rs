@@ -107,6 +107,10 @@ pub struct QuantityContext<'a> {
     /// CR 201.5a: the granter stamped on the definition this quantity is read for,
     /// when no resolving ability is in scope to carry it.
     pub granting_object: Option<ObjectIncarnationRef>,
+    /// CR 400.7: the incarnation of `source` a turn-window play grant latched
+    /// when it was made. A top-level `SelfRef` attack-history read names only
+    /// that incarnation's declarations. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl<'a> QuantityContext<'a> {
@@ -125,6 +129,7 @@ impl<'a> QuantityContext<'a> {
             spell: None,
             event_amount: None,
             granting_object: None,
+            source_incarnation: None,
         }
     }
 
@@ -205,13 +210,18 @@ pub(crate) fn latched_source_counters<'a>(
     state: &'a GameState,
     context: &'a crate::types::game_state::TriggerSourceContext,
 ) -> &'a HashMap<CounterType, u32> {
-    &crate::game::filter::exit_lki_for_incarnation(
-        state,
-        context.identity.reference.object_id,
-        context.identity.reference.incarnation,
-    )
-    .unwrap_or(&context.lki)
-    .counters
+    &latched_source_lki(state, context).counters
+}
+
+/// CR 608.2h + CR 400.7: prefer the triggered source's exact exit snapshot
+/// over its trigger-time snapshot when reading a characteristic at resolution.
+fn latched_source_lki<'a>(
+    state: &'a GameState,
+    context: &'a crate::types::game_state::TriggerSourceContext,
+) -> &'a crate::types::game_state::LKISnapshot {
+    let reference = context.identity.reference;
+    crate::game::filter::exit_lki_for_incarnation(state, reference.object_id, reference.incarnation)
+        .unwrap_or(&context.lki)
 }
 
 /// Digital-only Alchemy: the intensity of the resolving ability's source, read
@@ -239,11 +249,9 @@ fn source_intensity(
     if let Some(source) = ctx.trigger_source.as_ref() {
         return match source.source_read(state) {
             crate::types::game_state::TriggerSourceRead::ExactLive(object) => object.intensity,
-            crate::types::game_state::TriggerSourceRead::Latched(context) => exit_intensity(
-                context.identity.reference.object_id,
-                context.identity.reference.incarnation,
-            )
-            .unwrap_or(context.lki.intensity),
+            crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                latched_source_lki(state, context).intensity
+            }
         };
     }
     let live = state.objects.get(&ctx.source);
@@ -379,7 +387,7 @@ fn cards_exiled_this_turn_for_context(state: &GameState, ctx: &QuantityContext) 
 /// non-object population feed characteristic extraction without smuggling
 /// history into `TargetFilter` (which is object/zone-oriented and is consumed by
 /// targeting legality, the layer system, and combat).
-enum CharacteristicView<'a> {
+pub(super) enum CharacteristicView<'a> {
     Object(&'a crate::game::game_object::GameObject),
     Lki(&'a crate::types::game_state::LKISnapshot),
     AttackDeclaration(Box<crate::types::game_state::AttackDeclarationRecord>),
@@ -430,7 +438,7 @@ impl<'a> CharacteristicView<'a> {
     /// Reads the characteristic supplied by this population member. In
     /// particular, an attack declaration record must not be re-resolved through
     /// the live object: Pack Tactics is defined by the declaration event.
-    fn property_value(&self, property: ObjectProperty) -> Option<i32> {
+    pub(super) fn property_value(&self, property: ObjectProperty) -> Option<i32> {
         match (self, property) {
             (CharacteristicView::Object(obj), ObjectProperty::Power) => obj.power,
             (CharacteristicView::Object(obj), ObjectProperty::Toughness) => obj.toughness,
@@ -1593,7 +1601,7 @@ fn duration_is_cast_stable_for_pre_cast(duration: &Duration) -> bool {
 
 fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionConstraint) -> bool {
     match constraint {
-        TargetSelectionConstraint::TotalManaValue { value, .. } => {
+        TargetSelectionConstraint::Total { value, .. } => {
             quantity_is_cast_stable_for_pre_cast(value)
         }
         TargetSelectionConstraint::DifferentTargetPlayers
@@ -1716,6 +1724,7 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
         CastingPermission::PlayFromExile {
             card_filter,
             alt_ability_cost,
+            play_window,
             ..
         } => {
             card_filter
@@ -1724,6 +1733,11 @@ pub fn casting_permission_is_cast_stable_for_pre_cast(permission: &CastingPermis
                 && alt_ability_cost
                     .as_ref()
                     .is_none_or(ability_cost_is_cast_stable_for_pre_cast)
+                // CR 601.3: the play window's condition gates the cast; delegate
+                // to the condition stability authority.
+                && play_window
+                    .as_ref()
+                    .is_none_or(|window| static_condition_is_cast_stable_for_pre_cast(&window.condition))
         }
         CastingPermission::ExileWithAltAbilityCost {
             cost, constraint, ..
@@ -3981,7 +3995,8 @@ pub fn detection_trigger_event() -> Option<crate::types::events::GameEvent> {
 // (`freeze_reflexive_event_count`) in one shot, regardless of which of the
 // ~7 `resolve_quantity*` entry points either path happens to use, because the
 // gate lives in the `EventContextAmount` cascade (`event_context_amount`) — the
-// single shared consumption point all of them funnel into.
+// single shared consumption point all of them funnel into. A zone-change
+// reflexive also owns its trigger event's count, which its "that many" names.
 //
 // CR 614.6 + CR 615.5: a replacement's own action is the other nested scope. It
 // suppresses the same enclosing-trigger tiers and also owns the amount its
@@ -3996,8 +4011,10 @@ std::thread_local! {
 enum NestedAmountScope {
     /// Outside any nested scope: every tier of the cascade is live.
     Enclosing,
-    /// CR 603.12: a reflexive triggered ability's own target slots and frozen count.
-    Reflexive,
+    /// CR 603.12: a reflexive triggered ability's own target slots and frozen count,
+    /// with the count of the trigger event it was created from (`None` when its
+    /// creation gate names no counted event).
+    Reflexive { amount: Option<i32> },
     /// CR 614.6 + CR 615.5: a replacement's own action, with the amount of the event it
     /// replaced or prevented (`None` when that event had no amount).
     ReplacementAction { amount: Option<i32> },
@@ -4017,9 +4034,11 @@ fn with_nested_amount_scope<R>(scope: NestedAmountScope, f: impl FnOnce() -> R) 
 }
 
 /// CR 603.12: Run `f` with the enclosing trigger's own event context
-/// suppressed from the `EventContextAmount` cascade.
-pub(crate) fn with_reflexive_resolution_scope<R>(f: impl FnOnce() -> R) -> R {
-    with_nested_amount_scope(NestedAmountScope::Reflexive, f)
+/// suppressed from the `EventContextAmount` cascade. `amount` is the
+/// reflexive's own "that many": the count of the trigger event it was created
+/// from (CR 603.12 + CR 608.2c), `None` when its creation gate names none.
+pub(crate) fn with_reflexive_resolution_scope<R>(amount: Option<i32>, f: impl FnOnce() -> R) -> R {
+    with_nested_amount_scope(NestedAmountScope::Reflexive { amount }, f)
 }
 
 /// CR 614.6 + CR 615.5: Run a replacement's own action (a post-replacement continuation,
@@ -4037,10 +4056,15 @@ fn enclosing_trigger_event_amount_suppressed() -> bool {
     NESTED_AMOUNT_SCOPE.with(|c| !matches!(c.get(), NestedAmountScope::Enclosing))
 }
 
-/// CR 614.6 + CR 615.5: the amount the replacement action now running owns, if any.
-/// `None` outside a replacement's action, and inside a reflexive ability created within one.
-fn replacement_action_amount() -> Option<i32> {
-    current_replacement_action().and_then(|action| action.amount)
+/// The amount the nested scope now running owns, if any: a replacement action's
+/// (CR 614.6 + CR 615.5) or a reflexive ability's trigger-event count (CR 603.12).
+/// `None` outside a nested scope.
+fn nested_scope_owned_amount() -> Option<i32> {
+    NESTED_AMOUNT_SCOPE.with(|c| match c.get() {
+        NestedAmountScope::Reflexive { amount }
+        | NestedAmountScope::ReplacementAction { amount } => amount,
+        NestedAmountScope::Enclosing => None,
+    })
 }
 
 /// CR 614.6 + CR 615.5: Work left for a later `apply()` retains the replacement
@@ -4051,7 +4075,7 @@ pub(crate) fn current_replacement_action(
         NestedAmountScope::ReplacementAction { amount } => {
             Some(crate::types::game_state::ReplacementActionScope { amount })
         }
-        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive => None,
+        NestedAmountScope::Enclosing | NestedAmountScope::Reflexive { .. } => None,
     })
 }
 
@@ -4484,6 +4508,7 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         event_amount: None,
         spell: None,
         granting_object: None,
+        source_incarnation: None,
     }
 }
 
@@ -4666,6 +4691,7 @@ pub fn resolve_quantity_with_parked_targets(
                 spell: None,
                 event_amount: None,
                 granting_object: None,
+                source_incarnation: None,
             },
             &[],
             None,
@@ -7533,28 +7559,44 @@ fn resolve_ref(
         // CR 508.1a: Count creatures that attacked this turn. Declaration-time
         // records are the authority for every scoped form so attackers that
         // left the battlefield still count.
-        QuantityRef::AttackedThisTurn { scope, filter } => usize_to_i32_saturating(
-            state
-                .attacker_declarations_this_turn
-                .iter()
-                .filter(|record| {
-                    count_scope_actor_matches(
-                        state,
-                        scope,
-                        ctx.clone(),
-                        controller,
-                        record.lki.controller,
-                    ) && filter.as_ref().is_none_or(|filter| {
-                        matches_target_filter_on_attack_declaration_record(
+        QuantityRef::AttackedThisTurn { scope, filter } => {
+            // CR 400.7 + CR 508.6: "you attacked with this creature" on a
+            // turn-window play grant names the exact object that made the grant.
+            // A later object reusing the id is a different creature, so with a
+            // latched incarnation the declaration record is matched by identity;
+            // a legacy record without a stamp keeps the object-id-only match.
+            let latched_self = ctx
+                .source_incarnation
+                .filter(|_| matches!(filter, Some(TargetFilter::SelfRef)));
+            usize_to_i32_saturating(
+                state
+                    .attacker_declarations_this_turn
+                    .iter()
+                    .filter(|record| {
+                        count_scope_actor_matches(
                             state,
-                            record,
-                            filter,
-                            &filter_ctx,
-                        )
+                            scope,
+                            ctx.clone(),
+                            controller,
+                            record.lki.controller,
+                        ) && match latched_self {
+                            Some(incarnation) => {
+                                record.object_id == source_id
+                                    && record.incarnation.is_none_or(|stamp| stamp == incarnation)
+                            }
+                            None => filter.as_ref().is_none_or(|filter| {
+                                matches_target_filter_on_attack_declaration_record(
+                                    state,
+                                    record,
+                                    filter,
+                                    &filter_ctx,
+                                )
+                            }),
+                        }
                     })
-                })
-                .count(),
-        ),
+                    .count(),
+            )
+        }
         // CR 700.11: whether the controller descended this turn (a permanent card was
         // put into their graveyard from anywhere this turn); 0/1.
         QuantityRef::DescendedThisTurn => {
@@ -8759,6 +8801,7 @@ pub(crate) fn distinct_counter_kinds_among(
             event_amount: None,
             // CR 201.5a: the definition's granter stamp, as every filter-derived read carries it.
             granting_object: filter_ctx.granting_object,
+            source_incarnation: None,
         };
         let targets = filter_ctx
             .ability
@@ -8968,10 +9011,11 @@ fn battlefield_departure_counter_context(
 /// Resolution-precedence ordered, after the proposed event's own amount
 /// (`ctx.event_amount`):
 ///
-///   0. CR 614.6 + CR 615.5: the amount a replacement's own action owns
-///      (`with_replacement_action_scope`) — the amount of the event it
-///      replaced or prevented. Inside that scope the enclosing-trigger tiers
-///      (1 and 4) are suppressed as well.
+///   0. the amount the nested scope owns: a replacement's action (CR 614.6 +
+///      CR 615.5; `with_replacement_action_scope`) — the amount of the event it
+///      replaced or prevented — or a reflexive ability's trigger-event count
+///      (CR 603.12; `with_reflexive_resolution_scope`). Inside either scope the
+///      enclosing-trigger tiers (1 and 4) are suppressed as well.
 ///   1. `current_trigger_match_count` — the filtered subject count of a
 ///      batched trigger ("one or more <FILTER> <verb>"), set by
 ///      `stack::resolve_top` for the resolution. This is the canonical
@@ -9009,8 +9053,10 @@ fn event_context_amount(
         // event it replaced or prevented, ahead of the die result and the trigger
         // tiers of the resolution around it. Farideh's Fireball's "deals 2 damage to
         // each opponent" under Delaying Shield puts 2 delay counters on it, not the
-        // d20 face. `None` outside that scope, so every other reader is unchanged.
-        .or_else(replacement_action_amount)
+        // d20 face. CR 603.12: a zone-change reflexive's "that many" reads the
+        // count of its own trigger event the same way. `None` outside both
+        // scopes, so every other reader is unchanged.
+        .or_else(nested_scope_owned_amount)
         .or_else(|| enclosing_trigger_match_count(state))
         // CR 706.4: Die results recorded earlier in THIS resolution
         // outrank the triggering event's own amount, so "roll one or more
@@ -9765,10 +9811,16 @@ where
         // call with no ability (statics, whose source is on the battlefield, and
         // direct unit reads) defaults to the look-back read.
         ObjectScope::Source => {
-            if ctx.trigger_source.is_some() {
-                return source_lki_for_context(state, &ctx)
-                    .and_then(|lki| lki_extract(&lki))
-                    .unwrap_or(0);
+            if let Some(source) = ctx.trigger_source.as_ref() {
+                return match source.source_read(state) {
+                    crate::types::game_state::TriggerSourceRead::ExactLive(object) => {
+                        obj_extract(object)
+                    }
+                    crate::types::game_state::TriggerSourceRead::Latched(context) => {
+                        lki_extract(latched_source_lki(state, context))
+                    }
+                }
+                .unwrap_or(0);
             }
             let expects_battlefield = ability.is_none_or(|a| a.trigger_source.is_some());
             if expects_battlefield {
@@ -11725,8 +11777,8 @@ mod tests {
     use crate::types::events::{GameEvent, PlayerActionKind};
     use crate::types::format::FormatConfig;
     use crate::types::game_state::{
-        DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot, WaitingFor,
-        ZoneChangeRecord,
+        AttackDeclarationRecord, DamageRecord, ExileLink, ExileLinkKind, ManaSpentSourceSnapshot,
+        WaitingFor, ZoneChangeRecord,
     };
     use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
     use crate::types::keywords::Keyword;
@@ -12119,7 +12171,8 @@ mod tests {
         };
         definition
             .target_constraints
-            .push(TargetSelectionConstraint::TotalManaValue {
+            .push(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: graveyard_count.clone(),
             });
@@ -12849,6 +12902,55 @@ mod tests {
             2,
             "global creature attacker count must include every player's attackers"
         );
+    }
+
+    /// CR 400.7 + CR 508.6: with a latched source incarnation, "you attacked
+    /// with this creature" counts only the declaration of that exact object.
+    /// Two records share one `ObjectId` (a creature that died and was recast);
+    /// each latched incarnation counts only its own record.
+    #[test]
+    fn attacked_this_turn_self_ref_with_latched_incarnation_counts_only_that_object() {
+        let mut state = GameState::new_two_player(42);
+        let researcher = create_object(
+            &mut state,
+            CardId(100),
+            PlayerId(0),
+            "Goblin Researcher".to_string(),
+            Zone::Battlefield,
+        );
+        let earlier = state.objects[&researcher].snapshot_for_attack_declaration(researcher);
+        let first = earlier
+            .incarnation
+            .expect("declaration snapshots stamp the incarnation");
+        let recast = first + 3;
+        state.attacker_declarations_this_turn = vec![
+            earlier.clone(),
+            AttackDeclarationRecord {
+                incarnation: Some(recast),
+                ..earlier
+            },
+        ];
+        let attacked_with_self = QuantityExpr::Ref {
+            qty: QuantityRef::AttackedThisTurn {
+                scope: CountScope::Controller,
+                filter: Some(TargetFilter::SelfRef),
+            },
+        };
+        for latched in [first, recast] {
+            assert_eq!(
+                resolve_quantity_with_ctx(
+                    &state,
+                    &attacked_with_self,
+                    PlayerId(0),
+                    QuantityContext {
+                        source_incarnation: Some(latched),
+                        ..QuantityContext::new(researcher)
+                    },
+                ),
+                1,
+                "latched incarnation {latched} must count only its own declaration"
+            );
+        }
     }
 
     #[test]
@@ -26465,13 +26567,40 @@ mod tests {
 
         // Inside the reflexive scope: the enclosing-event tiers are suppressed,
         // so the cascade falls through to the resolution-local sacrifice count.
-        let inner = with_reflexive_resolution_scope(|| {
+        let inner = with_reflexive_resolution_scope(None, || {
             resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1))
         });
         assert_eq!(
             inner, 2,
             "inside reflexive scope the enclosing event is suppressed and \
              last_effect_count (the sacrifice count) is read instead"
+        );
+    }
+
+    /// CR 603.12 + CR 608.2c: a reflexive created from a zone-change event owns
+    /// that event's count, and its "that many" reads it ahead of the creating
+    /// resolution's `last_effect_count`. After a player-iterated instruction
+    /// ("each player exiles a card from their graveyard") `last_effect_count`
+    /// is only the last player's count, while the trigger event counted every
+    /// player's cards. With no owned amount the existing cascade is unchanged.
+    #[test]
+    fn event_context_amount_inside_reflexive_scope_reads_the_owned_event_count() {
+        let mut state = GameState::new_two_player(42);
+        state.last_effect_count = Some(1);
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        };
+        let read = |state: &GameState| resolve_quantity(state, &expr, PlayerId(0), ObjectId(1));
+
+        assert_eq!(
+            with_reflexive_resolution_scope(None, || read(&state)),
+            1,
+            "no owned amount: the cascade falls through to last_effect_count"
+        );
+        assert_eq!(
+            with_reflexive_resolution_scope(Some(2), || read(&state)),
+            2,
+            "the reflexive's owned trigger-event count outranks last_effect_count"
         );
     }
 
@@ -26494,7 +26623,7 @@ mod tests {
             "outside reflexive scope the enclosing batched trigger count wins"
         );
 
-        let inner = with_reflexive_resolution_scope(|| {
+        let inner = with_reflexive_resolution_scope(None, || {
             resolve_quantity(&state, &expr, PlayerId(0), ObjectId(1))
         });
         assert_eq!(
@@ -26538,7 +26667,7 @@ mod tests {
         );
         assert_eq!(
             with_replacement_action_scope(Some(2), || {
-                with_reflexive_resolution_scope(|| read(&state))
+                with_reflexive_resolution_scope(None, || read(&state))
             }),
             17,
             "a reflexive ability inside the action reads its own cascade"
@@ -26599,7 +26728,7 @@ mod tests {
 
         assert_eq!(
             with_replacement_action_scope(Some(2), || {
-                with_reflexive_resolution_scope(|| read(&state))
+                with_reflexive_resolution_scope(None, || read(&state))
             }),
             17,
             "a reflexive ability inside the action reads its own cascade"

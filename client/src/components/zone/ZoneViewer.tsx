@@ -66,7 +66,7 @@ export function ZoneViewer({
   const waitingFor = useGameStore((s) => s.waitingFor);
   const dispatch = useGameStore((s) => s.dispatch);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
-  const inspectObject = useUiStore((s) => s.inspectObject);
+  const dismissPreview = useUiStore((s) => s.dismissPreview);
   const setPendingAbilityChoice = useUiStore((s) => s.setPendingAbilityChoice);
   const openDebugContextMenu = useUiStore((s) => s.openDebugContextMenu);
   const debugInteractionMode = useUiStore((s) => s.debugInteractionMode);
@@ -120,7 +120,9 @@ export function ZoneViewer({
       // immediately and the focused pile may disappear only when the engine's
       // later snapshot removes its final card.
       onPrepareActionClose?.();
-      inspectObject(null);
+      // The viewer unmounts with the cast, so no leave will follow: close at once,
+      // even while a refusal holds hover previews back.
+      dismissPreview();
       const auto = resolveSingleActionDispatch(actions, target);
       if (auto) {
         dispatch(auto);
@@ -129,7 +131,7 @@ export function ZoneViewer({
       }
       onClose();
     },
-    [dispatch, inspectObject, onClose, onPrepareActionClose, setPendingAbilityChoice],
+    [dispatch, dismissPreview, onClose, onPrepareActionClose, setPendingAbilityChoice],
   );
 
   const zoneLabel = t(ZONE_TITLE_KEYS[zone]);
