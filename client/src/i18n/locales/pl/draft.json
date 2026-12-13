@@ -250,6 +250,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Talia {{count}}",
     "locked": "Wybór w toku.",
     "shell": { "label": "Obszar budowy talii", "show": "Pokaż obszar budowy talii", "hide": "Ukryj obszar budowy talii", "title": "Zbuduj talię" },
     "view": { "label": "Widok obszaru", "board": "Plansza", "compact": "Kompaktowy" },

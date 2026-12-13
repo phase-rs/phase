@@ -250,6 +250,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Deck {{count}}",
     "locked": "Pick läuft.",
     "shell": { "label": "Deck-Arbeitsbereich", "show": "Deck-Arbeitsbereich anzeigen", "hide": "Deck-Arbeitsbereich ausblenden", "title": "Deck bauen" },
     "view": { "label": "Arbeitsbereichsansicht", "board": "Board", "compact": "Kompakt" },

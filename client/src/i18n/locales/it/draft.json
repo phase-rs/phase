@@ -250,6 +250,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Mazzo {{count}}",
     "locked": "Scelta in corso.",
     "shell": { "label": "Area di costruzione", "show": "Mostra area di costruzione", "hide": "Nascondi area di costruzione", "title": "Costruisci il mazzo" },
     "view": { "label": "Vista dell'area", "board": "Tabellone", "compact": "Compatta" },

@@ -117,10 +117,8 @@ async function drag(page: Page, source: Locator, target: Locator) {
   }, inset);
 
   const activation = source.locator(":scope > button");
+  expect(await hitPoint(target, 24), "Drop surface must be hit-testable before scrolling").not.toBeNull();
   await activation.scrollIntoViewIfNeeded();
-  if (!await hitPoint(target, 24)) {
-    await target.evaluate((element) => element.scrollIntoView({ block: "nearest", inline: "nearest" }));
-  }
   const from = await hitPoint(activation, 6);
   const to = await hitPoint(target, 24);
   if (!from || !to) throw new Error("Workspace drag requires a visible source and drop point");
@@ -141,6 +139,7 @@ async function addForests(page: Page, count: number) {
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {
   test(`${mode} builds from an empty desktop Deck by exact copy`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
     await startBuilder(page, mode, "mouse");
     const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
     const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
@@ -149,13 +148,13 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
     const id = await card.getAttribute("data-instance-id");
     const exact = `[data-instance-id="${id}"]`;
     await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
-    await card.locator("button").click({ position: { x: 12, y: 6 } });
-    await expect(deck.locator(exact)).toBeVisible();
-    await deck.locator(exact).locator("button").click({ position: { x: 12, y: 6 } });
-    await expect(pool.locator(exact)).toBeVisible();
     await drag(page, pool.locator(exact), deck.locator("[data-card-area]").first());
     await expect(deck.locator(exact)).toBeVisible();
     await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
+    await expect(pool.locator(exact)).toBeVisible();
+    await card.locator("button").click({ position: { x: 12, y: 6 } });
+    await expect(deck.locator(exact)).toBeVisible();
+    await deck.locator(exact).locator("button").click({ position: { x: 12, y: 6 } });
     await expect(pool.locator(exact)).toBeVisible();
     const spell = pool.locator("[data-instance-id]").filter({ hasNot: page.getByRole("img", { name: NONBASIC }) }).first();
     const spellId = await spell.getAttribute("data-instance-id");
@@ -257,6 +256,58 @@ for (const { orientation, viewport } of [
       await expect(count(1)).toBeInViewport({ ratio: 1 });
       if (orientation === "portrait") await expect(count(1)).toHaveAttribute("aria-expanded", "true");
       await expect(deck.locator(`[data-instance-id="${id}"]`)).toBeVisible();
+    });
+  });
+}
+
+for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }]) {
+  test.describe(`phone pod draft at ${viewport.width}px`, () => {
+    test.use({ viewport, hasTouch: true, isMobile: true });
+
+    test("host chrome and pick dock each own their touch targets", async ({ page }) => {
+      await serveDraftData(page);
+      // The local host and bot seats run the real draft. Stub the signaling
+      // handshake so the test doesn't depend on a public PeerJS server.
+      await page.routeWebSocket(/peerjs/, (socket) => {
+        socket.send(JSON.stringify({ type: "OPEN" }));
+        socket.onMessage(() => {});
+      });
+      await page.route("**/turn-credentials", (route) => route.fulfill({
+        headers: { "access-control-allow-origin": "*" },
+        json: { iceServers: [{ urls: "turn:proof.invalid:3478", username: "proof", credential: "proof" }] },
+      }));
+      await page.goto("/draft-pod");
+      await page.getByRole("button", { name: /^Host a Pod/ }).tap();
+      await page.getByPlaceholder("Enter your name...").fill("Draft host");
+      const listInLobby = page.getByRole("checkbox", { name: "List in lobby" });
+      await listInLobby.uncheck();
+      await page.getByRole("button", { name: `Add a pack of ${SET_NAME}` }).tap();
+      await page.getByRole("button", { name: "Create Pod", exact: true }).tap();
+      await expect(page.getByRole("checkbox", { name: "Fill empty seats with bots" })).toBeChecked();
+      await page.getByRole("button", { name: "Start Draft", exact: true }).tap();
+
+      const top = page.locator("[data-shell-top-row]");
+      await page.locator("[data-pack-card-activation]").first().tap();
+      const dock = page.locator("[data-mobile-pick-dock]");
+      await expect(top.getByRole("button", { name: "Enter fullscreen" })).toBeVisible();
+      const targets = [
+        top.getByRole("link", { name: "Home", exact: true }),
+        top.getByRole("button", { name: "Pod Draft in Progress" }),
+        top.getByRole("button", { name: "Pause Draft", exact: true }),
+        top.getByRole("button", { name: "End Draft", exact: true }),
+        top.getByRole("button", { name: "Enter fullscreen" }),
+        dock.getByRole("button", { name: "Pool", exact: true }),
+        dock.getByRole("button", { name: "Deck", exact: true }),
+      ];
+      for (const target of targets) {
+        await expect(target).toBeEnabled();
+        await expect.poll(() => target.evaluate((element) => {
+          const { left, top, width, height } = element.getBoundingClientRect();
+          return [0.1, 0.5, 0.9].every((x) => [0.1, 0.5, 0.9].every((y) =>
+            element.contains(document.elementFromPoint(left + x * width, top + y * height)),
+          ));
+        })).toBe(true);
+      }
     });
   });
 }

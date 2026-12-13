@@ -1164,6 +1164,7 @@ function WorkspaceDeckBuilder({
     </p>
   );
   const tabletPortraitDeckBar = poolChangesEnabled && responsiveLayout === "tablet-portrait";
+  const desktopDeckRail = poolChangesEnabled && responsiveLayout === "desktop";
   const workspaceBoard = (
     <DraftWorkspace
       pool={pool}
@@ -1172,7 +1173,7 @@ function WorkspaceDeckBuilder({
       preferences={preferences}
       interactionLocked={interactionLocked}
       dragController={dragController}
-      deckControls={desktopDeckControls}
+      deckControls={desktopDeckRail ? undefined : desktopDeckControls}
       compactDeckControls={<>{compactLandControls}{exportControl}</>}
       responsiveLayout={responsiveLayout}
       responsiveContext="builder"
@@ -1190,11 +1191,12 @@ function WorkspaceDeckBuilder({
         <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} compact />
       )}
       deckSummary={<>
-        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />}
         {deckNames.length === 0 && <p className="px-2 text-xs text-fg-muted">{t("limitedDeck.emptyDeckHint")}</p>}
         {clearFeedback}
-        {!tabletLayout && desktopSubmitControl}
         {!tabletLayout && <ManaCurve pool={pool} cards={spellNames} colorDistribution={colorDistribution} presentation="compact" />}
+        {desktopDeckRail && desktopDeckControls}
+        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} />}
+        {!tabletLayout && desktopSubmitControl}
       </>}
       onWorkspaceChange={handleWorkspaceChange}
       onPreferencesChange={onPreferencesChange}

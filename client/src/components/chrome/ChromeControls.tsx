@@ -17,7 +17,7 @@ interface ChromeControlsProps {
   onSettingsOpenChange?: (open: boolean) => void;
   hideVolume?: boolean;
   hideLanguage?: boolean;
-  fullscreenInTopRow?: boolean;
+  inDraftTopRow?: boolean;
   /** Shared launcher authority when settings state is owned by an ancestor. */
   settingsReturnFocusRef?: RefObject<HTMLButtonElement | null>;
 }
@@ -51,7 +51,7 @@ export function ChromeControls({
   onSettingsOpenChange,
   hideVolume = false,
   hideLanguage = false,
-  fullscreenInTopRow = false,
+  inDraftTopRow = false,
   settingsReturnFocusRef,
 }: ChromeControlsProps) {
   const { t } = useTranslation();
@@ -75,9 +75,11 @@ export function ChromeControls({
 
   return (
     <>
-      {/* Keep fullscreen clear of the phone draft action docks. */}
-      <div className="fixed right-4 top-[calc(env(safe-area-inset-top)+1rem)] z-40 flex gap-2">
-        {fullscreenInTopRow && <FullscreenButton variant="chrome" />}
+      <div className={inDraftTopRow
+        ? "pointer-events-auto relative z-10 ml-auto flex shrink-0 gap-2"
+        : "fixed right-4 top-[calc(env(safe-area-inset-top)+1rem)] z-40 flex gap-2"}
+      >
+        {inDraftTopRow && <FullscreenButton variant="chrome" />}
         {!hideVolume && <VolumeControl variant="chrome" />}
         <AccountControl />
         {!hideLanguage && (
@@ -112,7 +114,7 @@ export function ChromeControls({
         </motion.button>
       </div>
 
-      {!fullscreenInTopRow && (
+      {!inDraftTopRow && (
         <div className="fixed right-4 bottom-[calc(env(safe-area-inset-bottom)+1rem)] z-40">
           <FullscreenButton variant="chrome" />
         </div>

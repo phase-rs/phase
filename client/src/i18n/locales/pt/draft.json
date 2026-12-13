@@ -250,6 +250,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Deck {{count}}",
     "locked": "Escolha em andamento.",
     "shell": { "label": "Área de construção", "show": "Mostrar área de construção", "hide": "Ocultar área de construção", "title": "Monte seu deck" },
     "view": { "label": "Visualização da área", "board": "Tabuleiro", "compact": "Compacta" },

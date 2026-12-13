@@ -250,6 +250,7 @@
     }
   },
   "workspace": {
+    "deckBar": "Deck {{count}}",
     "locked": "Choix en cours.",
     "shell": { "label": "Espace de construction", "show": "Afficher l’espace de construction", "hide": "Masquer l’espace de construction", "title": "Construisez votre deck" },
     "view": { "label": "Vue de l'espace", "board": "Plateau", "compact": "Compacte" },

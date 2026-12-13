@@ -719,6 +719,7 @@
     "yourTurn": "轮到你 — 牌堆 {{index}}"
   },
   "workspace": {
+    "deckBar": "套牌（{{count}}）",
     "announcement": {
       "columnRemoved": "已移除列 {{column}} 并重建牌板。",
       "moved": "已将 {{card}} 移到 {{zone}}，列 {{column}}，位置 {{position}}。"

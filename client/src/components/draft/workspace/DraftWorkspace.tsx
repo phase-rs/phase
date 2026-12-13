@@ -925,8 +925,9 @@ export function DraftWorkspace({
           <h2 className="px-2 pt-2 font-display text-sm font-semibold text-fg">
             {t("workspace.count.deck", { count: counts.deck })}
           </h2>
-          {deckSummary}
+          {landscapeBuilder && deckSummary}
           {deck}
+          {desktopWorkspace && deckSummary}
         </div>
       )}
     </div>

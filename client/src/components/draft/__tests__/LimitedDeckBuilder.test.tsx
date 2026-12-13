@@ -844,6 +844,11 @@ describe("LimitedDeckBuilder", () => {
     const deckStatus = deckRail.querySelector("[data-deck-status]")!;
     const submit = within(deckRail).getByRole("button", { name: "Submit Deck" });
     expect(deckRail).toContainElement(deckControls);
+    const cardArea = deckRail.querySelector("[data-card-area]")!;
+    const curve = deckRail.querySelector("[data-mana-curve]")!;
+    expect(cardArea.compareDocumentPosition(curve) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(curve.compareDocumentPosition(deckControls) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(deckControls.compareDocumentPosition(deckStatus) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await waitFor(() => expect(submit).toHaveClass("w-full", "bg-emerald-950/56"));
     expect(within(deckControls).getByRole("button", { name: "Suggest Deck" }))
       .toHaveClass("bg-emerald-950/56");

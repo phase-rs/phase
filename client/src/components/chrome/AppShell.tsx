@@ -64,6 +64,18 @@ export function AppShell() {
     changelog.openAndLoad();
   };
 
+  const chromeControls = (
+    <ChromeControls
+      settingsOpen={settingsTab !== null}
+      settingsInitialTab={settingsTab ?? undefined}
+      onSettingsOpenChange={(open) => setSettingsTab(open ? "gameplay" : null)}
+      settingsReturnFocusRef={settingsReturnFocusRef}
+      hideVolume={phoneDraftChrome}
+      hideLanguage={phoneDraftChrome}
+      inDraftTopRow={phoneDraftChrome}
+    />
+  );
+
   return (
     <ShellProvider value={true}>
       <DraftShellChromeProvider value={setDraftChromeConfig}>
@@ -99,11 +111,10 @@ export function AppShell() {
             />
           )}
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-            {/* Sticky top chrome row: hosts the social strip and reserves the
-                vertical band the fixed top-right ChromeControls occupy (44px
-                mobile / 56px desktop), so page content clears both. */}
+            {/* Phone draft actions and chrome share the sticky row and wrap
+                together. Other modes reserve room for the fixed controls. */}
             <div data-shell-top-row className={phoneDraftChrome
-              ? "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] items-center gap-2 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
+              ? "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+52px)] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-2 pb-1 pt-[calc(env(safe-area-inset-top)+1rem)]"
               : "pointer-events-none sticky top-0 z-30 flex min-h-[calc(env(safe-area-inset-top)+44px)] items-center px-2 pb-1 pt-[calc(env(safe-area-inset-top)+0.5rem)] min-[820px]:min-h-[calc(env(safe-area-inset-top)+56px)] min-[820px]:px-4 min-[820px]:pt-[calc(env(safe-area-inset-top)+0.75rem)]"}
             >
               {draftTopRowChrome && (
@@ -150,6 +161,7 @@ export function AppShell() {
                   ))}
                 </>
               )}
+              {phoneDraftChrome && chromeControls}
               {responsiveDraftChrome && showProgress ? (
                 <div
                   data-shell-draft-steps
@@ -190,15 +202,7 @@ export function AppShell() {
         </div>
 
         {!phoneDraftChrome && <TabBar onWhatsNew={openWhatsNew} hasUnread={changelog.hasUnread} />}
-        <ChromeControls
-          settingsOpen={settingsTab !== null}
-          settingsInitialTab={settingsTab ?? undefined}
-          onSettingsOpenChange={(open) => setSettingsTab(open ? "gameplay" : null)}
-          settingsReturnFocusRef={settingsReturnFocusRef}
-          hideVolume={phoneDraftChrome}
-          hideLanguage={phoneDraftChrome}
-          fullscreenInTopRow={phoneDraftChrome}
-        />
+        {!phoneDraftChrome && chromeControls}
 
         {whatsNewOpen && (
           <WhatsNewModal
