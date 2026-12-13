@@ -140,8 +140,6 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
-  /** The art the card already shows, so the zoom can draw it before its own loads. */
-  artSrc?: string;
   /** The game session the inspection of this card began in. */
   sessionGeneration: number;
 }
@@ -197,6 +195,9 @@ export function CardPreview({
   const [measuredHandOrigin, setMeasuredHandOrigin] = useState<{
     objectId: number;
     origin: HandPreviewOrigin | null;
+    /** The hand card's loaded art. A zoom with no origin to grow from (a tablet
+     *  long press, which fades in) draws it too. */
+    artSrc?: string;
   } | null>(null);
   // An in-place import keeps the inspection open on a reused id, so the session is
   // taken when the inspected card changes, not each time it is measured again.
@@ -229,8 +230,8 @@ export function CardPreview({
           objectId: handSourceObjectId,
           sessionGeneration: inspectionRef.current.generation,
           ...heldSourceOrigin,
-          artSrc,
         },
+        artSrc,
       });
       return;
     }
@@ -247,7 +248,7 @@ export function CardPreview({
       || source?.closest("[data-hand-peek]")?.matches(":hover")
       || source?.dataset.handTouchActive === "true";
     if (!source || !isActiveHandSource) {
-      setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null });
+      setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null, artSrc });
       return;
     }
 
@@ -261,9 +262,9 @@ export function CardPreview({
         centerX: rect.left + rect.width / 2,
         rotation: Number.isFinite(rotation) ? rotation : 0,
         width: source.offsetWidth || rect.width,
-        artSrc,
         sessionGeneration: inspectionRef.current.generation,
       },
+      artSrc,
     });
   }, [cardName, handSourceObjectId, heldSourceOrigin]);
 
@@ -332,6 +333,7 @@ export function CardPreview({
           onDismiss={onDismiss}
           mobileLayout={mobileLayout}
           handOrigin={handOrigin}
+          handArtSrc={measuredHandOrigin?.objectId === handSourceObjectId ? measuredHandOrigin?.artSrc : undefined}
           mobileHandGesture={mobileHandGesture}
         />
       ) : null}
@@ -415,6 +417,7 @@ function CardPreviewInner({
   onDismiss,
   mobileLayout,
   handOrigin,
+  handArtSrc,
   mobileHandGesture,
 }: {
   cardName: string;
@@ -430,6 +433,7 @@ function CardPreviewInner({
   onDismiss?: () => void;
   mobileLayout?: "modal" | "compact";
   handOrigin: HandPreviewOrigin | null;
+  handArtSrc?: string;
   mobileHandGesture: MobileHandGesture | null;
 }) {
   const { t } = useTranslation("game");
@@ -1235,7 +1239,7 @@ function CardPreviewInner({
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
-            underlaySrc={showOtherFace ? undefined : handOrigin?.artSrc}
+            underlaySrc={showOtherFace ? undefined : handArtSrc}
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))

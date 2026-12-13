@@ -203,7 +203,10 @@ describe("CardPreview touch hold", () => {
     expect(faceBox(container).width).toBeCloseTo(held, 5);
   });
 
-  it("draws the hand card's loaded art behind the growing face", () => {
+  it.each([
+    { name: "a phone scrub, which grows from the card", touchActive: true },
+    { name: "a tablet long press, which fades in", touchActive: false },
+  ])("draws the hand card's loaded art behind the face for $name", ({ touchActive }) => {
     setViewport(390, 844);
     const object = cardIn("Hand");
     loadCard(object);
@@ -211,7 +214,7 @@ describe("CardPreview touch hold", () => {
     const source = document.createElement("div");
     source.dataset.handCard = "";
     source.dataset.objectId = String(object.id);
-    source.dataset.handTouchActive = "true";
+    if (touchActive) source.dataset.handTouchActive = "true";
     source.innerHTML = '<div data-hand-card-face><img src="small-art.png"></div>';
     document.body.appendChild(source);
 
