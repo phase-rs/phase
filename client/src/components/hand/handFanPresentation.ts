@@ -246,10 +246,10 @@ export function handDropZone(
   peek: number,
   /** How far an expanded slim hand lifts its cards above their resting spot. */
   raise = 0,
-  /** Where a drag that has not risen far enough to play is now. The card was
-   *  grabbed on its face, which a hover or selection lifts above the band, so
-   *  a sideways drag up there is still inside the hand. */
-  heldAt = Infinity,
+  /** The highest a drag may wander and still be a sideways one: just above where
+   *  the card was grabbed (`handDragCeiling`). A hover or selection lifts the
+   *  face above the band, so a grab up there has to stay inside the hand. */
+  ceiling = Infinity,
 ): { left: number; right: number; top: number; bottom: number } {
   return {
     left: bounds.left,
@@ -258,9 +258,16 @@ export function handDropZone(
     // box instead of letting the band start above it. The raise is applied
     // after that clamp, so the band reaches the lifted cards even when the
     // resting peek already covers the whole box.
-    top: slimBar ? Math.min(heldAt, Math.max(bounds.top, bounds.bottom - peek) - raise) : bounds.top,
+    top: slimBar ? Math.min(ceiling, Math.max(bounds.top, bounds.bottom - peek) - raise) : bounds.top,
     bottom: bounds.bottom,
   };
+}
+
+/** How far a sideways drag may drift upward from its grab point. */
+const HAND_SIDEWAYS_DRIFT_PX = 32;
+
+export function handDragCeiling(pointY: number, offsetY: number): number {
+  return pointY - offsetY - HAND_SIDEWAYS_DRIFT_PX;
 }
 
 /** Whether a drag point is over the hand's visible band. */

@@ -180,6 +180,17 @@ describe("slim hand drag band", () => {
     );
   });
 
+  it("does not reorder a drag that rose off the hand, short of a play", () => {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+
+    // Grabbed at y 550, released 50px higher: off the fan, so nothing is sent.
+    drag(HAND[0], pan(500, 500, -50));
+
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
   it("still casts a release above the resting peek while the hand is collapsed", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);

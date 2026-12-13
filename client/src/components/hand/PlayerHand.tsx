@@ -51,6 +51,7 @@ import { CompanionFanCard } from "./CompanionFanCard.tsx";
 import { HandFanCardLayer } from "./HandFanCardLayer.tsx";
 import {
   HAND_CARD_HEIGHT_SCALE,
+  handDragCeiling,
   handDropZone,
   handFanGeometry,
   handFanVerticalMetrics,
@@ -447,7 +448,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       const insideHand = insideHandDropZone(
         handDropZone(
           bounds, slimBar, peekMetrics.peek, -fanRaise,
-          info.offset.y >= HAND_PLAY_THRESHOLD_PX ? info.point.y : undefined,
+          handDragCeiling(info.point.y, info.offset.y),
         ),
         info.point.x,
         info.point.y,
@@ -488,7 +489,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
         && insideHandDropZone(
           handDropZone(
             bounds, slimBar, peekMetrics.peek, -fanRaise,
-            offset.y >= HAND_PLAY_THRESHOLD_PX ? point.y : undefined,
+            handDragCeiling(point.y, offset.y),
           ),
           point.x,
           point.y,
@@ -1170,21 +1171,11 @@ const HandCard = memo(function HandCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
-  // A hold this card owns cannot outlive it: a cast, a hide-filter or a
-  // breakpoint change unmounts the card while the finger is still down, and the
-  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
-  // re-targets the layer's hold surface, so the hold ends then too rather than
-  // waiting for a gesture the old surface no longer receives.
-  useEffect(() => () => {
-    if (useUiStore.getState().touchHoldObjectId === objectId) {
-      useUiStore.getState().dismissPreview();
-    }
-  }, [objectId, slimBar, isMobile]);
   // Touch tablets at the slim-bar breakpoint use this generic long press (the
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
   // centred view as that hook and closes when it lifts; a mouse hold keeps
   // today's sticky preview untouched.
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
+  const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       if (pointerType !== "mouse") beginTouchHold(objectId);
       // A deliberate request: it waits out a refusal instead of being dropped.
@@ -1199,6 +1190,17 @@ const HandCard = memo(function HandCard({
       },
     },
   );
+  // A hold this card owns cannot outlive it: a cast, a hide-filter or a
+  // breakpoint change unmounts the card while the finger is still down, and the
+  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
+  // re-targets the layer's hold surface, so the hold ends then too rather than
+  // waiting for a gesture the old surface no longer receives.
+  useEffect(() => () => {
+    cancelLongPress();
+    if (useUiStore.getState().touchHoldObjectId === objectId) {
+      useUiStore.getState().dismissPreview();
+    }
+  }, [objectId, slimBar, isMobile, cancelLongPress]);
 
   // The open chooser's ring replaces the playable glow and selection ring: all
   // three are cyan, and the ring is the one that says "this card is asking".
@@ -1562,19 +1564,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
   const dismissPreview = useUiStore((s) => s.dismissPreview);
-  // A hold this card owns cannot outlive it: a cast, a hide-filter or a
-  // breakpoint change unmounts the card while the finger is still down, and the
-  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
-  // re-targets the layer's hold surface, so the hold ends then too rather than
-  // waiting for a gesture the old surface no longer receives.
-  useEffect(() => () => {
-    if (useUiStore.getState().touchHoldObjectId === objectId) {
-      useUiStore.getState().dismissPreview();
-    }
-  }, [objectId, slimBar, isMobile]);
   // A touch hold on a castable exile/graveyard wing gets the same centred view
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
+  const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       if (pointerType !== "mouse") beginTouchHold(objectId);
       // A deliberate request: it waits out a refusal instead of being dropped.
@@ -1589,6 +1581,17 @@ const ZoneFanCard = memo(function ZoneFanCard({
       },
     },
   );
+  // A hold this card owns cannot outlive it: a cast, a hide-filter or a
+  // breakpoint change unmounts the card while the finger is still down, and the
+  // centred view would stay up with no owner left to clear it. A `slimBar` or `isMobile` flip
+  // re-targets the layer's hold surface, so the hold ends then too rather than
+  // waiting for a gesture the old surface no longer receives.
+  useEffect(() => () => {
+    cancelLongPress();
+    if (useUiStore.getState().touchHoldObjectId === objectId) {
+      useUiStore.getState().dismissPreview();
+    }
+  }, [objectId, slimBar, isMobile, cancelLongPress]);
   const flightHidden = useFlightVeil(objectId);
   const choosing = useAbilityChoiceRing(objectId);
   const [dragging, setWingDragging] = useState(false);

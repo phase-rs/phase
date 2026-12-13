@@ -153,5 +153,8 @@ export function useLongPress(
       onContextMenu,
     },
     firedRef,
+    /** Drops a press still waiting on its delay, for a surface that stops
+     *  delivering its events without unmounting. */
+    cancel: clear,
   };
 }
