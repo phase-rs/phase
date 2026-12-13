@@ -245,7 +245,13 @@ fn recipient_scoped_infect_changes_only_the_matching_players_damage_result() {
         )
         .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{R}"))
         .id();
-    // A recipient-scoped infect rule exercises the typed mode directly.
+    // Synthetic fixture: no supported printed card yet produces a
+    // recipient-scoped infect static. The nearest printed analogues are
+    // Everlasting Torment (the same mode, global wither) and Phyrexian Unlife
+    // ("all damage is dealt to you as though its source had infect", deferred
+    // because its loss protection needs its own fix). Scoping the rule to P1
+    // is the only way to give the same source different results for two
+    // recipients, which is what this test pins.
     scenario
         .add_enchantment_from_oracle(P1, "Scoped damage rule", "")
         .with_static_definition(
