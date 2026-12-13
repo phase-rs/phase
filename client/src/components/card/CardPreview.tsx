@@ -1008,13 +1008,23 @@ function CardPreviewInner({
   // its replacement is visible and pops back after it has faded.
   const fadesInPlace = animatePreview && !movePreview;
   const [fadeSettled, setFadeSettled] = useState(false);
+  const desktopDrag = useUiStore((s) => handPreview && s.isDragging);
+  const [exitInterrupted, setExitInterrupted] = useState(false);
+  const hideExit = !isPresent && (desktopDrag || exitInterrupted);
+  // An exit variant only picks its destination once. If a drag begins during
+  // that trip, stop painting the copy immediately. Keep it hidden even if the
+  // drag ends before Motion finishes removing it.
+  useLayoutEffect(() => {
+    if (isPresent) setExitInterrupted(false);
+    else if (desktopDrag) setExitInterrupted(true);
+  }, [desktopDrag, isPresent]);
   // Layout effects, like the geometry reset above: claim and release land in the
   // same commit as the zoom, so no frame shows the source card at the zoom's new
   // position, or neither the card nor the zoom. Re-runs when the store's owner
   // changes, so a zoom that is brought back (same key) re-claims after a release.
   useLayoutEffect(() => {
     const token = handZoomToken.current!;
-    if (handZoomSourceId == null || handZoomGeneration == null) {
+    if (hideExit || handZoomSourceId == null || handZoomGeneration == null) {
       releaseHandZoomSource(token);
       return;
     }
@@ -1035,7 +1045,7 @@ function CardPreviewInner({
     ) {
       claimHandZoomSource(handZoomSourceId, token, handZoomGeneration);
     }
-  }, [handZoomSourceId, handZoomGeneration, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
+  }, [hideExit, handZoomSourceId, handZoomGeneration, handZoomOwner, isPresent, fadesInPlace, fadeSettled, claimHandZoomSource, releaseHandZoomSource]);
   // A zoom brought back while it is leaving (same key) is put back by framer at
   // its `initial` pose, which is invisible, and the effect that grows it in does
   // not run again when nothing it reads has changed. Grow it in again here. This
@@ -1086,7 +1096,7 @@ function CardPreviewInner({
     <motion.div
       ref={previewRef}
       className="fixed z-[100] pointer-events-none drop-shadow-[0_22px_28px_rgba(0,0,0,0.62)]"
-      style={{ ...style, transformOrigin }}
+      style={{ ...style, transformOrigin, visibility: hideExit ? "hidden" : undefined }}
       initial={
         animatePreview
           ? handPreview && movePreview

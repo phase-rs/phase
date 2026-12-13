@@ -31,7 +31,6 @@ import {
   resolveSingleActionDispatch,
 } from "../../viewmodel/cardActionChoice.ts";
 import { HAND_PLAY_THRESHOLD_PX, decideCardRelease, type CardRelease } from "../../game/cardGesture/release.ts";
-import type { CardPhase } from "../../game/cardGesture/state.ts";
 import {
   computeHandInsertionSlot,
   computeHandInsertionMarker,
@@ -54,6 +53,7 @@ import {
   handFanGeometry,
   handFanVerticalMetrics,
   playerHandFanSizingStyle,
+  useFanCardLayer,
 } from "./handFanPresentation.ts";
 import { useHandScrubPreview } from "./useHandScrubPreview.ts";
 import { MobileHeldHandCard } from "./MobileHeldHandCard.tsx";
@@ -785,7 +785,8 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
               backFaceManaCost={obj.back_face?.mana_cost}
               unimplementedMechanics={obj.unimplemented_mechanics}
               index={i}
-              handSize={handObjects.length}
+              handSize={handSize}
+              fanIndex={k}
               insertionSlotMV={insertionSlotMV}
               draggingIndexMV={draggingIndexMV}
               gapPxMV={gapPxMV}
@@ -837,7 +838,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
                 restingY={verticalMetrics.restingY}
                 hoverY={verticalMetrics.hoverY}
                 marginLeft={j === 0 ? 0 : fan.overlap}
-                zIndex={handSize + j}
+                zIndex={k}
                 theme={ZONE_THEME.graveyard}
                 hasPriority={hasPriority}
                 isSelected={selectedCardId === obj.id}
@@ -869,7 +870,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
               restingY={verticalMetrics.restingY}
               hoverY={verticalMetrics.hoverY}
               marginLeft={0}
-              zIndex={handSize + graveyardCards.length}
+              zIndex={totalFanCards - 1}
+              slimBar={slimBar}
+              expanded={expanded}
             />
           )}
         </AnimatePresence>
@@ -883,7 +886,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
       {!isMobile && (
         <motion.div
           aria-hidden
-          // Above the dragged card (whileDrag z-9999, or `GAME_Z.handDrag` under
+          // Above the carried card (z-9999, or `GAME_Z.handDrag` under
           // the slim bar), so the drop arrow is never occluded.
           className={`pointer-events-none absolute left-0 top-0 ${slimBar ? "" : "z-[10000]"}`}
           // Pivot the tilt around the arrow's TIP (chevron point, ARROW_TIP_FRAC
@@ -940,12 +943,6 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   );
 }
 
-function fanGestureZ(phase: CardPhase, refusing: boolean, slimBar: boolean): number | undefined {
-  if (phase === "Idle") return undefined;
-  if (slimBar && (refusing || phase === "Cancelled")) return GAME_Z.handReturn;
-  return slimBar ? GAME_Z.handDrag : 9999;
-}
-
 interface HandCardProps {
   objectId: number;
   cardName: string;
@@ -957,6 +954,7 @@ interface HandCardProps {
   unimplementedMechanics?: string[];
   index: number;
   handSize: number;
+  fanIndex: number;
   insertionSlotMV: MotionValue<number>;
   draggingIndexMV: MotionValue<number>;
   gapPxMV: MotionValue<number>;
@@ -1006,6 +1004,7 @@ const HandCard = memo(function HandCard({
   unimplementedMechanics,
   index,
   handSize,
+  fanIndex,
   insertionSlotMV,
   draggingIndexMV,
   gapPxMV,
@@ -1182,18 +1181,10 @@ const HandCard = memo(function HandCard({
   // `fanGeometry` (sized by hand + wing count) so the hand stays continuous with
   // any castable wings. `index`/`handSize` remain purely for the reorder system.
 
-  // With the slim bar the card's own layer decides what the bar hides: resting
-  // cards stay below it and below a returning card, whatever the hand size,
-  // and hovering, selecting or carrying lifts this card above it. An expanded
-  // hand raises the resting cards into `GAME_Z.handLifted`'s band, because the
-  // container deliberately takes no layer of its own. `-arcOffset` cancels the
-  // fan's downward arc and 28/36 clear the bar plus the hover scale, so an
-  // active card paints whole. Below `lg` there is no bar and the old hover lift
-  // and stacking are untouched.
-  const restingZ = slimBar
-    ? Math.min((expanded ? GAME_Z.handLifted : 0) + index, GAME_Z.handReturn - 1)
-    : index;
-  const gestureZ = fanGestureZ(gesture.phase, gesture.refusing, slimBar);
+  const instantHover = !isMobile && !slimBar;
+  const layer = useFanCardLayer(gesture, {
+    position: fanIndex, slimBar, expanded, active: isSelected || lifted, instantHover,
+  });
 
   return (
     <motion.div
@@ -1213,8 +1204,9 @@ const HandCard = memo(function HandCard({
         rotate: carry.enabled ? 0 : rotation,
       }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={isMobile || slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
+      whileHover={instantHover ? { y: hoverY + arcOffset, scale: 1.08 } : undefined}
       whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
       // The deal-in stagger must not hold back a card the pointer has visited.
       transition={carry.enabled ? {
         delay: refanDelay,
@@ -1246,12 +1238,7 @@ const HandCard = memo(function HandCard({
       }`}
       style={{
         marginLeft: isMobileDragged ? 0 : marginLeft,
-        // Selected card sits above every non-selected hand card. Offset by
-        // handSize (not a fixed 20) so it still wins in a Commander-sized hand
-        // whose plain indices can exceed 20.
-        zIndex: gestureZ ?? (isSelected || lifted
-          ? (slimBar ? GAME_Z.handActive : handSize + 20)
-          : restingZ),
+        zIndex: layer.zIndex,
         visibility: flightHidden ? "hidden" : undefined,
       }}
       {...(isMobile ? {} : {
@@ -1411,11 +1398,6 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const effectiveCost = useGameStore((s) => s.spellCosts[String(objectId)]);
   const { displayCost, isReduced } = spellCostDisplay(effectiveCost, manaCost);
   const backFace = useBackFaceSpellCost(objectId, backFaceManaCost);
-  // Same slim-bar layering as the hand's own cards: resting wings stay under
-  // the bar, a hovered, selected or carried one rises above it.
-  const restingZ = slimBar
-    ? Math.min((expanded ? GAME_Z.handLifted : 0) + zIndex, GAME_Z.handReturn - 1)
-    : zIndex;
   // Over the slim bar the hand lies between the board and the bar, so a pointer
   // on its way there crosses the cards: one lifts and previews only when the
   // pointer slows or stops on it.
@@ -1456,6 +1438,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
     onCancel: onDragStop,
   });
   const roseEdge = gesture.refusing || (!hasPriority && (gesture.armed || refusalRose));
+  const layer = useFanCardLayer(gesture, {
+    position: zIndex, slimBar, expanded, active: isSelected || lifted, instantHover: !slimBar,
+  });
 
   return (
     <motion.div
@@ -1479,8 +1464,9 @@ const ZoneFanCard = memo(function ZoneFanCard({
         rotate: carry.enabled ? 0 : rotation,
       }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
+      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
       whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
       transition={carry.enabled ? { duration: 0.25, layout: { duration: 0.15, delay: 0 } } : { duration: 0 }}
       {...gesture.surface}
       onClick={(e) => {
@@ -1501,7 +1487,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       className="relative cursor-grab active:cursor-grabbing leading-[0] select-none"
       style={{
         marginLeft,
-        zIndex: fanGestureZ(gesture.phase, gesture.refusing, slimBar) ?? (lifted ? GAME_Z.handActive : restingZ),
+        zIndex: layer.zIndex,
         visibility: flightHidden ? "hidden" : undefined,
       }}
       {...longPressHandlers}

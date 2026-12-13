@@ -65,15 +65,17 @@ export function MobileHeldHandCard({ gesture, object, stormCopyCount }: MobileHe
   }, [begin, held, objectId, origin]);
 
   useLayoutEffect(() => {
-    if (!dragging || !gesture) return;
+    if (!held || !gesture) return;
     const { offsetX: x, offsetY: y, grabX = 0, grabY = 0, sourceOrigin } = gesture;
     const pointer = {
       x: sourceOrigin.centerX + grabX + x,
       y: sourceOrigin.top + sourceOrigin.height / 2 + grabY + y,
     };
+    // Pointerup may supply a new position. Sample it for the submitted pose,
+    // but only a live drag is allowed to light the drop surface.
     sample({ x, y }, pointer);
-    return markPlaySurface(overlayRef.current, pointer, gesture.playable && gesture.castReady);
-  }, [dragging, gesture, overlayRef, sample]);
+    if (dragging) return markPlaySurface(overlayRef.current, pointer, gesture.playable && gesture.castReady);
+  }, [dragging, gesture, held, overlayRef, sample]);
 
   useLayoutEffect(() => {
     if (!held && !animatedRefusal) release();

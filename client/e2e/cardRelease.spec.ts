@@ -38,13 +38,13 @@ function handObject(id: number, owner: number, key: string) {
   };
 }
 
-function handState(seats: number) {
+function handState(seats: number, localHand: readonly string[]) {
   const objects: Record<number, ReturnType<typeof handObject>> = {};
   const hands: number[][] = [];
   let next = 1;
   for (let seat = 0; seat < seats; seat++) {
     hands[seat] = [];
-    for (const key of seat === 0 ? HAND : ["island", "forest", "island"]) {
+    for (const key of seat === 0 ? localHand : ["island", "forest", "island"]) {
       objects[next] = handObject(next, seat, key);
       hands[seat].push(next++);
     }
@@ -60,7 +60,7 @@ function handState(seats: number) {
   };
 }
 
-async function loadHand(page: Page, seats: number) {
+async function loadHand(page: Page, seats: number, localHand = HAND) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -77,7 +77,7 @@ async function loadHand(page: Page, seats: number) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   // Sandbox tooltips can sit over the hand; they appear one after another.
@@ -85,7 +85,7 @@ async function loadHand(page: Page, seats: number) {
     await page.waitForTimeout(400);
     await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1000 }).catch(() => undefined);
   }
-  await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+  await expect(page.locator("[data-hand-card]")).toHaveCount(localHand.length);
 }
 
 /** Hand object ids, left to right, as shown. */
@@ -263,31 +263,105 @@ test.describe("desktop card return while the pointer stays at the drop point", (
   });
 });
 
-test("4-player 4K: a refused hand card returns between the fan and the slim bar", async ({ page }) => {
+test("short desktop: the carried hand card paints above a selected higher-index card", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 490 });
+  await loadHand(page, 2, new Array<string>(12).fill("forest"));
+  await expect(page.locator("[data-player-bar-slot]")).toHaveCount(0);
+  const ids = await shownHand(page);
+  const [leftId, rightId] = [ids[4], ids[7]];
+  const left = page.locator(`[data-hand-card][data-object-id="${leftId}"]`);
+  const right = page.locator(`[data-hand-card][data-object-id="${rightId}"]`);
+  const pick = await pointOn(page, rightId);
+  await page.mouse.click(pick.x, pick.y);
+  const from = await pointOn(page, leftId);
+  await page.mouse.move(from.x, from.y);
+  const home = await restingBox(page, leftId);
+  const destination = (await right.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(destination.x + destination.width * 0.45, from.y - 12, { steps: 12 });
+  await expect.poll(() => left.evaluate((el, { rightId, x }) => {
+    const other = document.querySelector(`[data-hand-card][data-object-id="${rightId}"]`)!;
+    const a = el.getBoundingClientRect(), b = other.getBoundingClientRect();
+    if (a.x - x < 15) return false;
+    const liftedFace = el.querySelector("[data-hand-card-face]")!;
+    const selectedFace = other.querySelector("[data-hand-card-face]")!;
+    const start = Math.max(a.left, b.left, 0);
+    const end = Math.min(a.right, b.right, innerWidth);
+    const bottom = Math.min(a.bottom, b.bottom, innerHeight);
+    for (let y = Math.max(a.top, b.top, 0) + 4; y < bottom - 4; y += 8) {
+      for (let x = start + 4; x < end - 4; x += 8) {
+        const layers = document.elementsFromPoint(x, y);
+        const carried = layers.findIndex((node) => liftedFace.contains(node));
+        const selected = layers.findIndex((node) => selectedFace.contains(node));
+        if (carried >= 0 && selected >= 0) return carried < selected;
+      }
+    }
+    return false;
+  }, { rightId, x: home.x })).toBe(true);
+  await page.mouse.up();
+});
+
+test("4-player 4K: the moving return paints above the fan but below the overlapping slim bar", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadHand(page, 4);
   const [, , spell] = await shownHand(page);
   const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
-  const bar = page.locator("[data-player-bar-slot]");
-  await expect(bar).toBeVisible();
-  const barLayer = await bar.evaluate((el) => Number(getComputedStyle(el).zIndex));
+  await expect(page.locator("[data-player-bar-slot] [data-player-bar-layout]")).toBeVisible();
   const before = await restingBox(page, spell);
   const from = await pointOn(page, spell);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x, from.y - 900, { steps: 12 });
-  await expect.poll(() => card.evaluate((el) => Number(getComputedStyle(el).zIndex))).toBeGreaterThan(barLayer);
+  await expect.poll(async () => before.y - (await card.boundingBox())!.y).toBeGreaterThan(500);
+
+  const frames = await card.evaluateHandle((el, homeY) => {
+    const bar = document.querySelector("[data-player-bar-slot] [data-player-bar-layout]")!;
+    const face = el.querySelector("[data-hand-card-face]")!;
+    const seen = { overlappingBar: false, overlappingFan: false, wrongOrder: false };
+    document.addEventListener("pointerup", () => {
+      let lastY = el.getBoundingClientRect().y;
+      const deadline = performance.now() + 3000;
+      const sample = () => {
+        const y = el.getBoundingClientRect().y;
+        if (!el.isConnected || y >= homeY - 1 || performance.now() > deadline) return;
+        if (y > lastY + 0.25) {
+          const rect = face.getBoundingClientRect();
+          const right = Math.min(rect.right, innerWidth);
+          const bottom = Math.min(rect.bottom, innerHeight);
+          for (let fy = 0.1; fy < 1; fy += 0.15) {
+            for (let fx = 0.1; fx < 1; fx += 0.15) {
+              const layers = document.elementsFromPoint(
+                rect.left + (right - rect.left) * fx, rect.top + (bottom - rect.top) * fy,
+              );
+              const moving = layers.findIndex((node) => face.contains(node));
+              if (moving < 0) continue;
+              const barIndex = layers.findIndex((node) => bar.contains(node));
+              if (barIndex >= 0) {
+                seen.overlappingBar = true;
+                if (barIndex > moving) seen.wrongOrder = true;
+              }
+              const neighbor = layers.findIndex((node) => {
+                const handFace = node.closest("[data-hand-card-face]");
+                return handFace !== null && handFace !== face;
+              });
+              if (neighbor >= 0) {
+                seen.overlappingFan = true;
+                if (neighbor < moving) seen.wrongOrder = true;
+              }
+            }
+          }
+        }
+        lastY = y;
+        requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    }, { capture: true, once: true });
+    return seen;
+  }, before.y);
 
   await page.mouse.up();
-  await expect.poll(() => card.evaluate((el, { barLayer, homeY }) => {
-    const layer = Number(getComputedStyle(el).zIndex);
-    return el.querySelector('[style*="232, 160, 168"]') !== null
-      && Math.abs(el.getBoundingClientRect().y - homeY) > 3
-      && layer < barLayer
-      && Array.from(document.querySelectorAll("[data-hand-card]")).every((other) =>
-        other === el || Number(getComputedStyle(other).zIndex) < layer,
-      );
-  }, { barLayer, homeY: before.y })).toBe(true);
+  await expect.poll(async () => Math.abs((await card.boundingBox())!.y - before.y)).toBeLessThan(1);
+  expect(await frames.jsonValue()).toEqual({ overlappingBar: true, overlappingFan: true, wrongOrder: false });
 });
 
 test("short desktop: a stationary hand hover stays visible without taking the source's press", async ({ page }) => {

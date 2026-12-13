@@ -42,7 +42,7 @@ vi.mock("framer-motion", async (importOriginal) => {
     "dragConstraints", "dragElastic", "dragMomentum", "dragPropagation",
     "dragSnapToOrigin", "dragControls", "dragListener", "onDragStart", "onDrag", "onDragEnd",
     "onDirectionLock", "onDragTransitionEnd", "viewport", "transformTemplate",
-    "custom", "inherit", "variants", "onAnimationComplete",
+    "custom", "inherit", "variants", "onAnimationComplete", "onHoverStart", "onHoverEnd",
   ]);
 
   /** Resolve MotionValues and drop transform shortcuts a plain element cannot render. */
@@ -135,6 +135,7 @@ vi.mock("../../../hooks/useEngineCardData.ts", async (importOriginal) => ({
 
 import { AdapterError, AdapterErrorCode, type CompanionInfo, type GameAction, type GameObject, type GameState } from "../../../adapter/types.ts";
 import { UNPLAYABLE_ROSE_EDGE, UNPLAYABLE_ROSE_MS } from "../../../animation/unplayableCard.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { abandonPendingDispatches } from "../../../game/dispatch.ts";
 import { LONG_PRESS_DELAY_MS } from "../../../hooks/useLongPress.ts";
 import { useGameStore, nextGameSessionGeneration } from "../../../stores/gameStore.ts";
@@ -1139,7 +1140,7 @@ describe("companion surface", () => {
     used: false,
   };
 
-  function setup({ canActivate = true, overlay = false } = {}): Element {
+  function setup({ canActivate = true, overlay = false, slimBar = false, zIndex = 1 } = {}): Element {
     seed();
     useGameStore.setState({ legalActions: [{ type: "CompanionToHand" }] });
     if (overlay) useUiStore.setState({ boardChoiceLayerActive: true });
@@ -1153,11 +1154,30 @@ describe("companion surface", () => {
         restingY={0}
         hoverY={0}
         marginLeft={0}
-        zIndex={1}
+        zIndex={zIndex}
+        slimBar={slimBar}
+        expanded={false}
       />,
     );
     return container.firstElementChild!;
   }
+
+  it("keeps the trailing companion under the slim bar at rest and on refusal, but above it while held", () => {
+    vi.useFakeTimers();
+    const card = setup({ slimBar: true, zIndex: 40, canActivate: false }) as HTMLElement;
+    const rest = Number(card.style.zIndex);
+    expect(rest).toBeLessThan(GAME_Z.slimBar);
+
+    const handlers = handlersFor(card);
+    const offset = pan({ x: 0, y: -120 });
+    act(() => handlers.onDragStart(pointer("pointerdown"), pan({ x: 0, y: 0 })));
+    act(() => handlers.onDrag(pointer("pointermove"), offset));
+    expect(Number(card.style.zIndex)).toBeGreaterThan(GAME_Z.slimBar);
+    act(() => handlers.onDragEnd(pointer("pointerup"), offset));
+    expect(card.querySelector(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).not.toBeNull();
+    expect(Number(card.style.zIndex)).toBeGreaterThan(rest);
+    expect(Number(card.style.zIndex)).toBeLessThan(GAME_Z.slimBar);
+  });
 
   it.each(["zero speed", "reduced motion"])("snaps the companion fan and keeps drag scale neutral at %s", (mode) => {
     dragDouble.reducedMotion = mode === "reduced motion";

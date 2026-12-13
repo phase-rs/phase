@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as cardCarry from "../../../animation/cardCarry.ts";
+import type { CardCarry } from "../../../animation/cardCarry.ts";
 import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
 import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
@@ -155,6 +157,7 @@ afterEach(() => {
   returnMotion.shake.mockReset();
   returnMotion.glide.mockReset();
   vi.mocked(fadeUnplayableRose).mockClear();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   useUiStore.getState().dismissPreview();
   useUiStore.setState({
@@ -703,8 +706,13 @@ describe("useHandScrubPreview", () => {
     expect(useUiStore.getState().mobileHandGesture).toBeNull();
   });
 
-  it.each(["applied", "refused"] as const)("clears the drop outline but keeps the pose until a %s cast settles", async (status) => {
+  it.each(["applied", "refused"] as const)("samples the pointerup pose without the drop outline until a %s cast settles", async (status) => {
     vi.useFakeTimers();
+    const useActualCardCarry = cardCarry.useCardCarry;
+    const sample = vi.fn<CardCarry["sample"]>();
+    vi.spyOn(cardCarry, "useCardCarry").mockImplementation(function useObservedCardCarry(...args) {
+      return { ...useActualCardCarry(...args), sample };
+    });
     if (status === "refused") {
       returnMotion.shake.mockReturnValueOnce(deferredMotion());
       returnMotion.glide.mockResolvedValueOnce(undefined);
@@ -745,11 +753,14 @@ describe("useHandScrubPreview", () => {
     expect(surface).toHaveAttribute("data-play-drag-over");
     const face = document.querySelector<HTMLElement>("[data-mobile-held-card]")!;
     const { left, top } = face.style;
-    fireEvent.pointerUp(hand, { button: 0, clientX: 52, clientY: 10, isPrimary: true, pointerId: 35, pointerType: "touch" });
+    sample.mockClear();
+    // WebKit can report a new final coordinate only on pointerup.
+    fireEvent.pointerUp(hand, { button: 0, clientX: 70, clientY: 4, isPrimary: true, pointerId: 35, pointerType: "touch" });
 
     expect(onReleaseToCast).toHaveBeenCalledWith(11);
+    expect(sample).toHaveBeenCalledExactlyOnceWith({ x: 30, y: -96 }, { x: 70, y: 4 });
     expect(surface).not.toHaveAttribute("data-play-drag-over");
-    expect(face).toHaveStyle({ left, top });
+    expect(face).toHaveStyle({ left: `${parseFloat(left) + 18}px`, top: `${parseFloat(top) - 6}px` });
     expect(face).toHaveAttribute("data-mobile-held-card-state", "cast-ready");
     expect(face).toBeInTheDocument();
     expect(isCardGestureHeld(useUiStore.getState())).toBe(true);
