@@ -256,6 +256,7 @@ async function expectRefusalRose(card: Element) {
   }
   // Back in the hand: no rose edge remains on the returned card, its fan neighbours or the fan.
   expect(document.body.querySelectorAll(`[class~="${UNPLAYABLE_ROSE_EDGE}"]`)).toHaveLength(0);
+  expect(document.body.querySelectorAll('[style*="232, 160, 168"]')).toHaveLength(0);
 }
 
 function seed(overrides: {

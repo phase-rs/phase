@@ -92,18 +92,18 @@ const shownHand = (page: Page) =>
   page.locator("[data-hand-card]").evaluateAll((cards) => cards.map((c) => Number(c.getAttribute("data-object-id"))));
 
 /** A point that really lands on the given card (the fan overlaps and bars cover its lower edge). */
-async function pointOn(page: Page, id: number) {
-  const at = () => page.evaluate((objectId) => {
+async function pointOn(page: Page, id: number, from = 0.15) {
+  const at = () => page.evaluate(({ objectId, from }) => {
     const card = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`);
     if (!card) return null;
     const r = card.getBoundingClientRect();
-    for (let fy = 0.15; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
+    for (let fy = from; fy <= 0.9; fy += 0.05) for (let fx = 0.1; fx <= 0.9; fx += 0.05) {
       const x = r.left + r.width * fx, y = r.top + r.height * fy;
       if (x < 0 || y < 0 || x > innerWidth - 1 || y > innerHeight - 1) continue;
       if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) return { x, y };
     }
     return null;
-  }, id);
+  }, { objectId: id, from });
   await expect.poll(at).not.toBeNull();
   return (await at())!;
 }
@@ -273,7 +273,8 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect.poll(() => card.evaluate((el) =>
     (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
   )).toBe(true);
-  const at = await pointOn(page, forest);
+  // Only the card's top edge shows in a window this short.
+  const at = await pointOn(page, forest, 0.02);
   await page.mouse.move(at.x, at.y);
   await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");
@@ -311,6 +312,8 @@ for (const seats of [2, 4]) {
         expect(Math.abs(after.x - before.x)).toBeLessThan(3);
         expect(Math.abs(after.y - before.y)).toBeLessThan(3);
         await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+        // The faded rose edge leaves no inline shadow behind to override the card's own rings.
+        await expect(page.locator('[data-hand-card] [style*="232, 160, 168"]')).toHaveCount(0);
 
         // The flick plays the offered land.
         const land = await pointOn(page, forest);
