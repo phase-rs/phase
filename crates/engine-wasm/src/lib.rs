@@ -33,7 +33,7 @@ use engine::game::takeback::{
     TakebackResolution, TakebackVote,
 };
 use engine::game::undo_window::{
-    admit_turn_checkpoint, admit_undo_checkpoint, is_undo_step, keep_hand_arrangements,
+    admit_turn_checkpoint, admit_undo_checkpoint, is_undo_step, keep_standing_preferences,
     LocalRewind, UndoCheckpointRefusal,
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
@@ -5372,7 +5372,7 @@ fn local_rewind_inner(
             };
             match admission {
                 Ok(()) => {
-                    keep_hand_arrangements(checkpoint, &installed);
+                    keep_standing_preferences(checkpoint, &installed);
                     Ok(())
                 }
                 Err(UndoCheckpointRefusal::OutsideGame) => Err(STALE_GAME_CHECKPOINT.into()),
@@ -5938,6 +5938,65 @@ mod restored_card_db_requirements_tests {
 
         restore_game_state_inner(&checkpoint).expect("a restore replaces the game");
         assert_eq!(installed_priority_preferences(), (FullControl, None, false));
+        clear_game_state();
+    }
+
+    /// CR 117.3d: clearing a standing yield is a preference, not an Undo step.
+    /// Undo takes back the Forest's tap before it and leaves the yield cleared,
+    /// so it cannot pass priority for the player when a matching trigger next
+    /// appears.
+    #[test]
+    fn undo_keeps_a_cleared_priority_yield_cleared() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::actions::PriorityYieldOp;
+        use engine::types::game_state::YieldTarget;
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let forest = scenario.add_basic_land(P0, engine::types::mana::ManaColor::Green);
+        let mut state = scenario.build().state().clone();
+        state.add_priority_yield(
+            P0,
+            YieldTarget::AllCopies {
+                card_id: engine::types::identifiers::CardId(5),
+                trigger_description: None,
+            },
+        );
+        let selection = engine::game::mana_sources::activatable_mana_source_selections(&state, P0)
+            .into_iter()
+            .find(|selection| selection.source.object_id == forest)
+            .expect("the Forest offers its mana");
+        let tap = GameAction::TapLandForMana { selection };
+        assert!(is_undo_step(&tap));
+        let checkpoint =
+            serde_json::to_string(&TrustedGameStateEnvelope::capture(state.clone())).unwrap();
+        apply(&mut state, P0, tap).expect("tap the Forest");
+        let clear = GameAction::SetPriorityYield {
+            op: PriorityYieldOp::ClearAll,
+        };
+        assert!(!is_undo_step(&clear), "clearing a yield adds no checkpoint");
+        apply(&mut state, P0, clear).expect("clear the yields");
+        assert!(state.objects[&forest].tapped);
+        assert!(state.priority_yields.is_empty());
+        install_recorded_game(state);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(
+            with_installed_state(|state| (
+                state.objects[&forest].tapped,
+                state.priority_yields.is_empty()
+            ))
+            .unwrap(),
+            (false, true),
+            "Undo untaps the Forest and the cleared yield stays cleared"
+        );
         clear_game_state();
     }
 

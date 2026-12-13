@@ -289,12 +289,70 @@ pub fn is_undo_step(action: &GameAction) -> bool {
     !action.is_actor_scoped_preference()
 }
 
+/// Keep, in the restored `checkpoint`, every standing preference of the
+/// installed game. A preference action (`GameAction::is_actor_scoped_preference`)
+/// is not an Undo step, so Undo neither stops at what one wrote nor takes it
+/// back; the checkpoint decides everything else.
+///
+/// - Hand arrangement: see [`keep_hand_arrangements`].
+/// - Priority yields and the Un-actions opt-in: only preference actions write
+///   them, so the live value is the player's latest decision.
+/// - Stored "don't ask again" choices (optional triggers, replacement order)
+///   and saved trigger orders: a preference action can only forget one, while
+///   answering a prompt (an Undo step) records it. A checkpoint record the live
+///   game has forgotten stays forgotten; one the stepped-back answer made is
+///   not kept.
+/// - Auto-pass requests and Pass turn records: `GameAction::CancelAutoPass`
+///   withdraws them; setting one passes priority, which closes the window. A
+///   withdrawn request stays withdrawn, and a record both states hold keeps its
+///   live form (the window a cancel kept, a stop edit's fresh eligibility).
+///
+/// Priority-passing modes are carried by `GameState::carry_priority_preferences_from`
+/// at the same restore; phase stops are re-sent by the client after it.
+pub fn keep_standing_preferences(checkpoint: &mut GameState, installed: &GameState) {
+    keep_hand_arrangements(checkpoint, installed);
+    checkpoint
+        .priority_yields
+        .clone_from(&installed.priority_yields);
+    checkpoint
+        .un_actions
+        .enabled_players
+        .clone_from(&installed.un_actions.enabled_players);
+    checkpoint.may_trigger_auto_choices.retain(|record| {
+        installed
+            .may_trigger_auto_choices
+            .iter()
+            .any(|live| live.selector == record.selector)
+    });
+    checkpoint.replacement_auto_choices.retain(|record| {
+        installed
+            .replacement_auto_choices
+            .iter()
+            .any(|live| live.id == record.id)
+    });
+    checkpoint.decision_templates.retain(|template| {
+        !template.key.is_persistent()
+            || installed
+                .decision_templates
+                .iter()
+                .any(|live| live.owner == template.owner && live.key == template.key)
+    });
+    checkpoint
+        .auto_pass
+        .retain(|seat, _| installed.auto_pass.contains_key(seat));
+    checkpoint.pass_turn_shortcuts = checkpoint
+        .pass_turn_shortcuts
+        .keys()
+        .filter_map(|seat| Some((*seat, installed.pass_turn_shortcuts.get(seat)?.clone())))
+        .collect();
+}
+
 /// Keep, in the restored `checkpoint`, the order the installed game's hands
 /// are arranged in (`GameAction::ReorderHand` is not an Undo step). Only the
 /// order is taken: the checkpoint decides which cards are in each hand, so a
 /// card a stepped-back action took from a hand returns to it, in its
 /// checkpoint place, and the cards both states hold keep their live order.
-pub fn keep_hand_arrangements(checkpoint: &mut GameState, installed: &GameState) {
+fn keep_hand_arrangements(checkpoint: &mut GameState, installed: &GameState) {
     for restored in checkpoint.players.iter_mut() {
         let Some(live) = installed
             .players
@@ -382,6 +440,71 @@ mod tests {
             order: vec![ObjectId(1)]
         }));
         assert!(!is_undo_step(&GameAction::CancelAutoPass));
+        assert!(!is_undo_step(&GameAction::SetPriorityYield {
+            op: crate::types::actions::PriorityYieldOp::ClearAll
+        }));
+    }
+
+    /// CR 117.3d: what a preference action wrote after the checkpoint survives
+    /// the restore. A yield cleared and the Un-actions opt-in changed stay as
+    /// the live game has them; an optional-trigger auto-choice and an auto-pass
+    /// request the live game forgot stay forgotten, while one the checkpoint
+    /// lacks is not added (an answer the step back takes away records it).
+    #[test]
+    fn a_restore_keeps_the_live_standing_preferences() {
+        use crate::types::game_state::{
+            AutoMayChoice, AutoPassMode, MayTriggerAutoChoiceRecord, MayTriggerAutoChoiceSelector,
+            MayTriggerOrigin, PriorityYield, StackResolutionPolicy, YieldTarget,
+        };
+        let p0 = crate::types::player::PlayerId(0);
+        let p1 = crate::types::player::PlayerId(1);
+        let auto_choice = |source| MayTriggerAutoChoiceRecord {
+            selector: MayTriggerAutoChoiceSelector::ExactInstance {
+                player: p0,
+                source_id: ObjectId(source),
+                origin: MayTriggerOrigin::Printed { trigger_index: 0 },
+            },
+            choice: AutoMayChoice::Accept,
+        };
+        let until_empty = AutoPassMode::UntilStackEmpty {
+            initial_stack_len: 1,
+            policy: StackResolutionPolicy::Committed,
+        };
+        let mut checkpoint = GameState::new_two_player(7);
+        checkpoint.priority_yields.push(PriorityYield {
+            player: p0,
+            target: YieldTarget::AllCopies {
+                card_id: CardId(5),
+                trigger_description: None,
+            },
+        });
+        checkpoint.un_actions.set_enabled(p0, true);
+        checkpoint.may_trigger_auto_choices.push(auto_choice(1));
+        checkpoint.auto_pass.insert(p0, until_empty.clone());
+        checkpoint.auto_pass.insert(p1, until_empty.clone());
+        let mut installed = checkpoint.clone();
+        installed.clear_priority_yields(p0);
+        installed.un_actions.set_enabled(p0, false);
+        installed.clear_may_trigger_auto_choices(p0);
+        installed.may_trigger_auto_choices.push(auto_choice(2));
+        installed.auto_pass.remove(&p0);
+
+        keep_standing_preferences(&mut checkpoint, &installed);
+
+        assert!(
+            checkpoint.priority_yields.is_empty(),
+            "the yield stays cleared"
+        );
+        assert!(!checkpoint.un_actions.is_enabled(p0));
+        assert!(
+            checkpoint.may_trigger_auto_choices.is_empty(),
+            "the forgotten auto-choice stays forgotten and the later one is not added"
+        );
+        assert_eq!(
+            checkpoint.auto_pass.keys().copied().collect::<Vec<_>>(),
+            [p1],
+            "only the withdrawn request stays withdrawn"
+        );
     }
 
     /// CR 701.20e + CR 733.1: every private look closes local Undo; it bars a
