@@ -1092,6 +1092,12 @@ select.select-dark option {
   .mulligan-card-bottom {
     --mulligan-chrome: 12rem;
   }
+  /* From 640px wide the subtitles take one line: both prompts fit main's 200px cards from 375px tall. */
+  @media (min-width: 40rem) {
+    .mulligan-card {
+      --mulligan-chrome: 10.9rem;
+    }
+  }
 }
 
 /* Game-over screen on a screen too short for it (a phone on its side, 320px
