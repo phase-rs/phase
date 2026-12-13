@@ -321,9 +321,10 @@ pub(crate) fn static_functions_in_zone(obj: &GameObject, def: &StaticDefinition)
 pub(super) fn static_functions_outside_game(def: &StaticDefinition) -> bool {
     def.characteristic_defining
         || (!def.active_zones.is_empty()
-            && def.condition.as_ref().is_some_and(
-                crate::parser::oracle_static::source_zone_condition_holds_outside_game,
-            ))
+            && def
+                .condition
+                .as_ref()
+                .is_some_and(crate::types::source_zone::source_zone_condition_holds_outside_game))
 }
 
 /// CR 113.6b: does `def` function from the zone `obj` is currently in?

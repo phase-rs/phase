@@ -8,6 +8,7 @@ use engine::game::deck_loading::{
     load_deck_into_state, resolve_deck_list, DeckList, PlayerDeckList,
 };
 use engine::game::deck_validation::companion_eligibility_for_deck;
+use engine::game::engine::EngineError;
 use engine::game::scenario::GameRunner;
 use engine::game::start_game_with_starting_player;
 use engine::types::actions::GameAction;
@@ -20,6 +21,7 @@ use serde_json::Value;
 
 const KAHEERA: &str = "Kaheera, the Orphanguard";
 const GRIST: &str = "Grist, the Hunger Tide";
+const OBOSH: &str = "Obosh, the Preypiercer";
 const PLAINS: &str = "Plains";
 const P0: PlayerId = PlayerId(0);
 const CAT: &str = "Savannah Lions";
@@ -50,6 +52,7 @@ fn database() -> &'static CardDatabase {
                 CONDITIONAL_GRANT,
                 CAT_COMMANDER,
                 OFF_TYPE_COMMANDER,
+                OBOSH,
             ]
             .map(str::to_owned)
             .into(),
@@ -114,13 +117,13 @@ fn kaheera_checks_the_commander_as_part_of_the_starting_deck() {
     assert_eq!(eligible(main, Some(OFF_TYPE_COMMANDER)), Some(false));
 }
 
-fn start_modern_game(card: &str) -> GameRunner {
+fn start_modern_game(card: &str, sideboard: &[&str]) -> GameRunner {
     let mut main_deck = vec![PLAINS.to_owned(); 59];
     main_deck.push(card.to_owned());
     let list = DeckList {
         player: PlayerDeckList {
             main_deck,
-            sideboard: vec![KAHEERA.to_owned()],
+            sideboard: sideboard.iter().map(|name| (*name).to_owned()).collect(),
             ..Default::default()
         },
         opponent: PlayerDeckList {
@@ -144,7 +147,13 @@ fn start_modern_game(card: &str) -> GameRunner {
         .main_deck
         .iter()
         .any(|entry| entry.card.name == card));
-    assert_eq!(payload.player.sideboard[0].card.name, KAHEERA);
+    for name in sideboard {
+        assert!(payload
+            .player
+            .sideboard
+            .iter()
+            .any(|entry| entry.card.name == *name));
+    }
     let mut state = GameState::new(FormatConfig::modern(), 2, 42);
     load_deck_into_state(&mut state, &payload);
     start_game_with_starting_player(&mut state, P0);
@@ -162,7 +171,7 @@ fn kaheera_offer() -> CompanionRevealChoice {
 // game begins, so the starting deck fails Kaheera's condition.
 #[test]
 fn kaheera_offer_checks_grists_pregame_creature_type() {
-    let cat_game = start_modern_game(CAT);
+    let cat_game = start_modern_game(CAT, &[KAHEERA]);
     assert_eq!(
         cat_game.state().waiting_for,
         WaitingFor::CompanionReveal {
@@ -171,7 +180,7 @@ fn kaheera_offer_checks_grists_pregame_creature_type() {
         }
     );
 
-    let grist_game = start_modern_game(GRIST);
+    let grist_game = start_modern_game(GRIST, &[KAHEERA]);
     assert!(matches!(
         grist_game.state().waiting_for,
         WaitingFor::MulliganDecision { .. }
@@ -184,7 +193,7 @@ fn kaheera_declaration_checks_grists_pregame_creature_type() {
         choice: CompanionDeclaration::Reveal(kaheera_offer()),
     };
 
-    let mut cat_game = start_modern_game(CAT);
+    let mut cat_game = start_modern_game(CAT, &[KAHEERA]);
     let result = cat_game
         .act(declare())
         .expect("Kaheera is eligible with a Cat");
@@ -197,10 +206,38 @@ fn kaheera_declaration_checks_grists_pregame_creature_type() {
         .as_ref()
         .is_some_and(|companion| companion.card.card.name == KAHEERA));
 
-    let mut grist_game = start_modern_game(GRIST);
+    let mut grist_game = start_modern_game(GRIST, &[KAHEERA, OBOSH]);
+    let WaitingFor::CompanionReveal {
+        player,
+        eligible_companions,
+    } = &grist_game.state().waiting_for
+    else {
+        panic!("Obosh must trigger a companion offer");
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(eligible_companions.len(), 1);
+    assert_eq!(eligible_companions[0].name, OBOSH);
+    let kaheera_index = grist_game
+        .state()
+        .deck_pools
+        .iter()
+        .find(|pool| pool.player == P0)
+        .unwrap()
+        .current_sideboard
+        .iter()
+        .position(|entry| entry.card.name == KAHEERA)
+        .unwrap();
     assert!(
-        grist_game.act(declare()).is_err(),
-        "Grist makes Kaheera ineligible"
+        matches!(
+            grist_game.act(GameAction::DeclareCompanion {
+                choice: CompanionDeclaration::Reveal(CompanionRevealChoice {
+                    name: KAHEERA.to_owned(),
+                    source: CompanionChoiceSource::Sideboard { index: kaheera_index },
+                }),
+            }),
+            Err(EngineError::InvalidAction(message)) if message == "Companion choice was not offered"
+        ),
+        "the declaration handler must reject Kaheera during Obosh's offer"
     );
     assert!(grist_game.state().players[0].companion.is_none());
 }
