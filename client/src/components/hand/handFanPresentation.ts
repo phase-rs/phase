@@ -21,9 +21,10 @@ export function useFanCardLayer(
     position + (slimBar && expanded ? GAME_Z.handLifted : 0),
     GAME_Z.handReturn - 1,
   );
-  const returning = refusing || phase === "Cancelled";
+  // Once let go the card is on its way, into play or home: neither paints over the slim bar.
+  const letGo = refusing || phase === "Cancelled" || phase === "Releasing";
   const lifted = active || (instantHover && hovered);
-  const gestureLayer = slimBar ? (returning ? GAME_Z.handReturn : GAME_Z.handDrag) : 9999;
+  const gestureLayer = slimBar ? (letGo ? GAME_Z.handReturn : GAME_Z.handDrag) : 9999;
 
   return {
     zIndex: phase === "Idle" ? (lifted ? GAME_Z.handActive : resting) : gestureLayer,
