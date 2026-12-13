@@ -717,76 +717,6 @@ async function paintedAtX(page: Page, x: number, index: number) {
   }, { x, index });
 }
 
-test("a press just across a card's exposed-strip boundary goes to the neighbour", async ({ page }) => {
-  // No land drop left: a fan glow can only be the click's selection ring.
-  await load(page, 1440, 900, "closed", 7, 2, "no-preference", 0, 0, stateWithLandsSpent());
-  await page.waitForTimeout(1500);
-  const heldIndex = 3;
-  // The held card's strip ends where the next card's layout begins. Rest a
-  // strip's quarter in from that edge: a pointer-centred patch would reach
-  // half a strip past it and keep the press.
-  const boundary = await page.evaluate((index) => {
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const next = cards[index + 1];
-    return next.parentElement!.getBoundingClientRect().left + next.offsetLeft;
-  }, heldIndex);
-  const strip = await page.evaluate((index) => {
-    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
-    return cards[index].offsetWidth
-      + Math.min(0, Number.parseFloat(getComputedStyle(cards[index + 1]).marginLeft) || 0);
-  }, heldIndex);
-  let at: { x: number; y: number } | null = null;
-  for (const step of [0.25, 0.2, 0.15, 0.1, 0.05]) {
-    at = await paintedAtX(page, boundary - Math.max(4, Math.round(strip * step)), heldIndex);
-    if (at !== null) break;
-  }
-  expect(at).not.toBeNull();
-  const heldId = await restOnHoldPatch(page, at!);
-  expect(heldId).toBe(await page.locator("[data-hand-card]").nth(heldIndex).getAttribute("data-object-id"));
-
-  // The patch is the held card's own resting strip: it stops on the next card's
-  // left edge, give or take the 2px that only has to contain the pointer.
-  const patch = await page.evaluate(() => {
-    const node = document.querySelector<HTMLElement>("[data-hand-hold-patch]");
-    const held = node?.closest("[data-hand-peek]")?.querySelector<HTMLElement>("[data-hand-card]");
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const next = held ? cards[cards.indexOf(held) + 1] : undefined;
-    if (!node || !held || !next) return null;
-    const box = node.getBoundingClientRect();
-    return {
-      right: box.right,
-      nextLeft: next.parentElement!.getBoundingClientRect().left + next.offsetLeft,
-    };
-  });
-  expect(patch).not.toBeNull();
-  expect(patch!.right).toBeLessThanOrEqual(patch!.nextLeft + 2);
-
-  // Just past that boundary is the neighbour's strip, not this patch: the press
-  // there selects the neighbour instead of the card it had kept.
-  const across = await page.evaluate(({ x, index }) => {
-    const next = document.querySelectorAll<HTMLElement>("[data-hand-card]")[index + 1];
-    for (const offset of [4, 8, 2, 12]) {
-      const px = x + offset;
-      const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
-      const bounds = next.getBoundingClientRect();
-      for (let y = Math.min(bounds.bottom, barTop) - 4; y > bounds.top + 8; y -= 2) {
-        if (document.elementFromPoint(px, y)?.closest("[data-hand-card]") === next) {
-          return { x: px, y, id: next.getAttribute("data-object-id") };
-        }
-      }
-    }
-    return null;
-  }, { x: patch!.nextLeft, index: heldIndex });
-  expect(across).not.toBeNull();
-
-  await page.mouse.move(across!.x, across!.y);
-  await page.mouse.down();
-  await page.mouse.up();
-
-  await expect(page.locator(`[data-hand-card][data-object-id="${across!.id}"] .hand-fan-glow`)).toHaveCount(1);
-  await expect(page.locator(`[data-hand-card][data-object-id="${heldId}"] .hand-fan-glow`)).toHaveCount(0);
-});
-
 test("a life change amount rising out of the bar is not clipped", async ({ page }) => {
   // With motion on: a reduced-motion readout draws no amount at all.
   await load(page, 1280, 800, "closed", 7, 2, "no-preference");
@@ -1481,42 +1411,6 @@ for (const [width, height] of [[1600, 900], [1920, 1080], [2560, 1440], [3840, 2
   });
 }
 
-test("a press where the neighbour showed before the end card lifted still selects the neighbour", async ({ page }) => {
-  // The end card is tilted, so a strip of its neighbour is painted inside the
-  // end card's upright box. Lifting the end card must not take that strip.
-  await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent(15));
-  await page.waitForTimeout(1500);
-  const points = await page.evaluate(() => {
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const end = cards[cards.length - 1];
-    const before = cards[cards.length - 2];
-    const layer = end.closest<HTMLElement>("[data-hand-peek]")!;
-    const uprightLeft = layer.getBoundingClientRect().left + end.offsetLeft;
-    const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
-    for (let y = barTop - 4; y > barTop - 80; y -= 4) {
-      const x = uprightLeft + 3;
-      if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") !== before) continue;
-      for (let across = 30; across <= end.offsetWidth - 10; across += 6) {
-        const rest = { x: uprightLeft + across, y };
-        if (document.elementFromPoint(rest.x, rest.y)?.closest("[data-hand-card]") === end) {
-          return { rest, press: { x, y }, id: before.getAttribute("data-object-id") };
-        }
-      }
-    }
-    return null;
-  });
-  expect(points).not.toBeNull();
-
-  await page.mouse.move(points!.rest.x, points!.rest.y);
-  await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
-  await page.mouse.move(points!.press.x, points!.press.y);
-  await page.mouse.down();
-  await page.mouse.up();
-
-  await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
-  await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
-});
-
 test("a press low on the end card's tilted edge stays with the end card after it lifts", async ({ page }) => {
   await load(page, 1440, 900, "closed", 15, 2, "no-preference", 0, 0, stateWithLandsSpent(15));
   await page.waitForTimeout(1500);
@@ -1548,3 +1442,43 @@ test("a press low on the end card's tilted edge stays with the end card after it
   await expect(page.locator(`[data-hand-card][data-object-id="${points!.id}"] .hand-fan-glow`)).toHaveCount(1);
   await expect(page.locator(".hand-fan-glow")).toHaveCount(1);
 });
+
+// The lifted face itself may cover a neighbour: that is what the player sees.
+// The invisible patch may not sit on anything another card showed.
+for (const index of [14, 7, 0]) {
+  test(`the hold patch never covers what another card showed (card ${index + 1} of 15)`, async ({ page }) => {
+    await load(page, 1440, 900, "closed", 15, 2, "no-preference");
+    await page.waitForTimeout(1500);
+    const before = await page.evaluate((index) => {
+      const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+      const card = cards[index];
+      const barTop = document.querySelector("[data-player-bar-layout]")!.getBoundingClientRect().top;
+      const box = card.getBoundingClientRect();
+      const owner = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-hand-card]") ?? null;
+      // Rest in the middle of what the card shows on a low row.
+      const y = barTop - 30;
+      const own: number[] = [];
+      for (let x = box.left - 20; x < box.right + 20; x += 1) if (owner(x, y) === card) own.push(x);
+      const others: { x: number; y: number }[] = [];
+      for (let row = barTop - 30; row < barTop - 1; row += 4) {
+        for (let x = box.left - 60; x < box.right + 60; x += 2) {
+          const hit = owner(x, row);
+          // A pixel inside the other card, so an edge's rounding is not counted.
+          if (hit && hit !== card && owner(x - 1, row) === hit && owner(x + 1, row) === hit) others.push({ x, y: row });
+        }
+      }
+      return own.length ? { rest: { x: own[Math.floor(own.length / 2)], y }, others } : null;
+    }, index);
+    expect(before).not.toBeNull();
+    expect(before!.others.length).toBeGreaterThan(0);
+
+    await page.mouse.move(before!.rest.x, before!.rest.y);
+    await expect(page.locator("[data-hand-hold-patch]")).toHaveCount(1);
+    await page.waitForTimeout(400);
+
+    const stolen = await page.evaluate((points) => points.filter(
+      (point) => document.elementFromPoint(point.x, point.y)?.closest("[data-hand-hold-patch]") != null,
+    ), before!.others);
+    expect(stolen).toEqual([]);
+  });
+}
