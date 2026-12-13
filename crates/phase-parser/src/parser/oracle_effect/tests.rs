@@ -8773,7 +8773,7 @@ fn targeted_damage_fanout_parses_card_ability_roots() {
         ),
         (
             "Izzet Staticaster",
-            "Flash\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
+            "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.",
             &["Creature" as &str],
             &["Flash", "Haste"] as &[&str],
         ),

@@ -3680,7 +3680,10 @@ pub(crate) fn run_object_damage_batch(
     mut portions: Vec<(DamageContext, TargetRef, u32)>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DamageTail, EffectError> {
-    schedule.split = partition_original_damage(state, &mut portions);
+    let partition = partition_original_damage(state, &mut portions);
+    if partition == DamageBatchSplit::Split {
+        schedule.split = DamageBatchSplit::Split;
+    }
     let portions = portions
         .into_iter()
         .map(|(ctx, target, amount)| BatchPortion::Ungated {
@@ -5049,7 +5052,8 @@ pub(super) fn prepare_joined_damage_run(
         return None;
     }
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
-    if !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
+    if !source.has_lifelink
+        && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
         && !replacement::damage_may_have_one_shot_source_prevention(state, source.source_id)
     {
         return None;
@@ -5124,9 +5128,8 @@ pub(super) fn prepare_joined_damage_run(
     let source_incarnation = source.source_incarnation?;
     let mut first_portions = collect_joined_damage_portions(state, ability, source.clone())?;
     first_portions.append(&mut portions);
-    let owner = ability
-        .context
-        .damage_delivery_owner
+    let owner = current_damage_delivery_owner()
+        .or(ability.context.damage_delivery_owner)
         .unwrap_or_else(|| state.allocate_damage_delivery_owner());
     Some(JoinedDamageRun {
         tail_anchor,
@@ -5213,8 +5216,8 @@ pub(super) fn resolve_joined_damage_run(
     let kind = EffectKind::from(&ability.effect);
     let schedule = DamageBatchSchedule {
         origin: DamageBatchOrigin::IndividualDamageInstruction,
+        split: DamageBatchSplit::Split,
         pause_observers: DamagePauseObservers::All,
-        ..DamageBatchSchedule::default()
     };
     let mut tail_anchor_with_identity = tail_anchor.clone();
     tail_anchor_with_identity.context.joined_damage_run = Some(Box::new(identity.clone()));
