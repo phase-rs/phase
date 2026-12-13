@@ -630,8 +630,8 @@ fn turn_face_up_x_prompt_is_withdrawn_when_a_departure_takes_the_black_mana() {
     assert!(runner.state().objects[&bane].face_down);
 }
 
-/// CR 107.3d: publishing the range and issuing the AI's decision read the
-/// prompt's bounds; neither applies the turn-up once per payable amount.
+/// CR 107.3d: opening the prompt tries the turn-up once, at X = 0; publishing the
+/// range and issuing the AI's decision read the prompt's bounds and try it not at all.
 #[test]
 fn turn_face_up_x_prompt_lists_a_wide_range_without_simulating_each_amount() {
     use engine::game::perf_counters;
@@ -645,12 +645,14 @@ fn turn_face_up_x_prompt_lists_a_wide_range_without_simulating_each_amount() {
     play_face_down(&mut runner, bane);
     // CR 702.37e: "Morph {X}{B}{B}", so thirty-two black mana pays up to X = 30.
     add_mana(&mut runner, ManaType::Black, 32);
+    perf_counters::reset();
     runner
         .act(GameAction::TurnFaceUp {
             object_id: bane,
             x: None,
         })
         .expect("open the morph X prompt");
+    let opened = perf_counters::snapshot().state_clone_for_legality;
     assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 30)));
     let amounts: Vec<GameAction> = (0..=30)
         .map(|amount| GameAction::SubmitPayAmount { amount })
@@ -667,6 +669,7 @@ fn turn_face_up_x_prompt_lists_a_wide_range_without_simulating_each_amount() {
         .iter()
         .all(|action| contract.permits(runner.state(), P0, action)));
     assert_eq!(simulated, 0);
+    assert_eq!(opened, 1);
     assert!(
         runner
             .act(GameAction::SubmitPayAmount { amount: 31 })
@@ -716,6 +719,42 @@ fn a_creature_spell_spend_permission_does_not_offer_an_unpayable_turn_up() {
 
     // Reach: the same board offers the turn-up once the black pips are payable.
     add_mana(&mut runner, ManaType::Black, 2);
+    assert!(engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+}
+
+/// CR 118.3 + CR 614.1a: K'rrik lets P0 pay 2 life for each {B}, and Bloodletter
+/// of Aclazotz doubles that loss on P1's turn. At 4 life the payment preview
+/// counts enough for Bane's {B}{B} but the payment does not go through, so the
+/// turn-up is not offered and no prompt opens that nothing could answer.
+#[test]
+fn a_turn_up_whose_payment_would_fail_is_not_offered() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    scenario.add_real_card(P0, "K'rrik, Son of Yawgmoth", Zone::Battlefield, db);
+    scenario.add_real_card(P1, "Bloodletter of Aclazotz", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    add_mana(&mut runner, ManaType::Colorless, 3);
+    // P1's turn, with P0 holding priority after P1 passed.
+    runner.state_mut().active_player = P1;
+    runner.state_mut().players[0].life = 4;
+    let turn_up = GameAction::TurnFaceUp {
+        object_id: bane,
+        x: None,
+    };
+
+    assert!(!engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+    assert!(!engine::ai_support::validated_candidate_actions(runner.state())
+        .iter()
+        .any(|candidate| candidate.action == turn_up));
+    assert!(runner.act(turn_up.clone()).is_err());
+
+    // Reach: the same board offers it once both life payments are affordable.
+    runner.state_mut().players[0].life = 20;
     assert!(engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
 }
 

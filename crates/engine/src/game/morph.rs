@@ -623,6 +623,24 @@ pub(super) fn begin_turn_face_up(
             )
         },
     );
+    // A prompt that nothing completes would strand an AI seat, which is not offered Cancel. The
+    // preview does not see everything a payment does, so the cheapest answer is run once on a copy,
+    // in a lifecycle frame of its own so nothing it installs is reported by the action in progress.
+    let zero_goes_through = {
+        let _probe = super::engine::SimulationProbeGuard::enter();
+        let frame = super::lifecycle::enter_action_frame();
+        super::perf_counters::record_state_clone_for_legality();
+        let mut trial = state.clone();
+        let accepted =
+            handle_turn_face_up(&mut trial, player, object_id, 0, &mut Vec::new()).is_ok();
+        frame.discard();
+        accepted
+    };
+    if !zero_goes_through {
+        return Err(EngineError::InvalidAction(
+            "No payable turn-face-up X cost".to_string(),
+        ));
+    }
     Ok(WaitingFor::PayAmountChoice {
         player,
         min: 0,
