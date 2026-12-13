@@ -3756,7 +3756,9 @@ fn finish_action_boundary_with_lifecycle(
     #[cfg(debug_assertions)]
     super::perf_counters::outside_take_cost(|| debug_assert_runtime_resolution_invariants(state));
     // After the auto-pass drive, so a pass it made on the actor's behalf counts.
-    if result.disposition.is_applied() {
+    // Simulation probes (`ai_support::SimulationFilter`) are hypothetical
+    // legality checks, never live Undo steps.
+    if result.disposition.is_applied() && !in_simulation_probe() {
         super::undo_window::close_window_if_crossed(state, &action_start, journal_start);
     }
     let lifecycle_facts = if reversed {

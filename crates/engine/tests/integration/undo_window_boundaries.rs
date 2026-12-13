@@ -1536,6 +1536,331 @@ fn turning_morph_face_up_closes_undo_and_later_bounce_to_hand_redacts_identity()
     );
 }
 
+/// CR 708.8 + CR 402.3: Turning a face-down permanent face up via a resolving
+/// `Effect::TurnFaceUp` journals a transient `FaceDownDisclosure`, closes local
+/// Undo without installing a persistent reveal marker, and stays redacted for
+/// opponents and spectators if later bounced to hand.
+#[test]
+fn effect_turn_face_up_journals_disclosure_closes_undo_and_redacts_on_later_bounce() {
+    use engine::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
+
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    let willbender = scenario.add_real_card(P0, "Willbender", Zone::Hand, db);
+    let unsummon = scenario.add_real_card(P0, "Unsummon", Zone::Hand, db);
+    let mut runner = scenario.build();
+
+    add_mana(&mut runner, P0, ManaType::Colorless, 3);
+    let willbender_card_id = runner.state().objects[&willbender].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: willbender,
+            card_id: willbender_card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::AlternativeCastChoice { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Alternative,
+            },
+        );
+    }
+    runner.advance_until_stack_empty();
+    assert_priority(&runner, P0);
+    assert!(runner.state().objects[&willbender].face_down);
+    assert_ne!(
+        filter_state_for_viewer(runner.state(), P1).objects[&willbender].name,
+        "Willbender",
+        "reach guard: opponent cannot identify the face-down permanent before turn-up"
+    );
+
+    let before_effect = runner.state().clone();
+    let journal_before = before_effect.resolved_rules_journal.entries().len();
+    let ability = ResolvedAbility::new(
+        Effect::TurnFaceUp {
+            target: TargetFilter::Any,
+        },
+        vec![TargetRef::Object(willbender)],
+        willbender,
+        P0,
+    );
+    let mut events = Vec::new();
+    engine::game::effects::turn_face_up::resolve(runner.state_mut(), &ability, &mut events)
+        .expect("Effect::TurnFaceUp resolves");
+
+    assert!(!runner.state().objects[&willbender].face_down);
+    assert!(
+        !runner.state().public_revealed_cards.contains(&willbender),
+        "Effect::TurnFaceUp must not install a persistent public reveal marker"
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_before)
+            .iter()
+            .any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == willbender
+            )),
+        "Effect::TurnFaceUp journals a FaceDownDisclosure for local Undo"
+    );
+    assert_eq!(
+        crossed_boundary(&before_effect, runner.state(), journal_before),
+        Some(UndoBoundary::HiddenInformation),
+        "turning a permanent face up via Effect::TurnFaceUp closes local Undo"
+    );
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&willbender].name,
+        "Willbender"
+    );
+
+    // Bounce the now-face-up Willbender to hand with Unsummon and confirm redaction.
+    add_mana(&mut runner, P0, ManaType::Blue, 1);
+    let unsummon_card_id = runner.state().objects[&unsummon].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: unsummon,
+            card_id: unsummon_card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        act(
+            &mut runner,
+            GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(willbender)),
+            },
+        );
+    }
+    runner.advance_until_stack_empty();
+
+    let returned = runner
+        .state()
+        .objects
+        .values()
+        .find(|obj| obj.zone == Zone::Hand && obj.name == "Willbender")
+        .expect("Unsummon returned Willbender to P0's hand")
+        .id;
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&returned].name,
+        HIDDEN_CARD_NAME,
+        "CR 402.3: opponent projection redacts the bounced card in hand"
+    );
+    assert_eq!(
+        filter_state_for_unseated_viewer(runner.state()).objects[&returned].name,
+        HIDDEN_CARD_NAME,
+        "CR 402.3: spectator projection redacts the bounced card in hand"
+    );
+}
+
+/// CR 406.3: A face-down exiled card entering a public non-stack zone
+/// (graveyard) becomes face up and visible to all players, journaling a
+/// transient `FaceDownDisclosure` and closing local Undo.
+#[test]
+fn face_down_exiled_card_entering_graveyard_journals_disclosure_and_closes_undo() {
+    let mut scenario = main_phase();
+    let exiled = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    let mut setup_events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), exiled, Zone::Exile, &mut setup_events);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&exiled)
+        .unwrap()
+        .face_down = true;
+    assert_eq!(
+        filter_state_for_viewer(runner.state(), P1).objects[&exiled].name,
+        HIDDEN_CARD_NAME,
+        "reach guard: face-down exiled card is hidden before departure"
+    );
+
+    let before = runner.state().clone();
+    let journal_before = before.resolved_rules_journal.entries().len();
+    let mut events = Vec::new();
+    engine::game::zones::move_to_zone(runner.state_mut(), exiled, Zone::Graveyard, &mut events);
+
+    assert!(!runner.state().objects[&exiled].face_down);
+    assert!(
+        !runner.state().public_revealed_cards.contains(&exiled),
+        "face-down exile departure does not install a persistent reveal marker"
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_before)
+            .iter()
+            .any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == exiled
+            )),
+        "moving a face-down exiled card to graveyard journals FaceDownDisclosure"
+    );
+    assert_eq!(
+        crossed_boundary(&before, runner.state(), journal_before),
+        Some(UndoBoundary::HiddenInformation)
+    );
+}
+
+/// CR 701.20e: Sibling hidden-zone look prompts (`Heist` over opponent's
+/// library and `ArrangePlanarDeckTop` over the face-down planar deck) journal
+/// `PrivateLook`, close local Undo as `HiddenInformation`, and never expose the
+/// looked-at cards to opponents or spectators.
+#[test]
+fn sibling_private_look_prompts_journal_private_look_and_redact_opponents() {
+    use engine::game::game_object::GameObject;
+    use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility};
+    use engine::types::card_type::CardType;
+    use engine::types::format::FormatConfig;
+    use engine::types::identifiers::CardId;
+
+    // 1. Heist (ChooseFromZoneChoice over opponent's library).
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    let opp_a = scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+    let opp_b = scenario.add_real_card(P1, "Runeclaw Bear", Zone::Library, db);
+    let source = scenario.add_creature(P0, "Heist Source", 2, 2).id();
+    let mut runner = scenario.build();
+
+    let before_heist = runner.state().clone();
+    let journal_before = before_heist.resolved_rules_journal.entries().len();
+    let heist = ResolvedAbility::new(
+        Effect::Heist {
+            target: engine::types::ability::TargetFilter::Any,
+            look_count: 2,
+        },
+        vec![TargetRef::Player(P1)],
+        source,
+        P0,
+    );
+    let mut events = Vec::new();
+    engine::game::effects::heist::resolve(runner.state_mut(), &heist, &mut events)
+        .expect("heist resolves");
+
+    let WaitingFor::ChooseFromZoneChoice {
+        player, ref cards, ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected ChooseFromZoneChoice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&opp_a) && cards.contains(&opp_b));
+    assert_eq!(
+        crossed_boundary(&before_heist, runner.state(), journal_before),
+        Some(UndoBoundary::HiddenInformation),
+        "heist closes local Undo as HiddenInformation"
+    );
+    assert!(
+        runner
+            .state()
+            .resolved_rules_journal
+            .entries_since(journal_before)
+            .iter()
+            .any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::PrivateLook(cmd))
+                    if cmd.player == P0 && cmd.card_ids.len() == 2
+            )),
+        "heist journals a PrivateLook for the heister"
+    );
+    for card in [opp_a, opp_b] {
+        assert!(!runner.state().revealed_cards.contains(&card));
+        assert!(!runner.state().public_revealed_cards.contains(&card));
+        assert_eq!(
+            filter_state_for_viewer(runner.state(), P1).objects[&card].name,
+            HIDDEN_CARD_NAME,
+            "opponent cannot see which library cards were heisted"
+        );
+        assert_eq!(
+            filter_state_for_unseated_viewer(runner.state()).objects[&card].name,
+            HIDDEN_CARD_NAME,
+            "spectator cannot see heisted library cards"
+        );
+    }
+
+    // 2. ArrangePlanarDeckTop (ArrangePlanarDeckTopChoice over face-down planar deck).
+    let mut state = GameState::new(FormatConfig::planechase(), 2, 13);
+    state.waiting_for = WaitingFor::Priority { player: P0 };
+    let plane_a = ObjectId(701);
+    let plane_b = ObjectId(702);
+    for (id, name) in [(plane_a, "Plane Alpha"), (plane_b, "Plane Beta")] {
+        let mut obj = GameObject::new(id, CardId(id.0), P0, name.into(), Zone::Command);
+        obj.card_types = CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Plane],
+            subtypes: Vec::new(),
+        };
+        obj.face_down = true;
+        state.objects.insert(id, obj);
+        state.planar_deck.push_back(id);
+    }
+    let before_planar = state.clone();
+    let journal_before = before_planar.resolved_rules_journal.entries().len();
+    let arrange = ResolvedAbility::new(
+        Effect::ArrangePlanarDeckTop {
+            count: QuantityExpr::Fixed { value: 2 },
+            keep_on_top: QuantityExpr::Fixed { value: 1 },
+        },
+        vec![],
+        ObjectId(700),
+        P0,
+    );
+    let mut planar_events = Vec::new();
+    engine::game::effects::arrange_planar_deck::resolve(&mut state, &arrange, &mut planar_events)
+        .expect("arrange_planar_deck resolves");
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::ArrangePlanarDeckTopChoice { player: P0, .. }
+    ));
+    assert_eq!(
+        crossed_boundary(&before_planar, &state, journal_before),
+        Some(UndoBoundary::HiddenInformation),
+        "ArrangePlanarDeckTop closes local Undo as HiddenInformation"
+    );
+    assert!(
+        state
+            .resolved_rules_journal
+            .entries_since(journal_before)
+            .iter()
+            .any(|entry| matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::PrivateLook(cmd))
+                    if cmd.player == P0 && cmd.card_ids == vec![plane_a, plane_b]
+            )),
+        "ArrangePlanarDeckTop journals a PrivateLook for its controller"
+    );
+    for id in [plane_a, plane_b] {
+        assert!(!state.revealed_cards.contains(&id));
+        assert_eq!(
+            filter_state_for_viewer(&state, P1).objects[&id].name,
+            HIDDEN_CARD_NAME
+        );
+        assert_eq!(
+            filter_state_for_unseated_viewer(&state).objects[&id].name,
+            HIDDEN_CARD_NAME
+        );
+    }
+}
+
 /// The debug panel's turn restore is not an Undo step: it may restore a
 /// checkpoint of the same game across any number of boundaries, while a step
 /// back stays fenced to the live window. Neither reaches another game.

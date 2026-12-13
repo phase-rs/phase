@@ -30,6 +30,9 @@ pub fn resolve(
     }
 
     let cards: Vec<_> = state.planar_deck.iter().take(peek_count).copied().collect();
+    // CR 701.20e: looking at the top cards of the face-down planar deck
+    // discloses hidden card identities to the controller.
+    state.record_private_look(ability.controller, &cards);
 
     state.waiting_for = WaitingFor::ArrangePlanarDeckTopChoice {
         player: ability.controller,

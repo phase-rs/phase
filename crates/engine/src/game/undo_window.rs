@@ -16,6 +16,7 @@
 //! one window, so consecutive Undos step back through it one checkpoint at a
 //! time, and stop at the action that closed the window before it.
 
+use super::visibility::IdentityProjection;
 use crate::types::actions::GameAction;
 use crate::types::game_state::{GameState, LocalCheckpointBoundary, PendingCastOwner};
 use crate::types::identifiers::ObjectId;
@@ -86,6 +87,7 @@ pub fn crossed_boundary(
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .any(|command| is_reversal_barrier(after, command, HiddenZoneScope::HiddenZones))
+        || visibility_disclosed(before, after)
     {
         return Some(UndoBoundary::HiddenInformation);
     }
@@ -159,6 +161,46 @@ fn admit_same_game(
     Ok(())
 }
 
+/// CR 601.2a: the spell currently being proposed on the stack (not yet cast).
+/// Shared between [`committed_stack`] and [`visibility_disclosed`] so backing
+/// out of a spell proposal remains reversible until the cast completes.
+fn announced_spell_id(state: &GameState) -> Option<ObjectId> {
+    PendingCastOwner::ALL
+        .into_iter()
+        .filter_map(|owner| state.pending_cast_at(owner))
+        .find(|pending| pending.activation_ability_index.is_none())
+        .map(|pending| pending.object_id)
+}
+
+/// CR 400.2 + CR 406.3 + CR 708.5: True when any seated player can identify an
+/// existing object in `after` whose identity was hidden from that player in
+/// `before` (`Hidden` or `FaceDownRedacted`), excluding an uncommitted
+/// announced spell on the stack (CR 601.2a).
+///
+/// This state-level invariant closes Undo across the entire class of prompts,
+/// static look permissions, control changes, and face-up transitions that
+/// unhide an object in `visibility::identity_projection_for_viewer`, while the
+/// journal scan catches transient in-action disclosures (CR 708.9 departure to
+/// hand, zero-match library searches, and pure peeks).
+fn visibility_disclosed(before: &GameState, after: &GameState) -> bool {
+    let announced = announced_spell_id(after);
+    after.players.iter().any(|player| {
+        let before_proj = super::visibility::identity_projection_for_viewer(before, player.id);
+        let after_proj = super::visibility::identity_projection_for_viewer(after, player.id);
+        before_proj.iter().any(|(&object_id, &before_vis)| {
+            matches!(
+                before_vis,
+                IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted
+            ) && Some(object_id) != announced
+                && after.objects.contains_key(&object_id)
+                && !matches!(
+                    after_proj.get(&object_id),
+                    Some(IdentityProjection::Hidden | IdentityProjection::FaceDownRedacted)
+                )
+        })
+    })
+}
+
 /// CR 601.2a + CR 601.2i + CR 603.3d: the stack's committed objects, bottom to
 /// top. A spell whose casting is still being proposed is on the stack
 /// (CR 601.2a) but is not yet cast, and backing out of the proposal takes it off
@@ -167,11 +209,7 @@ fn admit_same_game(
 /// targets and division are chosen (`GameState::pending_trigger_entry`), and is
 /// committed when its placement completes and the engine releases that cursor.
 fn committed_stack(state: &GameState) -> impl Iterator<Item = ObjectId> + '_ {
-    let announced = PendingCastOwner::ALL
-        .into_iter()
-        .filter_map(|owner| state.pending_cast_at(owner))
-        .find(|pending| pending.activation_ability_index.is_none())
-        .map(|pending| pending.object_id);
+    let announced = announced_spell_id(state);
     let under_construction = state.pending_trigger_entry;
     state
         .stack
@@ -593,5 +631,147 @@ mod tests {
             &library_reveal,
             HiddenZoneScope::HiddenZones
         ));
+    }
+
+    /// CR 400.2 + CR 406.3 + CR 708.5: Any state transition that unhides an
+    /// existing object in `visibility::identity_projection_for_viewer` closes
+    /// local Undo as `HiddenInformation` even without a journal entry:
+    /// (1) gaining control of an opponent's face-down permanent,
+    /// (2) opening a hidden-zone selection prompt over a library, and
+    /// (3) moving an unlooked-at face-down exiled card face up into hand.
+    #[test]
+    fn visibility_disclosed_closes_undo_for_every_hidden_to_visible_class_without_journal() {
+        use crate::game::game_object::BackFaceData;
+        use crate::types::game_state::WaitingFor;
+
+        let base = GameState::new(FormatConfig::standard(), 2, 7);
+        let p0 = base.players[0].id;
+        let p1 = base.players[1].id;
+
+        // (1) P0 gains control of P1's face-down permanent (FaceDownRedacted -> FaceDownRevealed).
+        let mut before_ctrl = base.clone();
+        before_ctrl.waiting_for = WaitingFor::Priority { player: p0 };
+        let perm_id = ObjectId(41);
+        let mut perm = GameObject::new(perm_id, CardId(1), p1, "Morph".into(), Zone::Battlefield);
+        perm.face_down = true;
+        perm.back_face = Some(BackFaceData {
+            name: "Willbender".into(),
+            power: Some(1),
+            toughness: Some(2),
+            ..BackFaceData::default()
+        });
+        before_ctrl.objects.insert(perm_id, perm);
+        before_ctrl.battlefield.push_back(perm_id);
+        let mut after_ctrl = before_ctrl.clone();
+        after_ctrl.objects.get_mut(&perm_id).unwrap().controller = p0;
+        let j = after_ctrl.resolved_rules_journal.entries().len();
+        assert_eq!(
+            crossed_boundary(&before_ctrl, &after_ctrl, j),
+            Some(UndoBoundary::HiddenInformation),
+            "gaining control of an opponent's face-down permanent discloses its identity"
+        );
+
+        // (2) Opening ChooseFromZoneChoice over a hidden library card unhides it for P0.
+        let mut before_lib = base.clone();
+        before_lib.waiting_for = WaitingFor::Priority { player: p0 };
+        let lib_card = ObjectId(42);
+        let obj = GameObject::new(lib_card, CardId(2), p0, "Forest".into(), Zone::Library);
+        before_lib.objects.insert(lib_card, obj);
+        before_lib.players[0].library.push_back(lib_card);
+        let mut after_lib = before_lib.clone();
+        after_lib.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            prior_choices: Default::default(),
+            player: p0,
+            cards: vec![lib_card],
+            count: 1,
+            up_to: false,
+            constraint: None,
+            source_id: ObjectId(99),
+            reciprocal_role: None,
+        };
+        let j = after_lib.resolved_rules_journal.entries().len();
+        assert_eq!(
+            crossed_boundary(&before_lib, &after_lib, j),
+            Some(UndoBoundary::HiddenInformation),
+            "opening a library ChooseFromZoneChoice discloses hidden library cards"
+        );
+
+        // (3) Unlooked-at face-down exiled card returned face up to owner's hand.
+        let mut before_exile = base.clone();
+        before_exile.waiting_for = WaitingFor::Priority { player: p0 };
+        let exiled_id = ObjectId(43);
+        let mut exiled = GameObject::new(exiled_id, CardId(3), p0, "Mountain".into(), Zone::Exile);
+        exiled.face_down = true;
+        before_exile.objects.insert(exiled_id, exiled);
+        before_exile.exile.push_back(exiled_id);
+        let mut after_exile = before_exile.clone();
+        after_exile.exile.retain(|&id| id != exiled_id);
+        after_exile.players[0].hand.push_back(exiled_id);
+        let returned = after_exile.objects.get_mut(&exiled_id).unwrap();
+        returned.zone = Zone::Hand;
+        returned.face_down = false;
+        let j = after_exile.resolved_rules_journal.entries().len();
+        assert_eq!(
+            crossed_boundary(&before_exile, &after_exile, j),
+            Some(UndoBoundary::HiddenInformation),
+            "moving an unlooked-at face-down exiled card to owner's hand discloses it to owner"
+        );
+    }
+
+    /// CR 601.2a: Moving a spell from hand to the stack as an uncommitted
+    /// cast proposal (`announced_spell_id`) does not trigger
+    /// `visibility_disclosed`, so backing out of the proposal stays undoable.
+    #[test]
+    fn visibility_disclosed_exempts_announced_spell_on_stack() {
+        use crate::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter};
+        use crate::types::game_state::{
+            CastingVariant, PendingCast, StackEntry, StackEntryKind, WaitingFor,
+        };
+        use crate::types::mana::ManaCost;
+
+        let mut before = GameState::new(FormatConfig::standard(), 2, 7);
+        let p0 = before.players[0].id;
+        before.waiting_for = WaitingFor::Priority { player: p0 };
+        let spell_id = ObjectId(50);
+        let spell = GameObject::new(spell_id, CardId(10), p0, "Shock".into(), Zone::Hand);
+        before.objects.insert(spell_id, spell);
+        before.players[0].hand.push_back(spell_id);
+
+        let mut after = before.clone();
+        after.players[0].hand.retain(|&id| id != spell_id);
+        after.objects.get_mut(&spell_id).unwrap().zone = Zone::Stack;
+        let ability = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            vec![],
+            spell_id,
+            p0,
+        );
+        after.stack.push_back(StackEntry {
+            id: spell_id,
+            source_id: spell_id,
+            controller: p0,
+            kind: StackEntryKind::Spell {
+                card_id: CardId(10),
+                ability: Some(Box::new(ability.clone())),
+                casting_variant: CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let pending = PendingCast::new(spell_id, CardId(10), ability, ManaCost::zero());
+        after.waiting_for = WaitingFor::ManaPayment {
+            player: p0,
+            convoke_mode: None,
+        };
+        after.pending_cast = Some(Box::new(pending));
+
+        let j = after.resolved_rules_journal.entries().len();
+        assert_eq!(
+            crossed_boundary(&before, &after, j),
+            None,
+            "an uncommitted announced spell on the stack stays reversible"
+        );
     }
 }

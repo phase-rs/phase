@@ -58,6 +58,14 @@ pub fn resolve(
     }
 
     if !turned_ids.is_empty() {
+        // CR 708.8 + CR 406.3: turning a face-down permanent or face-down
+        // exiled card face up shows it to all players. Record a transient
+        // disclosure for local Undo without installing a persistent reveal
+        // marker that would leak identity if the card later returns to hand
+        // (CR 402.3).
+        for &id in &turned_ids {
+            state.record_face_down_disclosure(id);
+        }
         super::record_revealed_result(state, turned_ids);
     }
 

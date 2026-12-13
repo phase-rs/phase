@@ -4226,7 +4226,13 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::PrivateLook(_) => {}
+            ResolvedRulesCommand::PrivateLook(command) => {
+                if entry.node != command.cause {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "private look command has an unrelated cause".to_string(),
+                    ));
+                }
+            }
             ResolvedRulesCommand::FaceDownDisclosure(command) => {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(

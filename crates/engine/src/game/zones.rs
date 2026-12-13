@@ -560,6 +560,16 @@ pub(crate) fn apply_zone_exit_cleanup(
             // destination is the stack and whose object carries the cast
             // stash (`spell_is_cast_face_down`, #5171's discriminator).
             if !(to == Zone::Stack && obj_mut.spell_is_cast_face_down()) {
+                // CR 406.3: A face-down exiled card entering a public non-stack
+                // zone becomes face up and visible to all players. Casting it
+                // onto the stack is fenced by stack commitment (CR 601.2i) so
+                // an uncommitted cast proposal stays reversible, and returning
+                // it to hand stays hidden from opponents (CR 402.3).
+                if obj_mut.face_down
+                    && matches!(to, Zone::Battlefield | Zone::Graveyard | Zone::Command)
+                {
+                    face_down_reveal = true;
+                }
                 obj_mut.face_down = false;
             }
             obj_mut.casting_permissions.retain(|p| {
