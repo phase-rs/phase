@@ -3925,6 +3925,7 @@ for (const { width, height, touch } of [
 for (const { width, height, touch } of [
   { width: 1024, height: 520, touch: false },
   { width: 1180, height: 520, touch: true },
+  { width: 1920, height: 1080, touch: false },
 ]) {
   test.describe(`opponent command dock with damage badges ${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
@@ -3953,13 +3954,19 @@ for (const { width, height, touch } of [
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
       expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
-      // The seat tabs give up the dock's width, so the badges are no wider than the card needs
-      // (4.75rem, 76px here, when the card is narrower than that).
-      const widths = await dock.evaluate((node) => ({
-        dock: node.getBoundingClientRect().width,
-        card: node.querySelector("[data-object-id]")!.getBoundingClientRect().width,
-      }));
-      expect(widths.dock, "the damage column is as narrow as the commander card allows").toBeLessThanOrEqual(Math.max(widths.card, 76) + 2);
+      if (width < 1280) {
+        // The seat tabs give up the dock's width, so the badges are no wider than the card needs
+        // (4.75rem, 76px here, when the card is narrower than that).
+        const widths = await dock.evaluate((node) => ({
+          dock: node.getBoundingClientRect().width,
+          card: node.querySelector("[data-object-id]")!.getBoundingClientRect().width,
+        }));
+        expect(widths.dock, "the damage column is as narrow as the commander card allows").toBeLessThanOrEqual(Math.max(widths.card, 76) + 2);
+      } else {
+        // Where there is room, the badges keep their usual width (8.75rem) and full names.
+        expect((await entries.first().boundingBox())!.width, "the badges keep their usual width").toBeCloseTo(140, 0);
+        await expect(entries.first()).toContainText("Tana, the Bloodsower", { useInnerText: true });
+      }
       await expect(host, "the bottom edge fades while there is more below").toHaveCSS("mask-image", /gradient/);
       expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
       const box = (await host.boundingBox())!;
