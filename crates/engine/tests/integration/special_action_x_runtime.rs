@@ -693,11 +693,16 @@ fn a_creature_spell_spend_permission_does_not_offer_an_unpayable_turn_up() {
     let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
     scenario
         .add_creature(P0, "Vizier of the Menagerie", 3, 4)
+        .with_subtypes(vec!["Snake", "Cleric"])
         .from_oracle_text(
             "You may look at the top card of your library any time.\n\
              You may cast creature spells from the top of your library.\n\
              You can spend mana of any type to cast creature spells.",
-        );
+        )
+        .with_mana_cost(engine::types::mana::ManaCost::Cost {
+            shards: vec![engine::types::mana::ManaCostShard::Green],
+            generic: 3,
+        });
     let mut runner = scenario.build();
     play_face_down(&mut runner, bane);
     let turn_up = GameAction::TurnFaceUp {
