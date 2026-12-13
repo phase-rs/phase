@@ -59847,6 +59847,7 @@ pub mod tests {
             duration: Duration::Permanent,
             affected: TargetFilter::SpecificObject { id: recipient },
             affected_recipient: None,
+            fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword {
                 keyword: Keyword::Suspend {
                     count: 0,
@@ -60950,6 +60951,7 @@ pub mod tests {
             duration: Duration::Permanent,
             affected: TargetFilter::SpecificObject { id: recipient },
             affected_recipient: None,
+            fixed_affected_set: None,
             modifications: vec![ContinuousModification::AddKeyword { keyword }],
             condition: None,
             duration_subject: None,
@@ -61067,6 +61069,7 @@ pub mod tests {
                     id: exile_recipient,
                 },
                 affected_recipient: None,
+                fixed_affected_set: None,
                 modifications: vec![ContinuousModification::AddKeyword {
                     keyword: Keyword::Suspend {
                         count: 0,
@@ -61212,6 +61215,7 @@ pub mod tests {
                     duration: Duration::Permanent,
                     affected: TargetFilter::SpecificObject { id: card },
                     affected_recipient: None,
+                    fixed_affected_set: None,
                     modifications: vec![ContinuousModification::AddKeyword {
                         keyword: Keyword::Suspend {
                             count: 0,

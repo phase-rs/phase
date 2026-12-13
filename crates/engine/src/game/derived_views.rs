@@ -6440,6 +6440,7 @@ mod tests {
                         ),
                     ),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");
