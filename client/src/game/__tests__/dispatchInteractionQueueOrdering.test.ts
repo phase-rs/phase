@@ -23,7 +23,7 @@
  * "happened" on the engine. This test drives the REAL `dispatchInteraction`
  * (not mocked) to prove the ordering gap.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   EngineAdapter,
@@ -100,6 +100,10 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
     // behind, same technique as dispatchTurnControlPayCostQueue.test.ts.
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it("does not reach the engine before an in-flight action's own commit lands", async () => {
