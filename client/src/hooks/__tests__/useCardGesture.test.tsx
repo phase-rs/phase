@@ -17,9 +17,14 @@ vi.mock("framer-motion", async (importOriginal) => ({
   useDragControls: () => animation.drag,
 }));
 
+vi.mock("../../animation/unplayableCard.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../animation/unplayableCard.ts")>();
+  return { ...actual, fadeUnplayableRose: vi.fn(actual.fadeUnplayableRose) };
+});
+
 import { RETURN_SETTLE_FALLBACK_MS, useCardGesture } from "../useCardGesture";
 import type { CardCarry } from "../../animation/cardCarry.ts";
-import { UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
+import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../animation/unplayableCard.ts";
 import { decideCardRelease } from "../../game/cardGesture/release";
 import type { DispatchOutcome } from "../../game/dispatch";
 import { useGameStore } from "../../stores/gameStore";
@@ -294,16 +299,20 @@ describe("useCardGesture", () => {
     });
     const carry = { begin: vi.fn(), sample: vi.fn(), holdForReturn: vi.fn(), release: vi.fn() };
     const { result } = setup({ eligible: false, carry });
+    vi.mocked(fadeUnplayableRose).mockClear();
     act(() => {
       result.current.surface.onDragStart(pointerEvent("pointerdown"), pan({ x: 0, y: 0 }));
       result.current.surface.onDragEnd(pointerEvent("pointerup"), pan({ x: 0, y: -90 }));
     });
 
     act(() => vi.advanceTimersByTime(UNPLAYABLE_SHAKE_MS));
+    // A late shake cannot spend the fade: it starts with the glide.
+    expect(fadeUnplayableRose).not.toHaveBeenCalled();
     expect(result.current.refusing).toBe(true);
     expect(carry.release).not.toHaveBeenCalled();
     await act(async () => { await vi.advanceTimersByTimeAsync(RETURN_SETTLE_FALLBACK_MS); });
     expect(cancel).toHaveBeenCalledOnce();
+    expect(fadeUnplayableRose).toHaveBeenCalledExactlyOnceWith(expect.anything(), UNPLAYABLE_GLIDE_MS);
     expect(carry.release).toHaveBeenCalledOnce();
     expect(animation.animate).toHaveBeenCalledOnce();
     expect(result.current.refusing).toBe(false);

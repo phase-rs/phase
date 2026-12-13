@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { useRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
+import { fadeUnplayableRose, UNPLAYABLE_GLIDE_MS, UNPLAYABLE_ROSE_SHADOW, UNPLAYABLE_SHAKE_MS } from "../../../animation/unplayableCard.ts";
 import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
 import type { DispatchOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -26,10 +26,10 @@ vi.mock("framer-motion", async (importOriginal) => ({
   },
 }));
 
-vi.mock("../../../animation/unplayableCard.ts", async (importOriginal) => ({
-  ...await importOriginal<typeof import("../../../animation/unplayableCard.ts")>(),
-  shakeUnplayableX: returnMotion.shake,
-}));
+vi.mock("../../../animation/unplayableCard.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../animation/unplayableCard.ts")>();
+  return { ...actual, fadeUnplayableRose: vi.fn(actual.fadeUnplayableRose), shakeUnplayableX: returnMotion.shake };
+});
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: () => ({ src: "card.png", isLoading: false }),
@@ -154,6 +154,7 @@ afterEach(() => {
   returnMotion.reduced = false;
   returnMotion.shake.mockReset();
   returnMotion.glide.mockReset();
+  vi.mocked(fadeUnplayableRose).mockClear();
   vi.useRealTimers();
   useUiStore.getState().dismissPreview();
   useUiStore.setState({
@@ -870,9 +871,11 @@ describe("useHandScrubPreview", () => {
     // A late shake cannot spend the fade: the edge is still whole.
     await act(async () => { await vi.advanceTimersByTimeAsync(REFUSAL_RETURN_MS + 60); });
     expect(portal!.querySelector<HTMLElement>("[data-card-carry] > div")?.style.boxShadow).toBe(UNPLAYABLE_ROSE_SHADOW);
+    expect(fadeUnplayableRose).not.toHaveBeenCalled();
 
     await act(async () => { shake.finish(); });
     expect(returnMotion.glide).toHaveBeenCalledOnce();
+    expect(fadeUnplayableRose).toHaveBeenCalledExactlyOnceWith(expect.anything(), UNPLAYABLE_GLIDE_MS);
     act(() => vi.advanceTimersByTime(UNPLAYABLE_GLIDE_MS));
     expect(portal).toBeInTheDocument();
     expect(useUiStore.getState().cardReturnPreviewOwners.size).toBe(1);
