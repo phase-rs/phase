@@ -66,7 +66,6 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "chancellor of the tangle",
     "colfenor's urn",
     "dawnhand dissident",
-    "grist, the hunger tide",
     "kaheera, the orphanguard",
     "lion umbra",
     "momentary blink",

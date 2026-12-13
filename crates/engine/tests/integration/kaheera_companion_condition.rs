@@ -21,6 +21,7 @@ use serde_json::Value;
 
 const KAHEERA: &str = "Kaheera, the Orphanguard";
 const GRIST: &str = "Grist, the Hunger Tide";
+const HELIOD: &str = "Heliod, Sun-Crowned";
 const OBOSH: &str = "Obosh, the Preypiercer";
 const PLAINS: &str = "Plains";
 const P0: PlayerId = PlayerId(0);
@@ -53,6 +54,7 @@ fn database() -> &'static CardDatabase {
                 CAT_COMMANDER,
                 OFF_TYPE_COMMANDER,
                 OBOSH,
+                HELIOD,
             ]
             .map(str::to_owned)
             .into(),
@@ -185,6 +187,20 @@ fn kaheera_offer_checks_grists_pregame_creature_type() {
         grist_game.state().waiting_for,
         WaitingFor::MulliganDecision { .. }
     ));
+}
+
+// CR 113.6: Heliod's type-changing static only functions on the battlefield.
+#[test]
+fn kaheera_offer_ignores_heliods_battlefield_only_type_change() {
+    let heliod_game = start_modern_game(HELIOD, &[KAHEERA]);
+    assert!(
+        matches!(
+            heliod_game.state().waiting_for,
+            WaitingFor::MulliganDecision { .. }
+        ),
+        "Heliod is a God creature card in the starting deck, got {:?}",
+        heliod_game.state().waiting_for
+    );
 }
 
 #[test]
