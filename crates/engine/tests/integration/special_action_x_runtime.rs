@@ -484,6 +484,63 @@ fn turn_face_up_x_prompt_looks_like_priority_to_the_non_chooser_from_raw_state()
     assert_eq!(other.waiting_for_kind, priority_kind);
 }
 
+/// CR 116.2b + CR 117.3c + CR 117.4: turning a permanent face up through the X
+/// prompt is an action, so a pass made before it no longer counts. Withdrawing
+/// the announcement is not an action and leaves that pass standing.
+#[test]
+fn turn_face_up_x_announced_through_the_prompt_discards_an_earlier_pass() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PostCombatMain);
+    let bane = scenario
+        .add_creature_to_hand_from_oracle(P0, "Bane of the Living", 4, 3, BANE_OF_THE_LIVING)
+        .id();
+    scenario.with_library_top(P1, &["Library card"]);
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    add_mana(&mut runner, ManaType::Black, 3);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the active player passes");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().priority_passes.contains(&P1));
+
+    let announce = GameAction::TurnFaceUp {
+        object_id: bane,
+        x: None,
+    };
+    runner.act(announce.clone()).expect("open the X prompt");
+    runner.act(GameAction::CancelCast).expect("withdraw it");
+    assert!(runner.state().priority_passes.contains(&P1));
+
+    runner.act(announce).expect("open the X prompt again");
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 1 })
+        .expect("announce X = 1");
+    assert!(!runner.state().objects[&bane].face_down);
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Bane's turned-face-up trigger"
+    );
+    runner
+        .act(GameAction::PassPriority)
+        .expect("the player who flipped passes");
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "the earlier pass must not resolve the trigger"
+    );
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+}
+
 /// CR 724.5 + CR 724.5a: the controller answers for the active player,
 /// using only the active player's mana.
 #[test]

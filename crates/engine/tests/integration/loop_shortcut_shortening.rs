@@ -858,7 +858,7 @@ fn place_zero_is_answered_on_every_proposal_whose_range_holds_a_place() {
 fn a_controlled_loop_responder_can_shorten_and_cast_its_bolt() {
     use engine::game::scenario::P1;
     use engine::types::ability::TargetRef;
-    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 
     let (mut runner, _, _) = reach_2p_blight_priest_drain_offer();
     runner
@@ -875,6 +875,15 @@ fn a_controlled_loop_responder_can_shorten_and_cast_its_bolt() {
     state.active_player = P1;
     state.turn_decision_controller = Some(P0);
     let bolt = state.players[1].hand[0];
+    // The fixture's Bolt carries no cost; give it the printed {R} so casting
+    // it has to spend P1's mana.
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 0,
+    };
+    let card = state.objects.get_mut(&bolt).expect("P1's Lightning Bolt");
+    card.base_mana_cost = cost.clone();
+    card.mana_cost = cost;
     let mountain = state
         .battlefield
         .iter()
