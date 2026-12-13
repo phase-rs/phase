@@ -273,11 +273,18 @@ export const GameBoard = memo(function GameBoard({
             <div className="flex flex-1 items-center justify-center" />
           )
         ) : splitBoardActive ? (
-          <div className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]">
+          <div
+            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            // The header and band follow the screen scale as on main. Only the pile
+            // and hand faces stay at main's size in dense lanes, whose tracks are too
+            // narrow for scaled fans.
+            style={{ "--split-face-scale": opponents.length > 3 ? 1 : "var(--screen-scale)" } as React.CSSProperties}
+          >
             {opponents.length > 0 ? (
               <div
                 className="grid min-h-0 min-w-0 flex-1 items-stretch gap-1 overflow-visible px-1"
                 data-split-seats
+                data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
                   gridTemplateColumns: `repeat(${opponents.length}, minmax(0, 1fr))`,
                   // One explicit full-height row: an implicit auto row relies on

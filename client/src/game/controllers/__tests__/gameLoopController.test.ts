@@ -64,6 +64,7 @@ vi.mock("../aiController", () => ({
 }));
 
 import { createGameLoopController } from "../gameLoopController";
+import { newCardGestureHoldOwner, useUiStore } from "../../../stores/uiStore";
 
 function priority(player: number): WaitingFor {
   return buildPriorityWaitingFor({ data: { player } });
@@ -347,6 +348,45 @@ describe("gameLoopController auto-pass authorization", () => {
 
     expect(dispatchResolveAll).not.toHaveBeenCalled();
     expect(dispatchAction).toHaveBeenCalledWith({ type: "PassPriority" });
+    controller.dispose();
+  });
+
+  it("holds auto-pass while a card gesture is held and resumes on release", async () => {
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+
+    // Lifting a card clears the armed beat before it fires.
+    const owner = newCardGestureHoldOwner();
+    useUiStore.getState().acquireCardGestureHold(owner);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    // Releasing it re-runs the check; the pass goes out once.
+    useUiStore.getState().releaseCardGestureHold(owner);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it("stays held until every owner has released", async () => {
+    const waitingFor = priority(0);
+    storeState = { waitingFor, gameState: stateFor(waitingFor, 0), autoPassRecommended: true };
+    const first = newCardGestureHoldOwner();
+    const second = newCardGestureHoldOwner();
+    useUiStore.getState().acquireCardGestureHold(first);
+    useUiStore.getState().acquireCardGestureHold(second);
+    const controller = createGameLoopController({ mode: "local" });
+    controller.start();
+
+    useUiStore.getState().releaseCardGestureHold(first);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(dispatchAction).not.toHaveBeenCalled();
+
+    useUiStore.getState().releaseCardGestureHold(second);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
     controller.dispose();
   });
 });

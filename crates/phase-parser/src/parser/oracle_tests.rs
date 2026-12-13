@@ -10,11 +10,12 @@ use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
-    AdditionalCostOrigin, AdditionalCostPaymentSource, BlockPairDirection, ChooseOneOfKind,
-    CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
+    AdditionalCostOrigin, AdditionalCostPaymentSource, AttackDefenderMatch, BlockPairDirection,
+    ChooseOneOfKind, CoinFlipRun, CombatRelation, CombatRelationSubject, CopyRecipient, CountScope,
     CounterAdjustment, DamageKindFilter, DoorLockOp, PlayerRelation,
     SpellStackToGraveyardReplacement, SubAbilityLink, TargetReadOrigin, TriggerConstraint,
 };
+use crate::types::ability::{ManaSpendPermission, PlayWindow};
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::identifiers::TrackedSetId;
 use crate::types::keywords::{CompanionCondition, Keyword, ReplicateCost, ReplicateEnergy};
@@ -6366,41 +6367,180 @@ fn pay_required_cast_up_to_n_is_not_free_cast() {
     );
 }
 
-/// CR 508.1a + CR 508.6: "During any turn you attacked with <filter>, you
-/// may play that card" must gate the play permission on a (filtered)
-/// AttackedThisTurn condition instead of dropping the clause to
-/// Unimplemented. Neyali (token) and Boros Strike-Captain (count) both
-/// produce a gated CastFromZone with no Unimplemented chunk.
+/// Every definition in a trigger's resolution chain, root first.
+fn trigger_chain_definitions(parsed: &ParsedAbilities) -> Vec<&AbilityDefinition> {
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|trigger| trigger.execute.as_deref())
+        .flat_map(|root| std::iter::successors(Some(root), |def| def.sub_ability.as_deref()))
+        .collect()
+}
+
+/// CR 601.3 + CR 611.2a + CR 508.6 (issue #11990): "During any turn you
+/// attacked with <filter>, you may play/cast that card" is one permission that
+/// lasts while the card stays exiled and authorizes a play only on a turn its
+/// condition holds. It lowers to a `PlayFromExile` grant carrying the
+/// attack-history comparison as its play window, never a resolution-time
+/// `CastFromZone` gated once on the condition. Rahilda's mana-spend rider is
+/// cut by the clause splitter and folded onto the same grant (CR 118.14 +
+/// CR 609.4b).
 #[test]
 fn attacked_with_filter_gates_play_permission() {
-    let neyali = parse(
-            "Whenever one or more tokens you control attack a player, exile the top card of your library. During any turn you attacked with a token, you may play that card.",
-            "Neyali, Suns' Vanguard",
-            &[],
-            &["Creature"],
-            &[],
+    struct Case {
+        name: &'static str,
+        text: &'static str,
+        subtypes: &'static [&'static str],
+        mode: CardPlayMode,
+        rhs: i32,
+        mana_spend_permission: Option<ManaSpendPermission>,
+    }
+    let cases = [
+        Case {
+            name: "Neyali, Suns' Vanguard",
+            text: "Attacking tokens you control have double strike.\nWhenever one or more tokens you control attack a player, exile the top card of your library. During any turn you attacked with a token, you may play that card.",
+            subtypes: &["Human", "Rebel"],
+            mode: CardPlayMode::Play,
+            rhs: 1,
+            mana_spend_permission: None,
+        },
+        Case {
+            name: "Boros Strike-Captain",
+            text: "Battalion \u{2014} Whenever this creature and at least two other creatures attack, exile the top card of your library. During any turn you attacked with three or more creatures, you may play that card.",
+            subtypes: &["Minotaur", "Soldier"],
+            mode: CardPlayMode::Play,
+            rhs: 3,
+            mana_spend_permission: None,
+        },
+        Case {
+            name: "Goblin Researcher",
+            text: "When this creature enters, exile the top card of your library. During any turn you attacked with this creature, you may play that card.",
+            subtypes: &["Goblin", "Wizard"],
+            mode: CardPlayMode::Play,
+            rhs: 1,
+            mana_spend_permission: None,
+        },
+        Case {
+            name: "Neriv, Crackling Vanguard",
+            text: "Flying, deathtouch\nWhen Neriv enters, create two 1/1 red Goblin creature tokens.\nWhenever Neriv attacks, exile a number of cards from the top of your library equal to the number of differently named tokens you control. During any turn you attacked with a commander, you may play those cards.",
+            subtypes: &["Spirit", "Dragon"],
+            mode: CardPlayMode::Play,
+            rhs: 1,
+            mana_spend_permission: None,
+        },
+        Case {
+            name: "Rahilda, Wanted Cutthroat",
+            text: "First strike\nWhenever Rahilda deals combat damage to a player, exile a nonland card from their library at random. During any turn you attacked with a Wolf or Werewolf, you may cast that card and mana of any type can be spent to cast it.\nDaybound (If a player casts no spells during their own turn, it becomes night next turn.)",
+            subtypes: &["Human", "Werewolf"],
+            mode: CardPlayMode::Cast,
+            rhs: 1,
+            mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
+        },
+        Case {
+            name: "Rahilda, Feral Outlaw",
+            text: "Double strike\nWhenever Rahilda deals combat damage to a player, exile a nonland card from their library at random. During any turn you attacked with a Wolf or Werewolf, you may cast that card and mana of any type can be spent to cast it.\nNightbound (If a player casts at least two spells during their own turn, it becomes day next turn.)",
+            subtypes: &["Werewolf"],
+            mode: CardPlayMode::Cast,
+            rhs: 1,
+            mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
+        },
+    ];
+    for case in cases {
+        let parsed = parse(case.text, case.name, &[], &["Creature"], case.subtypes);
+        let debug = format!("{:?}", parsed.triggers);
+        // allow-noncombinator: test assertion over Debug-formatted AST, not parser dispatch.
+        assert!(!debug.contains("Unimplemented"), "{}: {debug}", case.name);
+        let chain = trigger_chain_definitions(&parsed);
+        assert!(
+            !chain
+                .iter()
+                .any(|def| matches!(&*def.effect, Effect::CastFromZone { .. })),
+            "{}: the window must not lower to a resolution-time cast: {chain:?}",
+            case.name
         );
-    let s = format!("{:?}", neyali.triggers);
-    // allow-noncombinator: test assertions over Debug-formatted AST, not parser dispatch.
-    assert!(!s.contains("Unimplemented"), "no Unimplemented chunk: {s}");
-    assert!(
-        s.contains("AttackedThisTurn") && s.contains("Token"), // allow-noncombinator: Debug-string assertion
-        "expected a token-filtered AttackedThisTurn gate, got {s}"
-    );
+        let Some((grant_def, permission)) = chain.iter().find_map(|def| {
+            if let Effect::GrantCastingPermission { permission, .. } = &*def.effect {
+                Some((def, permission))
+            } else {
+                None
+            }
+        }) else {
+            panic!(
+                "{}: expected a GrantCastingPermission: {chain:?}",
+                case.name
+            );
+        };
+        // The window is read at play time, not once at resolution.
+        assert_eq!(grant_def.condition, None, "{}", case.name);
+        let CastingPermission::PlayFromExile {
+            duration,
+            mode,
+            mana_spend_permission,
+            play_window:
+                Some(PlayWindow {
+                    condition:
+                        StaticCondition::QuantityComparison {
+                            lhs:
+                                QuantityExpr::Ref {
+                                    qty:
+                                        QuantityRef::AttackedThisTurn {
+                                            scope: CountScope::Controller,
+                                            filter,
+                                        },
+                                },
+                            comparator: Comparator::GE,
+                            rhs: QuantityExpr::Fixed { value: rhs },
+                        },
+                    source_incarnation: None,
+                }),
+            ..
+        } = permission
+        else {
+            panic!(
+                "{}: expected a windowed PlayFromExile: {permission:?}",
+                case.name
+            );
+        };
+        assert_eq!(*duration, Duration::Permanent, "{}", case.name);
+        assert_eq!(*mode, case.mode, "{}", case.name);
+        assert_eq!(*rhs, case.rhs, "{}", case.name);
+        assert_eq!(
+            *mana_spend_permission, case.mana_spend_permission,
+            "{}",
+            case.name
+        );
+        if case.name == "Goblin Researcher" {
+            assert_eq!(*filter, Some(TargetFilter::SelfRef));
+        }
+    }
+}
 
-    let boros = parse(
-            "Battalion \u{2014} Whenever this creature and at least two other creatures attack, exile the top card of your library. During any turn you attacked with three or more creatures, you may play that card.",
-            "Boros Strike-Captain",
-            &[],
-            &["Creature"],
-            &[],
-        );
-    let s = format!("{:?}", boros.triggers);
-    // allow-noncombinator: test assertions over Debug-formatted AST, not parser dispatch.
-    assert!(!s.contains("Unimplemented"), "no Unimplemented chunk: {s}");
+/// CR 714.2b (issue #11990 scope pin): Summon: Brynhildr's "During any turn you
+/// put a lore counter on this Saga" condition is not recognized by the window
+/// grammar, so chapter I keeps its base route: a same-turn `CastFromZone` with
+/// its head dropped. The later-turn window stays a ledger-tracked gap.
+#[test]
+fn unrecognized_turn_window_condition_keeps_the_base_route() {
+    let parsed = parse(
+        "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI \u{2014} Chain \u{2014} Exile the top card of your library. During any turn you put a lore counter on this Saga, you may play that card.\nII, III \u{2014} Gestalt Mode \u{2014} When you next cast a creature spell this turn, it gains haste until end of turn.",
+        "Summon: Brynhildr",
+        &[],
+        &["Enchantment", "Creature"],
+        &["Saga", "Knight"],
+    );
+    let chain = trigger_chain_definitions(&parsed);
     assert!(
-        s.contains("AttackedThisTurn"), // allow-noncombinator: Debug-string assertion
-        "expected an AttackedThisTurn gate, got {s}"
+        chain
+            .iter()
+            .any(|def| def.condition.is_none()
+                && matches!(&*def.effect, Effect::CastFromZone { .. })),
+        "chapter I keeps its unconditioned CastFromZone: {chain:?}"
+    );
+    assert!(
+        !chain
+            .iter()
+            .any(|def| matches!(&*def.effect, Effect::GrantCastingPermission { .. })),
+        "no window grant for an unrecognized condition: {chain:?}"
     );
 }
 
@@ -10103,6 +10243,101 @@ fn serum_powder_mulligan_ability_classifies_as_mulligan_kind() {
         "mulligan ability must not be Unimplemented, got {:?}",
         mulligan.effect
     );
+}
+
+/// The first node of `def`'s `effect` → `sub_ability` chain that exiles a whole
+/// population (`ChangeZoneAll` into exile).
+fn first_change_zone_all_to_exile(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    std::iter::successors(Some(def), |d| d.sub_ability.as_deref()).find(|d| {
+        matches!(
+            &*d.effect,
+            Effect::ChangeZoneAll {
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    })
+}
+
+/// Asserts `node` exiles every card in the controller's `zone` (CR 400.1 +
+/// CR 406.2): origin `zone`, target the controller-scoped population of `zone`.
+fn assert_exiles_controllers_whole_zone(node: &AbilityDefinition, zone: Zone) {
+    let Effect::ChangeZoneAll { origin, target, .. } = &*node.effect else {
+        panic!("expected ChangeZoneAll, got {:?}", node.effect);
+    };
+    assert_eq!(*origin, Some(zone));
+    let TargetFilter::Typed(TypedFilter {
+        controller: Some(ControllerRef::You),
+        properties,
+        ..
+    }) = target
+    else {
+        panic!("expected the controller's whole {zone:?}, got {target:?}");
+    };
+    assert!(
+        properties.contains(&FilterProp::InZone { zone }),
+        "expected InZone {{ {zone:?} }}, got {properties:?}"
+    );
+}
+
+/// CR 103.5b + CR 406.2 + CR 400.1: Serum Powder's full verbatim Oracle text,
+/// reminder text included. Its mulligan-time ability exiles every card in the
+/// controller's hand ("all the cards from your hand"), not an anaphoric parent
+/// target.
+#[test]
+fn serum_powder_verbatim_mulligan_ability_exiles_whole_hand() {
+    let r = parse(
+        "{T}: Add {C}.\nAny time you could mulligan and this card is in your hand, you may exile all the cards from your hand, then draw that many cards. (You can do this in addition to taking mulligans.)",
+        "Serum Powder",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+
+    assert_eq!(r.abilities.len(), 2);
+    // The `{T}: Add {C}.` sibling is not the mulligan-time ability.
+    assert_eq!(
+        r.abilities
+            .iter()
+            .filter(|a| a.kind == AbilityKind::Mulligan)
+            .count(),
+        1
+    );
+    // structural: not dispatch — iterator search over parsed ability list in test
+    let mulligan = r
+        .abilities
+        .iter()
+        .find(|a| a.kind == AbilityKind::Mulligan)
+        .expect("mulligan-time ability should be classified as AbilityKind::Mulligan");
+    assert!(mulligan.optional);
+    let exile = first_change_zone_all_to_exile(mulligan)
+        .unwrap_or_else(|| panic!("mulligan ability must exile a population: {mulligan:?}"));
+    assert_exiles_controllers_whole_zone(exile, Zone::Hand);
+}
+
+/// CR 406.2 + CR 400.1: Mirror of Fate's full verbatim Oracle text. Its
+/// activated ability's "Exile all the cards from your library" exiles every
+/// card in the controller's library, across the preceding "Choose up to seven
+/// …" sentence and the ", then put the chosen cards …" continuation.
+#[test]
+fn mirror_of_fate_verbatim_activated_ability_exiles_whole_library() {
+    let r = parse(
+        "{T}, Sacrifice this artifact: Choose up to seven face-up exiled cards you own. Exile all the cards from your library, then put the chosen cards on top of your library.",
+        "Mirror of Fate",
+        &[],
+        &["Artifact"],
+        &[],
+    );
+
+    // structural: not dispatch — iterator search over parsed ability list in test
+    let activated = r
+        .abilities
+        .iter()
+        .find(|a| a.kind == AbilityKind::Activated)
+        .expect("Mirror of Fate should have an activated ability");
+    let exile = first_change_zone_all_to_exile(activated)
+        .unwrap_or_else(|| panic!("activated ability must exile a population: {activated:?}"));
+    assert_exiles_controllers_whole_zone(exile, Zone::Library);
 }
 
 #[test]
@@ -20608,7 +20843,8 @@ fn ancient_brass_dragon_reflexive_graveyard_reanimation() {
     // CR 202.3: TotalManaValue cap bound to the die result.
     assert_eq!(
         cz_def.target_constraints,
-        vec![TargetSelectionConstraint::TotalManaValue {
+        vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: crate::types::ability::Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,
@@ -35152,6 +35388,10 @@ fn target_filter_has_attacked_player_anaphor(filter: &TargetFilter) -> bool {
 /// V2 — Namor's effect body must scope the pump to the co-attackers on the
 /// attacked player, not to `TargetFilter::Any`.
 ///
+/// CR 506.3 + CR 508.1b + CR 802.4a: the filter has direct-player scope — a
+/// creature attacking a planeswalker Namor's defender controls is not
+/// attacking that player.
+///
 /// Revert-failing: without `parse_attacking_defender_anaphor`,
 /// `parse_type_phrase_folding` leaves "attacking that player" unconsumed,
 /// `parse_subject_application`'s rest-empty gate fails, and the clause falls
@@ -35202,12 +35442,13 @@ fn namor_pump_scopes_to_other_attackers_of_the_attacked_player() {
     );
     assert!(
         typed.properties.contains(&FilterProp::Attacking {
-            scope: Default::default(),
+            scope: AttackDefenderMatch::DirectPlayer,
             defender: Some(ControllerRef::DefendingPlayer {
                 reading: AttackRelationReading::AsDeclared
             }),
         }),
-        "pump filter must carry the CR 508.7a attacked-player anaphor, got {:?}",
+        "Namor's pump filter must carry the CR 508.7a attacked-player anaphor with \
+         direct-player scope (CR 506.3 + CR 508.1b + CR 802.4a), got {:?}",
         typed.properties
     );
     assert!(
@@ -43446,4 +43687,88 @@ fn player_scoped_combat_caps_preserve_printed_controls() {
     assert!(sivitri.abilities.iter().any(|ability| matches!(
         ability.effect.as_ref(), Effect::Unimplemented { name, .. } if name == "unparsed_quantity"
     )), "{:?}", sivitri.abilities);
+}
+
+#[test]
+fn opening_hand_delay_phrase_works_before_and_after_the_effect() {
+    let for_controller = |phase| DelayedTriggerCondition::AtNextPhaseForPlayer {
+        phase,
+        player: PlayerId(0),
+        gate: crate::types::ability::TurnGate::None,
+        binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
+    };
+    for (phrase, expected) in [
+        (
+            "at the beginning of your first upkeep",
+            for_controller(Phase::Upkeep),
+        ),
+        (
+            "at the beginning of the first upkeep",
+            DelayedTriggerCondition::AtNextPhase {
+                phase: Phase::Upkeep,
+            },
+        ),
+        (
+            "at the beginning of your first main phase of the game",
+            for_controller(Phase::PreCombatMain),
+        ),
+    ] {
+        for clause in [
+            format!("{phrase}, scry 3."),
+            format!("scry 3 {phrase}."),
+            format!("scry 3 {phrase}"),
+        ] {
+            let line =
+                format!("You may reveal this card from your opening hand. If you do, {clause}");
+            let ability =
+                try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                    .unwrap_or_else(|| panic!("failed to parse {clause}"))
+                    .value;
+            assert_eq!(ability.kind, AbilityKind::BeginGame);
+            assert!(ability.optional);
+            assert!(matches!(
+                *ability.effect,
+                Effect::Reveal {
+                    target: TargetFilter::SelfRef
+                }
+            ));
+            let delayed = ability
+                .sub_ability
+                .expect("reveal must create a delayed trigger");
+            let Effect::CreateDelayedTrigger {
+                condition, effect, ..
+            } = *delayed.effect
+            else {
+                panic!("expected delayed trigger for {clause}");
+            };
+            assert_eq!(condition, expected, "{clause}");
+            assert!(
+                matches!(
+                    *effect.effect,
+                    Effect::Scry {
+                        count: QuantityExpr::Fixed { value: 3 },
+                        ..
+                    }
+                ),
+                "{clause}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opening_hand_delay_phrase_requires_the_complete_terminal_rider() {
+    for clause in [
+        "scry 3 at the beginning of your first upkeep, then draw a card.",
+        "scry 3 at the beginning of your first upkeep of the game.",
+        "at the beginning of the first upkeep of the game, scry 3.",
+        "scry 3 at the beginning of your first main phase.",
+    ] {
+        let line = format!("You may reveal this card from your opening hand. If you do, {clause}");
+        assert!(
+            try_parse_opening_hand_reveal_delayed_trigger(&line, &line.to_ascii_lowercase())
+                .is_none(),
+            "{clause}"
+        );
+    }
 }

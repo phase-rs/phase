@@ -4,6 +4,10 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 
 /** A control that undoes the zoom of its seat and of a fitted row: shrinking cards to fit must not shrink what a player taps. */
 export const KEEP_TAP_SIZE = { zoom: "calc(1 / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
+/** For controls that also carry `game-scaled-chrome`: the same counter-zoom, keeping the screen scale an inline `zoom` would otherwise replace. */
+/** The same for decorations sized by the row's fitted `--deco-scale`. */
+export const KEEP_DECO_TAP_SIZE = { zoom: "calc(var(--deco-scale, var(--screen-scale)) / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
+export const KEEP_SCALED_TAP_SIZE = { zoom: "calc(var(--screen-scale) / (var(--seat-zoom, 1) * var(--row-zoom, 1)))" } as const;
 
 /** Smallest zoom a seat shrinks to; below it the cards are not worth drawing smaller. */
 const MIN_SEAT_ZOOM = 0.35;

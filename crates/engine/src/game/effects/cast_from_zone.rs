@@ -1424,6 +1424,7 @@ pub fn resolve(
                         &crate::game::costs::PaymentScope::Activation {
                             excluded_sources: &HashSet::new(),
                             ability_index: None,
+                            grant_payment: None,
                         },
                     )
                 })
@@ -3523,6 +3524,7 @@ fn record_lingering_permissions(
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: EtbTapState::Unspecified,
+                    play_window: None,
                 };
 
                 if !obj.casting_permissions.contains(&play_permission) {

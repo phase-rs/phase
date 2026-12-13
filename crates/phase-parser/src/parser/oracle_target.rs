@@ -32,9 +32,9 @@ use super::oracle_effect::{
 };
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
-    bind_controller_phrase, ChainPriorPublishers, ChosenColorQualifierScope, DeclaredSlotRegistry,
-    DemonstrativeObjectPin, ParseContext, PriorZoneChoicePartition, SpellAnaphorBinding,
-    TriggerConditionObjects,
+    bind_controller_phrase, bind_player_anaphor, ChainPriorPublishers, ChosenColorQualifierScope,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ParseContext, PlayerAntecedents,
+    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::parse_apostrophe;
@@ -4733,7 +4733,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     }
 
     // Check "with power N or less/greater" suffix
-    if let Some((prop, consumed)) =
+    if let Some((props, consumed)) = parse_distinct_bounded_mana_value_suffix(&lower[pos..]) {
+        properties.extend(props);
+        pos += consumed;
+    } else if let Some((prop, consumed)) =
         parse_mana_value_suffix_with_referent(&lower[pos..], ctx, referent, &mut properties)
     {
         properties.push(prop);
@@ -5075,9 +5078,11 @@ fn parse_type_phrase_folding_unbound<'a>(
         }
     }
 
-    if let Some((prop, consumed)) =
-        parse_attacking_defender_suffix(&lower[pos..], attack_defender_scope)
-    {
+    if let Some((prop, consumed)) = parse_attacking_defender_suffix(
+        &lower[pos..],
+        attack_defender_scope,
+        &ctx.player_antecedents(),
+    ) {
         properties.push(prop);
         pos += consumed;
     }
@@ -5255,7 +5260,10 @@ fn parse_type_phrase_folding_unbound<'a>(
     // `game/ability_utils.rs`: `collect_target_slots_inner` +
     // `additional_cost_instead_spell_has_legal_targets`; `game/casting.rs`'s
     // pre-target deferral gates.
-    if let Some((prop, consumed)) =
+    if let Some((props, consumed)) = parse_distinct_bounded_mana_value_suffix(&lower[pos..]) {
+        properties.extend(props);
+        pos += consumed;
+    } else if let Some((prop, consumed)) =
         parse_mana_value_suffix_with_referent(&lower[pos..], ctx, referent, &mut properties)
     {
         properties.push(prop);
@@ -8380,6 +8388,7 @@ fn parse_combat_relation_suffix(text: &str, ctx: &ParseContext) -> Option<(Filte
 fn parse_attacking_defender_suffix(
     text: &str,
     scope: AttackDefenderMatch,
+    antecedents: &PlayerAntecedents,
 ) -> Option<(FilterProp, usize)> {
     let trimmed_outer = text.trim_start();
     let trimmed = opt(alt((
@@ -8400,8 +8409,10 @@ fn parse_attacking_defender_suffix(
     // composed combinator rather than appended as another literal row. It runs on
     // `trimmed`, after the "that's "/"that is "/"that are " relative-clause intro
     // has already been stripped, which is what makes Ordruun Mentor's and Echoing
-    // Assault's "that's attacking that player" work with no extra grammar.
-    if let Ok((rest, prop)) = parse_attacking_defender_anaphor(trimmed) {
+    // Assault's "that's attacking that player" work with no extra grammar. The
+    // same combinator also reads "them" (CR 608.2c), which names the player the
+    // instructions already named rather than a defending player.
+    if let Ok((rest, prop)) = parse_attacking_defender_anaphor(trimmed, antecedents) {
         return Some((prop, text.len() - rest.len()));
     }
 
@@ -8591,16 +8602,46 @@ fn parse_attacking_alone_suffix_status(input: &str) -> OracleResult<'_, FilterPr
 /// The `DefendingPlayer` is the context-free "that player" placeholder; an
 /// attack-declaration head rebinds it to `DefendingPlayer { reading: AsDeclared }`
 /// (`oracle_effect::rebind_attack_anaphor_placeholders_to_attacked_player`).
-fn parse_attacking_defender_anaphor(input: &str) -> OracleResult<'_, FilterProp> {
-    let (rest, _) = (tag("attacking"), space1, tag("that player")).parse(input)?;
+///
+/// # "attacking them"
+///
+/// The same pronoun axis also reads "them", bound through the shared
+/// player-anaphor authority (`bind_player_anaphor`): Within Range, "each
+/// opponent loses life equal to the number of creatures attacking them", where
+/// "them" is the opponent the "each opponent" iteration names. With no
+/// antecedent in scope the arm fails, and nothing defaults to a player.
+fn parse_attacking_defender_anaphor<'a>(
+    input: &'a str,
+    antecedents: &PlayerAntecedents,
+) -> OracleResult<'a, FilterProp> {
+    let (rest, _) = (tag("attacking"), space1).parse(input)?;
+    // CR 608.2c: "them" binds to the player the ability's instructions already
+    // named (the "each opponent" iteration) through the shared player-anaphor
+    // authority, and fails closed when no antecedent exists.
+    let (rest, defender) = alt((
+        value(
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            tag("that player"),
+        ),
+        map_opt(tag("them"), |_| {
+            bind_player_anaphor(PlayerAnaphor::They, antecedents)
+        }),
+    ))
+    .parse(rest)?;
     let (_, _) = parse_attacking_status_clause_boundary(rest)?;
+    // CR 506.3 + CR 508.1b + CR 802.4a: a creature attacking a planeswalker a
+    // player controls or a battle a player protects is not attacking that
+    // player, so both pronouns name creatures attacking the player directly
+    // (Namor, Atlantean King; Ordruun Mentor; Echoing Assault; Within Range).
+    // CR 508.3e draws the same line for "Whenever you attack a player": it
+    // won't trigger if a creature attacks a planeswalker or a battle.
     Ok((
         rest,
         FilterProp::Attacking {
-            scope: Default::default(),
-            defender: Some(ControllerRef::DefendingPlayer {
-                reading: AttackRelationReading::Current,
-            }),
+            scope: AttackDefenderMatch::DirectPlayer,
+            defender: Some(defender),
         },
     ))
 }
@@ -8927,6 +8968,30 @@ fn parse_suffix_subject_head(input: &str) -> OracleResult<'_, ()> {
         )),
     )
     .parse(input)
+}
+
+/// CR 202.3 + CR 601.2c: the relative qualifier supplies both a
+/// declaration-wide relation and a per-card mana-value bound.
+fn parse_distinct_bounded_mana_value_suffix(text: &str) -> Option<([FilterProp; 2], usize)> {
+    let (rest, _) = (parse_suffix_subject_head, tag("a different "))
+        .parse(text.trim_start())
+        .ok()?;
+    let (rest, quality) = parse_shared_quality(rest).ok()?;
+    if quality != SharedQuality::ManaValue {
+        return None;
+    }
+    let (rest, bound) = nom_filter::parse_mana_value_comparison_tail(rest.trim_start()).ok()?;
+    Some((
+        [
+            FilterProp::SharesQuality {
+                quality,
+                reference: None,
+                relation: SharedQualityRelation::DoesNotShare,
+            },
+            bound,
+        ],
+        text.len() - rest.len(),
+    ))
 }
 
 /// Parse "with/that have/that each have mana value N or less" / "… or greater"
@@ -13622,6 +13687,21 @@ fn parse_zone_phrase_entry(
     Ok((i, (qual, zone)))
 }
 
+/// CR 400.1: the plural card noun "cards" qualified directly by a zone phrase —
+/// "cards from your hand", "cards in target player's graveyard", "cards from
+/// your library". Returns the named zone. Delegates preposition, qualifier,
+/// zone word and boundary to `parse_zone_phrase_entry`, the same authority
+/// `parse_zone_suffix_nom` composes, so the admitted zone phrases cannot drift.
+pub(crate) fn parse_cards_zone_phrase_head(
+    i: &str,
+) -> super::oracle_nom::error::OracleResult<'_, Zone> {
+    preceded(
+        tag("cards "),
+        map(parse_zone_phrase_entry, |(_, zone)| zone),
+    )
+    .parse(i)
+}
+
 /// CR 400.1: the possessor a whole zone list names, or `None` when it names two
 /// different players' zones.
 ///
@@ -14077,6 +14157,40 @@ mod tests {
     use crate::types::ability::{PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
+
+    /// CR 400.1: "cards" directly qualified by a zone phrase names that zone's
+    /// population. The zone phrase grammar is `parse_zone_phrase_entry`'s, so
+    /// prepositions, possessives and the shared-zone bare form all carry over;
+    /// a singular noun, a non-card noun, or a "cards" not followed by a zone
+    /// phrase is declined.
+    #[test]
+    fn cards_zone_phrase_head_reads_plural_cards_zone_population() {
+        for (text, zone, remainder) in [
+            ("cards from your hand, then draw", Zone::Hand, ", then draw"),
+            ("cards in your hand", Zone::Hand, ""),
+            ("cards from your library.", Zone::Library, "."),
+            ("cards from target player's graveyard", Zone::Graveyard, ""),
+            ("cards in exile", Zone::Exile, ""),
+        ] {
+            assert_eq!(
+                parse_cards_zone_phrase_head(text),
+                Ok((remainder, zone)),
+                "{text:?}"
+            );
+        }
+        for text in [
+            "card from your hand",
+            "cards revealed this way",
+            "cards from among them",
+            "cards from the top of your library",
+            "creatures from your hand",
+        ] {
+            assert!(
+                parse_cards_zone_phrase_head(text).is_err(),
+                "{text:?} is not a cards-zone population"
+            );
+        }
+    }
 
     /// CR 115.4 + CR 205.3: "any target" with a trailing subtype exclusion. The
     /// single-subtype case is printed (Wrathful Red Dragon). The list case is
@@ -14753,7 +14867,11 @@ mod tests {
     fn attacking_defender_suffix_marker() {
         let text = "attacking your opponents and/or planeswalkers they control";
         assert_eq!(
-            parse_attacking_defender_suffix(text, AttackDefenderMatch::DefendingSide),
+            parse_attacking_defender_suffix(
+                text,
+                AttackDefenderMatch::DefendingSide,
+                &PlayerAntecedents::default(),
+            ),
             Some((
                 FilterProp::Attacking {
                     scope: Default::default(),
@@ -14772,11 +14890,78 @@ mod tests {
                 parse_attacking_defender_suffix(
                     &format!("attacking your opponents and/or planeswalkers {declined}"),
                     AttackDefenderMatch::DefendingSide,
+                    &PlayerAntecedents::default(),
                 ),
                 None,
                 "{declined:?}"
             );
         }
+    }
+
+    /// CR 506.3 + CR 508.1b + CR 608.2c: the pronoun defenders ("them", "that
+    /// player") name the player attacked directly, whatever scope the caller
+    /// supplies. "Them" binds through the shared player-anaphor authority and
+    /// fails closed without an antecedent.
+    #[test]
+    fn attacking_them_binds_the_player_antecedent_directly() {
+        let direct = |defender| FilterProp::Attacking {
+            scope: AttackDefenderMatch::DirectPlayer,
+            defender: Some(defender),
+        };
+        let iterated = PlayerAntecedents {
+            third_person: Some(ControllerRef::ScopedPlayer),
+            ..Default::default()
+        };
+
+        let text = "attacking them";
+        assert_eq!(
+            parse_attacking_defender_suffix(text, AttackDefenderMatch::DefendingSide, &iterated),
+            Some((direct(ControllerRef::ScopedPlayer), text.len()))
+        );
+        assert_eq!(
+            parse_attacking_defender_suffix(
+                "attacking them.",
+                AttackDefenderMatch::DefendingSide,
+                &iterated,
+            ),
+            Some((direct(ControllerRef::ScopedPlayer), "attacking them".len())),
+            "the clause ends at the period"
+        );
+
+        let declared = PlayerAntecedents {
+            declared_they: Some(ControllerRef::TargetOpponent),
+            ..iterated.clone()
+        };
+        assert_eq!(
+            parse_attacking_defender_suffix(text, AttackDefenderMatch::DefendingSide, &declared),
+            Some((direct(ControllerRef::TargetOpponent), text.len())),
+            "a chain-declared player is the nearer antecedent of \"they\""
+        );
+
+        assert_eq!(
+            parse_attacking_defender_suffix(
+                text,
+                AttackDefenderMatch::DefendingSide,
+                &PlayerAntecedents::default(),
+            ),
+            None,
+            "with no antecedent in scope \"them\" names no player"
+        );
+
+        let text = "attacking that player";
+        assert_eq!(
+            parse_attacking_defender_suffix(
+                text,
+                AttackDefenderMatch::DefendingSide,
+                &PlayerAntecedents::default(),
+            ),
+            Some((
+                direct(ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                }),
+                text.len()
+            ))
+        );
     }
 
     fn typed_leg(filter: &TargetFilter) -> Option<&TypedFilter> {
@@ -17783,6 +17968,16 @@ mod tests {
     }
 
     #[test]
+    fn each_creature_each_opponent_controls_is_typed() {
+        let (filter, rest) = parse_type_phrase_folding("each creature each opponent controls");
+        assert!(rest.trim().is_empty(), "remainder: '{rest}'");
+        assert_eq!(
+            filter,
+            TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::Opponent))
+        );
+    }
+
+    #[test]
     fn red_spell() {
         let (f, _) = parse_type_phrase_folding("red spell");
         assert_eq!(
@@ -19180,12 +19375,7 @@ mod tests {
             panic!("expected Or filter, got {f:?}");
         };
         assert_eq!(filters.len(), 4);
-        for keyword in [
-            Keyword::Deathtouch,
-            Keyword::Hexproof,
-            Keyword::Reach,
-            Keyword::Trample,
-        ] {
+        for keyword in [Keyword::Deathtouch, Keyword::Reach, Keyword::Trample] {
             assert!(
                 filters.iter().any(|filter| matches!(
                     filter,
@@ -19198,6 +19388,17 @@ mod tests {
                 "missing {keyword:?} in {filters:?}"
             );
         }
+        assert!(
+            filters.iter().any(|filter| matches!(
+                filter,
+                TargetFilter::Typed(TypedFilter { type_filters, properties, .. })
+                    if type_filters.contains(&TypeFilter::Creature)
+                        && properties.contains(&FilterProp::HasKeywordKind {
+                            value: crate::types::keywords::KeywordKind::Hexproof
+                        })
+            )),
+            "CR 702.11e: missing HasKeywordKind(Hexproof) in {filters:?}"
+        );
     }
 
     #[test]

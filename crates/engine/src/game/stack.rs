@@ -2135,6 +2135,12 @@ struct OnResolutionArming {
 /// paradigm (CR 702.192a), rebound (CR 702.88a) and epic (CR 702.50a) — which
 /// run once its instructions are done, as it is about to leave the stack.
 ///
+/// The inline completion also calls this for a spell that already left the
+/// stack (CR 608.2m), so each hook decides for itself whether that spell still
+/// arms it: rebound (CR 702.88a) replaces the final move and does not; epic
+/// (CR 702.50a) is a spell ability and does. The deferred completion never
+/// calls this for a departed spell.
+///
 /// Returns `None` when the cipher encode offer took the resolution's next
 /// answer: the card is held off the stack until that choice completes, and the
 /// caller must not route it anywhere. Otherwise, what the hooks armed.
@@ -2231,7 +2237,14 @@ fn arm_on_resolution_hooks(
         // arming condition CR 702.88a makes false for them.
         // KNOWN LIMITATION (CR 702.88a): closing it requires the arming test to
         // record WHOSE hand, then both halves move together.
-        if has_rebound && cast_from_zone == Some(Zone::Hand) {
+        // CR 702.88a + CR 608.2n: rebound replaces only "putting it into your
+        // graveyard as it resolves", the final part of the resolution. A spell that
+        // already left the stack, exiled by its own end procedure (CR 724.1b /
+        // CR 724.2b) or moved by its own instruction ("Exile Treasured Find."), has
+        // no such move left to replace, so no upkeep cast is set up.
+        let final_move_is_still_due =
+            resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack;
+        if has_rebound && cast_from_zone == Some(Zone::Hand) && final_move_is_still_due {
             super::effects::rebound::arm_rebound(state, entry.id, entry.controller, events)
         } else {
             false
@@ -12433,6 +12446,7 @@ mod tests {
                         crate::types::game_state::PendingLifelinkGain {
                             controller: PlayerId(0),
                             amount: 3,
+                            damage_source: Default::default(),
                         },
                     ]),
                     staged_gains: Vec::new(),
