@@ -2717,9 +2717,12 @@ function presentNativeMatchEnd(
  * the match the seat's recovery record still holds a credential for, through
  * the Full route's terminal recovery: a retained delivery is re-read and
  * acknowledged, otherwise the terminal bootstrap is asked with that match's
- * key and credential. The credential is released once the delivery is
- * acknowledged or the bootstrap answers none, and kept otherwise. It runs in
- * the installed owner's lifecycle and publishes nothing once that ends.
+ * key and credential. The credential is released only once the delivery is
+ * acknowledged. A bootstrap that answers none says no terminal has committed
+ * for that match yet, so the credential is kept for the next reattach, as on
+ * a failed request; a later match's install replaces it, and the end of the
+ * seat's record removes it. It runs in the installed owner's lifecycle and
+ * publishes nothing once that ends.
  */
 async function retrieveNativeMatchOutcome(owner: InstalledNativeOwner): Promise<void> {
   const hold = owner.capability;
@@ -2728,7 +2731,7 @@ async function retrieveNativeMatchOutcome(owner: InstalledNativeOwner): Promise<
   if (held === null || !isCurrentNativeOwner(owner)) return;
   // An attached game delivers its own terminal, and its install replaces the credential.
   if (owner.adapter.currentMatchIdentity !== null) return;
-  const outcome = await recoverFullTerminal(
+  await recoverFullTerminal(
     { serverUrl: hold.endpoint, fullKey: held.fullKey, playerToken: held.fullToken, terminalOnly: false },
     {
       isCancelled: () => !isCurrentNativeOwner(owner),
@@ -2744,7 +2747,6 @@ async function retrieveNativeMatchOutcome(owner: InstalledNativeOwner): Promise<
       unreadableMessage: DRAFT_RECOVERY_CONNECTION_ERROR,
     },
   );
-  if (outcome === "reconnect") await releaseNativeDraftMatch(hold, held.fullKey);
 }
 
 // ── Initial state ──────────────────────────────────────────────────────

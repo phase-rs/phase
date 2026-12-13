@@ -227,8 +227,8 @@ export interface NativeDraftCapabilityRecord {
   /**
    * The seat's current match, present only while one is held: from the
    * attachment that sent it until that match's terminal delivery is
-   * acknowledged, the terminal bootstrap answers none, or a later attachment
-   * replaces it.
+   * acknowledged or a later attachment replaces it, or the record
+   * itself ends; a terminal bootstrap that answers none keeps it.
    */
   matchCredential?: NativeDraftMatchCredential;
 }

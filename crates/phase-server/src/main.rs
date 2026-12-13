@@ -39314,6 +39314,152 @@ mod issue_4548_full_create_tests {
         }
     }
 
+    /// A native seat that held its Full credential and returns after its
+    /// grace lapsed, before the grace sweep commits, is answered with its
+    /// reattach and the match's refusal, and the terminal bootstrap with that
+    /// credential answers none. Once the sweep commits, the returning socket
+    /// is sent the settled pod and no terminal; a later reattach attaches no
+    /// game, and the same credential's bootstrap then returns the seat's
+    /// delivery, which it acknowledges.
+    #[tokio::test]
+    async fn a_native_seat_refused_after_its_grace_retrieves_its_outcome_once_the_sweep_commits() {
+        let (url, server, _dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let (mut pod, target, game, _) =
+                attached_guest_game(&url, &app, draft_core::types::PodPolicy::Casual).await;
+            let code = pod.code.clone();
+            let full_tokens = lock_session(&app.sessions, &game)
+                .await
+                .unwrap()
+                .player_tokens
+                .clone();
+            let retrieving = seat_index(&pod, target.players[1]);
+            let draft_token = pod.seats[retrieving].token.clone();
+            let frames = exchange(
+                &mut pod.seats[retrieving].sock,
+                &reattach(&code, &draft_token, None),
+            )
+            .await;
+            let (key, credential) = attached_full_credential(&frames, &draft_token, &full_tokens);
+            drop(pod.seats.remove(retrieving).sock);
+            until_full_seat_away(&app, &game, PlayerId(1)).await;
+            lapse_full_seat(&app, &game, PlayerId(1)).await;
+
+            // The return after the grace: its reattach is answered, then the
+            // match refuses it.
+            let mut returning = connect_as(&url, "build-a").await;
+            let frames = exchange(&mut returning, &reattach(&code, &draft_token, None)).await;
+            assert!(
+                matches!(
+                    answer(&frames),
+                    ServerMessage::DraftCommandAccepted {
+                        result: DraftCommandResult::Reconnected { .. },
+                        ..
+                    }
+                ),
+                "{:?}",
+                answer(&frames)
+            );
+            let refusal =
+                tokio::time::timeout(Duration::from_secs(5), recv_server_message(&mut returning))
+                    .await
+                    .expect("the match's refusal");
+            assert!(
+                matches!(&refusal, ServerMessage::RequestRejected { reason } if reason == "Reconnect grace period expired"),
+                "{refusal:?}"
+            );
+            let mut lookup = connect_as(&url, "build-a").await;
+            assert!(
+                bootstrap_terminal(&mut lookup, &key, &credential, "before")
+                    .await
+                    .is_none(),
+                "no terminal has committed before the sweep"
+            );
+
+            full_grace_sweep(&app).await;
+            assert!(
+                !app.sessions.lock().await.contains_game(&game),
+                "reach: the sweep retired the game"
+            );
+            assert_eq!(
+                saved_pairing_json(&app, &code, &target.match_id)["winner"],
+                serde_json::to_value(target.players[0]).unwrap(),
+                "reach: the sweep settled the pairing for the present seat"
+            );
+            let after_sweep = frames_until_lobby_snapshot(&mut returning).await;
+            assert!(
+                after_sweep
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::DraftStateUpdate { .. })),
+                "reach: the returning socket is sent the settled pod: {after_sweep:?}"
+            );
+            assert!(
+                !after_sweep
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::TerminalResult { .. })),
+                "the returning socket is sent no terminal: {after_sweep:?}"
+            );
+
+            // A later reattach attaches no game.
+            let mut again = connect_as(&url, "build-a").await;
+            let frames = exchange(&mut again, &reattach(&code, &draft_token, None)).await;
+            assert!(
+                matches!(
+                    answer(&frames),
+                    ServerMessage::DraftCommandAccepted {
+                        result: DraftCommandResult::Reconnected { .. },
+                        ..
+                    }
+                ),
+                "{:?}",
+                answer(&frames)
+            );
+            assert!(match_starts(&frames).is_empty(), "{frames:?}");
+            assert!(
+                !frames
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::GameStarted { .. })),
+                "{frames:?}"
+            );
+            let trailing = frames_until_lobby_snapshot(&mut again).await;
+            assert!(
+                !trailing
+                    .iter()
+                    .any(|frame| matches!(frame, ServerMessage::RequestRejected { .. })),
+                "{trailing:?}"
+            );
+
+            // The same credential now retrieves the seat's delivery.
+            let delivery = bootstrap_terminal(&mut lookup, &key, &credential, "after")
+                .await
+                .expect("the seat's outcome");
+            assert_eq!(delivery.key, key);
+            assert_eq!(delivery.display.winner, Some(PlayerId(0)));
+            send_test_message(
+                &mut lookup,
+                &ClientMessage::AckTerminalDelivery {
+                    delivery_id: delivery.delivery_id.clone(),
+                    credential: delivery.credential.clone(),
+                },
+                false,
+            )
+            .await;
+            let acknowledged =
+                tokio::time::timeout(Duration::from_secs(5), recv_server_message(&mut lookup))
+                    .await
+                    .expect("the acknowledgement");
+            assert!(
+                matches!(
+                    &acknowledged,
+                    ServerMessage::TerminalDeliveryAcknowledged { delivery_id }
+                        if *delivery_id == delivery.delivery_id
+                ),
+                "{acknowledged:?}"
+            );
+        })
+        .await;
+    }
+
     /// Earthquake's Oracle text, verbatim.
     const EARTHQUAKE: &str =
         "Earthquake deals X damage to each creature without flying and each player.";

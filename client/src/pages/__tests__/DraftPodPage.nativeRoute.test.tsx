@@ -1325,13 +1325,112 @@ describe("a native match that ends by its terminal", () => {
       return { hold, opened };
     }
 
-    it("releases it, acknowledging nothing, when the bootstrap answers no delivery", async () => {
-      const { hold, opened } = await reattachedWithNoGame();
-      const { socket } = await terminalRequest(opened, "BootstrapTerminalDelivery");
+    /**
+     * The reloaded seat's reattach, answered as the server answers a return its
+     * match refused after the grace: the pod's view with the match still in
+     * progress, then the server's refusal; the bootstrap asked with the held
+     * credential answers no delivery, since no terminal has committed yet.
+     */
+    async function refusedAfterTheGraceAndAnsweredNone(): Promise<NativeDraftCapabilityHold> {
+      const hold = await attachedThenReloaded();
+      await renderPage();
+      const reattach = await openSocket("ReconnectDraft");
+      const opened = MockWebSocket.opened.length;
+      accept(reattach, "ReconnectDraft", {
+        type: "Reconnected", data: { view: legacyView({ status: "MatchInProgress", current_round: 1 }), stream_generation: 2 },
+      });
+      receive(reattach, "RequestRejected", { reason: "Reconnect grace period expired" });
+      const { socket, request } = await terminalRequest(opened, "BootstrapTerminalDelivery");
+      // Reach: the refused reattach asked with the held match's key and credential.
+      expect(request.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
       receive(socket, "TerminalBootstrapResult", {});
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
-      expect(MockWebSocket.opened).toHaveLength(opened + 1);
+      await waitFor(() => expect(socket.close).toHaveBeenCalled());
+      return hold;
+    }
+
+    /**
+     * A later reload whose reattach settles with no game and `view`; returns the
+     * bootstrap it asks on its own socket, and that socket's index.
+     */
+    async function reloadedWithNoGame(
+      view: DraftPlayerView,
+      generation: number,
+    ): Promise<{ socket: MockWebSocket; request: Frame; opened: number }> {
+      cleanup();
+      await store().leave(true);
+      MockWebSocket.last = null;
+      await renderPage();
+      const again = await openSocket("ReconnectDraft");
+      const opened = MockWebSocket.opened.length;
+      accept(again, "ReconnectDraft", { type: "Reconnected", data: { view, stream_generation: generation } });
+      return { ...await terminalRequest(opened, "BootstrapTerminalDelivery"), opened };
+    }
+
+    it("keeps it through an empty answer to a return refused after its grace, and a later reattach after the commit retrieves and acknowledges the result", async () => {
+      const hold = await refusedAfterTheGraceAndAnsweredNone();
+
+      // The grace sweep commits the result; the seat's next reattach finds the pairing settled.
+      const { socket, request, opened } = await reloadedWithNoGame(settledView(0, 1, 1), 3);
+      expect(request.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
+      await expect(heldCredential(hold)).resolves.toEqual(CREDENTIAL);
       expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toEqual([]);
+
+      receive(socket, "TerminalBootstrapResult", { delivery: terminalDelivery(0, "Opponent disconnected (grace period expired)") });
+      const { socket: ackSocket, request: ack } = await terminalRequest(opened + 1, "AckTerminalDelivery");
+      expect(ack.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
+      await expect(loadFullTerminalDelivery(FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
+      receive(ackSocket, "TerminalDeliveryAcknowledged", { delivery_id: "del-1" });
+      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      // One socket for the bootstrap and one for its acknowledgement.
+      expect(MockWebSocket.opened).toHaveLength(opened + 2);
+      expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toHaveLength(1);
+
+      // The pod page shows the settled pairing, with no game-over screen.
+      expect(pathname).toBe("/draft-pod?entry=native");
+      expect(store().view?.pairings).toEqual([expect.objectContaining({ match_id: "m1", status: "Complete", winner_seat: 1 })]);
+      expect(useGameStore.getState().waitingFor?.type).not.toBe("GameOver");
+      expect(screen.queryByText("VICTORY")).toBeNull();
+      expect(screen.queryByText("DEFEAT")).toBeNull();
+    });
+
+    it("a later reattach that attaches the next match's game replaces it at that install and asks nothing", async () => {
+      const hold = await refusedAfterTheGraceAndAnsweredNone();
+      const { socket, request } = await reloadedWithNoGame(legacyView({ status: "MatchInProgress", current_round: 1 }), 3);
+      expect(request.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
+      await expect(heldCredential(hold)).resolves.toEqual(CREDENTIAL);
+      receive(socket, "TerminalBootstrapResult", {});
+      await waitFor(() => expect(socket.close).toHaveBeenCalled());
+
+      // The seat's next match starts before any result was retrieved.
+      cleanup();
+      await store().leave(true);
+      MockWebSocket.last = null;
+      await renderPage();
+      const next = await openSocket("ReconnectDraft");
+      const attachedSockets = MockWebSocket.opened.length;
+      matchStarts(next, "tok-host", "m2", FULL_KEY_M2, { player_token: "full-seat-token-m2" });
+      accept(next, "ReconnectDraft", {
+        type: "Reconnected", data: { view: legacyView({ status: "MatchInProgress", current_round: 2 }), stream_generation: 4 },
+      });
+      await waitFor(() => expect(store().nativeMatchSeat?.gameId).toBe("draft-match-m2"));
+      await vi.waitFor(async () => expect(await heldCredential(hold)).toEqual({ fullKey: FULL_KEY_M2, fullToken: "full-seat-token-m2" }));
+      await act(async () => {
+        for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      });
+      // No terminal-only socket was opened: a bootstrap would open one before writing its request.
+      expect(MockWebSocket.opened).toHaveLength(attachedSockets);
+    });
+
+    it("the seat's leave ends its record, and the credential with it", async () => {
+      const hold = await refusedAfterTheGraceAndAnsweredNone();
+      const { socket, request } = await reloadedWithNoGame(legacyView({ status: "MatchInProgress", current_round: 1 }), 3);
+      expect(request.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
+      await expect(heldCredential(hold)).resolves.toEqual(CREDENTIAL);
+      receive(socket, "TerminalBootstrapResult", {});
+      await waitFor(() => expect(socket.close).toHaveBeenCalled());
+
+      await store().leave();
+      await expect(heldCredential(hold)).resolves.toBeNull();
     });
 
     it("keeps it when the bootstrap's socket closes before a reply, and a later reattach asks again", async () => {
@@ -1358,7 +1457,13 @@ describe("a native match that ends by its terminal", () => {
       expect(request.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
       expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toEqual([]);
       receive(retry, "TerminalBootstrapResult", {});
-      await vi.waitFor(async () => expect(await heldCredential(hold)).toBeNull());
+      await waitFor(() => expect(retry.close).toHaveBeenCalled());
+
+      // That answer of none keeps it too: the next reattach asks once more.
+      const { request: third } = await reloadedWithNoGame(settledView(0, 1, 0), 4);
+      expect(third.data).toEqual({ request: { key: FULL_KEY, playerToken: FULL_TOKEN, requestId: expect.any(String) } });
+      await expect(heldCredential(hold)).resolves.toEqual(CREDENTIAL);
+      expect(allFrames().filter(({ type }) => type === "AckTerminalDelivery")).toEqual([]);
     });
 
     it("asks nothing when the reattach attaches the held match's game", async () => {
