@@ -313,7 +313,8 @@ fn modification_only_resets_characteristics(modification: &ContinuousModificatio
         | ContinuousModification::SetColor { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::AddSubtype { .. }
-        | ContinuousModification::RemoveAllSubtypes { .. } => true,
+        | ContinuousModification::RemoveAllSubtypes { .. }
+        | ContinuousModification::AddAllCreatureTypes => true,
         _ => false,
     }
 }
