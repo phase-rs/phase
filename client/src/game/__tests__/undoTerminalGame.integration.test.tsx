@@ -32,6 +32,7 @@ import { bindLocalGame, claimLocalInstallation, getLocalGameBinding, useGameStor
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { selectPriorityMode, useEffectivePriorityPassingMode } from "../../stores/effectivePriorityPassingMode";
 import { useGameplayPreferencesSync } from "../../hooks/useGameplayPreferencesSync";
+import { useMultiplayerDraftStore } from "../../stores/multiplayerDraftStore";
 import { readIntegrationCards } from "../../test/helpers/integrationCards";
 import i18n from "../../i18n";
 import {
@@ -43,6 +44,43 @@ import {
   restoreGameState,
 } from "../dispatch";
 import { attemptStateRehydrate } from "../engineRecovery";
+
+/**
+ * The draft-match resume test hosts a pod and its match with no network: the pod
+ * and the room are stand-ins, and the match adapter is this file's real engine.
+ */
+const draftMatch = vi.hoisted(() => ({
+  adapter: null as unknown,
+  podEvents: null as ((event: unknown) => void) | null,
+}));
+vi.mock("../../adapter/p2p-adapter", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../adapter/p2p-adapter")>()),
+  P2PHostAdapter: vi.fn(function () { return draftMatch.adapter; }),
+}));
+vi.mock("../../network/connection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../network/connection")>()),
+  hostRoom: vi.fn(async () => ({
+    roomCode: "MATCH", peer: { id: "host" }, onGuestConnected: vi.fn(), destroy: vi.fn(),
+  })),
+}));
+vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  DraftPodHostAdapter: vi.fn(function () {
+    return {
+      onEvent: (handler: (event: unknown) => void) => { draftMatch.podEvents = handler; return () => {}; },
+      initialize: async () => {},
+      dispose: async () => {},
+      updateWorkspace: async () => {},
+      roomCode: null,
+    };
+  }),
+}));
+vi.mock("../../services/deckSubmission", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../services/deckSubmission")>()),
+  submitDeckList: vi.fn(async (deck: unknown) => deck),
+}));
+vi.mock("../controllers/gameLoopController", () => ({
+  createGameLoopController: () => ({ start: vi.fn(), stop: vi.fn(), dispose: vi.fn() }),
+}));
 
 /**
  * Ordinary Undo against the real engine, through the store, the dispatch
@@ -643,4 +681,104 @@ it("resumes a saved Auto-pass with the mode it gives back", async () => {
 
   expect(engine().priority_passing_modes?.[0]).toBe("FullControl");
   expect(chip.result.current).toBe("FullControl");
+}, 60_000);
+
+/** The pairing of a reserved Bo1 room that this seat hosts. */
+function hostedDraftPairing() {
+  const matchId = "r1-t0";
+  const binding = {
+    podId: "autopass-pod", matchId, round: 1, sessionKey: crypto.randomUUID(),
+    lease: crypto.randomUUID(), nonce: crypto.randomUUID(), revision: 0, matchAuthoritySeat: 0,
+  };
+  const deck = { main_deck: DECK, sideboard: [], commander: [] };
+  return {
+    type: "HumanHost" as const, matchId, round: 1, localSeat: 0, opponentSeat: 1,
+    matchRoomCode: "MATCH", matchHostPeerId: "phase2-MATCH", opponentName: "Opponent",
+    matchConfig: { match_type: "Bo1" as const }, binding,
+    deckPayload: { player: deck, opponent: deck, ai_decks: [] },
+    roomAdmission: {
+      binding: {
+        route: "OrdinaryLimited" as const, match: binding, roomCode: "MATCH",
+        lifetime: crypto.randomUUID(), minimumDeckSize: 40,
+        hostEndpoint: { roomId: `draft-endpoint-${crypto.randomUUID()}`, proofKey: crypto.randomUUID() },
+        gameToPod: [0, 1] as [number, number],
+        podToGame: { 0: 0 as const, 1: 1 as const },
+      },
+      guestVerifier: crypto.randomUUID(),
+      registrations: [null, null] as [null, null],
+    },
+  };
+}
+
+/**
+ * F2 (maintainer review 4): a draft-pod match saved on Auto-pass over Full
+ * Control and resumed by its host after Normal was chosen elsewhere gives back
+ * Full Control at its next turn, on the engine and on the chip.
+ */
+it("resumes a saved draft-match Auto-pass with the mode it gives back", async () => {
+  usePreferencesStore.setState({ priorityPassingMode: "FullControl", phaseStops: [] });
+  startAtFirstMain();
+  act({ type: "SetPriorityPassingMode", data: { mode: "FullControl" } }, 0);
+  const boundary = engine().players[0].auto_pass_boundary ?? 0;
+  act({ type: "SetPriorityPassingMode", data: { mode: "AutoPass", boundary } }, 0);
+  const saved = JSON.parse(export_game_state_json()) as PersistedGameState;
+
+  usePreferencesStore.setState({ priorityPassingMode: "Standard", animationSpeedMultiplier: 0 });
+  clear_game_state();
+
+  // What the match host does on a resume: it installs the saved board as it
+  // initializes and hands the restored transition over once. Everything else is
+  // the real engine adapter.
+  const hostOnly: Record<string, unknown> = {
+    onEvent: () => () => {},
+    initialize: () => adapter.restoreState(saved),
+    isDraftRoomUnavailable: () => false,
+    terminateGame: async () => {},
+    dispose: () => {},
+  };
+  draftMatch.adapter = new Proxy(adapter, {
+    get(target, property) {
+      if (typeof property === "string" && property in hostOnly) return hostOnly[property];
+      const value: unknown = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+
+  const draft = useMultiplayerDraftStore.getState();
+  try {
+    await draft.hostDraft({
+      poolInput: { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+      kind: "Premier", podSize: 8, hostDisplayName: "Host",
+      tournamentFormat: "Swiss", podPolicy: "Competitive",
+    });
+    draftMatch.podEvents!({ type: "matchStart", launch: hostedDraftPairing() });
+    expect(await useMultiplayerDraftStore.getState().startMatch()).not.toBeNull();
+    expect(useGameStore.getState().gameMode).toBe("draft-match");
+    expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBe("AutoPass");
+    renderHook(() => useGameplayPreferencesSync());
+    const chip = renderHook(() => useEffectivePriorityPassingMode());
+
+    // The other seat's windows are driven on the engine, up to the turn that ends
+    // the Auto-pass.
+    for (let step = 0; step < 200 && engine().priority_passing_modes?.[0] === "AutoPass"; step += 1) {
+      const window = engine().waiting_for;
+      if (window.type === "Priority") act({ type: "PassPriority" }, window.data.player);
+      else if (window.type === "DiscardToHandSize") {
+        const cards = window.data.cards.slice(0, window.data.count);
+        act({ type: "SelectCards", data: { cards } }, window.data.player);
+      } else throw new Error(`unexpected prompt on the way to the next turn: ${window.type}`);
+    }
+    expect(engine().priority_passing_modes?.[0]).toBe("FullControl");
+    const expired = await adapter.getSnapshot();
+    reactAct(() => {
+      expect(useGameStore.getState().commitEngineSnapshot(expired)).toBe(true);
+    });
+    await waitFor(() => expect(isDispatchIdle()).toBe(true));
+
+    expect(engine().priority_passing_modes?.[0]).toBe("FullControl");
+    expect(chip.result.current).toBe("FullControl");
+  } finally {
+    useMultiplayerDraftStore.getState().reset();
+    draftMatch.adapter = null;
+  }
 }, 60_000);
