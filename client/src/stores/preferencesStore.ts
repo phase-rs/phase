@@ -1338,6 +1338,9 @@ export const usePreferencesStore = create<PreferencesState & PreferencesActions>
         return {
           ...current,
           ...saved,
+          // This session's count, never a stored one (an imported profile is
+          // external input).
+          priorityPassingModePicks: current.priorityPassingModePicks,
           flexLayout: {
             ...flexLayout,
             gridBands: {

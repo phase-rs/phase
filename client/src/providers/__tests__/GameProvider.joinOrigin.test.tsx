@@ -357,7 +357,7 @@ describe("GameProvider join origin", () => {
     deliver();
     deliver();
 
-    expect(adoptLoadedReturnMode).toHaveBeenCalledExactlyOnceWith(board, 0, "Standard");
+    expect(adoptLoadedReturnMode).toHaveBeenCalledExactlyOnceWith(board, 0, { mode: "Standard", picks: 0 });
   });
 
   it("opens no socket for an online route with neither a join code nor a saved session", async () => {
