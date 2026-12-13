@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1009,6 +1010,53 @@ interface GamePageContentProps {
   onDismissBracketViolation: () => void;
 }
 
+/** The log can shorten the game column enough to hide the action row.
+ * Follow the row itself: a moved rail may already be visible while the
+ * outer frame still has more room to scroll. */
+function ActionScrollHint({ frame, actions }: {
+  frame: RefObject<HTMLDivElement | null>;
+  actions: RefObject<HTMLDivElement | null>;
+}) {
+  const { t } = useTranslation("settings");
+  const [below, setBelow] = useState(false);
+  useLayoutEffect(() => {
+    const viewport = frame.current;
+    const row = actions.current;
+    if (!viewport || !row) return;
+    const measure = () => {
+      setBelow(viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1
+        && row.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom + 1);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(row);
+    // The grid can grow above the dock without changing the row's own size.
+    if (viewport.firstElementChild) observer.observe(viewport.firstElementChild);
+    viewport.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", measure);
+    };
+  }, [frame, actions]);
+
+  if (!below) return null;
+  return (
+    <div
+      aria-hidden
+      data-action-scroll-hint=""
+      className={`pointer-events-none absolute inset-x-0 bottom-0 ${GAME_Z_LAYER.hudRail} flex h-9 items-end justify-center bg-gradient-to-t from-slate-950/95 to-transparent pb-1 landscape:justify-end landscape:pr-4`}
+    >
+      <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/95 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-cyan-200 ring-1 ring-cyan-300/50">
+        {t("flexLayout.zones.actionRail")}
+        <svg viewBox="0 0 16 16" className="size-4" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m4 4 4 4 4-4m-8 5 4 4 4-4" />
+        </svg>
+      </span>
+    </div>
+  );
+}
+
 function GamePageContent({
   gameId,
   mode,
@@ -1046,6 +1094,7 @@ function GamePageContent({
   // the game log docks beside it. Board cues centre on the column through the
   // edges published on this wrapper (`game-board-x`, `game-board-center-x`).
   const overlayRootRef = useRef<HTMLDivElement>(null);
+  const actionColumnRef = useRef<HTMLDivElement>(null);
   // The board paints its table wash into this background layer, behind the
   // hand row and every rail, instead of inside the battlefield row (which
   // stacks above the hand). A callback ref re-renders once when it mounts.
@@ -2041,6 +2090,7 @@ function GamePageContent({
               </div>
               <ActionRailStatusRow />
               <div
+                ref={actionColumnRef}
                 data-testid="action-column"
                 data-tap-through
                 className="flex w-full min-w-0 flex-col gap-1.5"
@@ -2059,6 +2109,9 @@ function GamePageContent({
         </div>
       </div>
       </div>
+      {plan.frameScroll && !isSpectatorMode && !isReconnecting && (
+        <ActionScrollHint frame={layout.root} actions={actionColumnRef} />
+      )}
       </div>
 
       <MobileHandDrawer interactionDisabled={boardChoiceLayerActive} />

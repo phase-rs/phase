@@ -1797,6 +1797,33 @@ async function dragIntoBattlefield(page: Page) {
   await expectRailOutsideBoard(page);
 }
 
+for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }]) {
+  test(`phone ${viewport.width}: show the actions cue only below the fold`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await loadBoard(page, { seats: 8, scene: "stack", layout: "split" });
+    const hint = page.locator("[data-action-scroll-hint]");
+    const actions = page.getByTestId("action-column");
+    await expect(hint).toBeHidden();
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    const log = page.getByRole("region", { name: "Game log panel" });
+    await expect(log).toBeVisible();
+    const edge = (await log.boundingBox())!.y;
+    await expect.poll(() => actions.evaluate((el) => el.getBoundingClientRect().bottom)).toBeGreaterThan(edge);
+    await expect(hint).toBeVisible();
+    await expect(hint).toHaveCSS("pointer-events", "none");
+    const box = (await hint.boundingBox())!;
+    expect(box.y + box.height).toBeCloseTo(edge, 0);
+    await actions.scrollIntoViewIfNeeded();
+    await expect.poll(() => actions.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(edge + 1);
+    await expect(hint).toBeHidden();
+    await page.locator("[data-board-grid]").evaluate((grid) => grid.parentElement!.scrollTo(0, 0));
+    await expect(hint).toBeVisible();
+    await log.getByRole("button", { name: /close/i }).first().click();
+    await expect(hint).toBeHidden();
+  });
+}
+
 test("short landscape with the log open keeps a scrollable stack body and a reachable action", async ({ page }) => {
   await page.setViewportSize({ width: 568, height: 320 });
   await loadBoard(page, { seats: 4, scene: "stack", layout: "split" });
