@@ -27,6 +27,8 @@ export function useDockRoom(host: HTMLElement | null, boundSelector: string, key
       setRoom(null);
       return;
     }
+    // Another seat's dock is drawn in the same host: it opens at its top.
+    host.scrollTop = 0;
     const board = host.closest("[data-game-board-column]") ?? host.ownerDocument.body;
     let resize: ResizeObserver | null = null;
     let watched: (Element | null)[] = [];

@@ -3952,7 +3952,7 @@ for (const { width, height, touch } of [
         bottom: node.getBoundingClientRect().bottom,
         half: document.querySelector('[data-play-surface="1"]')!.getBoundingClientRect().bottom,
       }));
-      expect(bounds.bottom, "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(bounds.half + 1);
+      expect(Math.abs(bounds.half - bounds.bottom), "the dock stops at the bottom of the opponent's half").toBeLessThanOrEqual(1);
       expect(await reached(), "the last entry starts out of view, so the case is short enough").toBe(false);
       const box = (await host.boundingBox())!;
       if (touch) {

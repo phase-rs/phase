@@ -44,6 +44,16 @@ describe("useDockRoom", () => {
     expect(rooms.at(-1)).toBeNull();
   });
 
+  it("opens another seat's dock at its top", () => {
+    const { rerender, container } = render(<Probe seat={1} dock={500} onRoom={() => {}} />);
+    const host = container.querySelector<HTMLElement>("[data-top]")!;
+    host.scrollTop = 120;
+    expect(host.scrollTop).toBe(120);
+    rerender(<Probe seat={2} dock={500} onRoom={() => {}} />);
+    expect(container.querySelector("[data-top]")).toBe(host);
+    expect(host.scrollTop).toBe(0);
+  });
+
   it("measures a host drawn again from nothing, never from the last host's room", () => {
     const rooms: (DockRoom | null)[] = [];
     const onRoom = (room: DockRoom | null) => rooms.push(room);
