@@ -195,9 +195,10 @@ impl CandidateFilter for SimulationFilter {
     }
 }
 
-/// CR 107.3d + CR 118.3: the turn-face-up prompt publishes as `max` the largest X the special
-/// action's own payment accepts (`morph::begin_turn_face_up`, re-derived after a departure), and
-/// payability only falls as X rises, so membership in the published range is the whole answer.
+/// CR 107.3d: the turn-face-up prompt takes its range from the payment preview
+/// (`morph::begin_turn_face_up`, re-derived after a departure). An amount in that range is listed
+/// without trying the turn-up once per amount. The reducer still validates and pays the one
+/// submitted, and can refuse it where the preview misses something the payment does.
 fn structurally_valid_turn_up_x(state: &GameState, candidate: &CandidateAction) -> bool {
     matches!(
         (&state.waiting_for, &candidate.action),

@@ -606,7 +606,7 @@ pub(super) fn begin_turn_face_up(
         ));
     };
     // CR 106.6 + CR 118.3: `max_x_value` is an arithmetic ceiling that counts mana a special
-    // action may not spend, so the published maximum is the largest X the turn-up payment
+    // action may not spend, so the published maximum is the largest X the turn-up payment preview
     // itself accepts. Payability only falls as X rises.
     let max = super::casting_costs::largest_x_satisfying_at_most(
         super::casting_costs::max_x_value(state, player, &base_cost, None),
