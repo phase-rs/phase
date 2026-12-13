@@ -2818,12 +2818,12 @@ fn non_active_yurlok_mana_loss_in_cleanup_returns_priority_to_active_player() {
 
 /// Sibling path (CR 117.3a + CR 117.5 + CR 514.2 + CR 514.3a + CR 704.5f +
 /// CR 903.9a): When a Cleanup SBA pause (`CommanderZoneChoice` after `Giant
-/// Growth` expires on P1's twice-`Scar`red 2/2 commander `Isamaru, Hound of
-/// Konda`) precedes a non-active player's held `Intermediate Chirography`
-/// trigger from Yurlok's End-step mana drain, `settle_cleanup` must preserve
-/// the active player's priority seat across BOTH the SBA pause and the
-/// subsequent `TriggerTargetSelection` so P0 receives first ordinary priority
-/// in Cleanup.
+/// Growth` expires on P1's `Blight Rot`-weakened 1/2 commander `Adun
+/// Oakenshield`) precedes a non-active player's held `Intermediate
+/// Chirography` trigger from Yurlok's End-step mana drain, `settle_cleanup`
+/// must preserve the active player's priority seat across BOTH the SBA pause
+/// and the subsequent `TriggerTargetSelection` so P0 receives first ordinary
+/// priority in Cleanup.
 #[test]
 fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_active_player() {
     let mut scenario =
@@ -2832,6 +2832,7 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     let p0_forest = scenario.add_basic_land(P0, ManaColor::Green);
     let p0_swamp1 = scenario.add_basic_land(P0, ManaColor::Black);
     let p0_swamp2 = scenario.add_basic_land(P0, ManaColor::Black);
+    let p0_swamp3 = scenario.add_basic_land(P0, ManaColor::Black);
     let p1_swamp1 = scenario.add_basic_land(P1, ManaColor::Black);
     let p1_swamp2 = scenario.add_basic_land(P1, ManaColor::Black);
     let p1_swamp3 = scenario.add_basic_land(P1, ManaColor::Black);
@@ -2843,20 +2844,39 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     }
     let mut runner = scenario.build();
 
-    let isamaru_face = build_real_face(
-        "Isamaru, Hound of Konda",
+    let vhati_face = build_real_face(
+        "Vhati il-Dal",
         ManaCost::Cost {
-            shards: vec![ManaCostShard::White],
+            shards: vec![ManaCostShard::Black, ManaCostShard::Green],
+            generic: 2,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Human".to_string(), "Warrior".to_string()],
+        },
+        Some((3, 3)),
+        &[],
+        "{T}: Until end of turn, target creature has base power 1 or base toughness 1.",
+    );
+    let adun_face = build_real_face(
+        "Adun Oakenshield",
+        ManaCost::Cost {
+            shards: vec![
+                ManaCostShard::Black,
+                ManaCostShard::Red,
+                ManaCostShard::Green,
+            ],
             generic: 0,
         },
         CardType {
             supertypes: vec![Supertype::Legendary],
             core_types: vec![CoreType::Creature],
-            subtypes: vec!["Dog".to_string()],
+            subtypes: vec!["Human".to_string(), "Knight".to_string()],
         },
-        Some((2, 2)),
+        Some((1, 2)),
         &[],
-        "",
+        "{B}{R}{G}, {T}: Return target creature card from your graveyard to your hand.",
     );
     let giant_growth_face = build_real_face(
         "Giant Growth",
@@ -2873,11 +2893,11 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
         &[],
         "Target creature gets +3/+3 until end of turn.",
     );
-    let scar_face = build_real_face(
-        "Scar",
+    let blight_rot_face = build_real_face(
+        "Blight Rot",
         ManaCost::Cost {
-            shards: vec![ManaCostShard::BlackRed],
-            generic: 0,
+            shards: vec![ManaCostShard::Black],
+            generic: 2,
         },
         CardType {
             supertypes: Vec::new(),
@@ -2886,14 +2906,21 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
         },
         None,
         &[],
-        "Put a -1/-1 counter on target creature.",
+        "Put four -1/-1 counters on target creature.",
     );
 
-    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &isamaru_face);
+    let vhati = add_face_object(runner.state_mut(), P0, Zone::Command, &vhati_face);
     runner
         .state_mut()
         .objects
-        .get_mut(&isamaru)
+        .get_mut(&vhati)
+        .unwrap()
+        .is_commander = true;
+    let adun = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &adun_face);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&adun)
         .unwrap()
         .is_commander = true;
     let _yurlok = add_face_object(runner.state_mut(), P1, Zone::Battlefield, &yurlok_face());
@@ -2904,8 +2931,8 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
         &intermediate_chirography_face(),
     );
     let growth = add_face_object(runner.state_mut(), P0, Zone::Hand, &giant_growth_face);
-    let scar1 = add_face_object(runner.state_mut(), P0, Zone::Hand, &scar_face);
-    let scar2 = add_face_object(runner.state_mut(), P0, Zone::Hand, &scar_face);
+    let blight_rot = add_face_object(runner.state_mut(), P0, Zone::Hand, &blight_rot_face);
+    assert_commander_fixture_legal(runner.state());
 
     // Advance to P1's PreCombatMain so P1 casts Intermediate Chirography and levels it to 2.
     advance_to_precombat_main(&mut runner, P1);
@@ -2946,13 +2973,18 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     pass_both(&mut runner);
     assert_eq!(runner.state().objects[&chirography].class_level, Some(2));
 
-    // Advance to P0's PreCombatMain. P0 pumps P1's commander Isamaru with Giant Growth
-    // (+3/+3 until EOT -> 5/5) and puts two -1/-1 counters on it with two Scars (3/3 until EOT,
-    // becoming 0/0 when Giant Growth expires in Cleanup).
+    // Advance to P0's PreCombatMain. P0 pumps P1's commander Adun Oakenshield with Giant Growth
+    // (+3/+3 until EOT -> 4/5) and puts four -1/-1 counters on it with Blight Rot (0/1 until EOT,
+    // becoming -3/-2 when Giant Growth expires in Cleanup).
     advance_to_precombat_main(&mut runner, P0);
 
-    for (land, spell) in [(p0_forest, growth), (p0_swamp1, scar1), (p0_swamp2, scar2)] {
-        tap_land_for_mana(&mut runner, P0, land);
+    for (lands, spell) in [
+        (vec![p0_forest], growth),
+        (vec![p0_swamp1, p0_swamp2, p0_swamp3], blight_rot),
+    ] {
+        for land in lands {
+            tap_land_for_mana(&mut runner, P0, land);
+        }
         let spell_card_id = runner.state().objects[&spell].card_id;
         runner
             .act(GameAction::CastSpell {
@@ -2964,13 +2996,13 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
             .expect("P0 casts targeted instant");
         runner
             .act(GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(isamaru)),
+                target: Some(TargetRef::Object(adun)),
             })
-            .expect("P0 targets Isamaru");
+            .expect("P0 targets Adun Oakenshield");
         pass_both(&mut runner);
     }
     assert!(runner.state().stack.is_empty());
-    assert_eq!(runner.state().objects[&isamaru].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&adun].zone, Zone::Battlefield);
 
     // Advance to P0's End step.
     for _ in 0..20 {
@@ -3002,8 +3034,8 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
     runner.act(GameAction::PassPriority).expect("P1 passes");
 
     assert_eq!(runner.state().phase, Phase::Cleanup);
-    // CR 514.2 + CR 704.5f + CR 903.9a: Giant Growth expired, Isamaru died as a 0/0,
-    // opening P1's CommanderZoneChoice ahead of Intermediate Chirography's placement.
+    // CR 514.2 + CR 704.5f + CR 903.9a: Giant Growth expired, Adun Oakenshield died with
+    // toughness 0 or less, opening P1's CommanderZoneChoice ahead of Intermediate Chirography.
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -3011,13 +3043,13 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
                 player,
                 commander_id,
                 ..
-            } if player == P1 && commander_id == isamaru
+            } if player == P1 && commander_id == adun
         ),
-        "expected CommanderZoneChoice for P1's Isamaru in Cleanup, got {:?}",
+        "expected CommanderZoneChoice for P1's Adun Oakenshield in Cleanup, got {:?}",
         runner.state().waiting_for
     );
 
-    // P1 leaves Isamaru in the graveyard -> held Intermediate Chirography opens P1's target prompt.
+    // P1 leaves Adun Oakenshield in the graveyard -> held Intermediate Chirography opens P1's target prompt.
     runner
         .act(GameAction::DecideOptionalEffect { accept: false })
         .expect("P1 answers CommanderZoneChoice");
@@ -3206,40 +3238,152 @@ fn hunters_insight_face() -> CardFace {
     )
 }
 
-fn black_commander_face() -> CardFace {
+fn kalakscion_face() -> CardFace {
     build_real_face(
-        "Black Commander",
+        "Kalakscion, Hunger Tyrant",
         ManaCost::Cost {
-            shards: vec![ManaCostShard::Black],
-            generic: 0,
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 1,
         },
         CardType {
             supertypes: vec![Supertype::Legendary],
             core_types: vec![CoreType::Creature],
-            subtypes: vec!["Knight".to_string()],
+            subtypes: vec!["Crocodile".to_string()],
         },
-        Some((2, 2)),
+        Some((7, 2)),
         &[],
         "",
     )
 }
 
-fn green_commander_face() -> CardFace {
+fn ezuri_renegade_leader_face() -> CardFace {
     build_real_face(
-        "Green Commander",
+        "Ezuri, Renegade Leader",
         ManaCost::Cost {
-            shards: vec![ManaCostShard::Green],
-            generic: 0,
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+            generic: 1,
         },
         CardType {
             supertypes: vec![Supertype::Legendary],
             core_types: vec![CoreType::Creature],
-            subtypes: vec!["Beast".to_string()],
+            subtypes: vec!["Elf".to_string(), "Warrior".to_string()],
         },
         Some((2, 2)),
         &[],
-        "",
+        "{G}: Regenerate another target Elf.
+{2}{G}{G}{G}: Elf creatures you control get +3/+3 and gain trample until end of turn.",
     )
+}
+
+/// Verifies that a Commander regression fixture starts with legal two-player
+/// card pools under CR 903.3 (each player has a legendary creature commander),
+/// CR 903.5b (singleton except basic lands), CR 903.5c (every card's color
+/// identity is within its owner's commander's color identity), and CR 903.5d
+/// (every basic land type's mana color is within the commander's color
+/// identity).
+fn assert_commander_fixture_legal(state: &GameState) {
+    fn basic_land_color(name_or_subtype: &str) -> Option<ManaColor> {
+        match name_or_subtype {
+            "Plains" => Some(ManaColor::White),
+            "Island" => Some(ManaColor::Blue),
+            "Swamp" => Some(ManaColor::Black),
+            "Mountain" => Some(ManaColor::Red),
+            "Forest" => Some(ManaColor::Green),
+            _ => None,
+        }
+    }
+
+    for player in &state.players {
+        let owned: Vec<_> = state
+            .objects
+            .values()
+            .filter(|obj| obj.owner == player.id)
+            .collect();
+        let commanders: Vec<_> = owned.iter().filter(|obj| obj.is_commander).collect();
+        assert!(
+            !commanders.is_empty(),
+            "CR 903.3: {:?} must have a designated commander in a Commander fixture",
+            player.id
+        );
+        for cmd in &commanders {
+            assert!(
+                cmd.base_card_types
+                    .supertypes
+                    .contains(&Supertype::Legendary)
+                    && cmd.base_card_types.core_types.contains(&CoreType::Creature),
+                "CR 903.3: {:?}'s commander '{}' must be a legendary creature",
+                player.id,
+                cmd.name
+            );
+        }
+        let identity = engine::game::commander::defined_commander_color_identity(state, player.id)
+            .expect("commander color identity must be defined");
+
+        let mut seen_nonbasics = std::collections::HashSet::new();
+        for obj in &owned {
+            if basic_land_color(&obj.name).is_none() {
+                assert!(
+                    seen_nonbasics.insert(obj.name.as_str()),
+                    "CR 903.5b: {:?} has duplicate non-basic card '{}' in Commander fixture",
+                    player.id,
+                    obj.name
+                );
+            }
+
+            // CR 903.5c: card color and mana cost shards must fit the commander's identity.
+            for &color in &obj.base_color {
+                assert!(
+                    identity.contains(&color),
+                    "CR 903.5c: {:?}'s '{}' has color {:?} outside commander identity {:?}",
+                    player.id,
+                    obj.name,
+                    color,
+                    identity
+                );
+            }
+            if let ManaCost::Cost { shards, .. } = &obj.base_mana_cost {
+                for shard in shards {
+                    for color in ManaColor::ALL {
+                        if shard.contributes_to(color) {
+                            assert!(
+                                identity.contains(&color),
+                                "CR 903.5c: {:?}'s '{}' has mana cost color {:?} outside commander identity {:?}",
+                                player.id,
+                                obj.name,
+                                color,
+                                identity
+                            );
+                        }
+                    }
+                }
+            }
+
+            // CR 903.5d: basic land types (and basic land names in library) must fit identity.
+            for subtype in &obj.base_card_types.subtypes {
+                if let Some(color) = basic_land_color(subtype) {
+                    assert!(
+                        identity.contains(&color),
+                        "CR 903.5d: {:?}'s '{}' has basic land subtype '{}' ({:?}) outside commander identity {:?}",
+                        player.id,
+                        obj.name,
+                        subtype,
+                        color,
+                        identity
+                    );
+                }
+            }
+            if let Some(color) = basic_land_color(&obj.name) {
+                assert!(
+                    identity.contains(&color),
+                    "CR 903.5d: {:?}'s basic land '{}' ({:?}) is outside commander identity {:?}",
+                    player.id,
+                    obj.name,
+                    color,
+                    identity
+                );
+            }
+        }
+    }
 }
 
 fn cast_and_resolve_creature(runner: &mut GameRunner, object_id: ObjectId) {
@@ -3316,6 +3460,7 @@ fn combat_damage_commander_sba_precedes_death_trigger_target_selection() {
         .get_mut(&isamaru)
         .unwrap()
         .is_commander = true;
+    assert_commander_fixture_legal(runner.state());
 
     // P0 casts Ragavan from the command zone and Stalking Vengeance from hand on P0's first main.
     tap_land_for_mana(&mut runner, P0, p0_mountains[0]);
@@ -3461,11 +3606,12 @@ fn combat_damage_commander_sba_precedes_death_trigger_target_selection() {
 
 /// CR 117.3a + CR 117.5 + CR 510.3 + CR 510.4 + CR 903.9a: sibling first-strike
 /// combat damage sub-step with a non-active controller's targeted death trigger
-/// (`Blood Artist`). When first-strike damage kills P1's commander (`Isamaru`),
-/// P1 must answer `CommanderZoneChoice` before choosing `Blood Artist`'s target,
-/// active player P0 (not P1) must receive first ordinary priority in the
-/// first-strike step, and after the trigger resolves the mandatory regular
-/// combat damage sub-step must still deal unblocked `Savannah Lions`'s damage.
+/// (`Blood Artist`). When first-strike damage kills P1's mono-black commander
+/// (`Kalakscion, Hunger Tyrant`, 7/2), P1 must answer `CommanderZoneChoice`
+/// before choosing `Blood Artist`'s target, active player P0 (not P1) must
+/// receive first ordinary priority in the first-strike step, and after the
+/// trigger resolves the mandatory regular combat damage sub-step must still
+/// deal unblocked `Savannah Lions`'s damage.
 #[test]
 fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regular_step() {
     let mut scenario =
@@ -3474,30 +3620,35 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     let p0_plains1 = scenario.add_basic_land(P0, ManaColor::White);
     let p0_plains2 = scenario.add_basic_land(P0, ManaColor::White);
     let p0_plains3 = scenario.add_basic_land(P0, ManaColor::White);
-    let p1_plains = scenario.add_basic_land(P1, ManaColor::White);
     let p1_swamp1 = scenario.add_basic_land(P1, ManaColor::Black);
     let p1_swamp2 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp3 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp4 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp5 = scenario.add_basic_land(P1, ManaColor::Black);
     for _ in 0..6 {
         scenario.add_card_to_library_top(P0, "Plains");
         scenario.add_card_to_library_top(P1, "Swamp");
     }
     let mut runner = scenario.build();
 
-    let knight = add_face_object(runner.state_mut(), P0, Zone::Hand, &youthful_knight_face());
-    let lions = add_face_object(runner.state_mut(), P0, Zone::Hand, &savannah_lions_face());
-    let black_commander = add_face_object(
-        runner.state_mut(),
-        P1,
-        Zone::Command,
-        &black_commander_face(),
-    );
+    let p0_isamaru = add_face_object(runner.state_mut(), P0, Zone::Command, &isamaru_face());
     runner
         .state_mut()
         .objects
-        .get_mut(&black_commander)
+        .get_mut(&p0_isamaru)
+        .unwrap()
+        .is_commander = true;
+    let knight = add_face_object(runner.state_mut(), P0, Zone::Hand, &youthful_knight_face());
+    let lions = add_face_object(runner.state_mut(), P0, Zone::Hand, &savannah_lions_face());
+    let kalakscion = add_face_object(runner.state_mut(), P1, Zone::Command, &kalakscion_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&kalakscion)
         .unwrap()
         .is_commander = true;
     let blood_artist = add_face_object(runner.state_mut(), P1, Zone::Hand, &blood_artist_face());
+    assert_commander_fixture_legal(runner.state());
 
     // P0 casts Youthful Knight (2/1 first strike) and Savannah Lions (2/1).
     tap_land_for_mana(&mut runner, P0, p0_plains1);
@@ -3506,12 +3657,14 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     tap_land_for_mana(&mut runner, P0, p0_plains3);
     cast_and_resolve_creature(&mut runner, lions);
 
-    // P1 casts Black Commander from command zone and Blood Artist from hand.
+    // P1 casts Kalakscion, Hunger Tyrant ({1}{B}{B}) from command zone and Blood Artist ({1}{B}) from hand.
     advance_to_precombat_main(&mut runner, P1);
     tap_land_for_mana(&mut runner, P1, p1_swamp1);
-    cast_and_resolve_creature(&mut runner, black_commander);
     tap_land_for_mana(&mut runner, P1, p1_swamp2);
-    tap_land_for_mana(&mut runner, P1, p1_plains);
+    tap_land_for_mana(&mut runner, P1, p1_swamp3);
+    cast_and_resolve_creature(&mut runner, kalakscion);
+    tap_land_for_mana(&mut runner, P1, p1_swamp4);
+    tap_land_for_mana(&mut runner, P1, p1_swamp5);
     cast_and_resolve_creature(&mut runner, blood_artist);
 
     // Advance to P0's turn and attack with Youthful Knight + Savannah Lions.
@@ -3531,14 +3684,14 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     pass_both(&mut runner);
     runner
         .act(GameAction::DeclareBlockers {
-            assignments: vec![(black_commander, knight)],
+            assignments: vec![(kalakscion, knight)],
         })
-        .expect("P1 blocks Youthful Knight with Black Commander");
+        .expect("P1 blocks Youthful Knight with Kalakscion, Hunger Tyrant");
 
     let p0_life_before = runner.state().players[0].life;
     let p1_life_before = runner.state().players[1].life;
 
-    // Enter first-strike combat damage: Youthful Knight kills Black Commander.
+    // Enter first-strike combat damage: Youthful Knight (2/1 first strike) kills Kalakscion (7/2).
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::CombatDamage);
     assert!(
@@ -3548,7 +3701,7 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
                 player,
                 commander_id,
                 current_zone: Zone::Graveyard,
-            } if player == P1 && commander_id == black_commander
+            } if player == P1 && commander_id == kalakscion
         ),
         "expected P1 CommanderZoneChoice in first-strike sub-step before Blood Artist target prompt, got {:?}",
         runner.state().waiting_for
@@ -3556,10 +3709,10 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
     // Regular damage from unblocked Savannah Lions must NOT have been dealt yet.
     assert_eq!(runner.state().players[1].life, p1_life_before);
 
-    // P1 returns Black Commander -> P1's Blood Artist target prompt opens.
+    // P1 returns Kalakscion to command zone -> P1's Blood Artist target prompt opens.
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("P1 returns Black Commander to command zone");
+        .expect("P1 returns Kalakscion, Hunger Tyrant to command zone");
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -3606,15 +3759,15 @@ fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regula
 
 /// CR 117.5 + CR 510.3a + CR 603.7a + CR 903.9a: a persistent delayed combat-damage
 /// trigger (`Hunter's Insight` on unblocked `Grizzly Bears`) must park behind
-/// combat-damage `CommanderZoneChoice` SBA prompts (when `Green Commander` and `Isamaru`
-/// trade) and then go on the stack and resolve exactly once — never placed ahead
-/// of the SBA prompts and never double-collected by the paused-exit pipeline scan.
+/// combat-damage `CommanderZoneChoice` SBA prompts (when `Ezuri, Renegade Leader`
+/// and `Isamaru, Hound of Konda` trade) and then go on the stack and resolve
+/// exactly once — never placed ahead of the SBA prompts and never double-collected
+/// by the paused-exit pipeline scan.
 #[test]
 fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() {
     let mut scenario =
         GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
     scenario.at_phase(Phase::PreCombatMain);
-    let _p0_mountain = scenario.add_basic_land(P0, ManaColor::Red);
     let p0_forest1 = scenario.add_basic_land(P0, ManaColor::Green);
     let p0_forest2 = scenario.add_basic_land(P0, ManaColor::Green);
     let p0_forest3 = scenario.add_basic_land(P0, ManaColor::Green);
@@ -3627,16 +3780,16 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     }
     let mut runner = scenario.build();
 
-    let green_commander = add_face_object(
+    let ezuri = add_face_object(
         runner.state_mut(),
         P0,
         Zone::Command,
-        &green_commander_face(),
+        &ezuri_renegade_leader_face(),
     );
     runner
         .state_mut()
         .objects
-        .get_mut(&green_commander)
+        .get_mut(&ezuri)
         .unwrap()
         .is_commander = true;
     let bears = add_face_object(runner.state_mut(), P0, Zone::Hand, &grizzly_bears_face());
@@ -3648,11 +3801,15 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
         .get_mut(&isamaru)
         .unwrap()
         .is_commander = true;
+    assert_commander_fixture_legal(runner.state());
 
-    // P0 casts Green Commander and Grizzly Bears.
+    // P0 casts Ezuri, Renegade Leader ({1}{G}{G}) and Grizzly Bears ({1}{G}).
     tap_land_for_mana(&mut runner, P0, p0_forest1);
-    cast_and_resolve_creature(&mut runner, green_commander);
     tap_land_for_mana(&mut runner, P0, p0_forest2);
+    tap_land_for_mana(&mut runner, P0, p0_forest3);
+    cast_and_resolve_creature(&mut runner, ezuri);
+    tap_land_for_mana(&mut runner, P0, p0_forest4);
+    tap_land_for_mana(&mut runner, P0, p0_forest5);
     cast_and_resolve_creature(&mut runner, bears);
 
     // P1 casts Isamaru.
@@ -3660,7 +3817,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     tap_land_for_mana(&mut runner, P1, p1_plains);
     cast_and_resolve_creature(&mut runner, isamaru);
 
-    // Advance to P0's turn and attack with Green Commander + Grizzly Bears.
+    // Advance to P0's turn and attack with Ezuri, Renegade Leader + Grizzly Bears.
     advance_to_precombat_main(&mut runner, P0);
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::BeginCombat);
@@ -3668,18 +3825,18 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
-                (green_commander, AttackTarget::Player(P1)),
+                (ezuri, AttackTarget::Player(P1)),
                 (bears, AttackTarget::Player(P1)),
             ],
             bands: Vec::new(),
         })
-        .expect("P0 attacks with Green Commander and Grizzly Bears");
+        .expect("P0 attacks with Ezuri, Renegade Leader and Grizzly Bears");
     pass_both(&mut runner);
     runner
         .act(GameAction::DeclareBlockers {
-            assignments: vec![(isamaru, green_commander)],
+            assignments: vec![(isamaru, ezuri)],
         })
-        .expect("P1 blocks Green Commander with Isamaru");
+        .expect("P1 blocks Ezuri, Renegade Leader with Isamaru");
 
     // In DeclareBlockers priority, P0 casts Hunter's Insight targeting unblocked Grizzly Bears.
     tap_land_for_mana(&mut runner, P0, p0_forest3);
@@ -3704,7 +3861,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
 
     let p0_hand_before = runner.state().players[0].hand.len();
 
-    // Enter CombatDamage: Green Commander and Isamaru trade (2 CommanderZoneChoices);
+    // Enter CombatDamage: Ezuri, Renegade Leader and Isamaru trade (2 CommanderZoneChoices);
     // Grizzly Bears deals 2 combat damage to P1 (triggering Hunter's Insight).
     pass_both(&mut runner);
     assert_eq!(runner.state().phase, Phase::CombatDamage);
@@ -3715,7 +3872,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
                 player,
                 commander_id,
                 current_zone: Zone::Graveyard,
-            } if player == P0 && commander_id == green_commander
+            } if player == P0 && commander_id == ezuri
         ),
         "expected P0 CommanderZoneChoice first, got {:?}",
         runner.state().waiting_for
@@ -3727,7 +3884,7 @@ fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() 
 
     runner
         .act(GameAction::DecideOptionalEffect { accept: true })
-        .expect("P0 returns Green Commander");
+        .expect("P0 returns Ezuri, Renegade Leader");
     assert!(
         matches!(
             runner.state().waiting_for,
