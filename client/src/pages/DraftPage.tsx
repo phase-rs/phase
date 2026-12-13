@@ -703,7 +703,7 @@ export function DraftPage() {
   }), [handleWorkspacePreferencesChange, workspacePreferences]);
 
   return (
-    <div className={`menu-scene relative flex flex-col overflow-hidden ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
+    <div className={`menu-scene relative flex flex-col ${desktopDeckbuilding && fillEmbeddedHeight ? "overflow-y-auto" : "overflow-hidden"} ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : phoneLayout && phase === "drafting" && introDismissed ? "h-dvh min-h-0 overscroll-none" : tabletLayout && phase === "drafting" && introDismissed ? "h-full min-h-0" : "min-h-screen"}`}>
       <ScreenChrome onBack={() => navigate("/draft")} />
       {phase === "drafting" && introDismissed && (
         <HoverCardPreview

@@ -801,7 +801,7 @@ describe("DraftPodPage workspace", () => {
 
   it("moves the host action into shell chrome during embedded desktop deckbuilding", () => {
     store.state.phase = "deckbuilding";
-    render(
+    const { container } = render(
       <ShellProvider value>
         <MemoryRouter><DraftPodPage /></MemoryRouter>
       </ShellProvider>,
@@ -809,6 +809,7 @@ describe("DraftPodPage workspace", () => {
 
     expect(captured.shellMode).toBe("desktop-deckbuilding");
     expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true });
+    expect(container.querySelector(".menu-scene")).toHaveClass("overflow-y-auto");
     expect(captured.topActions.map(({ id }) => id)).toEqual(["end-draft"]);
     expect(screen.queryByTestId("host-controls-floating")).not.toBeInTheDocument();
   });

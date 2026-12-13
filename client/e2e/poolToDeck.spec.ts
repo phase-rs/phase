@@ -137,6 +137,28 @@ async function addForests(page: Page, count: number) {
   await picker.getByRole("button", { name: "Add Lands", exact: true }).click();
 }
 
+test("Quick Draft keeps both card lists usable and Submit reachable in a short desktop window", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await startBuilder(page, "Quick Draft", "mouse");
+  await page.setViewportSize({ width: 1280, height: 320 });
+
+  const builder = page.locator('[data-responsive-builder-layout="desktop"]');
+  const submit = builder.getByRole("button", { name: "Submit Deck", exact: true });
+  const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: builder });
+  for (const zone of ["sideboard", "deck"]) {
+    const board = builder.locator(`section[data-zone="${zone}"]`);
+    await expect.poll(() => board.evaluate((element) => element.clientHeight)).toBeGreaterThanOrEqual(160);
+    await expect.poll(() => board.locator("[data-card-area]").first().evaluate(
+      (element) => element.getBoundingClientRect().height,
+    )).toBeGreaterThan(0);
+  }
+  await expect(submit).not.toBeInViewport({ ratio: 1 });
+  await expect(draftPage).toHaveCSS("overflow-y", "auto");
+  await draftPage.evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await expect.poll(() => draftPage.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await expect(submit).toBeInViewport({ ratio: 1 });
+});
+
 for (const mode of ["Sealed", "Quick Draft"] as const) {
   test(`${mode} builds from an empty desktop Deck by exact copy`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
@@ -145,10 +167,12 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
     const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
     const submit = page.getByRole("button", { name: "Submit Deck", exact: true });
     const deckStatus = page.locator("[data-deck-status]");
+    const draftPage = page.locator(".shell-content > .menu-scene").filter({ has: submit });
     const expectFooterInViewport = async (count: number) => {
       await expect(deckStatus).toContainText(`${count} / 40 cards`);
       await expect(deckStatus).toBeInViewport({ ratio: 1 });
       await expect(submit).toBeInViewport({ ratio: 1 });
+      expect(await draftPage.evaluate((element) => element.scrollHeight - element.clientHeight)).toBe(0);
       expect(await page.evaluate(() => window.scrollY)).toBe(0);
     };
     const card = pool.locator("[data-instance-id]").first();

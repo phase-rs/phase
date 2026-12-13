@@ -866,14 +866,17 @@ export function DraftWorkspace({
       className={portraitBuilder
         ? "flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
         : `grid min-h-0 min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-3 ${desktopDeckRail
-          ? "flex-1 grid-rows-[minmax(0,1fr)] overflow-hidden"
+          ? "flex-1 grid-rows-[minmax(min-content,1fr)] overflow-hidden"
           : landscapeBuilder ? "flex-1 overflow-hidden" : "overflow-y-auto"}`}
     >
+      {/* The Pool fills the shared row without sizing it from the full card list. */}
       <section
         aria-label={t("workspace.zone.sideboard")}
         data-zone="sideboard"
         ref={desktopDeckRail ? dragController?.registerBoard("sideboard") : undefined}
-        className={tabletLayout || desktopDeckRail
+        className={desktopDeckRail
+          ? "min-h-0 min-w-0 overflow-y-auto overscroll-contain [contain:size]"
+          : tabletLayout
           ? "min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain"
           : "min-w-0"}
       >
@@ -929,7 +932,8 @@ export function DraftWorkspace({
           </button>
         </div>
       ) : desktopDeckRail ? (
-        <div data-builder-deck-rail className="flex min-h-0 min-w-0 flex-col gap-2">
+        <div data-builder-deck-rail className="grid min-w-0 grid-rows-[auto_minmax(10rem,1fr)_auto] gap-2">
+          {/* The header and footer size to their contents around a 10rem card list. */}
           <header className="shrink-0 space-y-2 px-2 pt-2">
             <h2 className="font-display text-sm font-semibold text-fg">
               {t("workspace.count.deck", { count: counts.deck })}

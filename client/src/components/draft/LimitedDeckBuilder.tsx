@@ -1339,7 +1339,7 @@ function WorkspaceDeckBuilder({
             ? "flex h-full min-h-0 flex-col gap-1 overflow-hidden"
             : "flex h-[calc(100dvh_-_4rem)] min-h-0 flex-col gap-1 overflow-hidden"
           : desktopDeckRail
-            ? `flex min-h-0 flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "h-full" : "h-[calc(100dvh_-_12rem)]"}`
+            ? `flex min-h-min flex-col gap-4 overflow-hidden ${responsiveHeightMode === "container" ? "h-full" : "h-[calc(100dvh_-_12rem)]"}`
             : "flex h-full flex-col gap-4"}
     >
       <HoverCardPreview
