@@ -211,8 +211,14 @@ describe("dispatchInteraction queue ordering (follow-up ledger N14)", () => {
       }
     });
 
-    const outcome = await dispatchInteraction(SUBMISSION, 0);
+    // Started, not awaited yet: with fake timers installed, `dispatchInteraction`'s
+    // own animation window (`director.play`, inside the drained AI follow-up and
+    // again for this interaction's own commit) never resolves until the timer
+    // queue is advanced below — same ordering as the dispatchAction/dispatchInteraction
+    // pair above.
+    const interactionDispatch = dispatchInteraction(SUBMISSION, 0);
     await vi.runAllTimersAsync();
+    const outcome = await interactionDispatch;
     unsubscribe();
 
     expect(outcome).toEqual({ status: "applied" });
