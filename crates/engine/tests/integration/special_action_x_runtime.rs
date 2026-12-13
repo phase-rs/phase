@@ -739,7 +739,7 @@ fn turn_face_up_x_announced_through_the_prompt_discards_an_earlier_pass() {
     );
 }
 
-/// CR 724.5 + CR 724.5a: the controller answers for the active player,
+/// CR 723.5 + CR 723.5a: the controller answers for the active player,
 /// using only the active player's mana.
 #[test]
 fn controlled_turn_up_uses_the_controllers_answer_and_the_permanent_controllers_pool() {
