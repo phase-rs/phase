@@ -1016,6 +1016,10 @@ export interface PhaseStop {
 /** Standing engine preference for ordinary priority recommendations. */
 export type PriorityPassingMode = "Standard" | "SkipLowUseWindows" | "AutoPass" | "FullControl";
 
+/** The modes a player keeps as a saved preference. Auto-pass is not one: the
+ *  engine ends it when its owner's next turn begins. */
+export type StandingPriorityMode = Exclude<PriorityPassingMode, "AutoPass">;
+
 /** CR 117.3d: which priority representatives a Resolve All request binds.
  *  `Own` is the player-facing button — it pre-commits only the requester and so
  *  can never be blocked by another seat. `Shared` opens the table-wide consent
@@ -2464,6 +2468,13 @@ export interface Player {
   lands_played_this_turn: number;
   /** CR 500: per-player turn count, excluding skipped turns. */
   turns_taken: number;
+  /**
+   * How many times this seat's standing Auto-pass has been given its expiry
+   * boundary (its owner's turn began, or the opening mulligans or begin-game
+   * abilities ended, or a game of the match ended). Absent means none. An
+   * Auto-pass pick names the viewer's own count.
+   */
+  auto_pass_boundary?: number;
   can_look_at_top_of_library?: boolean;
   is_eliminated?: boolean;
   companion?: CompanionInfo;
@@ -4024,7 +4035,10 @@ export type GameAction =
     }
   | { type: "CancelAutoPass" }
   | { type: "SetPhaseStops"; data: { stops: PhaseStop[] } }
-  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode } }
+  // An Auto-pass pick names the expiry boundary of the board it was made on
+  // (`Player.auto_pass_boundary`); the engine drops one that crossed a boundary and
+  // refuses one that names none. No other mode names one.
+  | { type: "SetPriorityPassingMode"; data: { mode: PriorityPassingMode; boundary?: number } }
   | { type: "SetPriorityYield"; data: { op: PriorityYieldOp } }
   | { type: "SetMayTriggerAutoChoice"; data: { op: MayTriggerAutoChoiceOp } }
   // Un-card actions (no CR entry): opt-in toggle, menu gestures, and "Gotcha!".
@@ -5507,6 +5521,9 @@ export interface GameState {
   auto_pass?: Record<number, AutoPassMode>;
   phase_stops?: Record<number, PhaseStop[]>;
   priority_passing_modes?: Record<number, PriorityPassingMode>;
+  /** Viewer-private: the mode the engine gives back when that seat's Auto-pass
+   * ends. Sparse: no entry means Standard. */
+  priority_passing_returns?: Record<number, PriorityPassingMode>;
   /** Legacy viewer-private AutoPass interruption restored from older saves; new stack activity never sets it. */
   priority_passing_interrupted?: PlayerId[];
   /** CR 117.3d: the viewer's standing priority-yield preferences. */
@@ -5751,7 +5768,7 @@ export interface LocalRecoveryIntent {
 }
 
 export interface LocalResumePreferences {
-  priorityPassingMode: PriorityPassingMode;
+  priorityPassingMode: StandingPriorityMode;
   phaseStops: readonly PhaseStop[];
 }
 
@@ -5803,7 +5820,9 @@ function installLocalResumePreferences(
   const installed = unwrapClientGameState(snapshot.state);
   const mode = installed.priority_passing_modes?.[viewerId] ?? "Standard";
   const stops = installed.phase_stops?.[viewerId] ?? [];
-  const modeMatches = mode === preferences.priorityPassingMode;
+  // A live Auto-pass the save holds stays: the preference is only the base mode
+  // it gives way to, and an installed Auto-pass is never replaced on resume.
+  const modeMatches = mode === "AutoPass" || mode === preferences.priorityPassingMode;
   const stopsMatch = stops.length === preferences.phaseStops.length
     && stops.every(({ phase, scope }, index) =>
       phase === preferences.phaseStops[index].phase && scope === preferences.phaseStops[index].scope);

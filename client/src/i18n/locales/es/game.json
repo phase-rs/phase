@@ -239,6 +239,8 @@
     "priorityTooltip": "Pasa la prioridad. Si la pila está vacía, esto avanza por la ventana de prioridad actual. Atajo: Espacio.",
     "pass": "Pasar turno",
     "stopPassing": "Dejar de pasar",
+    "passHint": "Pasar prioridad",
+    "spaceKey": "Espacio",
     "passToEndTooltip": "Pasar automáticamente hasta el paso final a menos que lo interrumpa una elección, una parada o el Control total. Atajo: Intro.",
     "autoPassing": "Pasando automáticamente al paso final...",
     "resolvingStack": "Resolviendo la pila..."
@@ -2928,6 +2930,7 @@
     "close": "Cerrar la superposición de decisión de IA"
   },
   "status": {
+    "chooseAttackers": "Elige atacantes",
     "yourPriority": "Tu prioridad",
     "yourPriorityReason": "Tu prioridad — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3199,8 +3202,8 @@
     "description": {
       "FullControl": "Se detiene cada vez que recibes prioridad.",
       "Standard": "Se detiene cuando puedes actuar y en las paradas que hayas marcado.",
-      "SkipLowUseWindows": "También pasa el mantenimiento, el robo y el final con la pila vacía en cada turno, aunque tengas un instantáneo o una habilidad que usar. Tus paradas siguen aplicándose.",
-      "AutoPass": "Pasa en todas las ventanas de prioridad, incluidas las respuestas a hechizos y habilidades de tus oponentes. Solo se detiene ante decisiones que el juego te exige o hasta que lo desactives."
+      "SkipLowUseWindows": "Salta el mantenimiento, el robo y el final vacíos, aunque pudieras actuar. Tus paradas siguen aplicándose.",
+      "AutoPass": "Pasa hasta que empiece tu próximo turno; después vuelve tu modo anterior."
     }
   },
   "playerBar": {

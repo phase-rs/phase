@@ -23447,7 +23447,7 @@ subtypes = [
     "Soldier",
 ]
 supertypes = []
-colors = []
+colors = ["White"]
 keywords = ["Flying"]
 
 [[token.source_card_refs]]

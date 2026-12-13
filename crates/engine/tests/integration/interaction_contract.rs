@@ -323,6 +323,7 @@ fn oversized_priority_view_still_offers_a_bound_pass() {
             seat,
             GameAction::SetPriorityPassingMode {
                 mode: engine::types::game_state::PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -376,6 +377,7 @@ fn ankh_trigger_invalidates_the_land_players_queued_pass_but_not_a_fresh_pass() 
             // no longer does (it passes responses to opposing abilities too), and this
             // test is about what a bound pass is admitted against, not the mode.
             mode: engine::types::game_state::PriorityPassingMode::FullControl,
+            boundary: None,
         },
     )
     .unwrap();
