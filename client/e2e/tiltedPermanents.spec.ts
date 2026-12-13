@@ -98,6 +98,7 @@ type Setup = {
   creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
   /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
+  /** Which card the last creature of each seat is, instead of the list's next one. */ lastCreature?: Key;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -117,7 +118,7 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false, lastCreature }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
@@ -148,7 +149,8 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
           card_types: thopterTypes, base_card_types: thopterTypes, keywords: ["Flying"], base_keywords: ["Flying"],
         }));
       } else {
-        objects.push(boardObject(creatureKeys[index % creatureKeys.length], nextId++, seat, { tapped }));
+        const key = lastCreature && index === creatures - 1 ? lastCreature : creatureKeys[index % creatureKeys.length];
+        objects.push(boardObject(key, nextId++, seat, { tapped }));
       }
     }
     if (equipment > 0) {
@@ -1734,16 +1736,24 @@ test("1920x1080: a card appearing in front mid wind-up holds the running lunge, 
   expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });
 
-// A real reflow mid wind-up: the row wraps and the attacker ends up in a line behind another card.
-test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps stays behind the card now in front and inside their own seat", async ({ page }) => {
+// A real reflow mid wind-up: the row wraps and the attacker ends up in a line behind another card. Serra Angel's lunge (4 power,
+// 700 ms) holds its wind-up until 301 ms and strikes by 385 ms; the screen turns at 160 ms, inside the hold.
+test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and stays behind the card now in front and inside their own seat", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  const frames = await followLunge(page, { ...lungeBoard, creatures: 6 }, "last", async () => {
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "serra angel" }, "last", async () => {
     await page.setViewportSize({ width: 375, height: 812 });
-    // The board measures its rows and the card its room over the next frames; the lunge is still winding up.
+    // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
   }, 40);
+  // Frame `index` (from 3 on) is taken (index + 1) * 40 + 80 ms after the pick.
   const after = frames.slice(3);
+  const rest = settled(frames);
   expect(after.every((frame) => Number.isFinite(frame.obstacle)), "a card is in front after the wrap").toBe(true);
+  expect(Math.max(frames[3].reach, frames[4].reach), "it is still wound up after the wrap, at 240 and 280 ms").toBeLessThan(-3);
+  const out = frames.findIndex((frame, index) => index > 4 && frame.reach > rest - 3);
+  expect(out, "it comes forward again").toBeGreaterThan(4);
+  expect(out, "on its own schedule, not wound up anew").toBeLessThanOrEqual(8);
+  expect(Math.max(...frames.slice(17).map((frame) => Math.abs(frame.reach - rest))), "at rest by the original end").toBeLessThan(1);
   expect(worst(after, "obstacle"), "the live lunge never paints over the card now in front").toBeLessThanOrEqual(0.5);
   expect(worst(after, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
 });
