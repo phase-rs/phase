@@ -38,6 +38,9 @@ use engine::game::undo_window::{
 };
 // Deep-path import by design: `engine::game::mod` re-exports `deck_validation`'s
 // public surface, but this phase must not edit that file.
+use engine::game::deck_loading::{
+    resolve_deck_list_with_accepted_registrations, AcceptedLimitedRegistration,
+};
 use engine::game::deck_validation::{
     draft_set_concessions_for, evaluate_deck_format_gate, validate_player_deck_for_format,
     validate_supplied_horde_seat_supplementary_decks,
@@ -596,6 +599,7 @@ mod external_format_config_tests {
                 MatchConfig::default(),
                 2,
                 Some(0),
+                None,
                 None,
                 InitSessionKind::Local,
             )
@@ -1757,6 +1761,19 @@ fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
     format.map_or(MatchType::Bo1, GameFormat::best_of_three_ceiling)
 }
 
+/// Project controls from a counter removal prompt's public bounds and draft amounts.
+#[wasm_bindgen(js_name = amountAssignmentControls)]
+pub fn amount_assignment_controls(
+    rows: JsValue,
+    max_total: Option<u32>,
+) -> Result<JsValue, JsValue> {
+    let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(to_js(
+        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+    ))
+}
+
 /// Who supplies `format`'s deck; the lobby offers a pile choice only for `HostPile`.
 #[wasm_bindgen(js_name = deckSupplyForFormat)]
 pub fn deck_supply_for_format(format: JsValue) -> JsValue {
@@ -2613,6 +2630,26 @@ pub fn initialize_game(
     )
 }
 
+#[derive(Deserialize)]
+struct DraftMatchOptions {
+    session_min_deck_size: Option<u32>,
+    accepted_registrations: Option<Vec<Option<AcceptedLimitedRegistration>>>,
+}
+
+#[wasm_bindgen(typescript_custom_section)]
+const DRAFT_MATCH_OPTIONS_TS: &str = r#"
+export interface DraftMatchOptions {
+    session_min_deck_size?: number;
+    accepted_registrations?: ReadonlyArray<unknown> | null;
+}
+"#;
+
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "DraftMatchOptions")]
+    pub type DraftMatchOptionsJs;
+}
+
 /// Initialize the match of an ACCEPTED draft (CR 100.2b): the only entry that
 /// confers a draft session's minimum deck size on a Limited or Commander Draft game. The generic
 /// initializers take no minimum at all, so an ordinary launch cannot grant
@@ -2627,7 +2664,7 @@ pub fn initialize_draft_match_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::Local) {
         return occupied_refusal(reason);
@@ -2639,7 +2676,7 @@ pub fn initialize_draft_match_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
+        Some(options),
         InitSessionKind::Local,
     )
 }
@@ -2698,7 +2735,7 @@ pub fn initialize_draft_match_host_game(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    session_min_deck_size: u32,
+    options: DraftMatchOptionsJs,
 ) -> JsValue {
     if let Err(reason) = init_guard(InitSessionKind::MultiplayerHost) {
         return occupied_refusal(reason);
@@ -2710,7 +2747,7 @@ pub fn initialize_draft_match_host_game(
         match_config_js,
         player_count,
         first_player,
-        Some(session_min_deck_size),
+        Some(options),
         InitSessionKind::MultiplayerHost,
     )
 }
@@ -2805,7 +2842,7 @@ fn initialize_game_impl(
     match_config_js: JsValue,
     player_count: Option<u8>,
     first_player: Option<u8>,
-    draft_session_min_deck_size: Option<u32>,
+    draft_options: Option<DraftMatchOptionsJs>,
     kind: InitSessionKind,
 ) -> JsValue {
     let deck_data = (!deck_data.is_null() && !deck_data.is_undefined()).then(|| {
@@ -2825,6 +2862,21 @@ fn initialize_game_impl(
         Ok(config) => config,
         Err(error) => return to_js(&error),
     };
+    let (draft_session_min_deck_size, accepted_registrations) = match draft_options {
+        Some(options) => {
+            let decoded = serde_wasm_bindgen::from_value::<DraftMatchOptions>(options.into())
+                .map_err(|error| error.to_string());
+            let options = match parse_initialize_config(decoded, "Draft match options") {
+                Ok(options) => options,
+                Err(error) => return to_js(&error),
+            };
+            (
+                options.session_min_deck_size,
+                options.accepted_registrations.map(Ok),
+            )
+        }
+        None => (None, None),
+    };
     match initialize_game_inner(
         deck_data,
         seed.map(|s| s as u64).unwrap_or(42),
@@ -2833,6 +2885,7 @@ fn initialize_game_impl(
         player_count.unwrap_or(2),
         first_player,
         draft_session_min_deck_size,
+        accepted_registrations,
         kind,
     ) {
         Ok(result) => to_js(&result),
@@ -2842,7 +2895,7 @@ fn initialize_game_impl(
 
 /// Natively callable body of `initialize_game_impl`, after the
 /// `restore_game_state_inner` precedent.
-// Mirrors `initialize_game_impl`'s parameters one for one.
+// Receives the draft session minimum and accepted registrations separately after WASM option decoding.
 #[allow(clippy::too_many_arguments)]
 fn initialize_game_inner(
     deck_data: Option<Result<DeckList, String>>,
@@ -2852,6 +2905,7 @@ fn initialize_game_inner(
     count: u8,
     first_player: Option<u8>,
     draft_session_min_deck_size: Option<u32>,
+    accepted_registrations: Option<Result<Vec<Option<AcceptedLimitedRegistration>>, String>>,
     kind: InitSessionKind,
 ) -> Result<ActionResult, serde_json::Value> {
     // `count` is resolved before the format config: an undeclared config's
@@ -2864,6 +2918,9 @@ fn initialize_game_inner(
         )?),
         None => None,
     };
+    let accepted_registrations = accepted_registrations
+        .map(|rows| parse_initialize_config(rows, "Accepted Limited registrations"))
+        .transpose()?;
     let format_config = match resolve_initialize_format_config(
         decoded_format_config,
         count,
@@ -2877,6 +2934,40 @@ fn initialize_game_inner(
             }));
         }
     };
+
+    if accepted_registrations.is_some()
+        && (deck_data.is_none() || format_config.format != GameFormat::Limited)
+    {
+        return Err(serde_json::json!({
+            "error": true,
+            "reasons": ["Accepted Limited registrations require a Limited draft deck"],
+        }));
+    }
+    let (format_config, draft_session_min_deck_size) = if accepted_registrations.is_some()
+        && draft_session_min_deck_size.is_none()
+    {
+        let engine::types::format::DeckSizeRule::Minimum(minimum) = format_config.deck_size else {
+            return Err(serde_json::json!({
+                "error": true,
+                "reasons": ["Limited draft requires a minimum deck size"],
+            }));
+        };
+        let config = format_config
+            .with_draft_session_minimum(minimum)
+            .map_err(|reason| serde_json::json!({ "error": true, "reasons": [reason] }))?;
+        (config, Some(u32::from(minimum)))
+    } else {
+        (format_config, draft_session_min_deck_size)
+    };
+    if accepted_registrations
+        .as_ref()
+        .is_some_and(|registrations| registrations.len() != usize::from(count))
+    {
+        return Err(serde_json::json!({
+            "error": true,
+            "reasons": ["Accepted registrations do not match the game seats"],
+        }));
+    }
 
     let mut state = GameState::new(format_config.clone(), count, seed);
     // Read the posture from `kind`, not from `is_multiplayer_mode()`: the flag
@@ -2932,8 +3023,6 @@ fn initialize_game_inner(
                 admit_validated_deck_printings(&mut deck.printings);
             }
         }
-        recorded_deck_list = Some(deck_list.clone());
-
         let card_db_missing = CARD_DB.with(|cell| cell.borrow().is_none());
         if card_db_missing {
             return Err(serde_json::json!({
@@ -2945,9 +3034,29 @@ fn initialize_game_inner(
             }));
         }
 
-        let validation_error: Option<Vec<String>> = CARD_DB.with(|cell| {
+        CARD_DB.with(|cell| {
             let borrow = cell.borrow();
             let db = borrow.as_ref().expect("CARD_DB presence checked above");
+
+            let accepted_payload = accepted_registrations
+                .as_ref()
+                .map(|registrations| {
+                    with_combo_table(|combos| {
+                        resolve_deck_list_with_accepted_registrations(
+                            db,
+                            combos,
+                            &mut deck_list,
+                            &format_config,
+                            registrations,
+                        )
+                    })
+                })
+                .transpose()
+                .map_err(|reason| {
+                    serde_json::json!({
+                        "error": true, "reasons": [reason],
+                    })
+                })?;
 
             if let Some(reasons) = validate_deck_list_seats(
                 db,
@@ -2956,7 +3065,7 @@ fn initialize_game_inner(
                 Some(state.match_config.match_type),
                 count as usize,
             ) {
-                return Some(reasons);
+                return Err(serde_json::json!({ "error": true, "reasons": reasons }));
             }
 
             // Resolve the JS-supplied deck list against the card database.
@@ -2968,52 +3077,29 @@ fn initialize_game_inner(
             // `deck_pools.is_empty()`-style invariants below — and the
             // per-player library check at game start — will surface it as
             // a hard error instead of a silently-wrong-format game.
-            let payload = with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list));
-
-            load_and_hydrate_decks(&mut state, &payload, Some(&**db));
-            state.all_card_names = db.card_names();
-            // CR 707.2 + CR 202.3: resolvers that draw from the whole corpus
-            // (the Momir Basic emblem) read the database through this handle.
-            engine::game::install_card_db(&mut state, std::sync::Arc::clone(db));
-            None
-        });
-
-        if let Some(reasons) = validation_error {
-            return Err(serde_json::json!({
-                "error": true,
-                "reasons": reasons,
-            }));
-        }
-
-        // cEDH bracket lock: enforced only when an AI seat runs CEDH difficulty
-        // (not merely when a deck carries a bracket-5 tag — bringing a B5 deck
-        // against a non-cEDH AI is allowed by spec section 5.5). Gating on AI
-        // difficulty is the correct "is this a cEDH game?" signal. Surfaced with
-        // a dedicated `cedh_bracket_violation` flag so the adapter maps it to
-        // AdapterErrorCode.BRACKET_VIOLATION rather than a generic deck-validation
-        // failure. Re-resolves the deck list to read each seat's bracket_tier;
-        // this only runs on the cEDH path.
-        if any_ai_difficulty_is_cedh(&deck_list.ai_difficulties) {
-            let cedh_error: Option<Vec<String>> = CARD_DB.with(|cell| {
-                let borrow = cell.borrow();
-                let db = borrow.as_ref().expect("CARD_DB presence checked above");
-                let payload = with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list));
+            let payload = accepted_payload.unwrap_or_else(|| {
+                with_combo_table(|combos| resolve_deck_list(db, combos, &deck_list))
+            });
+            if any_ai_difficulty_is_cedh(&deck_list.ai_difficulties) {
                 let all_decks: Vec<_> = std::iter::once(&payload.player)
                     .chain(std::iter::once(&payload.opponent))
                     .chain(payload.ai_decks.iter())
                     .collect();
-                validate_cedh_bracket(&all_decks)
-                    .err()
-                    .map(|e| vec![e.to_string()])
-            });
-            if let Some(reasons) = cedh_error {
-                return Err(serde_json::json!({
-                    "error": true,
-                    "cedh_bracket_violation": true,
-                    "reasons": reasons,
-                }));
+                if let Err(error) = validate_cedh_bracket(&all_decks) {
+                    return Err(serde_json::json!({
+                        "error": true,
+                        "cedh_bracket_violation": true,
+                        "reasons": [error.to_string()],
+                    }));
+                }
             }
-        }
+            load_and_hydrate_decks(&mut state, &payload, Some(&**db));
+            state.all_card_names = db.card_names();
+            // Corpus-wide effects access the database through this handle.
+            engine::game::install_card_db(&mut state, std::sync::Arc::clone(db));
+            Ok(())
+        })?;
+        recorded_deck_list = Some(deck_list);
 
         // Defense-in-depth: every seat must have at least one library card
         // before start_game runs. CR 704.5b eliminates a player whose
@@ -3047,11 +3133,8 @@ fn initialize_game_inner(
         _ => start_game(&mut state),
     };
 
-    // Auto-start the Replay recording for this game. Captures exactly the
-    // inputs this function was called with — reconstructing from the header
-    // alone (see `engine::game::replay::reconstruct_initial_state`) reproduces
-    // this same starting state byte-for-byte given the same seed.
     let replay_header = ReplayHeader {
+        accepted_registrations,
         format_config,
         match_config,
         player_count: count,
@@ -5180,7 +5263,15 @@ fn restore_local_game_state_with_intent(
     // A restore over a live game replaces it in place (undo, developer restore, recovery):
     // continue the replaced state's revision and advance it, so the restored snapshot never
     // repeats a revision already used with different rules state (the clients' staleness key).
-    if let Ok(replaced_revision) = with_installed_state(|replaced| replaced.state_revision) {
+    if let Ok(replaced_revision) = with_installed_state(|replaced| {
+        match intent {
+            // An undo does not rewind the players' priority-passing preferences.
+            LocalInstall::Rewind => state.carry_priority_preferences_from(replaced),
+            // An import, resume or recovery takes the file's own.
+            LocalInstall::Replace => {}
+        }
+        replaced.state_revision
+    }) {
         state.state_revision = replaced_revision;
         engine::game::public_state::bump_state_revision(&mut state);
     }
@@ -5568,6 +5659,7 @@ mod restored_card_db_requirements_tests {
         let cached_before = cached_ai_session(&cached_state);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -5643,6 +5735,7 @@ mod restored_card_db_requirements_tests {
     /// Records a replay for `state` and installs it, as `initialize_game` does.
     fn install_recorded_game(state: GameState) {
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -5783,6 +5876,101 @@ mod restored_card_db_requirements_tests {
             "the debug turn restore crosses the closed window"
         );
         assert_eq!(with_state(|state| state.undo_window).unwrap(), 2);
+        clear_game_state();
+    }
+
+    /// Selects `mode` for P0 through the real preference action.
+    fn select_priority_mode(
+        state: &mut GameState,
+        mode: engine::types::game_state::PriorityPassingMode,
+    ) {
+        engine::game::engine::select_priority_passing_mode(state, PlayerId(0), mode)
+            .expect("a priority mode is a preference");
+    }
+
+    fn installed_priority_preferences() -> (
+        engine::types::game_state::PriorityPassingMode,
+        Option<engine::types::game_state::PriorityPassingMode>,
+        bool,
+    ) {
+        with_installed_state(|state| {
+            (
+                state.priority_passing_mode(PlayerId(0)),
+                state.priority_passing_returns.get(&PlayerId(0)).copied(),
+                state.phase_stops.contains_key(&PlayerId(0)),
+            )
+        })
+        .expect("a game is installed")
+    }
+
+    #[test]
+    fn undo_keeps_the_live_priority_preferences_and_a_restore_takes_the_files() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        let mut live = checkpoint_state;
+        select_priority_mode(&mut live, AutoPass);
+        live.phase_stops.insert(
+            PlayerId(0),
+            vec![engine::types::phase::PhaseStop {
+                phase: Phase::End,
+                scope: engine::types::phase::PhaseStopScope::AllTurns,
+            }],
+        );
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        // Phase stops follow the checkpoint, which had none.
+        assert_eq!(
+            installed_priority_preferences(),
+            (AutoPass, Some(FullControl), false)
+        );
+
+        restore_game_state_inner(&checkpoint).expect("a restore replaces the game");
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
+        clear_game_state();
+    }
+
+    #[test]
+    fn undo_across_an_expired_auto_pass_leaves_it_expired() {
+        use engine::types::game_state::PriorityPassingMode::{AutoPass, FullControl};
+
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let mut checkpoint_state = GameState::new_two_player(17);
+        checkpoint_state.turn_number = 3;
+        select_priority_mode(&mut checkpoint_state, FullControl);
+        select_priority_mode(&mut checkpoint_state, AutoPass);
+        assert_eq!(
+            checkpoint_state.priority_passing_mode(PlayerId(0)),
+            AutoPass,
+            "reach guard: the checkpoint holds AutoPass"
+        );
+        let checkpoint = serde_json::to_string(&checkpoint_state).unwrap();
+        // The preferences a later turn start leaves behind.
+        let mut live = checkpoint_state;
+        live.turn_number = 5;
+        live.priority_passing_modes.insert(PlayerId(0), FullControl);
+        live.priority_passing_returns.clear();
+        install_recorded_game(live);
+
+        let scope = local_game_position_inner().unwrap().unwrap().scope.unwrap();
+        assert_eq!(
+            undo_to_checkpoint_inner(&checkpoint, &scope),
+            Ok(UndoOutcome::Restored)
+        );
+        assert_eq!(installed_priority_preferences(), (FullControl, None, false));
         clear_game_state();
     }
 
@@ -6716,6 +6904,7 @@ mod restored_card_db_requirements_tests {
                 3,
                 Some(0),
                 None,
+                None,
                 InitSessionKind::MultiplayerHost,
             );
             started.expect("multiplayer host admits the deck");
@@ -6765,6 +6954,7 @@ mod restored_card_db_requirements_tests {
             3,
             Some(0),
             None,
+            None,
             InitSessionKind::Local,
         )
         .expect("local setup admits the AI decks");
@@ -6800,6 +6990,7 @@ mod restored_card_db_requirements_tests {
             },
             2,
             first_player,
+            None,
             None,
             InitSessionKind::Local,
         )
@@ -8169,6 +8360,7 @@ mod production_restore_owner_regression_tests {
             MatchConfig::default(),
             2,
             Some(0),
+            None,
             None,
             InitSessionKind::Local,
         )
@@ -13155,6 +13347,7 @@ mod tests {
     fn seed_replay_recording() {
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: FormatConfig::standard(),
                 match_config: MatchConfig::default(),
                 player_count: 2,
@@ -13545,6 +13738,7 @@ mod replay_bridge_tests {
         let _ = start_result;
 
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13619,6 +13813,7 @@ mod replay_bridge_tests {
         };
         let starter = PlayerId(1 - winner.0);
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config: state.format_config.clone(),
             match_config: state.match_config,
             player_count: state.players.len() as u8,
@@ -13685,6 +13880,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(7);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13738,6 +13934,7 @@ mod replay_bridge_tests {
         state.debug_mode = true;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13923,6 +14120,7 @@ mod replay_bridge_tests {
         let revision = state.state_revision;
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -13967,6 +14165,7 @@ mod replay_bridge_tests {
         let public_state_dirty = state.public_state_dirty.clone();
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -14044,6 +14243,7 @@ mod replay_bridge_tests {
         let state = GameState::new_two_player(13);
         REPLAY_LOG.with(|cell| {
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -14953,6 +15153,7 @@ mod deck_list_seat_validation_tests {
                 2,
                 Some(0),
                 None,
+                None,
                 InitSessionKind::Local,
             )
         };
@@ -15024,6 +15225,7 @@ mod deck_list_seat_validation_tests {
                     MatchConfig::default(),
                     2,
                     Some(0),
+                    None,
                     None,
                     InitSessionKind::Local,
                 )
@@ -16553,6 +16755,7 @@ mod hosted_takeback_tests {
         REPLAY_LOG.with(|cell| {
             let state = installed();
             cell.set(Some(ReplayLog::new(ReplayHeader {
+                accepted_registrations: None,
                 format_config: state.format_config.clone(),
                 match_config: state.match_config,
                 player_count: state.players.len() as u8,
@@ -16980,6 +17183,7 @@ mod teammate_browser_ai_tests {
         let mut format_config = FormatConfig::two_headed_giant();
         format_config.allow_debug_actions = true;
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count: 4,
@@ -17167,7 +17371,10 @@ mod teammate_browser_ai_tests {
         assert_eq!(playback_at(length).priority_passes, BTreeSet::from([P0]));
 
         let mode = engine::types::game_state::PriorityPassingMode::FullControl;
-        let preference = GameAction::SetPriorityPassingMode { mode };
+        let preference = GameAction::SetPriorityPassingMode {
+            mode,
+            boundary: None,
+        };
         record_owned_action(P1, Some(P1), preference.clone());
         let json: serde_json::Value = serde_json::from_str(&export_replay_log().unwrap()).unwrap();
         let recorded = &json["actions"][pass_index + 1];
@@ -17216,6 +17423,7 @@ mod teammate_browser_ai_tests {
             ..Default::default()
         };
         let header = ReplayHeader {
+            accepted_registrations: None,
             format_config,
             match_config: MatchConfig::default(),
             player_count,
@@ -17751,6 +17959,11 @@ mod teammate_browser_ai_tests {
         clear_game_state();
     }
 }
+
+#[cfg(test)]
+#[path = "../../engine/tests/fixtures/legacy_replacement_witnesses.rs"]
+mod legacy_replacement_witnesses;
+
 /// PR #10440 B2: an old save (no `dealt_damage_kinds`, the OLD `Unrecognized`
 /// Ruric static) restored through `restore_game_state_inner`. Rows i, ii, iii,
 /// ix and x of the shared recipe (the engine file
@@ -18135,5 +18348,420 @@ mod ruric_legacy_restore_tests {
             assert_restored(history, &pre, &restored, ruric);
         }
         clear_game_state();
+    }
+}
+
+#[cfg(test)]
+mod accepted_limited_registration_tests {
+    use super::*;
+    use engine::game::deck_loading::{AcceptedLimitedCopy, AcceptedLimitedSlot};
+    use engine::types::card_printing::{
+        CardFinish, CardPrinting, DeckPrinting, DeckSection, FoilTreatment,
+    };
+    use engine::types::game_state::RandomDraw;
+    use engine::types::zones::Zone;
+    use rand::seq::SliceRandom;
+
+    const RATS: &str = "Typhoid Rats";
+    const GYRUDA: &str = "Gyruda, Doom of Depths";
+    const CRYPT: &str = "Blood Crypt";
+    const REVERSIBLE: &str = "Blood Crypt // Blood Crypt";
+    const FOIL: CardFinish = CardFinish::Foil(FoilTreatment::Standard);
+    const SEED: u64 = 4910;
+
+    fn printing(set: &str, number: &str, finish: CardFinish) -> CardPrinting {
+        let mut printing = CardPrinting::owner(set, number);
+        printing.finish = Some(serde_json::json!(finish));
+        printing
+    }
+
+    fn copy(name: &str, printing: Option<CardPrinting>) -> AcceptedLimitedCopy {
+        AcceptedLimitedCopy {
+            name: name.into(),
+            printing,
+        }
+    }
+
+    fn start(
+        player: PlayerDeckList,
+        registration: Option<AcceptedLimitedRegistration>,
+    ) -> Result<ActionResult, serde_json::Value> {
+        start_with_options(
+            player,
+            registration,
+            Some(40),
+            FormatConfig::limited(),
+            InitSessionKind::Local,
+        )
+    }
+
+    fn start_with_options(
+        player: PlayerDeckList,
+        registration: Option<AcceptedLimitedRegistration>,
+        minimum: Option<u32>,
+        format: FormatConfig,
+        kind: InitSessionKind,
+    ) -> Result<ActionResult, serde_json::Value> {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read().unwrap();
+        CARD_DB.with(|cell| cell.replace(Some(std::sync::Arc::new(db))));
+        initialize_game_inner(
+            Some(Ok(DeckList {
+                player,
+                opponent: PlayerDeckList {
+                    main_deck: vec!["Forest".into(); 40],
+                    ..Default::default()
+                },
+                ..Default::default()
+            })),
+            SEED,
+            Some(Ok(serde_json::to_value(format).unwrap())),
+            MatchConfig::default(),
+            2,
+            Some(0),
+            minimum,
+            registration.map(|registration| Ok(vec![Some(registration), None])),
+            kind,
+        )
+    }
+
+    #[test]
+    fn exact_draft_launch_without_a_pod_minimum_uses_limited_default() {
+        let chosen = printing("isd", "120", FOIL);
+        let player = PlayerDeckList {
+            main_deck: std::iter::once(RATS.into())
+                .chain(std::iter::repeat_n("Forest".into(), 39))
+                .collect(),
+            ..Default::default()
+        };
+        let registration = AcceptedLimitedRegistration {
+            main_slots: std::iter::once(AcceptedLimitedSlot::Physical(copy(
+                RATS,
+                Some(chosen.clone()),
+            )))
+            .chain(std::iter::repeat_n(AcceptedLimitedSlot::Virtual, 39))
+            .collect(),
+            sideboard: vec![],
+            companion_index: None,
+        };
+        for kind in [InitSessionKind::Local, InitSessionKind::MultiplayerHost] {
+            start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("the engine supplies the draft minimum");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 40);
+                let rats = state
+                    .objects
+                    .values()
+                    .find(|object| object.name == RATS)
+                    .unwrap();
+                assert_eq!(rats.printing.get().as_deref(), Some(&chosen));
+            })
+            .expect("draft start installs an engine state");
+
+            let mut short_deck = player.clone();
+            short_deck.main_deck.truncate(20);
+            let mut short_registration = registration.clone();
+            short_registration.main_slots.truncate(20);
+            start_with_options(
+                short_deck,
+                Some(short_registration),
+                Some(20),
+                FormatConfig::limited(),
+                kind,
+            )
+            .expect("an explicit cube minimum authorizes the shorter deck");
+            with_installed_state(|state| {
+                assert_eq!(state.format_config.deck_size.min_cards(), 20);
+            })
+            .unwrap();
+            let refusal = start_with_options(
+                player.clone(),
+                Some(registration.clone()),
+                None,
+                FormatConfig::freeform(),
+                kind,
+            )
+            .unwrap_err();
+            assert!(refusal.to_string().contains("require a Limited draft deck"));
+        }
+    }
+
+    #[test]
+    fn draft_wasm_loads_sparse_accepted_registration() {
+        let rat_foil = printing("isd", "120", FOIL);
+        let rat_nonfoil = printing("isd", "120", CardFinish::Nonfoil);
+        let crypt_foil = printing("ecl", "262", FOIL);
+        let crypt_reversible = printing("ecl", "349", CardFinish::Nonfoil);
+        let forest_foil = printing("otj", "276", FOIL);
+        let forest_art = CardPrinting::owner("m21", "272");
+        let player = PlayerDeckList {
+            main_deck: [RATS, CRYPT, REVERSIBLE, CRYPT]
+                .into_iter()
+                .map(str::to_owned)
+                .chain(std::iter::repeat_n("Forest".into(), 36))
+                .collect(),
+            sideboard: vec![RATS.into()],
+            printings: vec![
+                DeckPrinting {
+                    section: DeckSection::MainDeck,
+                    name: "Forest".into(),
+                    count: 1,
+                    printing: forest_art.clone(),
+                },
+                DeckPrinting {
+                    section: DeckSection::Sideboard,
+                    name: RATS.into(),
+                    count: 1,
+                    printing: CardPrinting::owner("isd", "120"),
+                },
+            ],
+            ..Default::default()
+        };
+
+        for (chosen, remaining) in [(&rat_foil, &rat_nonfoil), (&rat_nonfoil, &rat_foil)] {
+            let registration = AcceptedLimitedRegistration {
+                main_slots: [
+                    copy(RATS, Some(chosen.clone())),
+                    copy(CRYPT, Some(crypt_foil.clone())),
+                    copy(REVERSIBLE, None),
+                    copy(REVERSIBLE, Some(crypt_reversible.clone())),
+                    copy("Forest", Some(forest_foil.clone())),
+                ]
+                .into_iter()
+                .map(AcceptedLimitedSlot::Physical)
+                .chain(std::iter::repeat_n(AcceptedLimitedSlot::Virtual, 35))
+                .collect(),
+                sideboard: vec![copy(RATS, Some(remaining.clone()))],
+                companion_index: None,
+            };
+            start(player.clone(), Some(registration)).expect("accepted sparse deck starts");
+            let assert_exact_printings = |state: &GameState| {
+                let mut objects: Vec<_> = state
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.owner.0 == 0 && matches!(object.zone, Zone::Hand | Zone::Library)
+                    })
+                    .collect();
+                objects.sort_unstable_by_key(|object| object.id);
+                let mut placement: Vec<_> = (0..40).collect();
+                let mut shuffle_state = GameState::new(FormatConfig::limited(), 2, SEED);
+                placement.shuffle(shuffle_state.rng.draw(RandomDraw::Placement));
+                assert_eq!(objects.len(), placement.len());
+                let mut submitted: Vec<_> = objects.into_iter().zip(placement).collect();
+                submitted.sort_unstable_by_key(|(_, ordinal)| *ordinal);
+                let stamp = |ordinal: usize| {
+                    submitted[ordinal]
+                        .0
+                        .printing
+                        .get()
+                        .as_deref()
+                        .filter(|stamp| stamp.automatic_art_catalog_version.is_none())
+                };
+                assert_eq!(submitted[0].0.name, RATS);
+                assert_eq!(stamp(0), Some(chosen));
+                assert!(submitted[1..4]
+                    .iter()
+                    .all(|(object, _)| object.name == CRYPT));
+                assert_eq!(
+                    [stamp(1), stamp(2), stamp(3)],
+                    [Some(&crypt_foil), None, Some(&crypt_reversible)]
+                );
+                assert_eq!(
+                    [stamp(4), stamp(5)],
+                    [Some(&forest_foil), Some(&forest_art)]
+                );
+
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected one residual Rat");
+                };
+                assert_eq!((rats.card.name.as_str(), rats.count), (RATS, 1));
+                assert_eq!(
+                    pool.printings.get().as_ref().unwrap().printing_of(
+                        DeckSection::Sideboard,
+                        &rats.card,
+                        0
+                    ),
+                    Some(remaining)
+                );
+            };
+            with_installed_state(assert_exact_printings).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_exact_printings(player.seek(0).expect("replay reconstructed the draft"));
+            });
+        }
+
+        start(player.clone(), None).expect("names-only draft starts");
+        let recording = export_replay_log().unwrap();
+        let mut older: serde_json::Value = serde_json::from_str(&recording).unwrap();
+        older["format_version"] = serde_json::json!(7);
+        assert!(older["header"].get("accepted_registrations").is_none());
+        assert_eq!(load_replay_for_playback_inner(&older.to_string()), Ok(0));
+
+        let unstamped = AcceptedLimitedRegistration {
+            main_slots: player
+                .main_deck
+                .iter()
+                .map(|name| AcceptedLimitedSlot::Physical(copy(name, None)))
+                .collect(),
+            sideboard: vec![copy(RATS, None)],
+            companion_index: None,
+        };
+        for (registration, expected) in [
+            (Some(unstamped), None),
+            (None, Some(CardPrinting::owner("isd", "120"))),
+        ] {
+            start(player.clone(), registration).expect("both generations of registration start");
+            with_installed_state(|state| {
+                let owner_art_count = state
+                    .objects
+                    .values()
+                    .filter(|object| {
+                        object.owner == PlayerId(0)
+                            && object.name == "Forest"
+                            && object.printing.get().as_deref() == Some(&forest_art)
+                    })
+                    .count();
+                assert_eq!(owner_art_count, usize::from(expected.is_some()));
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected the residual Rat");
+                };
+                assert_eq!(rats.count, 1);
+                let actual = pool
+                    .printings
+                    .get()
+                    .as_ref()
+                    .and_then(|rows| rows.printing_of(DeckSection::Sideboard, &rats.card, 0));
+                assert_eq!(actual, expected.as_ref());
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn draft_wasm_filters_historical_exclusions_before_companion_binding() {
+        let gyruda = printing("iko", "351", FOIL);
+        let mut player = PlayerDeckList {
+            main_deck: vec!["Forest".into(); 40],
+            companion: vec![GYRUDA.into()],
+            ..Default::default()
+        };
+        for (excluded, collector_number) in
+            [("Stone-Throwing Devils", "33"), ("Jeweled Bird", "66")]
+        {
+            let registration = AcceptedLimitedRegistration {
+                main_slots: vec![AcceptedLimitedSlot::Virtual; 40],
+                sideboard: vec![
+                    copy(excluded, Some(CardPrinting::owner("arn", collector_number))),
+                    copy(GYRUDA, Some(gyruda.clone())),
+                    copy(RATS, None),
+                ],
+                companion_index: Some(1),
+            };
+            let started = start(player.clone(), Some(registration.clone()))
+                .expect("playable complement starts");
+            // CR 103.2b: The designated companion remains outside the game at reveal.
+            assert!(
+                matches!(started.waiting_for, WaitingFor::CompanionReveal { player: PlayerId(0), ref eligible_companions }
+                if eligible_companions.iter().any(|choice| choice.name == GYRUDA))
+            );
+            let assert_companion = |state: &GameState| {
+                let pool = &state.deck_pools[0];
+                let [rats] = pool.current_sideboard.as_slice() else {
+                    panic!("expected only the residual Rat");
+                };
+                assert_eq!((rats.card.name.as_str(), rats.count), (RATS, 1));
+                let [companion] = pool.current_companion.as_slice() else {
+                    panic!("expected the designated Gyruda");
+                };
+                assert_eq!(
+                    pool.printings.get().as_ref().unwrap().printing_of(
+                        DeckSection::Companion,
+                        &companion.card,
+                        0
+                    ),
+                    Some(&gyruda)
+                );
+            };
+            with_installed_state(assert_companion).unwrap();
+            let recording = export_replay_log().expect("exact launch is exportable");
+            assert_eq!(load_replay_for_playback_inner(&recording), Ok(0));
+            REPLAY_PLAYER.with(|cell| {
+                let mut player = cell.take().expect("replay was loaded");
+                assert_companion(player.seek(0).expect("replay reconstructed the companion"));
+            });
+
+            let mut invalid = registration.clone();
+            invalid.companion_index = Some(0);
+            player.companion[0] = excluded.into();
+            let refusal = start(player.clone(), Some(invalid)).unwrap_err();
+            assert!(refusal
+                .to_string()
+                .contains("Excluded card designated as companion"));
+
+            player.companion[0] = GYRUDA.into();
+            let mut invalid = registration;
+            invalid.sideboard.push(copy("Abbey Matron", None));
+            let refusal = start(player.clone(), Some(invalid)).unwrap_err();
+            assert!(refusal.to_string().contains("sideboard:Abbey Matron"));
+            assert!(with_installed_state(|_| ()).is_err());
+        }
+    }
+}
+
+/// Saves from before structured Mill counts and Stagger recipients restore
+/// through the production reader and still play their printed behavior.
+#[cfg(test)]
+mod legacy_replacement_restore_tests {
+    use super::legacy_replacement_witnesses::{
+        legacy_export, replacement_export, ReplacementWitnesses,
+    };
+    use super::*;
+    use engine::game::scenario::GameRunner;
+    use engine::types::game_state::PersistedGameState;
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    #[test]
+    fn restore_game_state_inner_plays_legacy_mill_and_stagger() {
+        let export = replacement_export();
+        let legacy_db = CardDatabase::from_json_str(&legacy_export(export.clone()))
+            .expect("read old printed faces for the save");
+        let (runner, witnesses) = ReplacementWitnesses::stage(&legacy_db);
+        let json = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+            .expect("serialize the old live definitions");
+
+        let mut without_faces = export.clone();
+        without_faces.remove("bruvac the grandiloquent");
+        without_faces.remove("lightning, army of one");
+        // Restore refreshes printed definitions from any matching database faces.
+        // Without those faces, the saved definitions reach the runtime fallbacks.
+        for restore_export in [export, without_faces] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            let db = CardDatabase::from_json_str(&Value::Object(restore_export).to_string())
+                .expect("read installed card database");
+            CARD_DB.with(|cell| *cell.borrow_mut() = Some(Arc::new(db)));
+            restore_game_state_inner(&json).expect("restore legacy game state");
+            let state =
+                with_installed_state(|state| state.clone()).expect("restored game installed");
+            let mut runner = GameRunner::from_state(state);
+            witnesses.assert_mill(&mut runner);
+            witnesses.assert_stagger(&mut runner);
+        }
+        clear_game_state();
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
     }
 }

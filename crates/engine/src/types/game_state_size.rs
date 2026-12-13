@@ -259,6 +259,13 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! The local Undo's two runtime-only counters (`undo_window`, a `u64`, and
+//! `priority_passes_recorded`, a `u32`) measured 16,912 B on x86_64 Linux
+//! (`nightly-2026-11-19`, merged with `main` at `ea4a34554e`), over the
+//! ceiling. Boxing `pending_player_scope_reveal` (56 B inline, filled only
+//! while one player-scoped hand reveal collects its selections) brings it back
+//! under.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

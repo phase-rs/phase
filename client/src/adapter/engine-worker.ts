@@ -1,3 +1,4 @@
+import type { AcceptedLimitedRegistrations } from "./engine-worker-client";
 /**
  * Engine Web Worker — owns a dedicated WASM instance and handles all engine operations.
  *
@@ -137,6 +138,7 @@ type EngineRequest =
       firstPlayer?: number;
       /** Present only for an accepted draft's match: selects the draft-match initializer. */
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
     }
   | {
       type: "initializeMultiplayerHostGame";
@@ -148,6 +150,7 @@ type EngineRequest =
       playerCount?: number;
       firstPlayer?: number;
       draftSessionMinDeckSize?: number;
+      acceptedRegistrations?: AcceptedLimitedRegistrations;
       retainedDeckPrintings?: true;
     }
   | { type: "submitAction"; id: number; actor: number; action: GameAction }
@@ -499,7 +502,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         await ensureComboTable();
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_game(
             msg.deckData ?? null,
             msg.seed,
@@ -515,7 +518,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {
@@ -544,7 +550,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         // one synchronous handler, so no other posted message can interleave.
         // The draft session's minimum selects the distinct draft-match
         // initializer; the generic one takes no minimum at all.
-        const gameResult = msg.draftSessionMinDeckSize === undefined
+        const gameResult = msg.draftSessionMinDeckSize === undefined && msg.acceptedRegistrations === undefined
           ? initialize_multiplayer_host_game(
             msg.deckData ?? null,
             msg.seed,
@@ -561,7 +567,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
             msg.matchConfig ?? null,
             msg.playerCount ?? undefined,
             msg.firstPlayer ?? undefined,
-            msg.draftSessionMinDeckSize,
+            {
+              session_min_deck_size: msg.draftSessionMinDeckSize,
+              accepted_registrations: msg.acceptedRegistrations,
+            },
           );
         const failure = classifyInitFailure(gameResult);
         if (failure) {

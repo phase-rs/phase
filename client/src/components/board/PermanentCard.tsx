@@ -37,7 +37,7 @@ import {
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
 import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
@@ -61,7 +61,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { attachmentPeekPx, EXILE_GHOST_OFFSET_PX, PERMANENT_SPRING, permanentKeywordStrip, permanentTapAngle, permanentTapOvershoot, tapRestOverhangCss, TILTED_CARD_Z_INDEX } from "./tapGeometry.ts";
 import { InstantMovesContext, TapRoomContext, useTiltHold } from "./useTiltHold.ts";
-import { KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
+import { KEEP_DECO_TAP_SIZE, KEEP_TAP_SIZE } from "./useFitSeatZoom.ts";
 
 interface PermanentCardProps {
   objectId: number;
@@ -209,6 +209,7 @@ function BlockedAbilitiesBadge({ obj }: { obj: GameObject }) {
   return (
     <span className="group absolute left-1/2 top-1 z-30 inline-flex -translate-x-1/2">
       <span
+        style={{ zoom: "var(--screen-scale)" }}
         className="flex items-center gap-0.5 rounded bg-amber-600/90 px-1 py-0.5 text-[10px] font-bold text-amber-50 shadow ring-1 ring-amber-200/60"
         aria-label={t("abilityBlock.badge")}
       >
@@ -252,6 +253,7 @@ function CantBeBlockedBadge({ sourceName }: { sourceName?: string }) {
   return (
     <span className="group absolute bottom-1 left-1/2 z-30 inline-flex -translate-x-1/2">
       <span
+        style={{ zoom: "var(--screen-scale)" }}
         className="flex items-center rounded bg-cyan-600/90 px-1 py-0.5 text-[10px] font-bold text-cyan-50 shadow ring-1 ring-cyan-200/60"
         aria-label={t("permanent.cantBeBlocked")}
       >
@@ -492,6 +494,10 @@ export const PermanentCard = memo(function PermanentCard({
   // flips — not every PermanentCard on the board. O(1) per hover, not O(N).
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
+  const isRemovalRowHighlighted = useUiStore((s) =>
+    (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
+  );
+  const isRemovalCandidate = useUiStore((s) => s.removalCandidateIds?.has(objectId) ?? false);
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -566,12 +572,12 @@ export const PermanentCard = memo(function PermanentCard({
 
   const isUndoableTap = undoableTapObjectIds.has(objectId);
 
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback(() => {
-      inspectObject(objectId);
-      setPreviewSticky(true);
-    }, [inspectObject, setPreviewSticky, objectId]),
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+    }, [inspectObjectSticky, objectId]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -615,8 +621,11 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
-    inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile]);
+    // Moving straight onto a neighbour still ends this card's own request: during a
+    // refusal the neighbour's hover is dropped, so nothing else would close it.
+    leaveInspect(objectId);
+    if (nextObjectId != null) inspectObject(nextObjectId);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -1230,8 +1239,7 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObject(objectId);
-      setPreviewSticky(true);
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
     } else {
       selectObject(isSelected ? null : objectId);
     }
@@ -1244,12 +1252,13 @@ export const PermanentCard = memo(function PermanentCard({
   // ⧉ badge scales with the active card width var (same idiom as the keyword
   // strip / tap glyph) so it stays a corner affordance instead of covering
   // half of a small battlefield card.
+  const attachmentBadgeInset = "calc(-0.625rem * var(--deco-scale, var(--screen-scale)))";
   const attachmentBadgeSize = useArtCrop
-    ? "clamp(20px, calc(var(--art-crop-w) * 0.24), 26px)"
-    : "clamp(20px, calc(var(--card-w) * 0.22), 28px)";
+    ? "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.24), calc(26px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(20px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.22), calc(28px * var(--deco-scale, var(--screen-scale))))";
   const attachmentBadgeFontSize = useArtCrop
-    ? "clamp(12px, calc(var(--art-crop-w) * 0.13), 14px)"
-    : "clamp(12px, calc(var(--card-w) * 0.12), 15px)";
+    ? "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--art-crop-w) * 0.13), calc(14px * var(--deco-scale, var(--screen-scale))))"
+    : "clamp(calc(12px * var(--deco-scale, var(--screen-scale))), calc(var(--card-w) * 0.12), calc(15px * var(--deco-scale, var(--screen-scale))))";
 
   return (
     <motion.div
@@ -1292,7 +1301,7 @@ export const PermanentCard = memo(function PermanentCard({
         // Reserve space below for exile ghost cards, and for the peek a quarter-turned host's fanned attachments swing down by.
         marginBottom:
           visibleExileLinks.length > 0
-            ? `${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px`
+            ? `calc(${visibleExileLinks.length * EXILE_GHOST_OFFSET_PX}px * var(--deco-scale, var(--screen-scale)))`
             : reservesTilt && fanReserve > 0 && tapAngle > 45
               ? `${Math.ceil(fanReserve * Math.sin(tapAngle * Math.PI / 180))}px`
               : undefined,
@@ -1349,7 +1358,7 @@ export const PermanentCard = memo(function PermanentCard({
             className="absolute top-0"
             style={{
               left: "100%",
-              transform: `translateX(calc(-100% + ${peekPx}px))`,
+              transform: `translateX(calc(-100% + ${peekPx}px * var(--deco-scale, var(--screen-scale))))`,
               zIndex: 5 - i,
             }}
           >
@@ -1366,10 +1375,10 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="game-deco-chrome absolute -right-3 top-6 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-amber-300 px-1.5 text-[11px] font-black leading-none text-amber-950 ring-2 ring-amber-950/80 shadow transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           title={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
           aria-label={t("permanent.hiddenAttachmentsAria", { count: hiddenAttachmentCount })}
-          style={KEEP_TAP_SIZE}
+          style={KEEP_DECO_TAP_SIZE}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={openAttachmentFan}
         >
@@ -1387,7 +1396,8 @@ export const PermanentCard = memo(function PermanentCard({
       ))}
       {hiddenExileCount > 0 && (
         <div
-          className="pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
+          className="game-deco-chrome pointer-events-none absolute left-8 z-30 flex h-6 min-w-6 items-center justify-center rounded-full bg-purple-300 px-1.5 text-[11px] font-black leading-none text-purple-950 ring-2 ring-purple-950/80 shadow"
+          // The badge's own zoom (game-deco-chrome) scales this offset with it.
           style={{ bottom: `-${(visibleExileLinks.length + 1) * EXILE_GHOST_OFFSET_PX}px` }}
           title={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
           aria-label={t("permanent.hiddenExileCards", { count: hiddenExileCount })}
@@ -1445,7 +1455,7 @@ export const PermanentCard = memo(function PermanentCard({
 
           {/* Damage overlay for non-creatures only (creatures use P/T box) */}
           {!ptDisplay && obj.damage_marked > 0 && (
-            <div className="absolute inset-x-0 bottom-0 z-20 flex h-6 items-center justify-center rounded-b-lg bg-red-600/60 text-xs font-bold text-white">
+            <div className="game-scaled-chrome absolute inset-x-0 bottom-0 z-20 flex h-6 items-center justify-center rounded-b-lg bg-red-600/60 text-xs font-bold text-white">
               -{obj.damage_marked}
             </div>
           )}
@@ -1456,14 +1466,14 @@ export const PermanentCard = memo(function PermanentCard({
               kind="total"
               isUnbounded={isUnbounded(counterDisplay.loyalty)}
               size="battlefield"
-              className="absolute bottom-0 right-0 z-30"
+              className="game-scaled-chrome absolute bottom-0 right-0 z-30"
               style={{ position: "absolute" }}
             />
           )}
 
           {/* Class level badge (CR 716) — gold-leaf bookmark */}
           {obj.class_level != null && (
-            <div className="absolute -bottom-[3px] -left-[3px] z-20">
+            <div className="game-scaled-chrome absolute -bottom-[3px] -left-[3px] z-20">
               <div className="rounded-t-[3px] rounded-b-none bg-gradient-to-b from-amber-950 to-stone-900 px-1.5 pt-[3px] pb-[5px] border border-amber-800/60 shadow-md clip-bookmark">
                 <span className="font-serif text-[10px] font-bold text-amber-300 drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
                   {toRoman(obj.class_level)}
@@ -1479,6 +1489,7 @@ export const PermanentCard = memo(function PermanentCard({
           {isUnderAttack && (
             <div
               className="absolute left-1 top-1 z-20 flex items-center gap-0.5 rounded bg-red-700/85 px-1 py-0.5 text-[10px] font-bold text-white shadow"
+              style={{ zoom: "var(--screen-scale)" }}
               title={t("permanent.underAttack", { count: incomingAttackerCount })}
             >
               <span aria-hidden>⚔</span>
@@ -1499,7 +1510,7 @@ export const PermanentCard = memo(function PermanentCard({
 
           {/* Top-right overlay stack: counter badges kept clear of the
               bottom-right P/T box. */}
-          <div className="absolute right-0.5 top-0.5 z-[60] flex flex-col items-end gap-0.5">
+          <div className="game-scaled-chrome absolute right-0.5 top-0.5 z-[60] flex flex-col items-end gap-0.5">
             {counters.map((row) => {
               const type = row.counter;
               const iconClass = counterIconClass(type);
@@ -1583,8 +1594,8 @@ export const PermanentCard = memo(function PermanentCard({
             className="text-white/90 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]"
             style={{
               fontSize: useArtCrop
-                ? "clamp(16px, calc(var(--art-crop-w) * 0.42), 40px)"
-                : "clamp(20px, calc(var(--card-w) * 0.4), 56px)",
+                ? "clamp(16px, calc(var(--art-crop-w) * 0.42), calc(40px * var(--screen-scale)))"
+                : "clamp(20px, calc(var(--card-w) * 0.4), calc(56px * var(--screen-scale)))",
               transform: `rotate(${-tapAngle}deg)`,
             }}
           />
@@ -1601,11 +1612,25 @@ export const PermanentCard = memo(function PermanentCard({
         />
       )}
 
+      {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
+        <div
+          data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
+          className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
+        >
+          {renderCardBack && isRemovalCandidate && (
+            <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
+              {t("priorZoneChoices.object", { id: objectId })}
+            </span>
+          )}
+        </div>
+      )}
+
       {isSelectableForBoardChoice && boardChoice && (
         // Selected cards get a checkmark + solid, white-ringed badge; eligible-
         // but-unselected cards get the same opaque label, so the current
         // selection is unambiguous and the badge reads as a toggle.
         <div
+          style={{ zoom: "var(--screen-scale)" }}
           className={`pointer-events-none absolute ${isUnderAttack ? "right-1 top-7" : "right-1 top-1"} z-40 rounded ${boardChoiceBadgeClass(boardChoice.intent)} px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-normal shadow-[0_1px_4px_rgba(0,0,0,0.75)] ${isSelectedForBoardChoice ? "ring-1 ring-white/90" : "ring-1 ring-black/70"}`}
         >
           {isSelectedForBoardChoice ? `✓ ${t(`permanent.boardChoiceBadges.${boardChoice.intent}`)}` : t(`permanent.boardChoiceBadges.${boardChoice.intent}`)}
@@ -1618,6 +1643,7 @@ export const PermanentCard = memo(function PermanentCard({
           attack to clear the ⚔ badge. */}
       {(isTokenCopy || isNontokenCopy) && (
         <div
+          style={{ zoom: "var(--screen-scale)" }}
           className={`pointer-events-none absolute left-1 ${isUnderAttack ? "top-7" : "top-1"} z-20 rounded bg-indigo-600/90 px-1 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-black/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
           title={t(isTokenCopy ? "permanent.tokenTooltip" : "permanent.copyTooltip")}
         >
@@ -1666,7 +1692,7 @@ export const PermanentCard = memo(function PermanentCard({
           at `clamp(20px, …, 28px)` it is under the 44px floor the branch above
           cites — but 44px is not reachable here. Battlefield cards sit in an
           8px gap (`BattlefieldRow.tsx:176`, `const gap = 8`) and `--card-base`
-          floors at 3.5rem, so at `-left-2.5` the badge already overhangs the
+          floors at 3.5rem, so the corner badge already overhangs the
           gap; growing outward to 44px would put ~26px over the NEIGHBOUR's face
           at `z-40` and steal its clicks, and growing inward would swallow most
           of a 56px card — either way re-creating, in miniature, the click theft
@@ -1681,8 +1707,10 @@ export const PermanentCard = memo(function PermanentCard({
         <button
           type="button"
           {...{ [ATTACHMENT_CONTROL_ATTRIBUTE]: "true" }}
-          className="absolute -left-2.5 -top-2.5 z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+          className="absolute z-40 flex items-center justify-center rounded-full bg-black/90 leading-none text-amber-200 ring-2 ring-amber-200/80 shadow-[0_2px_8px_rgba(0,0,0,0.65)] transition-transform hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           style={{
+            top: attachmentBadgeInset,
+            left: attachmentBadgeInset,
             width: attachmentBadgeSize,
             height: attachmentBadgeSize,
             fontSize: attachmentBadgeFontSize,
@@ -1733,6 +1761,7 @@ const AttachmentTypeBadge = memo(function AttachmentTypeBadge({ attachId }: { at
   return (
     <span
       aria-hidden
+      style={{ zoom: "var(--deco-scale, var(--screen-scale))" }}
       data-attachment-type-badge
       // pointer-events-none so the badge doesn't intercept clicks/hovers on
       // the underlying PermanentCard — events must continue to reach the
@@ -1776,7 +1805,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
     <div
       data-exile-ghost={objectId}
       className="absolute z-0 cursor-default opacity-70"
-      style={{ bottom: `-${offset}px`, left: `${offset}px`, visibility: flightHidden ? "hidden" : undefined }}
+      style={{ bottom: `calc(-${offset}px * var(--deco-scale, var(--screen-scale)))`, left: `calc(${offset}px * var(--deco-scale, var(--screen-scale)))`, visibility: flightHidden ? "hidden" : undefined }}
       {...hoverHandlers}
     >
       {/* Purple exile tint */}

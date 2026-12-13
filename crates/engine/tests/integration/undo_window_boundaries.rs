@@ -1131,7 +1131,10 @@ fn a_face_down_permanent_turned_face_up_closes_the_window() {
             is_swap_snapshot: false,
         });
     }
-    assert!(runner.state().objects[&creature].face_down, "creature is face-down");
+    assert!(
+        runner.state().objects[&creature].face_down,
+        "creature is face-down"
+    );
 
     let before_turn_up = runner.state().clone();
 

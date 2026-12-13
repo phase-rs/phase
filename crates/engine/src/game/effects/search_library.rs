@@ -922,7 +922,11 @@ pub fn resolve(
 
     // CR 701.23a + CR 701.20e: A player searching a hidden zone looks at the
     // cards, shown only to the latched audience (CR 723.1a + CR 723.4).
-    state.record_private_look_with_audience(prepared.searcher, &candidate_ids, Some(prepared.learned_audience.clone()));
+    state.record_private_look_with_audience(
+        prepared.searcher,
+        &candidate_ids,
+        Some(prepared.learned_audience.clone()),
+    );
 
     state.waiting_for = WaitingFor::SearchChoice {
         player: prepared.searcher,

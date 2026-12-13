@@ -24,6 +24,36 @@ pub fn reset_pt_publication_scans() {
     PT_PUBLICATION_SCANS.with(|count| count.set(0));
 }
 
+// CR 702.14c + CR 805.10e: attacker-vector resolutions of the landwalk defending
+// player (`combat::defending_player_for_landwalk`). Kept a standalone thread-local
+// rather than a `PerfCounterSnapshot` field: that struct is destructured
+// one-for-one into the AI performance baseline (`phase-ai::duel_suite::perf`), and
+// a combat-legality guard has no business perturbing it.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static LANDWALK_DEFENDER_RESOLUTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per landwalk defending-player resolution. The landwalk gate must
+/// reach that resolution only for an attacker that still holds a Landwalk
+/// qualifier, so for an ordinary block pair the landwalk gate itself does no
+/// attacker-vector lookup. (Other checks, such as the submitted-block team
+/// eligibility scan, are outside this count.)
+#[cfg(feature = "test-support")]
+pub(crate) fn record_landwalk_defender_resolution() {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn landwalk_defender_resolutions() -> u64 {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_landwalk_defender_resolutions() {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
@@ -276,6 +306,14 @@ pub struct ActivationCostRouteCounters {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CompletionWalkWork {
     pub per_op: [u32; crate::game::ability_utils::WalkOp::COUNT],
+}
+
+/// Test-only signed bound pool entries inspected during construction and lookup.
+#[cfg(feature = "test-support")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SignedPoolVisits {
+    pub build: u64,
+    pub merge: u64,
 }
 
 /// Test-only work counter for the CR 610.3b latch pass in
@@ -712,6 +750,8 @@ thread_local! {
         Cell::new(DeclaredLifeChargeCounters { reads: 0 })
     };
     #[cfg(feature = "test-support")]
+    static ZONE_SELECTION_SIMULATIONS: Cell<u64> = const { Cell::new(0) };
+    #[cfg(feature = "test-support")]
     static SELECTION_COMBINATION_COUNTERS: Cell<SelectionCombinationCounters> = const {
         Cell::new(SelectionCombinationCounters { materialized: 0 })
     };
@@ -748,6 +788,10 @@ thread_local! {
         Cell::new(CompletionWalkWork {
             per_op: [0; crate::game::ability_utils::WalkOp::COUNT],
         })
+    };
+    #[cfg(feature = "test-support")]
+    static SIGNED_POOL_VISITS: Cell<SignedPoolVisits> = const {
+        Cell::new(SignedPoolVisits { build: 0, merge: 0 })
     };
     #[cfg(feature = "test-support")]
     static TAKE_COST_COUNTERS: Cell<TakeCostCounters> = const {
@@ -936,6 +980,17 @@ pub fn record_declared_life_charge_read() {
         counters.reads += 1;
         cell.set(counters);
     });
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_zone_selection_simulation() {
+    ZONE_SELECTION_SIMULATIONS.with(|count| count.set(count.get() + 1));
+}
+
+/// Simulated SelectCards reducer attempts at ChooseFromZoneChoice prompts on this thread.
+#[cfg(feature = "test-support")]
+pub fn zone_selection_simulations() -> u64 {
+    ZONE_SELECTION_SIMULATIONS.with(Cell::get)
 }
 
 /// Recorded with every batch of combinations the AI candidate enumerator builds.
@@ -1447,6 +1502,21 @@ pub fn completion_walk_work_snapshot() -> CompletionWalkWork {
     COMPLETION_WALK_WORK.with(Cell::get)
 }
 
+#[cfg(feature = "test-support")]
+pub(crate) fn record_signed_pool_visits(build: usize, merge: usize) {
+    SIGNED_POOL_VISITS.with(|cell| {
+        let mut visits = cell.get();
+        visits.build += build as u64;
+        visits.merge += merge as u64;
+        cell.set(visits);
+    });
+}
+
+#[cfg(feature = "test-support")]
+pub fn signed_pool_visits_snapshot() -> SignedPoolVisits {
+    SIGNED_POOL_VISITS.with(Cell::get)
+}
+
 /// CR 610.3b: one search of the latch pass's event buffer for a holder's trigger event.
 #[cfg(feature = "test-support")]
 pub fn record_exile_return_trigger_origin_lookup() {
@@ -1696,6 +1766,8 @@ pub fn reset() {
         .with(|counters| counters.set(ActivationCostRouteCounters::default()));
     #[cfg(feature = "test-support")]
     COMPLETION_WALK_WORK.with(|counters| counters.set(CompletionWalkWork::default()));
+    #[cfg(feature = "test-support")]
+    SIGNED_POOL_VISITS.with(|counters| counters.set(SignedPoolVisits::default()));
     #[cfg(feature = "test-support")]
     reset_take_cost();
     #[cfg(feature = "test-support")]

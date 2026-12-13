@@ -18,8 +18,8 @@ use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::{scan_contains, split_once_on};
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target::{
-    parse_cost_self_reference, parse_cost_self_reference_for, split_counted_return_to_hand_object,
-    CostChannel, CountedReturnObject,
+    parse_cost_self_reference, parse_cost_self_reference_for, parse_self_reference,
+    split_counted_return_to_hand_object, CostChannel, CountedReturnObject,
 };
 use super::oracle_static::parse_dynamic_x_clause;
 use super::oracle_target::{
@@ -1951,6 +1951,16 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         return cost;
     }
 
+    // CR 113.6m + CR 118.3: an explicit-origin self-to-library cost (Daniels,
+    // Temporal Agent's "Put this card from your graveyard on the bottom of your
+    // library") must not reach the EffectCost fallback, which would drop the
+    // origin and make the cost payable from the battlefield.
+    if nom_on_lower(text, &lower, self_library_cost_with_origin).is_some() {
+        return AbilityCost::Unimplemented {
+            description: text.to_string(),
+        };
+    }
+
     // CR 118.3: Fallback — try parsing the cost text as an effect. Many
     // activation costs are structurally identical to effects ("Put a -1/-1
     // counter on ~", "Return a land you control to its owner's hand") and
@@ -1969,6 +1979,32 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
     AbilityCost::Unimplemented {
         description: text.to_string(),
     }
+}
+
+/// CR 113.6m + CR 118.3: a cost that moves the source out of a named zone
+/// functions only from that zone; `PutAtLibraryPosition` carries no origin, so
+/// the explicit-origin form is a strict failure until it does.
+///
+/// Matches (lowercase) "put <self> from your graveyard on (top of|the bottom
+/// of) (your|its owner's) library". "from your graveyard" is the only origin
+/// printed in the class; another origin zone is added as a further `alt` arm
+/// of that leg.
+fn self_library_cost_with_origin(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("put "),
+            verify(parse_self_reference, |filter| {
+                *filter == TargetFilter::SelfRef
+            }),
+            tag(" from your graveyard"),
+            alt((tag(" on top of "), tag(" on the bottom of "))),
+            alt((tag("your library"), tag("its owner's library"))),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(input)
 }
 
 /// CR 701.20a + CR 107.3a: Strict grammar for a counted reveal-from-hand
@@ -7071,6 +7107,50 @@ mod tests {
             }
             None => panic!("expected recipient cost, got {expected:?}"),
         }
+    }
+
+    /// CR 113.6m + CR 118.3: Daniels, Temporal Agent's explicit-origin
+    /// self-to-library cost is a strict failure (the effect AST has no origin),
+    /// while Timestream Navigator's battlefield form still parses to the
+    /// effect cost the shared `is_self_library_position_cost` predicate admits.
+    #[test]
+    fn self_library_cost_with_origin_is_strict_failure() {
+        let daniels = parse_oracle_cost(
+            "{2}, Put this card from your graveyard on the bottom of your library",
+        );
+        let AbilityCost::Composite { costs } = &daniels else {
+            panic!("expected composite cost, got {daniels:?}");
+        };
+        assert!(
+            costs
+                .iter()
+                .any(|c| matches!(c, AbilityCost::Unimplemented { .. })),
+            "explicit-origin self library leg must be Unimplemented: {daniels:?}"
+        );
+
+        let navigator = parse_oracle_cost(
+            "{2}{U}{U}, {T}, Put this creature on the bottom of its owner's library",
+        );
+        let AbilityCost::Composite { costs } = &navigator else {
+            panic!("expected composite cost, got {navigator:?}");
+        };
+        let leg = costs
+            .iter()
+            .find(|c| matches!(c, AbilityCost::EffectCost { .. }))
+            .unwrap_or_else(|| panic!("expected an EffectCost leg: {navigator:?}"));
+        let AbilityCost::EffectCost { effect } = leg else {
+            unreachable!()
+        };
+        assert_eq!(
+            effect.as_ref(),
+            &crate::types::ability::Effect::PutAtLibraryPosition {
+                target: TargetFilter::SelfRef,
+                count: QuantityExpr::Fixed { value: 1 },
+                position: crate::types::ability::LibraryPosition::Bottom,
+                arranger: None,
+            }
+        );
+        assert!(leg.is_self_library_position_cost());
     }
 
     /// Only the chosen-opponent gain shape is a recipient cost. The positive

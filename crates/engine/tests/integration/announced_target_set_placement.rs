@@ -2711,6 +2711,7 @@ fn misinformation_from_owners_exile_board() -> (GameRunner, ObjectId, [ObjectId;
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     grant_priority(&mut runner, P0);
     (runner, misinformation, cards, p3_library_card)
