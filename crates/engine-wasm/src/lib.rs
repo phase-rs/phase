@@ -5941,7 +5941,7 @@ mod restored_card_db_requirements_tests {
         clear_game_state();
     }
 
-    /// CR 117.3d: clearing a standing yield is a preference, not an Undo step.
+    /// Undo policy: clearing a standing yield is a preference, not an Undo step.
     /// Undo takes back the Forest's tap before it and leaves the yield cleared,
     /// so it cannot pass priority for the player when a matching trigger next
     /// appears.

@@ -445,7 +445,7 @@ mod tests {
         }));
     }
 
-    /// CR 117.3d: what a preference action wrote after the checkpoint survives
+    /// Undo policy: what a preference action wrote after the checkpoint survives
     /// the restore. A yield cleared and the Un-actions opt-in changed stay as
     /// the live game has them; an optional-trigger auto-choice and an auto-pass
     /// request the live game forgot stay forgotten, while one the checkpoint
