@@ -41613,6 +41613,8 @@ pub(crate) struct DamageBatchLedger {
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
     /// CR 615.5 + CR 615.12: combat holds these prevention riders until damage is dealt.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
+    /// CR 510.2 + CR 615.5: more than one portion may reach a recipient in this combat batch.
+    pub(crate) combat_may_coalesce_prevention_riders: bool,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.
     pub(crate) damage_instruction_result: Option<DamageInstructionResult>,

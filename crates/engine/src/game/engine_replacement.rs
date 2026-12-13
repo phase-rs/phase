@@ -8398,7 +8398,8 @@ pub(super) fn apply_post_replacement_effect(
     // CR 614.6 + CR 615.5 + CR 608.2d: a damage rider that picks from a population ("sacrifice that
     // many permanents", "exile that many cards from your graveyard", "sacrifice an
     // Equipment attached to Outfitted Jouster") names no pre-selected object; the injected
-    // host would be acted on instead. `event_source` is populated only for damage riders.
+    // host would be acted on instead. A held prevention can carry damage offered without a
+    // single damage source.
     // CR 614.6 + CR 608.2d: the same holds for a substitute of an event that affected a
     // player rather than an object (a replaced draw — Out of the Tombs' "instead return a
     // creature card from your graveyard to the battlefield"): with no affected object, the
@@ -8407,8 +8408,11 @@ pub(super) fn apply_post_replacement_effect(
         state.post_replacement_event_target(),
         Some(TargetRef::Player(_))
     );
-    let rider_population = (state.post_replacement_event_source().is_some()
-        || replaced_player_event)
+    let damage_rider = state
+        .active_post_replacement_drains()
+        .and_then(crate::types::game_state::PostReplacementDrainStack::resident)
+        .is_some_and(|drain| drain.damage_offered.is_some() || drain.event_source.is_some());
+    let rider_population = (damage_rider || replaced_player_event)
         && matches!(
             &*effect_def.effect,
             Effect::Sacrifice {

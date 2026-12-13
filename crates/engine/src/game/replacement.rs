@@ -4545,6 +4545,7 @@ fn with_settled_damage_guards<T>(
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
+            combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
         }));
@@ -15230,7 +15231,7 @@ fn apply_single_replacement(
             state
                 .damage_batch_ledger
                 .as_ref()
-                .is_some_and(|ledger| ledger.unpreventable_combat_riders.is_some())
+                .is_some_and(|ledger| ledger.combat_may_coalesce_prevention_riders)
         })
         .filter(|_| {
             stored_replacement_definition(state, rid).is_some_and(|def| {
@@ -19802,6 +19803,7 @@ pub(crate) fn replace_combat_damage_batch(
     // the one-shot applications and the printed guards' reading travel with the pass exactly like
     // the tally, so a parked batch resumes with the applications its earlier portions recorded and
     // under the reading it opened with.
+    let combat_may_coalesce_prevention_riders = pass.resolved.len() > 1 || damage_may_split(state);
     let restore_ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
@@ -19812,6 +19814,7 @@ pub(crate) fn replace_combat_damage_batch(
             unpreventable_combat_riders: Some(std::mem::take(
                 &mut pass.unpreventable_damage_riders,
             )),
+            combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
         }));
@@ -26969,6 +26972,7 @@ mod tests {
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
+            combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
         }));
@@ -27039,6 +27043,7 @@ mod tests {
             paused_rider: None,
             held_riders: None,
             unpreventable_combat_riders: None,
+            combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
         }));
