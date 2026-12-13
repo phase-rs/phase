@@ -878,6 +878,7 @@ function CardPreviewInner({
 
   const showsParsedPanel =
     altHeld && !suppressArtLookup && Boolean(frontParseDetails || engineFrontFace);
+  const showsDetailOverlay = (isMobile && !handPreview) || (needsDetailView && !showsParsedPanel);
   const animatePreview = animationSpeedMultiplier > 0;
   const movePreview = animatePreview && !shouldReduceMotion;
   const previewControls = useAnimationControls();
@@ -922,7 +923,9 @@ function CardPreviewInner({
   ) * animationSpeedMultiplier;
 
   useLayoutEffect(() => {
-    if (!isPresent) return;
+    // The short-window detail doesn't subscribe to these controls. Start the
+    // arrival when Alt replaces it with a newly mounted Motion element.
+    if (!isPresent || showsDetailOverlay) return;
     if (activeMobileHandDragObjectId != null) {
       const duration = (
         shouldReduceMotion ? 0.06 : 0.12
@@ -978,6 +981,7 @@ function CardPreviewInner({
     movePreview,
     previewControls,
     shouldReduceMotion,
+    showsDetailOverlay,
   ]);
 
   // Tell the hand fan which card this zoom replaced so it can hide that one
@@ -1061,7 +1065,7 @@ function CardPreviewInner({
   // A desktop hover that can't fit a zoom still leaves the fan painted and
   // hit-testable, including while the cursor sits still over its source.
   // Alt's parsed-abilities panel is not held to the card's size, so it still opens.
-  if ((isMobile && !handPreview) || (needsDetailView && !showsParsedPanel)) {
+  if (showsDetailOverlay) {
     return (
       <MobilePreviewOverlay
         cardName={cardName}

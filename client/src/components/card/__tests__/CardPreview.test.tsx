@@ -11,6 +11,12 @@ import { buildGameState, gameStateFactory } from "../../../test/factories/gameSt
 import { CardPreview } from "../CardPreview.tsx";
 import { GameCardPreview } from "../GameCardPreview.tsx";
 
+const motionPreference = vi.hoisted(() => ({ reduced: false }));
+vi.mock("framer-motion", async (importOriginal) => ({
+  ...await importOriginal<typeof import("framer-motion")>(),
+  useReducedMotion: () => motionPreference.reduced,
+}));
+
 vi.mock("../../../hooks/useCardImage.ts", () => ({
   useCardImage: vi.fn((cardName: string, options?: { oracleId?: string }) => ({
     src: `${options?.oracleId ?? cardName}.png`,
@@ -58,7 +64,9 @@ afterEach(() => {
   });
   usePreferencesStore.setState({ animationSpeedMultiplier: 1, showCardPreviewFooter: true });
   useUiStore.getState().dismissPreview();
+  motionPreference.reduced = false;
   useUiStore.setState({
+    altHeld: false,
     handZoomSourceId: null,
     handZoomOwner: null,
     handZoomGeneration: null,
@@ -203,12 +211,12 @@ describe("CardPreview chosen attributes", () => {
     source.remove();
   });
 
-  it("still opens Alt's parsed abilities when the viewport is too short for the hand zoom", () => {
+  it("fades in Alt's parsed abilities after opening the short-window detail in reduced motion", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
     Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 300 });
+    motionPreference.reduced = true;
     const object = battlefieldObject({ zone: "Hand", name: "Walking Ballista" });
     useGameStore.setState({ gameState: gameStateWithObject(object), spellCosts: {} });
-    useUiStore.setState({ altHeld: true });
     const source = document.createElement("div");
     source.dataset.handCard = "";
     source.dataset.objectId = String(object.id);
@@ -220,10 +228,13 @@ describe("CardPreview chosen attributes", () => {
     document.body.appendChild(source);
 
     render(<CardPreview cardName={object.name} objectId={object.id} handSourceObjectId={object.id} />);
+    expect(screen.getByAltText(object.name)).toBeVisible();
 
-    expect(screen.getByText(/Vanilla/)).toBeInTheDocument();
-    source.remove();
-    useUiStore.setState({ altHeld: false });
+    act(() => useUiStore.getState().setAltHeld(true));
+
+    const panel = screen.getByText(/Vanilla/).closest("[data-card-preview]");
+    await waitFor(() => expect(panel).toHaveStyle({ opacity: "1" }));
+    expect(useUiStore.getState().handZoomSourceId).toBeNull();
   });
 
   it.each([

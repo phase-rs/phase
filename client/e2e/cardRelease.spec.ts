@@ -71,6 +71,7 @@ async function loadHand(page: Page, seats: number) {
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
+        animationSpeedMultiplier: 1,
       },
     }));
   });
@@ -291,6 +292,31 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length - 1);
 });
 
+test("short desktop: Alt replaces an open detail at full opacity in reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await loadHand(page, 2);
+  await page.setViewportSize({ width: 3440, height: 178 });
+  const [, forest] = await shownHand(page);
+  const card = page.locator(`[data-hand-card][data-object-id="${forest}"]`);
+  const face = card.locator("[data-hand-card-face]");
+  const preview = page.locator("[data-card-preview]");
+  await expect.poll(() => card.evaluate((el) =>
+    (el as HTMLElement).offsetWidth > (innerHeight - 16) * 488 / 680,
+  )).toBe(true);
+  await restingBox(page, forest);
+
+  const at = await pointOn(page, forest, 0.005);
+  await page.mouse.move(at.x, at.y);
+  await expect(preview.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+
+  await page.keyboard.press("Alt");
+  const panel = preview.filter({ hasText: "Engine Parse" });
+  await expect(panel).toHaveCSS("opacity", "1");
+  await expect(face).toBeVisible();
+  await expect(face).toHaveCSS("opacity", "1");
+});
+
 for (const seats of [2, 4]) {
   for (const [name, width, height, hasTouch] of [
     ["desktop 1440", 1440, 900, false],
@@ -306,16 +332,20 @@ for (const seats of [2, 4]) {
         const area = page.getByTestId("player-area-0");
 
         // No engine offer: the card is refused and returns to where it rested.
+        const card = page.locator(`[data-hand-card][data-object-id="${spell}"]`);
+        const rose = card.locator('[style*="232, 160, 168"]');
         const before = await restingBox(page, spell);
         const from = await pointOn(page, spell);
         await mouseDrag(page, from, { x: from.x, y: from.y - height * 0.45 });
+        await expect(rose).toHaveCount(1);
         await page.mouse.move(width / 2, 8);
-        const after = await restingBox(page, spell);
-        expect(Math.abs(after.x - before.x)).toBeLessThan(3);
-        expect(Math.abs(after.y - before.y)).toBeLessThan(3);
-        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
+        await expect.poll(async () => {
+          const box = (await card.boundingBox())!;
+          return Math.hypot(box.x - before.x, box.y - before.y);
+        }).toBeLessThan(3);
         // The faded rose edge leaves no inline shadow behind to override the card's own rings.
-        await expect(page.locator('[data-hand-card] [style*="232, 160, 168"]')).toHaveCount(0);
+        await expect(rose).toHaveCount(0);
+        await expect(page.locator("[data-hand-card]")).toHaveCount(HAND.length);
 
         // The flick plays the offered land.
         const land = await pointOn(page, forest);
