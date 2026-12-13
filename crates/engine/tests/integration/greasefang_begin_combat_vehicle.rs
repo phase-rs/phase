@@ -13,6 +13,7 @@ use engine::game::zones::{create_object, move_to_zone};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{DelayedTriggerCondition, PtValue, TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::attack_target::AttackTarget;
 use engine::types::card::CardFace;
 use engine::types::card_type::{CardType, CoreType, Supertype};
 use engine::types::counter::CounterType;
@@ -3058,5 +3059,666 @@ fn non_active_yurlok_mana_loss_behind_cleanup_commander_sba_returns_priority_to_
             .copied()
             .unwrap_or(0),
         1
+    );
+}
+
+fn ragavan_face() -> CardFace {
+    build_real_face(
+        "Ragavan, Nimble Pilferer",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Monkey".to_string(), "Pirate".to_string()],
+        },
+        Some((2, 1)),
+        &[],
+        "Whenever Ragavan deals combat damage to a player, create a Treasure token and exile the top card of that player's library. Until end of turn, you may cast that card.\nDash {1}{R} (You may cast this spell for its dash cost. If you do, it gains haste, and it's returned from the battlefield to its owner's hand at the beginning of the next end step.)",
+    )
+}
+
+fn stalking_vengeance_face() -> CardFace {
+    build_real_face(
+        "Stalking Vengeance",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Red, ManaCostShard::Red],
+            generic: 5,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Avatar".to_string()],
+        },
+        Some((5, 5)),
+        &["Haste"],
+        "Haste\nWhenever another creature you control dies, it deals damage equal to its power to target player or planeswalker.",
+    )
+}
+
+fn isamaru_face() -> CardFace {
+    build_real_face(
+        "Isamaru, Hound of Konda",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        },
+        CardType {
+            supertypes: vec![Supertype::Legendary],
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dog".to_string()],
+        },
+        Some((2, 2)),
+        &[],
+        "",
+    )
+}
+
+fn blood_artist_face() -> CardFace {
+    build_real_face(
+        "Blood Artist",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 1,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Vampire".to_string()],
+        },
+        Some((0, 1)),
+        &[],
+        "Whenever this creature or another creature dies, target player loses 1 life and you gain 1 life.",
+    )
+}
+
+fn youthful_knight_face() -> CardFace {
+    build_real_face(
+        "Youthful Knight",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Human".to_string(), "Knight".to_string()],
+        },
+        Some((2, 1)),
+        &["FirstStrike"],
+        "First strike",
+    )
+}
+
+fn savannah_lions_face() -> CardFace {
+    build_real_face(
+        "Savannah Lions",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 0,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Cat".to_string()],
+        },
+        Some((2, 1)),
+        &[],
+        "",
+    )
+}
+
+fn grizzly_bears_face() -> CardFace {
+    build_real_face(
+        "Grizzly Bears",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Bear".to_string()],
+        },
+        Some((2, 2)),
+        &[],
+        "",
+    )
+}
+
+fn hunters_insight_face() -> CardFace {
+    build_real_face(
+        "Hunter's Insight",
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        },
+        CardType {
+            supertypes: Vec::new(),
+            core_types: vec![CoreType::Instant],
+            subtypes: Vec::new(),
+        },
+        None,
+        &[],
+        "Choose target creature you control. Whenever that creature deals combat damage to a player or planeswalker this turn, draw that many cards.",
+    )
+}
+
+fn cast_and_resolve_creature(runner: &mut GameRunner, object_id: ObjectId) {
+    let card_id = runner.state().objects[&object_id].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id,
+            card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("cast creature spell");
+    if let WaitingFor::CastingVariantChoice { options, .. } = runner.state().waiting_for.clone() {
+        let normal_index = options
+            .iter()
+            .position(|opt| {
+                matches!(
+                    opt.variant,
+                    engine::types::game_state::CastingVariant::Normal
+                )
+            })
+            .unwrap_or(0);
+        runner
+            .act(GameAction::ChooseCastingVariant {
+                index: normal_index,
+            })
+            .expect("choose normal casting variant");
+    }
+    pass_both(runner);
+    assert!(
+        runner.state().stack.is_empty(),
+        "creature spell should have resolved"
+    );
+}
+
+/// CR 117.5 + CR 510.3 + CR 704.3 + CR 903.9a: when combat damage kills both
+/// commanders (`Ragavan, Nimble Pilferer` and `Isamaru, Hound of Konda`) while
+/// `Stalking Vengeance` triggers with two legal targets (P0 and P1), both
+/// `CommanderZoneChoice` SBA prompts must be presented and answered BEFORE
+/// `TriggerTargetSelection` opens, then P0 receives first ordinary priority and
+/// Stalking Vengeance's trigger resolves once.
+#[test]
+fn combat_damage_commander_sba_precedes_death_trigger_target_selection() {
+    let mut scenario =
+        GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_mountains: Vec<ObjectId> = (0..8)
+        .map(|_| scenario.add_basic_land(P0, ManaColor::Red))
+        .collect();
+    let p1_plains = scenario.add_basic_land(P1, ManaColor::White);
+    for _ in 0..6 {
+        scenario.add_card_to_library_top(P0, "Mountain");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let mut runner = scenario.build();
+
+    let ragavan = add_face_object(runner.state_mut(), P0, Zone::Command, &ragavan_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&ragavan)
+        .unwrap()
+        .is_commander = true;
+    let stalking_vengeance = add_face_object(
+        runner.state_mut(),
+        P0,
+        Zone::Hand,
+        &stalking_vengeance_face(),
+    );
+    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Command, &isamaru_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&isamaru)
+        .unwrap()
+        .is_commander = true;
+
+    // P0 casts Ragavan from the command zone and Stalking Vengeance from hand on P0's first main.
+    tap_land_for_mana(&mut runner, P0, p0_mountains[0]);
+    cast_and_resolve_creature(&mut runner, ragavan);
+    for &mountain in &p0_mountains[1..8] {
+        tap_land_for_mana(&mut runner, P0, mountain);
+    }
+    cast_and_resolve_creature(&mut runner, stalking_vengeance);
+    assert_eq!(runner.state().objects[&ragavan].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&stalking_vengeance].zone,
+        Zone::Battlefield
+    );
+
+    // Advance to P1's main phase so P1 casts Isamaru from the command zone.
+    advance_to_precombat_main(&mut runner, P1);
+    tap_land_for_mana(&mut runner, P1, p1_plains);
+    cast_and_resolve_creature(&mut runner, isamaru);
+    assert_eq!(runner.state().objects[&isamaru].zone, Zone::Battlefield);
+
+    // Advance back to P0's main phase so Ragavan has no summoning sickness.
+    advance_to_precombat_main(&mut runner, P0);
+    // Pass PreCombatMain -> BeginCombat -> DeclareAttackers.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    pass_both(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { player, .. } if player == P0
+    ));
+
+    // P0 attacks with Ragavan; P1 blocks with Isamaru.
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(ragavan, AttackTarget::Player(P1))],
+            bands: Vec::new(),
+        })
+        .expect("P0 declares Ragavan as attacker");
+    pass_both(&mut runner);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player, .. } if player == P1
+    ));
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(isamaru, ragavan)],
+        })
+        .expect("P1 blocks Ragavan with Isamaru");
+
+    // Both players pass DeclareBlockers -> CombatDamage.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+
+    // CR 117.5 + CR 704.3 + CR 903.9a: both commanders died in SBAs, so both
+    // CommanderZoneChoice prompts MUST come before Stalking Vengeance's target prompt.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                current_zone: Zone::Graveyard,
+            } if player == P0 && commander_id == ragavan
+        ),
+        "expected P0 CommanderZoneChoice for Ragavan before trigger target selection, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "death trigger must not be on stack while SBAs are pending"
+    );
+
+    // P0 returns Ragavan to the command zone -> P1's CommanderZoneChoice for Isamaru opens next.
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 returns Ragavan to command zone");
+    assert_eq!(runner.state().objects[&ragavan].zone, Zone::Command);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                current_zone: Zone::Graveyard,
+            } if player == P1 && commander_id == isamaru
+        ),
+        "expected P1 CommanderZoneChoice for Isamaru before trigger target selection, got {:?}",
+        runner.state().waiting_for
+    );
+
+    // P1 returns Isamaru to the command zone -> Stalking Vengeance's target prompt opens now.
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns Isamaru to command zone");
+    assert_eq!(runner.state().objects[&isamaru].zone, Zone::Command);
+    let legal_targets = match &runner.state().waiting_for {
+        WaitingFor::TriggerTargetSelection {
+            player,
+            target_slots,
+            ..
+        } if *player == P0 => target_slots[0].legal_targets.clone(),
+        other => panic!(
+            "expected P0 TriggerTargetSelection for Stalking Vengeance after both SBA choices, got {other:?}"
+        ),
+    };
+    assert!(
+        legal_targets.contains(&TargetRef::Player(P0))
+            && legal_targets.contains(&TargetRef::Player(P1)),
+        "both players must remain legal targets, got {legal_targets:?}"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(stalking_vengeance)
+    );
+
+    // P0 targets P1 -> P0 receives first ordinary priority and the trigger is on the stack once.
+    let p1_life_before = runner.state().players[1].life;
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("P0 targets P1 with Stalking Vengeance");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 510.3: active player P0 must receive first ordinary priority"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+
+    // Trigger resolves once, dealing Ragavan's power (2) to P1.
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().players[1].life,
+        p1_life_before - 2,
+        "Stalking Vengeance must resolve once for Ragavan's power (2)"
+    );
+}
+
+/// CR 117.3a + CR 117.5 + CR 510.3 + CR 510.4 + CR 903.9a: sibling first-strike
+/// combat damage sub-step with a non-active controller's targeted death trigger
+/// (`Blood Artist`). When first-strike damage kills P1's commander (`Isamaru`),
+/// P1 must answer `CommanderZoneChoice` before choosing `Blood Artist`'s target,
+/// active player P0 (not P1) must receive first ordinary priority in the
+/// first-strike step, and after the trigger resolves the mandatory regular
+/// combat damage sub-step must still deal unblocked `Savannah Lions`'s damage.
+#[test]
+fn combat_damage_commander_sba_first_strike_preserves_active_priority_and_regular_step() {
+    let mut scenario =
+        GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_plains1 = scenario.add_basic_land(P0, ManaColor::White);
+    let p0_plains2 = scenario.add_basic_land(P0, ManaColor::White);
+    let p0_plains3 = scenario.add_basic_land(P0, ManaColor::White);
+    let p1_plains = scenario.add_basic_land(P1, ManaColor::White);
+    let p1_swamp1 = scenario.add_basic_land(P1, ManaColor::Black);
+    let p1_swamp2 = scenario.add_basic_land(P1, ManaColor::Black);
+    for _ in 0..6 {
+        scenario.add_card_to_library_top(P0, "Plains");
+        scenario.add_card_to_library_top(P1, "Swamp");
+    }
+    let mut runner = scenario.build();
+
+    let knight = add_face_object(runner.state_mut(), P0, Zone::Hand, &youthful_knight_face());
+    let lions = add_face_object(runner.state_mut(), P0, Zone::Hand, &savannah_lions_face());
+    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Command, &isamaru_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&isamaru)
+        .unwrap()
+        .is_commander = true;
+    let blood_artist = add_face_object(runner.state_mut(), P1, Zone::Hand, &blood_artist_face());
+
+    // P0 casts Youthful Knight (2/1 first strike) and Savannah Lions (2/1).
+    tap_land_for_mana(&mut runner, P0, p0_plains1);
+    tap_land_for_mana(&mut runner, P0, p0_plains2);
+    cast_and_resolve_creature(&mut runner, knight);
+    tap_land_for_mana(&mut runner, P0, p0_plains3);
+    cast_and_resolve_creature(&mut runner, lions);
+
+    // P1 casts Isamaru from command zone and Blood Artist from hand.
+    advance_to_precombat_main(&mut runner, P1);
+    tap_land_for_mana(&mut runner, P1, p1_plains);
+    cast_and_resolve_creature(&mut runner, isamaru);
+    tap_land_for_mana(&mut runner, P1, p1_swamp1);
+    tap_land_for_mana(&mut runner, P1, p1_swamp2);
+    cast_and_resolve_creature(&mut runner, blood_artist);
+
+    // Advance to P0's turn and attack with Youthful Knight + Savannah Lions.
+    advance_to_precombat_main(&mut runner, P0);
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    pass_both(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![
+                (knight, AttackTarget::Player(P1)),
+                (lions, AttackTarget::Player(P1)),
+            ],
+            bands: Vec::new(),
+        })
+        .expect("P0 attacks with Youthful Knight and Savannah Lions");
+    pass_both(&mut runner);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(isamaru, knight)],
+        })
+        .expect("P1 blocks Youthful Knight with Isamaru");
+
+    let p0_life_before = runner.state().players[0].life;
+    let p1_life_before = runner.state().players[1].life;
+
+    // Enter first-strike combat damage: Youthful Knight kills Isamaru.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                current_zone: Zone::Graveyard,
+            } if player == P1 && commander_id == isamaru
+        ),
+        "expected P1 CommanderZoneChoice in first-strike sub-step before Blood Artist target prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    // Regular damage from unblocked Savannah Lions must NOT have been dealt yet.
+    assert_eq!(runner.state().players[1].life, p1_life_before);
+
+    // P1 returns Isamaru -> P1's Blood Artist target prompt opens.
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns Isamaru to command zone");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { player, .. } if player == P1
+        ),
+        "expected P1 TriggerTargetSelection for Blood Artist after SBA answer, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner
+            .state()
+            .pending_trigger
+            .as_ref()
+            .map(|pending| pending.source_id),
+        Some(blood_artist)
+    );
+
+    // P1 targets P0 -> active player P0 (not P1!) gets first ordinary priority in first-strike step.
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        })
+        .expect("P1 targets P0 with Blood Artist");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 510.3 + CR 510.4: active player P0 must receive first ordinary priority after non-active Blood Artist prompt"
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(runner.state().players[1].life, p1_life_before);
+
+    // Resolve Blood Artist in the first-strike step: P0 loses 1, P1 gains 1.
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().players[0].life, p0_life_before - 1);
+    assert_eq!(runner.state().players[1].life, p1_life_before + 1);
+
+    // Both pass with empty stack -> mandatory regular combat damage sub-step runs (CR 510.4):
+    // unblocked Savannah Lions deals 2 combat damage to P1.
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert_eq!(runner.state().players[1].life, p1_life_before + 1 - 2);
+}
+
+/// CR 117.5 + CR 510.3a + CR 603.7a + CR 903.9a: a persistent delayed combat-damage
+/// trigger (`Hunter's Insight` on unblocked `Grizzly Bears`) must park behind
+/// combat-damage `CommanderZoneChoice` SBA prompts (when `Ragavan` and `Isamaru`
+/// trade) and then go on the stack and resolve exactly once — never placed ahead
+/// of the SBA prompts and never double-collected by the paused-exit pipeline scan.
+#[test]
+fn combat_damage_commander_sba_parks_delayed_combat_trigger_and_resolves_once() {
+    let mut scenario =
+        GameScenario::new_with_format(engine::types::format::FormatConfig::commander(), 2, 0x9134);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_mountain = scenario.add_basic_land(P0, ManaColor::Red);
+    let p0_forest1 = scenario.add_basic_land(P0, ManaColor::Green);
+    let p0_forest2 = scenario.add_basic_land(P0, ManaColor::Green);
+    let p0_forest3 = scenario.add_basic_land(P0, ManaColor::Green);
+    let p0_forest4 = scenario.add_basic_land(P0, ManaColor::Green);
+    let p0_forest5 = scenario.add_basic_land(P0, ManaColor::Green);
+    let p1_plains = scenario.add_basic_land(P1, ManaColor::White);
+    for _ in 0..8 {
+        scenario.add_card_to_library_top(P0, "Forest");
+        scenario.add_card_to_library_top(P1, "Plains");
+    }
+    let mut runner = scenario.build();
+
+    let ragavan = add_face_object(runner.state_mut(), P0, Zone::Command, &ragavan_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&ragavan)
+        .unwrap()
+        .is_commander = true;
+    let bears = add_face_object(runner.state_mut(), P0, Zone::Hand, &grizzly_bears_face());
+    let insight = add_face_object(runner.state_mut(), P0, Zone::Hand, &hunters_insight_face());
+    let isamaru = add_face_object(runner.state_mut(), P1, Zone::Command, &isamaru_face());
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&isamaru)
+        .unwrap()
+        .is_commander = true;
+
+    // P0 casts Ragavan and Grizzly Bears.
+    tap_land_for_mana(&mut runner, P0, p0_mountain);
+    cast_and_resolve_creature(&mut runner, ragavan);
+    tap_land_for_mana(&mut runner, P0, p0_forest1);
+    tap_land_for_mana(&mut runner, P0, p0_forest2);
+    cast_and_resolve_creature(&mut runner, bears);
+
+    // P1 casts Isamaru.
+    advance_to_precombat_main(&mut runner, P1);
+    tap_land_for_mana(&mut runner, P1, p1_plains);
+    cast_and_resolve_creature(&mut runner, isamaru);
+
+    // Advance to P0's turn and attack with Ragavan + Grizzly Bears.
+    advance_to_precombat_main(&mut runner, P0);
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::BeginCombat);
+    pass_both(&mut runner);
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![
+                (ragavan, AttackTarget::Player(P1)),
+                (bears, AttackTarget::Player(P1)),
+            ],
+            bands: Vec::new(),
+        })
+        .expect("P0 attacks with Ragavan and Grizzly Bears");
+    pass_both(&mut runner);
+    runner
+        .act(GameAction::DeclareBlockers {
+            assignments: vec![(isamaru, ragavan)],
+        })
+        .expect("P1 blocks Ragavan with Isamaru");
+
+    // In DeclareBlockers priority, P0 casts Hunter's Insight targeting unblocked Grizzly Bears.
+    tap_land_for_mana(&mut runner, P0, p0_forest3);
+    tap_land_for_mana(&mut runner, P0, p0_forest4);
+    tap_land_for_mana(&mut runner, P0, p0_forest5);
+    let insight_card_id = runner.state().objects[&insight].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: insight,
+            card_id: insight_card_id,
+            targets: Vec::new(),
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 casts Hunter's Insight");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("P0 targets Grizzly Bears with Hunter's Insight");
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+
+    let p0_hand_before = runner.state().players[0].hand.len();
+
+    // Enter CombatDamage: Ragavan and Isamaru trade (2 CommanderZoneChoices);
+    // Grizzly Bears deals 2 combat damage to P1 (triggering Hunter's Insight).
+    pass_both(&mut runner);
+    assert_eq!(runner.state().phase, Phase::CombatDamage);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                current_zone: Zone::Graveyard,
+            } if player == P0 && commander_id == ragavan
+        ),
+        "expected P0 CommanderZoneChoice first, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "delayed combat-damage trigger must not be placed before SBA choices complete"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 returns Ragavan");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CommanderZoneChoice {
+                player,
+                commander_id,
+                current_zone: Zone::Graveyard,
+            } if player == P1 && commander_id == isamaru
+        ),
+        "expected P1 CommanderZoneChoice second, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        runner.state().stack.is_empty(),
+        "delayed combat-damage trigger must stay parked across second SBA choice"
+    );
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 returns Isamaru");
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 },
+        "CR 117.3a + CR 510.3: P0 must receive first ordinary priority once SBA choices finish"
+    );
+    assert_eq!(
+        runner.state().stack.len(),
+        1,
+        "Hunter's Insight delayed trigger must be placed on the stack exactly once (no double collection)"
+    );
+
+    pass_both(&mut runner);
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        p0_hand_before + 2,
+        "Hunter's Insight must resolve once and draw exactly 2 cards for Grizzly Bears's combat damage"
     );
 }

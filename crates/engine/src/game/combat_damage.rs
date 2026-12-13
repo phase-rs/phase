@@ -90,6 +90,7 @@ fn process_combat_damage_triggers(
     // Steps 2-4: SBA/trigger loop per CR 704.3.
     // SBAs may generate events (ZoneChanged for dying creatures) that need trigger
     // processing (dies triggers). Repeat until no new SBAs and no new triggers.
+    let waiting_before_sba = state.waiting_for.clone();
     loop {
         let events_before = all_events.len();
         // CR 704.3 + CR 510.3a + CR 704.5v: SBAs run before this batch is put
@@ -133,6 +134,14 @@ fn process_combat_damage_triggers(
         } else {
             break;
         }
+        // CR 704.3 + CR 903.9a + CR 704.5j + CR 310.11: stop re-running SBAs
+        // once a pass opens an interactive SBA or replacement prompt (or ends
+        // the game) — remaining SBAs resume once that prompt is answered.
+        if state.waiting_for != waiting_before_sba
+            && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
     }
 
     if matches!(
@@ -145,6 +154,29 @@ fn process_combat_damage_triggers(
     // collect-only batch is put on the stack, drop triggers controlled by that
     // player before constructing the APNAP ordering pass.
     pending.retain(|ctx| crate::game::players::is_alive(state, ctx.pending.controller));
+
+    if state.waiting_for != waiting_before_sba
+        && !matches!(state.waiting_for, WaitingFor::Priority { .. })
+    {
+        // CR 117.5 + CR 510.3 + CR 510.3a + CR 603.3b + CR 603.7a + CR 704.3 + CR 903.9a:
+        // State-based actions must finish before triggered abilities are put on
+        // the stack. Park the collected normal and delayed combat-damage
+        // triggers behind the SBA prompt and preserve the living active
+        // priority seat so answering the SBA prompt(s) and any subsequent
+        // trigger prompts hands first ordinary priority in this step to the
+        // active player.
+        let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
+        triggers::queue_parked_trigger_contexts(state, pending, origin);
+        triggers::collect_parked_delayed_triggers_into_deferred(
+            state,
+            &before_priority_events,
+            origin,
+        );
+        triggers::stamp_priority_boundary_batch(state, origin);
+        let wf = state.waiting_for.clone();
+        triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Some(wf);
+    }
 
     let outcome = triggers::process_collected_triggers_with_delayed_events(
         state,
