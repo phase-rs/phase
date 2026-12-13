@@ -410,9 +410,6 @@ pub(crate) struct PreparedEffectiveSearch {
     pub active_search: Option<ActiveLibrarySearch>,
     pub hidden_event: Option<GameEvent>,
     pub decision: ActiveSearchDecisionControl,
-    /// The audience that was latched at preparation time (CR 723.1a + CR 723.4).
-    /// Used for recording the private look with the correct viewers.
-    pub learned_audience: Vec<PlayerId>,
 }
 
 /// CR 401.4 + CR 608.2c: Report ordered selection only when every reachable
@@ -828,7 +825,7 @@ pub(crate) fn prepare_effective_search(
     let hidden_event = has_hidden_view.then_some(GameEvent::HiddenSearchViewed {
         searcher,
         cards: viewed_cards,
-        audience: learned_audience.clone(),
+        audience: learned_audience,
     });
     Ok(Some(PreparedEffectiveSearch {
         searcher,
@@ -849,7 +846,6 @@ pub(crate) fn prepare_effective_search(
             searched_zone_owner,
             authority: ActiveSearchDecisionAuthority::LatchedController { controller },
         },
-        learned_audience,
     }))
 }
 
@@ -887,7 +883,7 @@ pub fn resolve(
             .insert(prepared.searcher);
     }
     if let Some(search) = prepared.active_search.clone() {
-        state.active_library_searches.insert(search);
+        state.begin_active_library_search(search);
     }
     if let Some(event) = prepared.hidden_event.clone() {
         events.push(event);
@@ -914,24 +910,14 @@ pub fn resolve(
         state.active_library_searches.remove(&prepared.searcher);
         return Ok(());
     }
-    let candidate_ids: Vec<_> = prepared
-        .candidates
-        .iter()
-        .map(|identity| identity.object_id)
-        .collect();
-
-    // CR 701.23a + CR 701.20e: A player searching a hidden zone looks at the
-    // cards, shown only to the latched audience (CR 723.1a + CR 723.4).
-    state.record_private_look_with_audience(
-        prepared.searcher,
-        &candidate_ids,
-        Some(prepared.learned_audience.clone()),
-    );
-
     state.waiting_for = WaitingFor::SearchChoice {
         player: prepared.searcher,
         library_owner: prepared.effective_library_owner,
-        cards: candidate_ids,
+        cards: prepared
+            .candidates
+            .iter()
+            .map(|identity| identity.object_id)
+            .collect(),
         count: prepared.count.min(prepared.candidates.len()),
         reveal: prepared.reveal,
         up_to: prepared.up_to,

@@ -15438,6 +15438,25 @@ impl GameState {
             .expect("a private look must have a live journal cause");
     }
 
+    /// CR 701.23a + CR 701.20e: install a prepared hidden-zone search. The searcher
+    /// looks at every card of the searched hidden zones as the search begins,
+    /// whether or not any matches, so the look is recorded here, once, for the
+    /// audience latched at preparation (CR 723.1a + CR 723.4). A search of public
+    /// zones only (CR 400.2) prepares no `ActiveLibrarySearch` and looks at nothing.
+    pub(crate) fn begin_active_library_search(&mut self, search: ActiveLibrarySearch) {
+        let looked_at: Vec<ObjectId> = search
+            .looked_at()
+            .iter()
+            .map(|(_, _, identity)| identity.object_id)
+            .collect();
+        self.record_private_look_with_audience(
+            search.searcher(),
+            &looked_at,
+            Some(search.learned_audience().to_vec()),
+        );
+        self.active_library_searches.insert(search);
+    }
+
     /// Records durable product knowledge at the instant a viewer is shown card
     /// identities. This deliberately does not mutate rules-visible reveal
     /// markers or any current interaction state.

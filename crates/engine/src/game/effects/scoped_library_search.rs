@@ -642,20 +642,7 @@ fn prepare_scoped_group(
             super::record_player_action_this_turn(state, player, PlayerActionKind::SearchedLibrary);
         }
         if let Some(search) = prepared.active_search {
-            let looked_at = search
-                .looked_at()
-                .iter()
-                .map(|(_, _, identity)| identity.object_id)
-                .collect::<Vec<_>>();
-            // CR 701.23a + CR 701.20e: The searcher looks at all cards in the zone.
-            // Record the private look now (at preparation) so it journals the boundary
-            // even for auto-completed searches where no selection prompt appears.
-            state.record_private_look_with_audience(
-                search.searcher(),
-                &looked_at,
-                Some(search.learned_audience().to_vec()),
-            );
-            state.active_library_searches.insert(search);
+            state.begin_active_library_search(search);
         }
         if let Some(event) = prepared.hidden_event {
             events.push(event);
@@ -796,17 +783,12 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
     prepared_choices.swap(index, index + offset);
     let choice = prepared_choices[index].clone();
     *next_selection_index += 1;
-    let selectable_cards: Vec<ObjectId> = choice
+    let cards: Vec<ObjectId> = choice
         .candidates
         .iter()
         .filter(|identity| prepared_candidate_is_live(state, &choice, identity))
         .map(|identity| identity.object_id)
         .collect();
-
-    // The private look was already journaled at search preparation (see
-    // `resolve_scoped_library_search`). Here we only set up the selection prompt
-    // with the selectable cards.
-
     let pending = state
         .pending_scoped_library_search
         .as_mut()
@@ -823,13 +805,13 @@ fn offer_selection(state: &mut GameState, player: PlayerId) -> Result<(), Effect
         .iter_mut()
         .find(|prepared| prepared.player == choice.player)
         .expect("advanced scoped choice remains prepared")
-        .offered_count = Some(selectable_cards.len());
+        .offered_count = Some(cards.len());
     *current_player = Some(choice.player);
     state.waiting_for = WaitingFor::SearchChoice {
         player: choice.player,
         library_owner: choice.library_owner,
-        count: choice.count.min(selectable_cards.len()),
-        cards: selectable_cards,
+        count: choice.count.min(cards.len()),
+        cards,
         reveal: choice.reveal,
         up_to: choice.up_to,
         allows_partial_find: choice.allows_partial_find,
