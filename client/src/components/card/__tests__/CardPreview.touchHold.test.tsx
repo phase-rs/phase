@@ -227,7 +227,7 @@ describe("CardPreview touch hold", () => {
 
     const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
 
-    const borrowed = container.querySelector('[data-preview-face] img[src="small-art.png"]');
+    const borrowed = container.querySelector('[data-preview-face] img[src$="small-art.png"]');
     if (drawn) expect(borrowed).not.toBeNull();
     else expect(borrowed).toBeNull();
   });
