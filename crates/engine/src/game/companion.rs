@@ -71,7 +71,7 @@ fn meets_creature_type_restriction(face: &CardFace, allowed_types: &[String]) ->
     // allow-raw-authority: A deck entry has a printed face before there is a GameState.
     let changeling = face.keywords.contains(&Keyword::Changeling);
     let changeling_modification = ContinuousModification::AddAllCreatureTypes;
-    let inherent_modifications = changeling.then_some(&changeling_modification);
+    let inherent_modifications = changeling.then_some((&changeling_modification, true));
     // CR 613.3: Apply characteristic-defining abilities first in layer 4.
     let self_statics = face.static_abilities.iter().filter(|def| {
         def.mode == StaticMode::Continuous
@@ -83,9 +83,13 @@ fn meets_creature_type_restriction(face: &CardFace, allowed_types: &[String]) ->
             .clone()
             .filter(|def| def.characteristic_defining)
             .chain(self_statics.filter(|def| !def.characteristic_defining))
-            .flat_map(|def| &def.modifications),
+            .flat_map(|def| {
+                def.modifications
+                    .iter()
+                    .map(|modification| (modification, def.characteristic_defining))
+            }),
     );
-    for modification in modifications {
+    for (modification, characteristic_defining) in modifications {
         apply_type_or_color_values(
             &mut card_types,
             &mut colors,
@@ -93,6 +97,7 @@ fn meets_creature_type_restriction(face: &CardFace, allowed_types: &[String]) ->
             None,
             None,
             &creature_types,
+            characteristic_defining,
         );
     }
 

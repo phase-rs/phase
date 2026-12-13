@@ -1023,11 +1023,18 @@ fn cmp_payload(a: &GameAction, b: &GameAction) -> Ordering {
                 cmp_val(a0, b0)
             }
         }
-        GameAction::SetPriorityPassingMode { mode: a0 } => {
-            let GameAction::SetPriorityPassingMode { mode: b0 } = b else {
+        GameAction::SetPriorityPassingMode {
+            mode: a0,
+            boundary: a1,
+        } => {
+            let GameAction::SetPriorityPassingMode {
+                mode: b0,
+                boundary: b1,
+            } = b
+            else {
                 unreachable!("cmp_payload: same-variant invariant");
             };
-            cmp_val(a0, b0)
+            cmp_val(a0, b0).then_with(|| cmp_val(a1, b1))
         }
         GameAction::SetPriorityYield { op: a0 } => {
             let GameAction::SetPriorityYield { op: b0 } = b else {

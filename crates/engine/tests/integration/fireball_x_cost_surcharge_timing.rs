@@ -354,6 +354,7 @@ fn fireball_distribution_resume_preserves_elected_exile_permission() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         },
         CastingPermission::PlayFromExile {
             graveyard_replacement: None,
@@ -374,6 +375,7 @@ fn fireball_distribution_resume_preserves_elected_exile_permission() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         },
     ];
 

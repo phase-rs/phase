@@ -173,6 +173,7 @@ pub(crate) use evasion::{
     parse_forced_block_blocker_slot,
 };
 pub(crate) use grammar::cant_block_object_mode;
+pub(crate) use grammar::is_all_creature_types_phrase;
 pub(crate) use grammar::map_keyword;
 pub(crate) use grammar::parse_pt_mod;
 pub(crate) use grammar::promote_nested_ability_quotes;

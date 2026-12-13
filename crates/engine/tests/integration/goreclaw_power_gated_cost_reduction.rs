@@ -276,6 +276,7 @@ fn maro_reads_the_non_owner_casters_hand() {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: EtbTapState::Unspecified,
+            play_window: None,
         });
     assert_cast(
         &mut runner,
