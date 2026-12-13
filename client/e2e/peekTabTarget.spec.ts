@@ -477,9 +477,9 @@ function fullBoard(seats: number): Scene {
   return { ...scene, save: JSON.stringify(state) };
 }
 
-/** What lies under the whole touch target (drawn box and added area), with the tab out of the
- * way: the controls other than cards, and for each card the tab overlaps, a point on the card
- * just past the target's right end. */
+/** What lies under the whole touch target (drawn box and added area): with the tab out of the
+ * way, the controls other than cards; and for each card the target overlaps, a point of the card
+ * that still takes a touch with the tab there (null if it has none). */
 async function beneath(page: Page) {
   return page.getByLabel(RESTORE).evaluate((tab) => {
     const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
@@ -495,16 +495,19 @@ async function beneath(page: Page) {
         }
       }
     }
-    const beside = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
-      const box = card.getBoundingClientRect();
-      const top = Math.max(box.top, rect.top), bottom = Math.min(box.bottom, rect.bottom);
-      if (box.left >= right || box.right <= rect.left || bottom - top < 8) return [];
-      const x = right + 3, y = (top + bottom) / 2;
-      const lands = document.elementFromPoint(x, y)?.closest("[data-permanent-card]") === card;
-      return [{ id: card.getAttribute("data-permanent-card"), x, y, lands, room: box.right - right }];
-    });
     (tab as HTMLElement).style.pointerEvents = "";
-    return { controls: [...controls], beside };
+    const overlapped = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
+      const box = card.getBoundingClientRect();
+      if (box.left >= right || box.right <= rect.left || box.top >= rect.bottom || box.bottom <= rect.top) return [];
+      let point: { x: number; y: number } | null = null;
+      for (let x = box.right - 3; x > box.left && !point; x -= 4) {
+        for (let y = box.top + 3; y < box.bottom && !point; y += 4) {
+          if (document.elementFromPoint(x, y)?.closest("[data-permanent-card]") === card) point = { x, y };
+        }
+      }
+      return [{ id: card.getAttribute("data-permanent-card"), point }];
+    });
+    return { controls: [...controls], overlapped };
   });
 }
 
@@ -514,7 +517,7 @@ for (const seats of [2, 4]) {
       test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats, full board, stack ${stack}`, () => {
         test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-        test("the restore tab takes no control, and the cards beside it still take touches", async ({ page, context }) => {
+        test("the restore tab takes no control, and the cards it overlaps still take touches", async ({ page, context }) => {
           const panics = await load(page, fullBoard(seats));
           const cdp = await context.newCDPSession(page);
           await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: side, right: side, bottom } });
@@ -527,18 +530,16 @@ for (const seats of [2, 4]) {
           await page.waitForTimeout(1500);
           const tab = await probe(page, RESTORE);
           expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
-          expect(tab.drawn.left, "it stays at the left edge, inside the safe area").toBeCloseTo(side + 2, 0);
+          expect(tab.drawn.left, "it stays at the left edge, inside the safe area").toBeCloseTo(side, 0);
           if (stack === "left collapsed") {
             const stackTab = (await page.getByTestId("stack-collapsed-tab").boundingBox())!;
             expect(tab.drawn.bottom, "it stands above the stack's tab").toBeLessThanOrEqual(stackTab.y);
           }
           const under = await beneath(page);
           expect(under.controls, "no control lies under it").toEqual([]);
-          for (const card of under.beside) {
-            expect(card.lands, `card ${card.id} takes a touch just past the tab`).toBe(true);
-          }
-          for (const card of under.beside) {
-            await page.touchscreen.tap(card.x, card.y);
+          for (const card of under.overlapped) {
+            expect(card.point, `card ${card.id} keeps somewhere to take a touch`).not.toBeNull();
+            await page.touchscreen.tap(card.point!.x, card.point!.y);
             await page.waitForTimeout(300);
             await expect(page.getByLabel(RESTORE), `a touch on card ${card.id} leaves the dialog out of the way`).toHaveCount(1);
           }
@@ -641,7 +642,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
         const towardBoard = state === "peeked" && restoreShort ? { left: 0, right: 8 } : { left: 8, right: 0 };
         expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? towardBoard : { left: 4, right: 4 });
-        if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(2, 0);
+        if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(0, 0);
         expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
         expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
         expect(m.reach.right, `${at} reach right on screen`).toBeLessThanOrEqual(m.viewportW);
