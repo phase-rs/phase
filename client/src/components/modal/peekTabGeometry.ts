@@ -64,8 +64,9 @@ const HIT_INWARD =
  *  - `choice`: a `ChoiceOverlay` card may reach the screen edge below `lg`
  *    (`w-full`, or a `w-fit` card whose options fill the width), so the tab's
  *    `right` there is the larger of -12px and the negative of the card's
- *    distance to the screen edge: a 12px hang where a narrower card leaves a
- *    gutter, flush where the card fills the screen. Its hit area grows inward
+ *    distance to the right safe-area edge: a 12px hang where a narrower card
+ *    leaves a gutter, flush with that edge where the card fills the screen, so
+ *    a phone's cutout never covers the tab. Its hit area grows inward
  *    only, into the strip `ChoiceOverlay` reserves for it. From `lg` the overlay
  *    leaves 16px.
  *  - `tight`: the attack picker's card is `max-w-[420px]` (Attack All) or
@@ -91,7 +92,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   // stacked `lg:pointer-coarse:right-0` overrides the coarse form by holding
   // both variant bits, so it outranks it whatever order the bits have.
   dialog: `right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2))] pointer-coarse:right-[max(-12px,calc((100%_+_max(env(safe-area-inset-left),8px)_-_max(env(safe-area-inset-right),8px)_-_100vw)/2_+_4px))] lg:right-0 lg:pointer-coarse:right-0 lg:translate-x-1/3 ${HIT_BOTH_SIDES}`,
-  choice: `right-[max(-12px,calc(100%_-_100vw))] lg:right-0 lg:translate-x-1/3 ${HIT_INWARD} lg:pointer-coarse:before:-left-[5px] lg:pointer-coarse:before:-right-[5px]`,
+  choice: `right-[max(-12px,calc(100%_-_100vw_+_env(safe-area-inset-right,0px)))] lg:right-0 lg:translate-x-1/3 ${HIT_INWARD} lg:pointer-coarse:before:-left-[5px] lg:pointer-coarse:before:-right-[5px]`,
   // `100%` is the card's width and `100cqw` the overlay's content box. No `lg`
   // override is needed: the calc reaches its -12px cap once the gutter is 16px
   // or more.

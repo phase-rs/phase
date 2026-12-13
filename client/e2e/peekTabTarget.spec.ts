@@ -314,6 +314,65 @@ test.describe("coarse 568x320 choice footer", () => {
   });
 });
 
+// The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
+// badge at the restore tab's height, partly under the tab. The row is moved there, and the badge
+// is touched just left of the tab.
+test.describe("coarse 812x375 hand badge beside the restore tab", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+  for (const scene of [aura, discard(2)]) {
+    test(`${scene.key}: a touch on the hand badge beside the restore tab opens the hand`, async ({ page }) => {
+      const panics = await load(page, scene);
+      await page.getByLabel(PEEK).click();
+      await expect(page.getByLabel(RESTORE)).toBeVisible();
+      await page.waitForTimeout(500);
+      const badge = page.getByRole("button", { name: /^View full hand/ }).filter({ visible: true });
+      const tab = await probe(page, RESTORE);
+      const resting = (await badge.boundingBox())!;
+      const lift = resting.y + resting.height / 2 - (tab.drawn.top + tab.drawn.h / 2);
+      await page.getByTestId("action-rail-status-row").evaluate((row, by) => { row.style.translate = `0 ${-by}px`; }, lift);
+      const box = (await badge.boundingBox())!;
+      expect(box.x, "part of the badge is left of the tab").toBeLessThan(tab.drawn.left - 1);
+      await page.touchscreen.tap(box.x + 0.6, box.y + box.height / 2);
+      await expect(page.getByRole("button", { name: "Close", exact: true }), "the hand opens").toBeVisible();
+      await expect(page.getByLabel(RESTORE), "the dialog stays out of the way").toHaveCount(1);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  }
+});
+
+// A notched phone on its side: `viewport-fit=cover` runs a full-width choice under the cutout, so
+// its tab has to keep inside the right safe-area inset, and its choices clear of the tab.
+test.describe("coarse 812x375 with a right safe-area inset", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("a full-width choice's tab and the choices beside it both take touches", async ({ page, context }) => {
+    const panics = await load(page, named40);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: 44 } });
+    await expect.poll(async () => (await probe(page, PEEK)).drawn.right, { message: "the tab keeps inside the inset" }).toBeCloseTo(812 - 44, 0);
+    const tab = await probe(page, PEEK);
+    expect(tab.exactReach, "exact reach is 44px").toBeCloseTo(44, 1);
+    expect(tab.reach.w, "hittable across 44px").toBeGreaterThanOrEqual(43.5);
+    expect(tab.reach.right, "all of it inside the safe area").toBeLessThanOrEqual(812 - 44);
+    expect(tab.stolen, "added area covers no control").toEqual([]);
+    // The choice nearest the tab: the rightmost option level with it.
+    const nearest = await page.getByRole("dialog").evaluate((el, band) => Array.from(el.querySelectorAll("button"))
+      .map((node) => ({ text: (node.textContent ?? "").trim(), r: node.getBoundingClientRect() }))
+      .filter(({ text, r }) => text !== "" && text !== "Confirm" && r.bottom > band.top && r.top < band.bottom)
+      .sort((a, b) => b.r.right - a.r.right)
+      .map(({ text, r }) => ({ text, right: r.right, y: r.top + r.height / 2 }))[0], { top: tab.drawn.top, bottom: tab.drawn.bottom });
+    expect(nearest, "a choice is level with the tab").toBeTruthy();
+    expect(nearest.right, "it ends short of the tab's reach").toBeLessThanOrEqual(tab.reach.left);
+    await page.touchscreen.tap(nearest.right - 2, nearest.y);
+    await expect(page.getByRole("button", { name: "Confirm", exact: true }), "the touch chose it").toBeEnabled();
+    await expect(page.getByLabel(RESTORE), "and did not move the dialog").toHaveCount(0);
+    await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
+    await expect(page.getByLabel(RESTORE), "a touch on the tab moves the dialog out of the way").toBeVisible();
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
 const PHONES = [
   { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 812, height: 375 }, { width: 568, height: 320 },
 ];
@@ -423,6 +482,10 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
         }
         await page.waitForTimeout(300);
         const tab = await probe(page, PEEK);
+        // The tab has to be there to be cleared: with no hit span every row would read as clear.
+        expect(tab.reach.w, "the open tab is hittable across 44px").toBeGreaterThanOrEqual(43.5);
+        expect(tab.reach.left, "the open tab's reach is on screen").toBeGreaterThanOrEqual(0);
+        expect(tab.reach.right, "the open tab's reach is on screen").toBeLessThanOrEqual(viewport.width);
         const beside = await dialog.evaluate((el, name) => {
           const peek = el.querySelector(`[aria-label="${name}"]`)!.getBoundingClientRect();
           return Array.from(el.querySelectorAll("button, table"), (node) => ({ node, r: node.getBoundingClientRect() }))
@@ -432,6 +495,15 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
         }, PEEK);
         expect(beside.length, "rows drawn beside the tab").toBeGreaterThan(0);
         expect(beside.filter((row) => tab.reach.left - row.right < 4), `rows within 4px of the reach, which starts at x ${tab.reach.left}`).toEqual([]);
+        // Real touches: the open tab moves the picker out of the way and the restore tab brings it back.
+        await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
+        await expect(page.getByLabel(RESTORE), "a touch on the open tab peeks the picker").toBeVisible();
+        await page.waitForTimeout(500);
+        const restore = await probe(page, RESTORE);
+        expect(restore.reach.w, "the restore tab is hittable across its drawn box").toBeGreaterThanOrEqual(35);
+        await page.touchscreen.tap(restore.drawn.left + restore.drawn.w / 2, restore.drawn.top + restore.drawn.h / 2);
+        await expect(page.getByLabel(RESTORE), "a touch on the restore tab brings the picker back").toHaveCount(0);
+        await expect(dialog).toBeVisible();
         expect(panics, "the engine accepts the scene's state").toEqual([]);
       });
     }

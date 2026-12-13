@@ -176,13 +176,15 @@ export function ChoiceOverlay({
               adds inward when the card reaches the screen edge. Reserve the
               worst case (36 + 8) so edge-aligned interactive content (e.g. the
               rightmost color symbol) stays selectable instead of under the tab.
+              Below `lg` the tab also keeps inside the right safe-area inset, so the
+              reserve grows by it.
               The footer takes the same reserve on a narrow, short screen, where it
               stacks full-width buttons that can sit level with the tab. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={contentRef}
               className={`thin-scrollbar flex min-h-0 flex-1 flex-col overflow-y-auto pl-2 pt-3 pb-2 lg:pl-5 lg:pt-5 lg:pb-5 ${
-                peek ? "pr-11 lg:pr-12" : "pr-2 lg:pr-5"
+                peek ? "pr-[calc(2.75rem_+_env(safe-area-inset-right,0px))] lg:pr-12" : "pr-2 lg:pr-5"
               }`}
             >
               {children}
