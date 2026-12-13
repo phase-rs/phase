@@ -31,7 +31,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number, oneRow = false) {
+function boardState(seats: number, oneRow = false, crowded = 0) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -45,6 +45,8 @@ function boardState(seats: number, oneRow = false) {
     add(bears, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
+    // Distinct names, so they stay separate cards instead of one group.
+    for (let extra = 0; extra < crowded; extra++) add({ ...needle, name: `${needle.name} ${extra}` }, seat, "Battlefield");
     if (!oneRow) {
       if (seat === 0) add(sorin, seat, "Battlefield");
       add(commander, seat, "Command");
@@ -67,7 +69,7 @@ function boardState(seats: number, oneRow = false) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1 } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0 } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -90,7 +92,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -149,6 +151,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     // the bottom action buttons. The phase tray must clear the hand too.
     trayHandOverlaps: overlaps(trays, hand),
     actionHandOverlaps: overlaps(controls, hand),
+    // The viewer's plate and phase chips float over the rows.
+    plateOverlaps: overlaps(visible("[data-player-hud-anchor] :is(button, [data-hud-plate])"), cards),
     // Everything the rail draws, not just its buttons: status line, hand badge and panel.
     railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
       "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
@@ -255,9 +259,20 @@ for (const [width, height] of [
         // Premise: the cards are on the board to be covered.
         await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
         await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
+        await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
       }
       // Something in the rail restyling itself every frame costs no re-measurement of the rows.
       await page.waitForTimeout(1500);
+      // And at rest the reservation holds still: nothing it moves changes what it measured.
+      expect(await page.evaluate(async () => {
+        const seen = new Set<string>();
+        for (let step = 0; step < 30; step += 1) {
+          await new Promise(requestAnimationFrame);
+          seen.add(Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] :is([data-rail-yield], [data-player-hud-anchor])"),
+            (element) => element.getAttribute("style")).join("|"));
+        }
+        return seen.size;
+      })).toBe(1);
       expect(await page.evaluate(async () => {
         const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] [data-rail-yield]"));
         let measured = 0;
@@ -273,6 +288,19 @@ for (const [width, height] of [
         return { rows: rows.length > 0, measured };
       })).toEqual({ rows: true, measured: 0 });
     });
+  });
+}
+
+for (const [name, width, height, options] of [
+  ["a saved 2× rail on a short landscape screen", 844, 390, { railScale: 2 }],
+  ["a crowded support row", 1024, 768, { crowded: 10 }],
+] as const) {
+  test(`${name}: nothing in the action rail covers the player's cards`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop", options);
+    await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await geometry(page)).cards.length).toBeGreaterThan(3);
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   });
 }
 
@@ -335,6 +363,8 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   });
   await dragRail(-46, -65);
   await expect.poll(translation).toEqual([-46, -65]);
+  // The board makes room where the player put the rail.
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   await dragRail(46, 65);
   await expect.poll(translation).toEqual([0, 0]);
   await page.keyboard.press("Escape");

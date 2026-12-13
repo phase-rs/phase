@@ -456,7 +456,7 @@ export function PlayerArea({
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
   // The action rail docks over the viewer's board: its rows lay out beside it.
-  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState));
+  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
 
   if (!gameState) return null;
 
@@ -748,7 +748,7 @@ export function PlayerArea({
       // it stops short of half, so the phase row stays inside the left edge.
       // Opponent HUDs keep the board centre.
       style={mode === "full"
-        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))))" }
+        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))", marginTop: "var(--rail-drop, 0px)" }
         : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
