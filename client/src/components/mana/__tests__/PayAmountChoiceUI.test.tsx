@@ -122,6 +122,31 @@ describe("PayAmountChoiceUI — sanitized amount entry", () => {
     cleanup();
   });
 
+  it("distinguishes announcing X = 0 from withdrawing a turn-up", () => {
+    const { dispatch } = renderPrompt(
+      buildPayAmountChoiceWaitingFor({
+        data: {
+          player: 0,
+          resource: {
+            type: "ManaGeneric",
+            data: {
+              base_cost: { type: "Cost", shards: ["X", "Black", "Black"], generic: 0 },
+              composition: "ConcretizeX",
+              turn_face_up: { object_id: 1, incarnation: 1 },
+            },
+          },
+          min: 0,
+          max: 1,
+          source_id: 1,
+        },
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm X = 0" }));
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "SubmitPayAmount", data: { amount: 0 } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(dispatch).toHaveBeenLastCalledWith({ type: "CancelCast" });
+  });
+
   it("announces X within the engine's tap count bound", () => {
     const { dispatch } = renderPrompt(
       buildPayAmountChoiceWaitingFor({

@@ -2982,6 +2982,7 @@ fn mana_ability_x_announcement(
                 PayableResource::Mana {
                     base_cost: mana_leg.clone(),
                     composition: ManaAmountComposition::ConcretizeX,
+                    turn_face_up: None,
                 },
                 mana_leg_x_cap(state, pending, mana_leg),
             ),

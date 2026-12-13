@@ -25649,13 +25649,10 @@ one on the bottom of your library.";
             }
         }
 
-        /// R5d. A pre-cast responder whose only other action is turning a face-down Bane of the
-        /// Living ("Morph {X}{B}{B} ...") face up with {B}{B}{B} floating is issued no Shorten and
-        /// accepts. The wire action `TurnFaceUp` carries X, and the published priority choices
-        /// omit flips that require the player to choose X (CR 107.3d). The public breakpoint
-        /// stays issued.
+        /// R5d. Bane of the Living ("Morph {X}{B}{B}") alone makes Shorten
+        /// available. Force that branch, then ask the AI for both decisions.
         #[test]
-        fn an_x_morph_only_precast_responder_is_issued_no_shorten_and_accepts() {
+        fn an_x_morph_only_precast_responder_can_shorten_and_finish_the_flip() {
             use engine::types::identifiers::ObjectId;
             use engine::types::mana::{ManaType, ManaUnit};
 
@@ -25697,17 +25694,40 @@ one on the bottom of your library.";
                 epoch,
                 response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
             };
-            // Reach guards: the board is the one described, and the reducer refuses the Shorten.
-            assert!(state.objects[&bane].face_down);
-            assert_eq!(state.players[1].mana_pool.total(), 3);
-            assert!(apply(&mut state.clone(), P1, shorten).is_err());
-            assert_eq!(contract_actions(state, P1), vec![accept.clone()]);
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
             for seed in 0..3 {
-                assert_eq!(
-                    answer(state, AiDifficulty::Medium, seed),
-                    Some(accept.clone()),
-                    "seed {seed}"
-                );
+                let action = answer(state, AiDifficulty::Medium, seed).expect("shortcut reply");
+                assert!(action == accept || action == shorten);
+            }
+            let mut boundary = state.clone();
+            apply(&mut boundary, P1, shorten).expect("Bane alone permits Shorten");
+            apply(&mut boundary, PlayerId(2), accept).expect("P2 accepts");
+            let flip = GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            };
+            assert_eq!(contract_actions(&boundary, P1), vec![flip.clone()]);
+            for seed in 0..3 {
+                let mut committed = boundary.clone();
+                let open = answer(&committed, AiDifficulty::Medium, seed).expect("a non-pass");
+                assert_eq!(open, flip);
+                apply(&mut committed, P1, open).unwrap();
+                let amounts = contract_actions(&committed, P1);
+                assert_eq!(amounts.len(), 2, "never offer a cancellation loop");
+                for amount in 0..=1 {
+                    assert!(amounts.contains(&GameAction::SubmitPayAmount { amount }));
+                }
+                let choice = answer(&committed, AiDifficulty::Medium, seed).expect("choose X");
+                let GameAction::SubmitPayAmount { amount } = choice else {
+                    panic!("the AI must answer the number prompt");
+                };
+                apply(&mut committed, P1, choice).expect("the announced amount is payable");
+                assert!(!committed.objects[&bane].face_down);
+                assert_eq!(committed.players[1].mana_pool.total(), 1 - amount as usize);
+                apply(&mut committed, P1, GameAction::PassPriority).expect("the flip committed");
             }
         }
 

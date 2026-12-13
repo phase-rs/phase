@@ -444,21 +444,19 @@ pub enum GameAction {
     ///
     /// CR 107.3d: "If a cost associated with a special action, such as a suspend cost or a
     /// morph cost, has an {X} or an X in it, the value of X is chosen by the player taking
-    /// the special action **immediately before they pay that cost**." Because the rules put
-    /// that choice inside the action itself — with no pause between choosing and paying —
-    /// X rides on the action rather than on a `WaitingFor` round-trip (which would model a
-    /// window the rules do not have).
+    /// the special action **immediately before they pay that cost**." `None` (explicit
+    /// null on the wire) requests a private announcement. Answering commits and pays
+    /// in one step, just like submitting an already chosen `Some(x)` directly.
     ///
-    /// `x` is ignored when the turn-face-up cost has no `{X}` (it must then be 0). For a cost
+    /// `x` must be `Some(0)` when the turn-face-up cost has no `{X}`. For a cost
     /// that does have one, `x` is the announced value bound by CR 702.37f (morph) /
     /// CR 702.168e (disguise): "other abilities of that permanent may also refer to X."
     ///
-    /// `#[serde(default)]`: a client that omits the field announces **X = 0**, which is a legal
-    /// choice under CR 107.3d — never an error.
+    /// A client that omits the field still announces **X = 0**.
     TurnFaceUp {
         object_id: ObjectId,
-        #[serde(default)]
-        x: u32,
+        #[serde(default = "default_turn_face_up_x")]
+        x: Option<u32>,
     },
     SubmitSideboard {
         main: Vec<DeckCardCount>,
@@ -1971,6 +1969,10 @@ impl DebugAction {
     }
 }
 
+fn default_turn_face_up_x() -> Option<u32> {
+    Some(0)
+}
+
 /// Serde default for `GameAction::ChooseManaColor::count` — a single activation
 /// when the field is absent (every pre-batch client/serialized action).
 fn default_one() -> u32 {
@@ -2941,7 +2943,7 @@ mod tests {
             (
                 GameAction::TurnFaceUp {
                     object_id: oid,
-                    x: 0,
+                    x: Some(0),
                 },
                 Some(oid),
             ),

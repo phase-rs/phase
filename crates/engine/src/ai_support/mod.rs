@@ -1826,12 +1826,8 @@ pub fn has_different_priority_choice(at: &GameState, seat: PlayerId) -> bool {
 /// (including a hand- or graveyard-zone mana ability), or any activatable mana ability on the board
 /// map, is a different game choice (CR 732.1: "either taking an action or passing priority";
 /// CR 605.3a and CR 117.1d: a player may activate a mana ability whenever they have priority).
-/// Undoing a mana tap is a takeback, not counted here. A turn-face-up whose cost needs a chosen X
-/// is not counted: no listed action or typed choice announces that X (the generator omits it
-/// because the player supplies X), so a human playing from the offered actions has no way to make
-/// that choice, and a Shorten resting on it alone would strand them. The wire action's `x` defaults
-/// to 0 only for a client that submits `TurnFaceUp` unprompted. The pre-cast path's
-/// `names_a_different_choice` asks this.
+/// Undoing a mana tap is a takeback, not counted here. A payable turn-up counts with
+/// or without X: the player can announce X through the offered action (CR 107.3d).
 pub fn has_different_game_choice(at: &GameState, seat: PlayerId) -> bool {
     has_different_choice(at, seat, ChoiceReading::EveryLegalAction)
 }
@@ -2659,6 +2655,12 @@ pub fn legal_actions_full(state: &GameState) -> LegalActionsFull {
             target_selection_actions_without_simulation(state)
                 .unwrap_or_else(|| flat_priority_actions_with_probe(state, priority_probe))
         };
+
+    // Withdrawal is a human escape, not a tactical answer: offering it to
+    // search would permit an endless open/cancel cycle at a shortened place.
+    if state.waiting_for.is_turn_face_up_announcement() {
+        actions.push(GameAction::CancelCast);
+    }
 
     // This preference-setting action is intentionally excluded from AI candidate
     // generation: it changes future prompt behavior rather than making a tactical
@@ -3868,7 +3870,7 @@ mod tests {
             GameAction::PassPriority,
             GameAction::TurnFaceUp {
                 object_id: ObjectId(999),
-                x: 0,
+                x: Some(0),
             },
         ]
     }

@@ -3934,7 +3934,7 @@ export type GameAction =
   | { type: "SaddleMount"; data: { mount_id: ObjectId; creature_ids: ObjectId[] } }
   | { type: "Transform"; data: { object_id: ObjectId } }
   | { type: "PlayFaceDown"; data: { object_id: ObjectId; card_id: CardId } }
-  | { type: "TurnFaceUp"; data: { object_id: ObjectId } }
+  | { type: "TurnFaceUp"; data: { object_id: ObjectId; x?: number | null } }
   | { type: "SubmitSideboard"; data: { main: DeckCardCount[]; sideboard: DeckCardCount[] } }
   | { type: "ChoosePlayDraw"; data: { play_first: boolean } }
   | { type: "ChooseStartingPlayer"; data: { player: PlayerId } }
@@ -4095,7 +4095,11 @@ export type PayableResource =
   // repeated the chosen number of times). The "ManaGeneric" tag is legacy-frozen.
   | {
       type: "ManaGeneric";
-      data: { base_cost: ManaCost; composition?: "ConcretizeX" | "PerUnit" };
+      data: {
+        base_cost: ManaCost;
+        composition?: "ConcretizeX" | "PerUnit";
+        turn_face_up?: ObjectIncarnationRef;
+      };
     }
   | { type: "Counters" }
   | { type: "Speed" }

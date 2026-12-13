@@ -478,7 +478,7 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
         },
         PriorityAnnouncement::TurnFaceUp(announcement) => GameAction::TurnFaceUp {
             object_id: announcement.object_id(&_access),
-            x: 0,
+            x: Some(0),
         },
         PriorityAnnouncement::CompanionToHand(_) => GameAction::CompanionToHand,
         PriorityAnnouncement::EndContinuousEffect(announcement) => {
@@ -14545,6 +14545,7 @@ fn apply_action(
         // an activation that was never accepted; its mana-undo window was left
         // intact and must survive the reversal.
         GameAction::CancelCast if activation_cost_still_open(state, &state.waiting_for) => {}
+        GameAction::CancelCast if state.waiting_for.is_turn_face_up_announcement() => {}
         // CR 602.2b + CR 605.3b: withdrawing a mana ability at its payment window ends
         // neither the play it was paying for nor the mana abilities already resolved.
         GameAction::CancelCast
@@ -14868,14 +14869,12 @@ fn apply_non_priority_pass_action(
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
     let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
-    let turn_up_payment =
-        matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
+    let face_up_payment_before =
+        state.waiting_for.is_turn_face_up_announcement() || state.has_turn_face_up_payment();
+    let turn_up_payment = matches!(action, GameAction::TurnFaceUp { .. }) || face_up_payment_before;
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
     let cancelled_casts_before = state.cancelled_casts.clone();
-    // CR 116.2b + CR 702.37e: a turn-face-up payment (a special action's cost
-    // prompt) was open when this action began.
-    let face_up_payment_before = state.has_turn_face_up_payment();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -19127,6 +19126,12 @@ fn apply_non_priority_pass_action(
                 }
             }
         }
+        // CR 107.3d: no announcement or payment has been committed yet.
+        (WaitingFor::PayAmountChoice { player, .. }, GameAction::CancelCast)
+            if input_wait.is_turn_face_up_announcement() =>
+        {
+            WaitingFor::Priority { player: *player }
+        }
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
             let action_event_start = events.len();
@@ -19199,13 +19204,16 @@ fn apply_non_priority_pass_action(
             // legality, the CR 106.6 spend-restricted payment, CR 107.3d's X
             // announcement and the flip — belongs to one authority, shared with the
             // CR 616.1 resume that finishes a payment whose mana source paused.
-            super::morph::handle_turn_face_up(
-                state,
-                team_priority_acting,
-                object_id,
-                x,
-                &mut events,
-            )?
+            match x {
+                None => super::morph::begin_turn_face_up(state, team_priority_acting, object_id)?,
+                Some(x) => super::morph::handle_turn_face_up(
+                    state,
+                    team_priority_acting,
+                    object_id,
+                    x,
+                    &mut events,
+                )?,
+            }
         }
         (
             WaitingFor::TriggerTargetSelection {
@@ -20126,6 +20134,7 @@ fn apply_non_priority_pass_action(
             || matches!(action_for_divergence, GameAction::CancelCast),
         open_after: waiting_for.has_pending_cast()
             || waiting_for.chooses_play_before_announcement()
+            || waiting_for.is_turn_face_up_announcement()
             || state.has_turn_face_up_payment(),
     };
     let announcement_open_before = pre_action_play_window.chooses_play_before_announcement

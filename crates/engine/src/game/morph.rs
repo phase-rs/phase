@@ -5,7 +5,10 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CardType, CoreType};
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingCostMoveResume, TurnFaceUpMoveKind, WaitingFor};
+use crate::types::game_state::{
+    GameState, ManaAmountComposition, PayableResource, PendingCostMoveResume, TurnFaceUpMoveKind,
+    WaitingFor,
+};
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaCost;
@@ -100,7 +103,7 @@ pub(crate) fn turn_face_up_offer(
             )
             .then_some(())?;
             Some(if super::casting_costs::cost_has_x(&cost) {
-                TurnFaceUpOffer::RequiresChosenX
+                TurnFaceUpOffer::RequiresChosenX(cost)
             } else {
                 TurnFaceUpOffer::Ready
             })
@@ -130,13 +133,13 @@ pub(crate) fn turn_face_up_offer(
     }
 }
 
-/// The shape of an available turn-face-up action. `RequiresChosenX` carries no
-/// value on purpose: CR 107.3d says the player chooses X immediately before
+/// The shape of an available turn-face-up action. `RequiresChosenX` carries
+/// the reduced cost but no chosen value: CR 107.3d says the player chooses X immediately before
 /// paying, so neither the progress gate nor the offer list may guess one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnFaceUpOffer {
     Ready,
-    RequiresChosenX,
+    RequiresChosenX(ManaCost),
 }
 
 /// Enumerates the current holder's face-up special-action outcomes in
@@ -152,7 +155,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
         .copied()
         .filter_map(|object_id| {
             Some(match turn_face_up_offer(state, player, object_id)? {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -166,7 +169,7 @@ pub(in crate::game) fn priority_turn_face_up_candidates(
     for &object_id in &state.command_zone {
         if let Some(offer) = turn_face_up_offer(state, player, object_id) {
             candidates.push(match offer {
-                TurnFaceUpOffer::RequiresChosenX => PriorityTurnFaceUpCandidate::RequiresChosenX,
+                TurnFaceUpOffer::RequiresChosenX(_) => PriorityTurnFaceUpCandidate::RequiresChosenX,
                 TurnFaceUpOffer::Ready => PriorityTurnFaceUpCandidate::Ready(
                     PriorityTurnFaceUpAnnouncement::new(object_id),
                 ),
@@ -586,6 +589,37 @@ pub(crate) fn turn_face_up_prepare(
         .ok_or_else(|| {
             EngineError::InvalidAction("Card cannot be turned face up (no morph cost)".to_string())
         })
+}
+
+/// CR 107.3d + CR 702.37e / CR 702.168d: request X privately, without
+/// paying or revealing the permanent. The answer takes the special action.
+pub(super) fn begin_turn_face_up(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+) -> Result<WaitingFor, EngineError> {
+    let Some(TurnFaceUpOffer::RequiresChosenX(base_cost)) =
+        turn_face_up_offer(state, player, object_id)
+    else {
+        return Err(EngineError::InvalidAction(
+            "No payable turn-face-up X cost".to_string(),
+        ));
+    };
+    Ok(WaitingFor::PayAmountChoice {
+        player,
+        min: 0,
+        max: super::casting_costs::max_x_value(state, player, &base_cost, None),
+        resource: PayableResource::Mana {
+            base_cost,
+            composition: ManaAmountComposition::ConcretizeX,
+            turn_face_up: Some(ObjectIncarnationRef::from_object(
+                &state.objects[&object_id],
+            )),
+        },
+        accumulated: 0,
+        source_id: object_id,
+        pending_mana_ability: None,
+    })
 }
 
 /// CR 116.2b + CR 702.37e / CR 702.168d / CR 701.40b: take the turn-face-up

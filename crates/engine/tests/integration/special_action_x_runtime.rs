@@ -138,7 +138,10 @@ fn play_face_down(runner: &mut engine::game::scenario::GameRunner, card: ObjectI
 /// resulting trigger (including its target selection) to resolution.
 fn turn_face_up_for_x(runner: &mut engine::game::scenario::GameRunner, card: ObjectId, x: u32) {
     runner
-        .act(GameAction::TurnFaceUp { object_id: card, x })
+        .act(GameAction::TurnFaceUp {
+            object_id: card,
+            x: Some(x),
+        })
         .expect("turn face up for the announced X");
     drain_trigger_targets(runner);
     runner.advance_until_stack_empty();
@@ -171,6 +174,136 @@ fn drain_trigger_targets(runner: &mut engine::game::scenario::GameRunner) {
             _ => break,
         }
     }
+}
+
+/// CR 107.3d: offer the choice even when only zero is payable. Each X
+/// shard consumes the same announced value, including for disguise.
+#[test]
+fn offered_turn_up_bounds_repeated_x_and_disguise_and_pays_the_chosen_cost() {
+    use engine::types::game_state::{ManaAmountComposition, PayableResource};
+
+    for (name, text, power, toughness, color, mana, max) in [
+        (
+            "Warbreak Trumpeter",
+            WARBREAK_TRUMPETER,
+            1,
+            1,
+            ManaType::Red,
+            1,
+            0,
+        ),
+        (
+            "Warbreak Trumpeter",
+            WARBREAK_TRUMPETER,
+            1,
+            1,
+            ManaType::Red,
+            5,
+            2,
+        ),
+        (
+            "Aurelia's Vindicator",
+            AURELIAS_VINDICATOR,
+            4,
+            2,
+            ManaType::White,
+            6,
+            2,
+        ),
+    ] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let card = scenario
+            .add_creature_to_hand_from_oracle(P0, name, power, toughness, text)
+            .id();
+        scenario.add_creature(P1, "Doomed Traveler", 1, 1);
+        scenario.add_creature(P1, "Grizzly Bears", 2, 2);
+        let mut runner = scenario.build();
+        play_face_down(&mut runner, card);
+        add_mana(&mut runner, color, mana);
+        let (flat, _, grouped) = engine::ai_support::legal_actions_for_viewer(runner.state(), P0);
+        let action = GameAction::TurnFaceUp {
+            object_id: card,
+            x: None,
+        };
+        assert!(flat.contains(&action) && grouped[&card].contains(&action));
+        let wire = serde_json::to_value(&action).unwrap();
+        assert_eq!(wire["data"].get("x"), Some(&serde_json::Value::Null));
+        runner.act(serde_json::from_value(wire).unwrap()).unwrap();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::PayAmountChoice {
+                resource: PayableResource::Mana {
+                    composition: ManaAmountComposition::ConcretizeX,
+                    ..
+                },
+                min: 0,
+                max: bound,
+                source_id,
+                ..
+            } if bound == max && source_id == card
+        ));
+        assert_eq!(pool_total(&runner), mana);
+        runner
+            .act(GameAction::SubmitPayAmount { amount: max })
+            .unwrap();
+        assert_eq!(pool_total(&runner), 0);
+        assert!(!runner.state().objects[&card].face_down);
+        drain_trigger_targets(&mut runner);
+        runner.advance_until_stack_empty();
+        if color == ManaType::Red {
+            assert_eq!(named_on_battlefield(&runner, "Goblin").len(), max as usize);
+        } else {
+            assert_eq!(zone_size(&runner, Zone::Exile), max as usize);
+        }
+    }
+}
+
+/// CR 724.5 + CR 724.5a: the controller answers for the active player,
+/// using only the active player's mana.
+#[test]
+fn controlled_turn_up_uses_the_controllers_answer_and_the_permanent_controllers_pool() {
+    use engine::game::engine::apply;
+    use engine::game::filter_state_for_viewer;
+    use engine::game::interaction::{
+        bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+    };
+    use engine::types::interaction::{
+        InteractionResponse, InteractionSessionId, InteractionSubmission,
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario
+        .add_creature_to_hand_from_oracle(P0, "Bane of the Living", 4, 3, BANE_OF_THE_LIVING)
+        .id();
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    add_mana(&mut runner, ManaType::Black, 3);
+    let state = runner.state_mut();
+    state.turn_decision_controller = Some(P1);
+    state.priority_player = P1;
+    bind_interaction_authority(state, InteractionSessionId("controlled-turn-up".into())).unwrap();
+    let flip = GameAction::TurnFaceUp {
+        object_id: bane,
+        x: None,
+    };
+    assert!(engine::ai_support::legal_actions_for_viewer(state, P1)
+        .0
+        .contains(&flip));
+    apply(state, P1, flip).unwrap();
+    let filtered = filter_state_for_viewer(state, P1);
+    let view = derive_viewer_interaction(state, &filtered, P1);
+    let answer = InteractionSubmission {
+        interaction_id: view.opportunities[0].interaction_id.clone(),
+        response: InteractionResponse::Number { value: 1 },
+    };
+    assert!(submit_interaction(state, P0, answer.clone()).is_err());
+    submit_interaction(state, P1, answer).expect("the controller announces X");
+    assert!(!state.objects[&bane].face_down);
+    assert_eq!(state.players[0].mana_pool.total(), 0);
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(state.priority_player, P1);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -345,7 +478,7 @@ fn turn_face_up_rejects_an_unpayable_announced_x() {
 
     let result = runner.act(GameAction::TurnFaceUp {
         object_id: trumpeter,
-        x: 3,
+        x: Some(3),
     });
     assert!(
         result.is_err(),
@@ -388,12 +521,19 @@ fn turn_face_up_for_x_zero_announces_a_real_zero() {
     add_mana(&mut runner, ManaType::Red, 12);
     let before = pool_total(&runner);
 
-    runner
-        .act(GameAction::TurnFaceUp {
+    let omitted: GameAction = serde_json::from_value(serde_json::json!({
+        "type": "TurnFaceUp",
+        "data": { "object_id": trumpeter },
+    }))
+    .unwrap();
+    assert_eq!(
+        omitted,
+        GameAction::TurnFaceUp {
             object_id: trumpeter,
-            x: 0,
-        })
-        .expect("X=0 is a legal announcement (CR 107.3d)");
+            x: Some(0),
+        }
+    );
+    runner.act(omitted).expect("omitted X still commits X = 0");
 
     let spent = before - pool_total(&runner);
     assert_eq!(
@@ -454,7 +594,7 @@ fn no_x_morph_flip_publishes_nothing_and_still_turns_face_up() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: hydra,
-            x: 0,
+            x: Some(0),
         })
         .expect("a no-X morph flips with X=0");
     runner.advance_until_stack_empty();
@@ -505,7 +645,7 @@ fn turn_face_up_rejects_a_nonzero_x_on_a_cost_with_no_x() {
 
     let result = runner.act(GameAction::TurnFaceUp {
         object_id: hydra,
-        x: 4,
+        x: Some(4),
     });
     assert!(
         result.is_err(),

@@ -1973,7 +1973,7 @@ fn a_cancelled_turn_face_up_payment_leaves_the_shortened_shortcut_unpassable() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         })
         .expect("P1 starts turning the seer face up");
     assert!(
@@ -2005,7 +2005,7 @@ fn a_cancelled_turn_face_up_payment_leaves_the_shortened_shortcut_unpassable() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         })
         .expect("P1 turns the seer face up again");
     runner
@@ -3004,7 +3004,7 @@ fn float_black_with_dark_ritual(
             seat,
             GameAction::TurnFaceUp {
                 object_id: face_down,
-                x: 0,
+                x: Some(0),
             },
         )
         .expect("reach guard: with {B}{B}{B} floating, the face-down permanent can turn face up for X = 0");
@@ -3310,64 +3310,199 @@ fn precast_shorten_is_admitted_exactly_where_an_off_battlefield_mana_ability_is_
     }
 }
 
-/// CR 107.3d + CR 702.37e + CR 732.2b: a responder whose only other action is turning a face-down
+/// CR 107.3d + CR 702.37e + CR 733.2c: a responder whose only other action is turning a face-down
 /// Bane of the Living ("Morph {X}{B}{B} (You may cast this card face down as a 2/2 creature for
 /// {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, all
-/// creatures get -X/-X until end of turn.") face up. The X of that cost is the player's to choose
-/// immediately before paying, and no listed action or typed choice announces it, so the flip is not
-/// a choice a human playing from the offered actions can make (a raw `TurnFaceUp` submitted
-/// unprompted takes X = 0): a Shorten that rests on it alone would strand a human at a priority
-/// they may not pass (CR 732.2c). The board is a real one: the
-/// responder resolved Dark Ritual ("Add {B}{B}{B}.") in the same main phase, holds nothing, and
-/// every land is tapped, and a reach guard shows the flip is a legal special action there for
-/// X = 0. REFUSED row: the Shorten is refused with the no-different-choice reason, the answer
-/// stays open, Accept is available, and the typed projection and the flat list offer no Shorten.
-/// ADMITTED row: the same board with one untapped Swamp ("({T}: Add {B}.)"): Shorten is accepted,
-/// the human taps the Swamp, and then the pass is accepted. Admitting the flip alone (counting
-/// the X-morph in the reading) flips the REFUSED row; dropping the land half flips the ADMITTED one.
+/// creatures get -X/-X until end of turn.") face up. Starting and withdrawing the
+/// announcement are not the different choice; paying and turning it face up are.
 #[test]
-fn precast_shorten_does_not_count_an_x_morph_flip_alone_and_counts_a_land_beside_it() {
+fn precast_shorten_with_only_a_payable_x_morph_requires_the_completed_flip() {
+    use engine::game::interaction::{
+        derive_viewer_interaction, interaction_action_id, submit_interaction,
+    };
+    use engine::types::interaction::{
+        InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
+        InteractionResponseSpec, InteractionSubmission,
+    };
+
+    let opportunity = |state: &GameState| {
+        let filtered = filter_state_for_viewer(state, P1);
+        let mut view = derive_viewer_interaction(state, &filtered, P1);
+        assert!(view.can_submit);
+        assert_eq!(view.opportunities.len(), 1);
+        view.opportunities.pop().unwrap()
+    };
+    let choose = |runner: &mut GameRunner, action: GameAction| {
+        let offered = opportunity(runner.state());
+        let choices = match offered.response {
+            InteractionOpportunityResponse::ExactChoices { choices } => choices,
+            InteractionOpportunityResponse::Schema { candidates, .. } => candidates,
+        };
+        let id = interaction_action_id(&action);
+        let choice = choices
+            .iter()
+            .find(|choice| {
+                choice.surfaces.iter().any(|surface| {
+                    matches!(surface, InteractionPresentationSurface::Action {
+                        action_id: Some(candidate), ..
+                    } if *candidate == id)
+                })
+            })
+            .unwrap_or_else(|| panic!("missing typed choice for {action:?}"));
+        submit_interaction(
+            runner.state_mut(),
+            P1,
+            InteractionSubmission {
+                interaction_id: offered.interaction_id,
+                response: InteractionResponse::Choose {
+                    choice_id: choice.id.clone(),
+                },
+            },
+        )
+        .unwrap_or_else(|error| panic!("submit {action:?}: {error:?}"));
+    };
+
     for seats in [2u8, 3, 4] {
-        // REFUSED: floating mana and a face-down Bane, nothing else.
         let context = format!("{seats} seats, Bane of the Living with only floating mana");
-        let (mut runner, chain) = setup_bane_board(seats, false, "precast-bane-refused");
+        let (mut runner, chain) = setup_bane_board(seats, false, "precast-bane");
         let epoch = cast_to_offer(&mut runner, chain);
         let breakpoint = respond_up_to(&mut runner, epoch, P1);
         let bane = battlefield_object_named(&runner, P1, "Bane of the Living");
-        assert!(runner.state().objects[&bane].face_down, "{context}");
-        assert_eq!(pool_total_of(runner.state(), P1), 3, "{context}");
-        let (flat, _, _) = engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
-        assert_eq!(
-            untapped_swamps_of(runner.state(), P1),
-            0,
-            "{context}: reach guard: no untapped land"
-        );
+        assert_eq!(untapped_swamps_of(runner.state(), P1), 0);
+        assert!(runner.state().players[1].hand.is_empty());
         let shorten = shorten_action(epoch, breakpoint);
-        assert!(!flat.contains(&shorten), "{context}: the flat list");
+        assert!(projection_offers_shorten(runner.state(), P1));
         assert!(
-            !projection_offers_shorten(runner.state(), P1),
-            "{context}: the projection offers no Shorten"
+            engine::ai_support::legal_actions_for_viewer(runner.state(), P1)
+                .0
+                .contains(&shorten)
         );
-        let before = runner.state().waiting_for.clone();
-        assert_refused_for_no_different_choice(runner.act(shorten), &context);
+        choose(&mut runner, shorten);
+        settle_later_responders(&mut runner, epoch, P1, &context);
+        let flip = GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        };
+        let passes = runner.state().priority_passes.clone();
+        for cancel in [true, false] {
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P1 }
+            );
+            assert_eq!(runner.state().priority_passes, passes);
+            assert!(runner.act(GameAction::PassPriority).is_err(), "{context}");
+            let (flat, _, grouped) =
+                engine::ai_support::legal_actions_for_viewer(runner.state(), P1);
+            assert!(!flat.contains(&GameAction::PassPriority));
+            assert!(flat.contains(&flip) && grouped[&bane].contains(&flip));
+            assert!(engine::ai_support::has_different_priority_choice(
+                runner.state(),
+                P1
+            ));
+            choose(&mut runner, flip.clone());
+            assert_eq!(runner.state().priority_player, P1);
+            assert_eq!(runner.state().priority_passes, passes);
+            assert!(runner.state().objects[&bane].face_down);
+            assert_eq!(pool_total_of(runner.state(), P1), 3);
+            assert_eq!(runner.state().stack.len(), 2);
+            let prompt = opportunity(runner.state());
+            assert!(matches!(
+                prompt.response,
+                InteractionOpportunityResponse::Schema {
+                    spec: InteractionResponseSpec::Number { min: 0, max: 1, .. },
+                    ..
+                }
+            ));
+            for viewer in (0..seats).map(PlayerId).filter(|seat| *seat != P1) {
+                let state = runner.state();
+                let filtered = filter_state_for_viewer(state, viewer);
+                assert_eq!(filtered.waiting_for, WaitingFor::Priority { player: P1 });
+                let view = derive_viewer_interaction(state, &filtered, viewer);
+                assert!(!view.can_submit && view.opportunities.is_empty());
+                let (flat, _, grouped) =
+                    engine::ai_support::legal_actions_for_viewer(state, viewer);
+                assert!(flat.is_empty() && grouped.is_empty());
+            }
+            if cancel {
+                choose(&mut runner, GameAction::CancelCast);
+                assert!(runner.state().objects[&bane].face_down);
+                assert_eq!(pool_total_of(runner.state(), P1), 3);
+                continue;
+            }
+            let answer = |value| InteractionSubmission {
+                interaction_id: prompt.interaction_id.clone(),
+                response: InteractionResponse::Number { value },
+            };
+            assert!(submit_interaction(runner.state_mut(), P1, answer(2)).is_err());
+            assert!(runner
+                .act(GameAction::SubmitPayAmount { amount: 2 })
+                .is_err());
+            assert!(runner.state().objects[&bane].face_down);
+            assert_eq!(pool_total_of(runner.state(), P1), 3);
+            submit_interaction(runner.state_mut(), P1, answer(1)).expect("announce X = 1");
+        }
+        assert_eq!(pool_total_of(runner.state(), P1), 0);
+        assert!(!runner.state().objects[&bane].face_down);
+        assert_eq!(
+            runner.state().stack.len(),
+            3,
+            "Bane triggered above magecraft"
+        );
         assert_eq!(
             runner.state().waiting_for,
-            before,
-            "{context}: the answer stays open"
+            WaitingFor::Priority { player: P1 }
         );
+        // CR 117.3c + CR 117.4: the flip is an action, so the prefix's passes no longer count.
+        assert!(runner.state().priority_passes.is_empty(), "{seats} seats");
+        runner
+            .act(GameAction::PassPriority)
+            .expect("the flip discharged the requirement");
+        assert_eq!(
+            runner.state().stack.len(),
+            3,
+            "{seats} seats: one pass resolves nothing"
+        );
+        pass_until(&mut runner, |state| state.stack.len() == 2);
+        let object = &runner.state().objects[&bane];
+        assert_eq!((object.power, object.toughness), (Some(3), Some(2)));
+        let apprentice = battlefield_object_named(&runner, P0, "Witherbloom Apprentice");
+        let object = &runner.state().objects[&apprentice];
+        assert_eq!((object.power, object.toughness), (Some(1), Some(1)));
+    }
+}
+
+/// CR 118.3: even X = 0 requires both black mana. Compare with the paid
+/// board above and keep the independent land response available beside it.
+#[test]
+fn precast_shorten_refuses_an_unpayable_x_morph_and_allows_a_land_beside_a_payable_one() {
+    for seats in [2u8, 3, 4] {
+        let (mut runner, chain) = setup_stash(
+            seats,
+            P1,
+            Stash {
+                card: Some(("Bane of the Living", Zone::Battlefield)),
+                ..NO_STASH
+            },
+            "precast-bane-refused",
+        );
+        let bane = battlefield_object_named(&runner, P1, "Bane of the Living");
+        turn_face_down(&mut runner, bane);
+        let epoch = cast_to_offer(&mut runner, chain);
+        let breakpoint = respond_up_to(&mut runner, epoch, P1);
+        assert_eq!(pool_total_of(runner.state(), P1), 0);
+        let shorten = shorten_action(epoch, breakpoint);
+        assert!(!projection_offers_shorten(runner.state(), P1));
         assert!(
-            precast_exact_choices(runner.state(), P1)
-                .1
-                .iter()
-                .any(|(_, response)| *response
-                    == engine::types::interaction::InteractionShortcutResponseCode::Accept),
-            "{context}: Accept stays offered"
+            !engine::ai_support::legal_actions_for_viewer(runner.state(), P1)
+                .0
+                .contains(&shorten)
         );
+        assert_refused_for_no_different_choice(runner.act(shorten), "unpayable Bane");
         runner
             .act(accept_action(epoch))
-            .expect("accepting stays available");
+            .expect("Accept stays available");
 
-        // ADMITTED: the same board plus one untapped Swamp.
+        // ADMITTED: Dark Ritual resolved and one Swamp is still untapped.
         let context = format!("{seats} seats, Bane of the Living with floating mana and a Swamp");
         let (mut runner, chain) = setup_bane_board(seats, true, "precast-bane-admitted");
         let epoch = cast_to_offer(&mut runner, chain);
@@ -3402,12 +3537,9 @@ fn precast_shorten_does_not_count_an_x_morph_flip_alone_and_counts_a_land_beside
     }
 }
 
-/// CR 732.2b + hidden information: boards that differ only in a card the responder holds face down
-/// in its hand, or in whether its Bane of the Living ("Morph {X}{B}{B} ...") has an untapped Swamp
-/// ("({T}: Add {B}.)") beside it, decide whether a Shorten is admitted; every other seat's view of
-/// the response window, its typed projection and its legal actions are identical across the boards.
-/// The first pair differs in a hidden card (Elvish Spirit Guide, "Exile this card from your hand:
-/// Add {G}.", against an empty hand).
+/// A hidden hand card can decide admission. A payable face-down Bane of the Living
+/// ("Morph {X}{B}{B}") now suffices with or without a spare Swamp. None of the
+/// responder's choices is exposed through another seat's view of the window.
 #[test]
 fn precast_a_hidden_off_battlefield_mana_ability_is_not_visible_to_any_other_seat() {
     for seats in [2u8, 3, 4] {
@@ -3448,7 +3580,7 @@ fn precast_a_hidden_off_battlefield_mana_ability_is_not_visible_to_any_other_sea
             "{seats} seats"
         );
         assert!(
-            !projection_offers_shorten(no_land.state(), responder),
+            projection_offers_shorten(no_land.state(), responder),
             "{seats} seats"
         );
         assert_other_seats_see_the_same_window(&land, &no_land, seats, responder);

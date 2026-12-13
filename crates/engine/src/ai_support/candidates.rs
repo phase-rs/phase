@@ -4338,7 +4338,12 @@ fn semantic_candidate_actions_with_probe(
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
     // single offer site.
-    if allows_cancel_cast && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. }) {
+    // An X turn-up can always be completed for zero. Withdrawal is only
+    // offered to humans (legal_actions_full), never as a search alternative.
+    if allows_cancel_cast
+        && !state.waiting_for.is_turn_face_up_announcement()
+        && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. })
+    {
         if let Some(player) = state.waiting_for.acting_player() {
             actions.push(candidate(
                 GameAction::CancelCast,
@@ -5156,22 +5161,17 @@ pub(crate) fn priority_actions_with_probe(
         if !object.face_down || object.controller != player {
             continue;
         }
-        match crate::game::morph::turn_face_up_offer(state, player, object_id) {
-            Some(crate::game::morph::TurnFaceUpOffer::Ready) => {
-                actions.push(candidate(
-                    GameAction::TurnFaceUp { object_id, x: 0 },
-                    TacticalClass::Ability,
-                    Some(player),
-                ));
-            }
-            // CR 107.3d: the player chooses X immediately before paying, so a
-            // flat action list has no value to offer. Announcing one here would
-            // be the engine choosing for them. Stated rather than silently
-            // dropped: Warbreak Trumpeter, Bane of the Living and Aurelia's
-            // Vindicator stay unofferable until the client can announce an X for
-            // a special action.
-            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX) | None => {}
-        }
+        let x = match crate::game::morph::turn_face_up_offer(state, player, object_id) {
+            Some(crate::game::morph::TurnFaceUpOffer::Ready) => Some(0),
+            // CR 107.3d: offer the announcement, not a value chosen for the player.
+            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX(_)) => None,
+            None => continue,
+        };
+        actions.push(candidate(
+            GameAction::TurnFaceUp { object_id, x },
+            TacticalClass::Ability,
+            Some(player),
+        ));
     }
 
     // CR 702.106c / CR 116.2j / CR 905.4a: turning a face-down hidden agenda conspiracy in
@@ -5182,7 +5182,10 @@ pub(crate) fn priority_actions_with_probe(
             crate::game::morph::turn_face_up_offer(state, player, object_id)
         {
             actions.push(candidate(
-                GameAction::TurnFaceUp { object_id, x: 0 },
+                GameAction::TurnFaceUp {
+                    object_id,
+                    x: Some(0),
+                },
                 TacticalClass::Ability,
                 Some(player),
             ));

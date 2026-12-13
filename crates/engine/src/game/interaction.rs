@@ -6853,7 +6853,11 @@ fn project_action_payload(
                 )
             }
         }
-        GameAction::TurnFaceUp { x, .. } => push_value_surface(surfaces, InteractionRoleCode::X, x),
+        GameAction::TurnFaceUp { x, .. } => {
+            if let Some(x) = x {
+                push_value_surface(surfaces, InteractionRoleCode::X, x);
+            }
+        }
         GameAction::SubmitSideboard { main, sideboard } => {
             for card in main {
                 push_value_surface(
@@ -8283,6 +8287,22 @@ fn combat_relation_constraints(
         .collect()
 }
 
+fn cancel_choice(interaction_id: &InteractionId) -> InteractionChoice {
+    InteractionChoice {
+        id: interaction_choice_id(interaction_id, 'e', 0),
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            },
+            InteractionPresentationSurface::Action {
+                code: InteractionActionCode::CancelCast,
+                action_id: Some(interaction_action_id(&GameAction::CancelCast)),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
+}
+
 fn mana_group_choices(
     interaction_id: &InteractionId,
     projection: &ManaGroupProjection,
@@ -8329,19 +8349,7 @@ fn mana_group_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -8381,19 +8389,7 @@ fn mode_sequence_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -9514,7 +9510,12 @@ fn opportunity_for_slot(
                             max: projection.max,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: Vec::new(),
+                        candidates: filtered_state
+                            .waiting_for
+                            .is_turn_face_up_announcement()
+                            .then(|| cancel_choice(&slot.interaction_id))
+                            .into_iter()
+                            .collect(),
                     },
                     surfaces: vec![
                         InteractionPresentationSurface::Summary {
@@ -9912,7 +9913,15 @@ pub fn derive_viewer_interaction(
     if !can_submit {
         return finalize_viewer_interaction(
             ViewerInteraction {
-                waiting_for_kind: kind,
+                // CR 708.5: a turn-up announcement is private, so its kind is too.
+                waiting_for_kind: if authoritative_state
+                    .waiting_for
+                    .is_turn_face_up_announcement()
+                {
+                    waiting_for_kind(&filtered_state.waiting_for)
+                } else {
+                    kind
+                },
                 authorized_submitters: authorized_submitters
                     .into_iter()
                     .map(|player| player.0)
@@ -12446,6 +12455,12 @@ fn materialize_response(
             let projection = number_projection(&filtered_state.waiting_for)
                 .filter(|projection| projection.action == expected_action)
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            if filtered_state.waiting_for.is_turn_face_up_announcement()
+                && matches!(response, InteractionResponse::Choose { choice_id }
+                    if *choice_id == interaction_choice_id(interaction_id, 'e', 0))
+            {
+                return Ok((GameAction::CancelCast, InteractionProgress::default()));
+            }
             return materialize_number_response(projection, response);
         }
         HumanResponseModel::LoopShortcut => {
