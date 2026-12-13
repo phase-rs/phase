@@ -524,68 +524,110 @@ fn turn_face_up_x_prompt_is_withdrawn_when_the_chooser_loses_control() {
     assert_eq!(runner.state().players[2].mana_pool.total(), 3);
 }
 
-/// CR 800.4a + CR 118.3: Urborg leaves with its owner, so an Island stops making
-/// black mana while another player is choosing X. The prompt stays when the turn-up
-/// is still payable (the Island pays the generic X) and is withdrawn when it is not.
+/// The chooser and maximum of the pending turn-up X prompt for `source`.
+fn turn_up_prompt(
+    state: &engine::types::game_state::GameState,
+    source: ObjectId,
+) -> Option<(engine::types::player::PlayerId, u32)> {
+    use engine::types::game_state::{ManaAmountComposition, PayableResource};
+
+    match &state.waiting_for {
+        WaitingFor::PayAmountChoice {
+            player,
+            max,
+            source_id,
+            resource:
+                PayableResource::Mana {
+                    composition: ManaAmountComposition::ConcretizeX,
+                    turn_face_up: Some(_),
+                    ..
+                },
+            ..
+        } if *source_id == source => Some((*player, *max)),
+        _ => None,
+    }
+}
+
+/// CR 800.4a + CR 118.3: the stolen Swamp leaves with its owner while another
+/// player is choosing X. The turn-up is still payable, so the prompt stays with
+/// the maximum the surviving mana allows.
 #[test]
-fn turn_face_up_x_prompt_follows_the_mana_a_departure_leaves() {
+fn turn_face_up_x_prompt_lowers_its_maximum_when_a_departure_takes_a_land() {
     use engine::game::engine::apply;
     use engine::game::scenario_db::GameScenarioDbExt;
-    use engine::types::game_state::PayableResource;
 
     let db = crate::support::shared_card_db().expect("integration card fixture");
-    for (floating, islands, offered, left) in [(2, 1, 1, Some(1)), (0, 2, 0, None)] {
-        let mut scenario = GameScenario::new_n_player(3, 42);
-        scenario.at_phase(Phase::PreCombatMain);
-        let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
-        scenario.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
-        for _ in 0..islands {
-            scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
-        }
-        let mut runner = scenario.build();
-        play_face_down(&mut runner, bane);
-        add_mana(&mut runner, ManaType::Black, floating);
-        runner
-            .act(GameAction::TurnFaceUp {
-                object_id: bane,
-                x: None,
-            })
-            .expect("open the morph X prompt");
-        let maximum = |state: &engine::types::game_state::GameState| match &state.waiting_for {
-            WaitingFor::PayAmountChoice {
-                player,
-                max,
-                resource: PayableResource::Mana { .. },
-                ..
-            } => Some((*player, *max)),
-            _ => None,
-        };
-        assert_eq!(maximum(runner.state()), Some((P0, offered)));
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    let confiscate = scenario.add_real_card(P0, "Confiscate", Zone::Hand, db);
+    let swamp = scenario.add_real_card(P1, "Swamp", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    add_mana(&mut runner, ManaType::Blue, 6);
+    runner.cast(confiscate).target_object(swamp).resolve();
+    assert_eq!(runner.state().objects[&swamp].controller, P0);
+    add_mana(&mut runner, ManaType::Black, 2);
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("open the morph X prompt");
+    assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 1)));
 
-        apply(
-            runner.state_mut(),
-            P1,
-            GameAction::Concede { player_id: P1 },
-        )
-        .expect("Urborg's owner concedes");
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    )
+    .expect("the Swamp's owner concedes");
 
-        match left {
-            Some(max) => {
-                assert_eq!(maximum(runner.state()), Some((P0, max)));
-                runner
-                    .act(GameAction::SubmitPayAmount { amount: max })
-                    .expect("the offered amount is payable");
-                assert!(!runner.state().objects[&bane].face_down);
-            }
-            None => {
-                assert_eq!(
-                    runner.state().waiting_for,
-                    WaitingFor::Priority { player: P0 }
-                );
-                assert!(runner.state().objects[&bane].face_down);
-            }
-        }
+    assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 0)));
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 0 })
+        .expect("the offered amount is payable");
+    assert!(!runner.state().objects[&bane].face_down);
+}
+
+/// CR 800.4a + CR 118.3: Urborg leaves with its owner, so the Islands stop making
+/// black mana while another player is choosing X. Not even X = 0 is payable, so
+/// the prompt is withdrawn.
+#[test]
+fn turn_face_up_x_prompt_is_withdrawn_when_a_departure_takes_the_black_mana() {
+    use engine::game::engine::apply;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("integration card fixture");
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let bane = scenario.add_real_card(P0, "Bane of the Living", Zone::Hand, db);
+    scenario.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db);
     }
+    let mut runner = scenario.build();
+    play_face_down(&mut runner, bane);
+    runner
+        .act(GameAction::TurnFaceUp {
+            object_id: bane,
+            x: None,
+        })
+        .expect("open the morph X prompt");
+    assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 0)));
+
+    apply(
+        runner.state_mut(),
+        P1,
+        GameAction::Concede { player_id: P1 },
+    )
+    .expect("Urborg's owner concedes");
+
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    );
+    assert!(runner.state().objects[&bane].face_down);
 }
 
 /// CR 708.5: the non-controller's interaction view must not advertise a
