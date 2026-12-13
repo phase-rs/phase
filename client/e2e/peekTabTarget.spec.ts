@@ -299,6 +299,21 @@ const TABLETS = [
 // Both are `lg` or wider, so the `lg` overrides are what run there; the mouse case below `lg` is
 // the single 744px describe that follows.
 const MICE = [{ width: 1024, height: 768 }, { width: 1920, height: 1080 }];
+// On a narrow, short screen a choice's footer stacks full-width buttons that can sit level with the
+// open tab, so it keeps the same room clear of it as the body does.
+test.describe("coarse 568x320 choice footer", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+
+  test("ends short of the open tab's touch area", async ({ page }) => {
+    const panics = await load(page, named40);
+    const tab = await probe(page, PEEK);
+    const contentRight = await page.getByTestId("choice-footer").evaluate((el) =>
+      el.getBoundingClientRect().right - parseFloat(getComputedStyle(el).paddingRight));
+    expect(contentRight, "the footer's buttons cannot reach under the tab").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
 const PHONES = [
   { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 812, height: 375 }, { width: 568, height: 320 },
 ];

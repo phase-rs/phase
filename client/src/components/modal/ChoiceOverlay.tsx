@@ -175,7 +175,9 @@ export function ChoiceOverlay({
               less the 12px it hangs into any gutter, and the 8px its touch box
               adds inward when the card reaches the screen edge. Reserve the
               worst case (36 + 8) so edge-aligned interactive content (e.g. the
-              rightmost color symbol) stays selectable instead of under the tab. */}
+              rightmost color symbol) stays selectable instead of under the tab.
+              The footer takes the same reserve on a narrow, short screen, where it
+              stacks full-width buttons that can sit level with the tab. */}
           <div className="relative flex min-h-0 flex-1 flex-col">
             <div
               ref={contentRef}
@@ -188,7 +190,12 @@ export function ChoiceOverlay({
             <ScrollEdgeFades {...scrollEdges} />
           </div>
           {footer && (
-            <div className="shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2">
+            <div
+              data-testid="choice-footer"
+              className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2${
+                peek ? " max-sm:[@media(max-height:499px)]:pr-11" : ""
+              }`}
+            >
               {footer}
             </div>
           )}
