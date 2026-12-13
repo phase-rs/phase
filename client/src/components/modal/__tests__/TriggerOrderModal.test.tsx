@@ -53,7 +53,7 @@ describe("TriggerOrderModal", () => {
 
     render(<TriggerOrderModal />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Move Dina later" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Dina at position 1 later" }));
 
     useGameStore.setState({
       waitingFor: orderTriggersPrompt(["Soul Warden", "Ajani's Pridemate"]),
@@ -82,9 +82,34 @@ describe("TriggerOrderModal", () => {
     render(<TriggerOrderModal />);
 
     expect(screen.getByText("Île", { exact: true })).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Drag Île to reorder" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Move Île earlier" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "Move Île later" })).toBeEnabled();
+    expect(screen.getByRole("img", { name: "Drag Île at position 1 to reorder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move Île at position 1 earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Île at position 1 later" })).toBeEnabled();
+  });
+
+  it("distinguishes controls for two triggers from the same source", () => {
+    useGameStore.setState({
+      waitingFor: {
+        type: "OrderTriggers",
+        data: {
+          player: 0,
+          triggers: ["Gain 1 life.", "Draw a card."].map((description) => ({
+            source_id: 1,
+            source_name: "Island",
+            description,
+          })),
+        },
+      },
+      dispatch: vi.fn().mockResolvedValue([]),
+    });
+
+    render(<TriggerOrderModal />);
+
+    for (const position of [1, 2]) {
+      expect(screen.getByRole("img", { name: `Drag Île at position ${position} to reorder` })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: `Move Île at position ${position} earlier` })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: `Move Île at position ${position} later` })).toBeInTheDocument();
+    }
   });
 
   it("renders mana symbols in trigger descriptions", () => {

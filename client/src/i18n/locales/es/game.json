@@ -2682,9 +2682,7 @@
     "appliedEarlier": "Aplicado antes",
     "appliedLater": "Aplicado después",
     "composesNote": "Todos los efectos se aplican: el orden cambia cómo se combinan.",
-    "moveUpNamed": "Mover {{name}} antes",
-    "moveDownNamed": "Mover {{name}} después",
-    "dragHandleNamed": "Arrastra {{name}} para reordenar",
+    "dragHandleAtPosition": "Arrastra {{card}} en la posición {{position}} para reordenar",
     "positionAnnounce": "Posición {{position}} de {{total}}"
   },
   "retargetChoice": {

@@ -73,6 +73,7 @@ export function ReorderRow({
   // An accessible name cannot hold the mana symbols `RichLabel` draws, so the
   // row's controls name it in the same flattened text.
   const spokenLabel = flattenRichLabel(label);
+  const positionLabel = { card: spokenLabel, position: position + 1 };
   return (
     <Reorder.Item
       as="li"
@@ -97,7 +98,7 @@ export function ReorderRow({
           the row. */}
       <span
         role="img"
-        aria-label={t("replacement.dragHandleNamed", { name: spokenLabel })}
+        aria-label={t("replacement.dragHandleAtPosition", positionLabel)}
         onPointerDown={(event) => {
           dragControls.start(event);
           // The drag owns this press, so it stops here, as ColumnEdgeHandle's
@@ -125,7 +126,7 @@ export function ReorderRow({
       <div className="flex flex-col gap-1">
         <button
           type="button"
-          aria-label={t("replacement.moveUpNamed", { name: spokenLabel })}
+          aria-label={t("cardChoice.reorder.moveEarlier", positionLabel)}
           disabled={position === 0}
           onClick={() => move(position - 1)}
           className="min-h-11 min-w-11 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
@@ -134,7 +135,7 @@ export function ReorderRow({
         </button>
         <button
           type="button"
-          aria-label={t("replacement.moveDownNamed", { name: spokenLabel })}
+          aria-label={t("cardChoice.reorder.moveLater", positionLabel)}
           disabled={position === total - 1}
           onClick={() => move(position + 1)}
           className="min-h-11 min-w-11 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"

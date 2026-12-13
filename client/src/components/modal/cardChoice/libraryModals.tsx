@@ -668,18 +668,15 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const placesOnTop = data.kept_destination === "Library";
   const showsReorderTitle = placesOnTop && data.rest_destination === "Library"
     && data.keep_count === data.cards.length;
-  const keepCount = placesOnTop && !isUpTo
-    ? Math.min(data.keep_count, selectableSet.size)
-    : data.keep_count;
 
   const toggleSelect = useCallback(
     (id: ObjectId) => {
       setSelected((prev) => {
         if (prev.includes(id)) return prev.filter((selectedId) => selectedId !== id);
-        return prev.length < keepCount ? [...prev, id] : prev;
+        return prev.length < data.keep_count ? [...prev, id] : prev;
       });
     },
-    [keepCount],
+    [data.keep_count],
   );
 
   const handleConfirm = useCallback(() => {
@@ -702,7 +699,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 
   const isReady = isUpTo
     ? selected.length <= data.keep_count
-    : selected.length === keepCount;
+    : selected.length === data.keep_count;
 
   const destLabel =
     placesOnTop
@@ -721,15 +718,15 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const subtitle = isUpTo
     ? budget != null
       ? t("cardChoice.dig.subtitleManaValueUpTo", {
-        count: keepCount,
+        count: data.keep_count,
         value: budget,
         destination: destLabel,
       })
-      : t("cardChoice.dig.subtitleUpTo", { count: keepCount, destination: destLabel })
-    : t("cardChoice.dig.subtitleExact", { count: keepCount, destination: destLabel });
+      : t("cardChoice.dig.subtitleUpTo", { count: data.keep_count, destination: destLabel })
+    : t("cardChoice.dig.subtitleExact", { count: data.keep_count, destination: destLabel });
   const confirmLabel = t(
     showsReorderTitle ? "cardChoice.buttons.confirmOrder" : "cardChoice.buttons.confirmCount",
-    { selected: selected.length, count: keepCount },
+    { selected: selected.length, count: data.keep_count },
   );
 
   return (

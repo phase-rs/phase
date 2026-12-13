@@ -644,6 +644,10 @@ describe("new card placement strips", () => {
     expect(within(first).getByText("2")).toBeInTheDocument();
     expect(within(second).getByText("1")).toBeInTheDocument();
     const confirm = screen.getByRole("button", { name: /confirm order/i });
+    if ("selectable_cards" in overrides) {
+      expect(confirm).toBeDisabled();
+      return;
+    }
     expect(confirm).toBeEnabled();
     fireEvent.click(confirm);
     expect(dispatchMock).toHaveBeenLastCalledWith({
@@ -674,7 +678,7 @@ describe("new card placement strips", () => {
     expect(row.style.touchAction).toBe("auto");
     await pointerPress(row, "touch");
     expect(dragStartMock).not.toHaveBeenCalled();
-    await pointerPress(within(row).getByRole("img", { name: "Drag Lightning Bolt to reorder" }), "touch");
+    await pointerPress(within(row).getByRole("img", { name: "Drag Lightning Bolt at position 1 to reorder" }), "touch");
     expect(dragStartMock).toHaveBeenCalledTimes(1);
   });
 
@@ -724,7 +728,7 @@ describe("vertical ordering prompt controls", () => {
     const row = screen.getAllByRole("listitem")[0];
     await pointerPress(row, "touch", "y");
     expect(dragStartMock).not.toHaveBeenCalled();
-    const grip = within(row).getByRole("img", { name: `Drag ${label} to reorder` });
+    const grip = within(row).getByRole("img", { name: `Drag ${label} at position 1 to reorder` });
     expect(grip).toHaveClass("touch-none");
     await pointerPress(grip, "touch", "y");
     expect(dragStartMock).toHaveBeenCalledTimes(1);
@@ -738,7 +742,7 @@ describe("vertical ordering prompt controls", () => {
     proposeOrder([1, 0]);
     expect(screen.getAllByRole("listitem")[1]).toBe(row);
     submit([1, 0]);
-    const move = within(row).getByRole("button", { name: `Move ${label} earlier` });
+    const move = within(row).getByRole("button", { name: `Move ${label} at position 2 earlier` });
     move.focus();
     fireEvent.click(move);
     expect(move).toBeDisabled();

@@ -98,7 +98,7 @@ export function ReorderCardItem({
         {gripOnly && canDrag && (
           <span
             role="img"
-            aria-label={t("replacement.dragHandleNamed", { name: cardName })}
+            aria-label={t("replacement.dragHandleAtPosition", { card: cardName, position: index + 1 })}
             className="flex h-11 min-w-11 cursor-grab touch-none select-none items-center justify-center rounded bg-slate-700/80 text-lg text-white active:cursor-grabbing"
             onPointerDown={(event) => {
               event.stopPropagation();

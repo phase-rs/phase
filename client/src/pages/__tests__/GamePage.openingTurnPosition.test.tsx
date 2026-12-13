@@ -684,9 +684,12 @@ describe("GamePage opening turn position", () => {
       expect(useUiStore.getState().selectedCardIds).toEqual([105]);
 
       fireEvent.click(openingCards()[6]);
+      expect(useUiStore.getState().selectedCardIds).toEqual([105, 106]);
       // The same id is now selected again, but the old drag was for a different occurrence.
       act(() => staleDrag!([106, 105]));
+      const callsBeforeConfirm = dispatchMock.mock.calls.length;
       fireEvent.click(screen.getByRole("button", { name: "Confirm Selection" }));
+      expect(dispatchMock).toHaveBeenCalledTimes(callsBeforeConfirm + 1);
       expect(dispatchMock).toHaveBeenLastCalledWith({ type: "SelectCards", data: { cards: [105, 106] } });
       fireEvent.click(openingCards()[6]);
       fireEvent.click(openingCards()[0]);

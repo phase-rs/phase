@@ -608,19 +608,19 @@ test("a trigger grip reorders stack placement and an endpoint move retains keybo
   await page.keyboard.press("f");
   const first = page.getByRole("listitem").filter({ hasText: "Gain 1 life" });
   const second = page.getByRole("listitem").filter({ hasText: "Draw a card" });
-  const down = first.getByRole("button", { name: "Move Island later" });
+  const down = first.getByRole("button", { name: "Move Island at position 1 later" });
   await tabTo(page, down);
   await page.keyboard.press("ArrowDown");
-  await expect(down).toBeDisabled();
+  await expect(first.getByRole("button", { name: "Move Island at position 2 later" })).toBeDisabled();
   await expect(first).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(down).toBeEnabled();
   await expect(first).toBeFocused();
 
-  const island = first.getByRole("img", { name: "Drag Island to reorder" });
-  const mountain = second.getByRole("img", { name: "Drag Mountain to reorder" });
+  const island = first.getByRole("img", { name: "Drag Island at position 1 to reorder" });
+  const mountain = second.getByRole("img", { name: "Drag Mountain at position 2 to reorder" });
   await dragGrip(page, mountain, island, "y");
-  await expect(second.getByRole("button", { name: "Move Mountain earlier" })).toBeDisabled();
+  await expect(second.getByRole("button", { name: "Move Mountain at position 1 earlier" })).toBeDisabled();
   await page.getByRole("button", { name: "Confirm Order" }).click();
   await expect.poll(async () => (await readSavedState(page)).stack.map((entry) => entry.source_id))
     .toEqual([11, 10]);
@@ -655,8 +655,8 @@ test("a mulligan grip moves the selected cards in the order saved at the library
   const strip = prompt.getByRole("region", { name: "Placement order" });
   await dragGrip(
     page,
-    strip.getByRole("img", { name: "Drag Mountain to reorder" }),
-    strip.getByRole("img", { name: "Drag Island to reorder" }),
+    strip.getByRole("img", { name: "Drag Mountain at position 2 to reorder" }),
+    strip.getByRole("img", { name: "Drag Island at position 1 to reorder" }),
     "x",
   );
   await expect(strip.getByRole("button", { name: "Move Mountain at position 1 earlier" })).toBeDisabled();
@@ -730,8 +730,8 @@ test.describe("grip-only placement on touch screens", () => {
       await expect.poll(offset).toBeGreaterThan(start + 20);
       expect(await arrangement()).toEqual(["Island", "Mountain", "Forest", "Plains"]);
 
-      const forest = region.getByRole("img", { name: "Drag Forest to reorder" });
-      const plains = region.getByRole("img", { name: "Drag Plains to reorder" });
+      const forest = region.getByRole("img", { name: "Drag Forest at position 3 to reorder" });
+      const plains = region.getByRole("img", { name: "Drag Plains at position 4 to reorder" });
       await forest.scrollIntoViewIfNeeded();
       await plains.scrollIntoViewIfNeeded();
       const [from, to] = await Promise.all([plains.boundingBox(), forest.boundingBox()]);

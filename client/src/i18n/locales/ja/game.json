@@ -2723,9 +2723,7 @@
     "appliedEarlier": "先に適用",
     "appliedLater": "後に適用",
     "composesNote": "すべての効果が適用され、順序によって組み合わせ方が変わります。",
-    "moveUpNamed": "{{name}}を前へ移動",
-    "moveDownNamed": "{{name}}を後へ移動",
-    "dragHandleNamed": "{{name}}をドラッグして並べ替え",
+    "dragHandleAtPosition": "位置{{position}}の{{card}}をドラッグして並べ替え",
     "positionAnnounce": "{{total}}個中{{position}}番目"
   },
   "retargetChoice": {
