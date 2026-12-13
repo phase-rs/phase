@@ -75,18 +75,20 @@ type Preferences = ExtractState<typeof usePreferencesStore>;
 /** Only local track inputs. The pane observer handles the actual effect of
  * grid bands and docks; moving a widget alone costs no DOM reads or refits. */
 function affectsSeat(content: HTMLElement, next: Preferences, prev: Preferences): boolean {
-  if (next.cardSize !== prev.cardSize || next.battlefieldCardDisplay !== prev.battlefieldCardDisplay
-    || next.showKeywordStrip !== prev.showKeywordStrip) {
-    return content.querySelector("[data-permanent-card]") !== null;
-  }
-  if (next.tapRotation !== prev.tapRotation && content.querySelector("[data-tap-angle]")) return true;
+  // Always-collapse creates a summary even in a previously empty lane.
+  if ((next.collapseLands === "on") !== (prev.collapseLands === "on")
+    || (next.collapseSupport === "on") !== (prev.collapseSupport === "on")) return true;
+  // Tap room can outlive the tapped pose (and its data-tap-angle).
+  if ((next.cardSize !== prev.cardSize || next.battlefieldCardDisplay !== prev.battlefieldCardDisplay
+    || next.showKeywordStrip !== prev.showKeywordStrip || next.tapRotation !== prev.tapRotation)
+    && content.querySelector("[data-permanent-card]")) return true;
   if (next.commandZoneDisplay !== prev.commandZoneDisplay && content.querySelector("[data-command-dock]")) return true;
   const a = next.flexLayout;
   const b = prev.flexLayout;
   const order = a.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
   const before = b.middleRowOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
   const tracksChanged = (a.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO) !== (b.landSupportRatio ?? DEFAULT_LAND_SUPPORT_RATIO)
-    || (order !== before && order.some((cell, index) => cell !== before[index]));
+    || order.length !== before.length || (order !== before && order.some((cell, index) => cell !== before[index]));
   const lands = tracksChanged || next.collapseLands !== prev.collapseLands
     || (a.cellAlign?.lands ?? DEFAULT_CELL_ALIGN.lands) !== (b.cellAlign?.lands ?? DEFAULT_CELL_ALIGN.lands);
   const support = tracksChanged || next.collapseSupport !== prev.collapseSupport
@@ -196,6 +198,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       origin: PressIdentity | undefined;
       pressed: Element | null;
       released: boolean;
+      rejected?: boolean;
     };
     const gestures = new Set<Gesture>();
     // The gesture each pointer is in, as its events arrive; they are replayed later.
@@ -239,24 +242,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       gesture.pressed?.dispatchEvent(cancelOf(gesture));
       replaying = false;
     };
-    // A press that lands on the live control (it takes pointer capture) ends past the copy: the window sees its release.
-    const onWindowEnd = (event: PointerEvent) => {
-      const gesture = replaying ? undefined : gestureOf(event);
-      if (!gesture) return;
-      // Nothing is pressed yet: the press is still queued, and so is calling it off, ahead of any press that follows.
-      if (!settled) {
-        current.delete(gesture.id);
-        queue.push({ event: cancelOf(gesture), gesture });
-        return;
-      }
-      const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
-      if (own && event.type === "pointerup") gesture.released = true;
-      else {
-        end(gesture);
-        if (!own) cancelPress(gesture);
-      }
-      rearm();
-    };
+    let liveEvents: AbortController | undefined;
     // Tab moves focus to a control that must be the one on screen; an activation key goes to the focused control, likewise.
     const onKey = (event: KeyboardEvent) => {
       if (!cover || !["Enter", " ", "Tab"].includes(event.key)) return;
@@ -266,8 +252,8 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
     };
     const release = () => {
       window.removeEventListener("keydown", onKey, true);
-      window.removeEventListener("pointerup", onWindowEnd);
-      window.removeEventListener("pointercancel", onWindowEnd);
+      liveEvents?.abort();
+      liveEvents = undefined;
       gestures.clear();
       current.clear();
       queue.length = 0;
@@ -341,7 +327,7 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
       let arming = false;
       const replay = (event: MouseEvent, gesture?: Gesture) => {
         // A rejected down invalidates its entire queue, not the other fingers.
-        if (!gesture || !gestures.has(gesture)) return;
+        if (!gesture || gesture.rejected || !gestures.has(gesture)) return;
         // The whole picture is out of the hit test, whatever its descendants say about pointer events.
         held.style.display = "none";
         const hit = document.elementFromPoint(event.clientX, event.clientY);
@@ -409,8 +395,40 @@ export function useFitSeatZoom(contentRef: RefObject<HTMLDivElement | null>, ena
         if (settled) replay(mouse, gesture);
         else queue.push({ event: mouse, gesture });
       };
-      window.addEventListener("pointerup", onWindowEnd);
-      window.addEventListener("pointercancel", onWindowEnd);
+      // A live control can take pointer capture during replay. Intercept
+      // its native release *before* its handlers, and validate the click
+      // independently: the prompt can change between those two events.
+      const onWindowEnd = (event: MouseEvent) => {
+        if (replaying || (event.target instanceof Node && held.contains(event.target))) return;
+        const gesture = gestureOf(event);
+        if (!gesture) return;
+        const own = gesture.pressed !== null && reaches(event.target, gesture.pressed);
+        if (event.type === "click" && (!own || !gesture.released)) return;
+        if (!settled) {
+          current.delete(gesture.id);
+          queue.push({ event: cancelOf(gesture), gesture });
+          return;
+        }
+        if (own && event.type !== "pointercancel"
+          && (gesture.rejected || !stillCurrent(gesture, event.target instanceof Element ? event.target : null))) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          if (!gesture.rejected) cancelPress(gesture);
+          // A cancelled pointerup alone doesn't suppress a browser click.
+          gesture.rejected = true;
+        }
+        if (own && event.type === "pointerup") gesture.released = true;
+        else {
+          end(gesture);
+          if (!own) cancelPress(gesture);
+        }
+        rearm();
+      };
+      liveEvents = new AbortController();
+      const options = { capture: true, signal: liveEvents.signal };
+      window.addEventListener("pointerup", onWindowEnd, options);
+      window.addEventListener("pointercancel", onWindowEnd, options);
+      window.addEventListener("click", onWindowEnd, options);
       for (const type of ["pointerdown", "pointermove", "pointerup", "pointercancel", "click", "contextmenu", "mousedown"]) {
         // The compatibility mouse events are dropped; the pointer events carry the gesture.
         held.addEventListener(type, type === "mousedown" ? (event) => event.preventDefault() : route);

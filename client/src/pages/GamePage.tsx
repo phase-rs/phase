@@ -1358,6 +1358,7 @@ function GamePageContent({
   const [playerHudElement, setPlayerHudElement] = useState<HTMLDivElement | null>(null);
   const [sideControlsHost, setSideControlsHost] = useState<HTMLDivElement | null>(null);
   const railMaxScale = plan.railScale;
+  const railGap = isCompactHeight ? 6 : 12;
   const playerHud = useMemo(
     () => <PlayerHud ref={setPlayerHudElement} sideControlsHost={sideControlsHost} railMaxScale={railMaxScale} />,
     [sideControlsHost, railMaxScale],
@@ -2013,7 +2014,7 @@ function GamePageContent({
           className={`absolute z-[34] flex items-center ${plan.railScroll ? "flex-col-reverse overflow-y-auto overscroll-contain thin-scrollbar" : "pointer-events-none flex-col justify-end"}`}
           style={{
             left: rail.x, width: rail.width, bottom: 0, height: rail.height + plan.railRunway,
-            paddingBlock: isCompactHeight ? 6 : 12,
+            paddingBlock: railGap,
           }}
         >
       <DraggableWidget
@@ -2021,12 +2022,21 @@ function GamePageContent({
         flexZone="actionRail"
         scaleKey="actionRail"
         maxScale={railMaxScale}
+        // The reversed scrollport can reveal overflow above its start, not
+        // below it or to its left. Keep the scaled width and bottom edge in
+        // reach only while clipped; ordinary docks retain free placement.
+        offsetBounds={plan.railScroll ? {
+          left: plan.railInline * railMaxScale + railGap - rail.width,
+          right: railGap,
+          top: -plan.railRunway - railGap,
+          bottom: railGap,
+        } : undefined}
         resizeCorner="bl"
         className="pointer-events-none relative flex shrink-0 flex-col items-end gap-1.5 max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2 [&_button:enabled]:[pointer-events:var(--tap-through-events,auto)] [&_.group]:[pointer-events:var(--tap-through-events,auto)]"
         style={{
           width: plan.railInline,
           alignSelf: "flex-end",
-          marginRight: isCompactHeight ? 6 : 12,
+          marginRight: railGap,
           transformOrigin: "bottom right",
         }}
       >

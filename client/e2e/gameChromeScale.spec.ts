@@ -1847,14 +1847,59 @@ test("short landscape with the log open keeps a scrollable stack body and a reac
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
 });
 
+test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
+  await openCustomizeLayout(page);
+  const dock = page.locator("[data-action-dock]");
+  const rail = dock.locator('[data-flex-zone="actionRail"]');
+  const resolve = rail.getByRole("button", { name: "Resolve", exact: true });
+  const dragLeft = async () => {
+    await resolve.scrollIntoViewIfNeeded();
+    const box = (await resolve.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(20, box.y + box.height / 2, { steps: 12 });
+    await page.mouse.up();
+  };
+  const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
+  await dragLeft();
+  await expect.poll(left).toBeLessThan(-700);
+  await page.setViewportSize({ width: 1600, height: 375 });
+  await expect(dock).toHaveCSS("overflow-y", "auto");
+  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
+  await dragLeft();
+  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(dock).toHaveCSS("overflow-y", "auto");
+  await resolve.click({ trial: true });
+});
+
 test("automatic rail clears the board on load and resize; a deliberate drop can overlap it", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
   await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", logPanelLastChoice: "closed" });
   await expectRailOutsideBoard(page);
   for (const [width, height] of [[375, 812], [812, 375], [1600, 1200]]) {
     await page.setViewportSize({ width, height });
-    await expect.poll(() => page.locator("[data-board-grid]").evaluate((grid) => grid.clientWidth)).toBe(width);
-    await expectRailOutsideBoard(page);
+    // The grid can stretch before ResizeObserver commits its new tracks.
+    // Wait for the dock's computed right edge AND the new orientation's
+    // reservation, then measure clearance in that same layout.
+    await expect.poll(() => page.locator("[data-board-grid]").evaluate((grid, viewport) => {
+      const css = getComputedStyle(grid);
+      const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
+      const columns = css.gridTemplateColumns.split(" ").map(Number.parseFloat);
+      const dock = grid.querySelector("[data-action-dock]")!.getBoundingClientRect();
+      const frame = grid.getBoundingClientRect();
+      const board = grid.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+      const rail = grid.querySelector('[data-flex-zone="actionRail"]')!.getBoundingClientRect();
+      if (frame.width !== viewport.width || Math.abs(dock.right - frame.right) > 0.5) return false;
+      if (viewport.width < viewport.height) {
+        if (rows[4] <= 0 || Math.abs(rows[4] - dock.height) > 0.5) return false;
+      } else if (viewport.height < 500) {
+        if (rows[4] !== 0 || Math.abs(columns[2] - dock.width) > 0.5) return false;
+      } else if (rows[4] !== 0 || Math.abs(frame.height - grid.parentElement!.clientHeight) > 0.5) return false;
+      return Math.max(rail.left - board.right, board.left - rail.right, rail.top - board.bottom, board.top - rail.bottom) >= -0.5;
+    }, { width, height })).toBe(true);
   }
   await openCustomizeLayout(page);
   await dragIntoBattlefield(page);

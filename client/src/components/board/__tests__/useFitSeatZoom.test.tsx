@@ -93,6 +93,42 @@ describe("useFitSeatZoom", () => {
     }
   });
 
+  it.each(["empty lands", "empty support", "untapped reserve", "shorter row order"] as const)(
+    "reclaims room after a preference change affecting %s", async (change) => {
+      const initial = usePreferencesStore.getState();
+      const stored = localStorage.getItem("phase-preferences");
+      usePreferencesStore.setState({
+        collapseLands: "auto", collapseSupport: "auto", tapRotation: "mtga",
+        flexLayout: { ...initial.flexLayout, middleRowOrder: ["support", "lands", "command"] },
+      });
+      const view = render(<Seat strayLand />);
+      try {
+        const content = view.getByTestId("content");
+        const row = content.querySelector('[data-battlefield-row="lands"]')!;
+        // Keep a protruding card in the other lane; the empty lane has no
+        // row or summary until Always collapse creates the summary.
+        if (change === "empty lands") row.setAttribute("data-battlefield-row", "support");
+        await pass(5000);
+        expect(content.style.zoom).not.toBe("");
+        // The new track geometry fits. No card was added, removed or tapped.
+        row.firstElementChild!.setAttribute("data-rect", "0,100,50,50");
+        act(() => {
+          if (change === "empty lands") initial.setCollapseLands("on");
+          if (change === "empty support") initial.setCollapseSupport("on");
+          if (change === "untapped reserve") initial.setTapRotation("classic");
+          if (change === "shorter row order") initial.setFlexMiddleRowOrder(["support", "lands"]);
+        });
+        await pass(2000);
+        expect(content.style.zoom).toBe("");
+      } finally {
+        view.unmount();
+        usePreferencesStore.setState(initial, true);
+        if (stored === null) localStorage.removeItem("phase-preferences");
+        else localStorage.setItem("phase-preferences", stored);
+      }
+    },
+  );
+
   it("fits again when a card changes rows and the counts stay the same", async () => {
     const { container, getByTestId } = render(<Seat strayLand={false} />);
     await pass(5000);
@@ -271,11 +307,38 @@ describe("useFitSeatZoom", () => {
       vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : null));
       const picture = hold.querySelector("button")!;
       const touch = (type: string, pointerId: number) => picture.dispatchEvent(new Touch(type, { bubbles: true, cancelable: true, pointerId, clientX: 5, clientY: 5 }));
-      return { hold: () => view.container.querySelector("[data-seat-hold]"), seen, touch };
+      return { hold: () => view.container.querySelector("[data-seat-hold]"), live, seen, touch };
     };
     afterEach(() => {
       vi.unstubAllGlobals();
     });
+
+    it.each(["same", "seat", "object", "prompt", "prompt after up"] as const)(
+      "checks the captured pointer before native release and click: %s", async (change) => {
+        const { seen, live, touch, hold } = await setup();
+        const original = useGameStore.getState().waitingFor;
+        const swapPrompt = () => useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        try {
+          touch("pointerdown", 7);
+          await pass(60);
+          expect(seen).toEqual(["pointerdown:7"]);
+          // Capture sends these events to the live button, bypassing the copy.
+          if (change === "seat") live.closest("[data-play-surface]")!.setAttribute("data-play-surface", "1");
+          if (change === "object") live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "2");
+          if (change === "prompt") swapPrompt();
+          live.dispatchEvent(new Touch("pointerup", { pointerId: 7, bubbles: true, cancelable: true }));
+          if (change === "prompt after up") swapPrompt();
+          live.dispatchEvent(new Touch("click", { pointerId: 7, bubbles: true, cancelable: true }));
+          expect(seen).toEqual(change === "same" ? ["pointerdown:7", "pointerup:7", "click:7"]
+            : change === "prompt after up" ? ["pointerdown:7", "pointerup:7", "pointercancel:7"]
+            : ["pointerdown:7", "pointercancel:7"]);
+          await pass(110);
+          expect(hold()).toBeNull();
+        } finally {
+          useGameStore.setState({ waitingFor: original });
+        }
+      },
+    );
 
     it("gives the first touch its click after a second touch has come and gone", async () => {
       const { hold, seen, touch } = await setup();
