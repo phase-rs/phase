@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
+import { PERMANENT_SPRING, springPeakMultiplier } from "../src/components/board/permanentSpring.ts";
+
 // Tapped (tilted) permanents must stay inside their own row: no painted overlap with a neighbour, nothing outside the window, and every
 // land of a seat on one line (tapped or not). The stated exceptions wrap: two lines at phone-portrait widths, and the crowded split views listed at crowdedSplitLandLines, where a pane is too narrow for the lands side by side. Before the fix a row reserved nothing for the tilt: a 17-degree card paints about a tenth of
 // its width past its layout slot, past the 8px gap, into the next card and past the window's left edge (the viewer's own first land).
@@ -95,6 +97,7 @@ type Setup = {
   /** Creatures per seat (every second one tapped, a Thopter token among them). */
   creatures: number; /** Extra rows of trouble: a tapped melded card, a tapped identical-card group (staggered, or expanded by its control), two-headed giant, spells on the stack. */ extras?: { meld?: boolean; group?: "staggered" | "expanded"; /** Copies in that group (3). */ copies?: number; /** Cards have images. */ art?: boolean; twoHG?: boolean; stack?: boolean; commander?: boolean; battles?: number; /** Lands per seat beyond the three, each with its own counters so none pile up. */ moreLands?: number; /** Artifacts per seat beyond Sol Ring, likewise distinct. */ moreArtifacts?: number }; /** "alternate" (default): every second creature and the lands but one tapped; "none"/"all" for the reflow check. */ tapped?: "alternate" | "none" | "all"; /** Indices of the creatures (and only those; no land) that are tapped, instead of the mode. */ tappedCreatures?: number[]; /** Equipment attached to each seat's first creature. */ equipment?: number; cardSize?: "small" | "medium" | "large"; /** Real spring animation instead of reduced motion. */ motion?: boolean; log?: "open" | "closed";
   /** A seat whose first three creatures are attacking you (Serra Angel has vigilance, so it stays untapped). */ attackingSeat?: number;
+  /** The viewer's declare-attackers step: a click on a creature picks it and plays its lunge. */ declare?: boolean;
 };
 
 const creatureKeys: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise", "elvish mystic", "wall of omens", "goblin guide", "dark confidant", "stoneforge mystic", "noble hierarch", "wall of blossoms"];
@@ -114,7 +117,7 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat }: Setup) {
+function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatures, equipment = 0, extras = {}, attackingSeat, declare = false }: Setup) {
   const isTapped = (alternate: boolean) => (tappedCreatures ? false : mode === "all" ? true : mode === "none" ? false : alternate);
   const objects: ReturnType<typeof boardObject>[] = [];
   let nextId = 100;
@@ -189,6 +192,13 @@ function boardState({ seats, creatures, tapped: mode = "alternate", tappedCreatu
         damage_assignments: {}, first_strike_done: false, damage_step_index: null, pending_damage: [], regular_damage_done: false,
       },
     }),
+    ...(declare ? {
+      active_player: 0, phase: "DeclareAttackers",
+      waiting_for: { type: "DeclareAttackers", data: {
+        player: 0, valid_attacker_ids: objects.filter((object) => object.controller === 0 && object.card_types.core_types.includes("Creature")).map((object) => object.id),
+        valid_attack_targets: [{ type: "Player", data: 1 }],
+      } },
+    } : {}),
   };
 }
 
@@ -1497,7 +1507,7 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
       // The board settles as it mounts (rows measure, springs run): the seat is judged from the first settled frame.
       await page.waitForTimeout(2000);
       const attackerIds = [...Array(3).keys()].map((index) => String(boardState({ seats, layout, display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", attackingSeat }).combat!.attackers[index].object_id));
-      const seen = await page.evaluate(async ({ seat, attackerIds }) => {
+      const seen = await page.evaluate(async ({ seat, attackerIds, peak }) => {
         const area = document.querySelector<HTMLElement>(`[data-testid="player-area-${seat}"]`)!;
         const crossings: string[] = [];
         let corner = 0;
@@ -1552,7 +1562,10 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
         const toward = seat === 0 ? -1 : 1;
         for (const id of attackerIds) {
           const card = cards.find((entry) => entry.dataset.permanentCard === id);
-          if (!card) continue;
+          if (!card) {
+            short.push(`card ${id}: not on the board`);
+            continue;
+          }
           let zoom = 1;
           for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
           const step = new DOMMatrixReadOnly(getComputedStyle(card).transform).f;
@@ -1560,13 +1573,16 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
           const half = (card.offsetWidth * Math.sin(8 * Math.PI / 180) + card.offsetHeight * Math.cos(8 * Math.PI / 180)) * zoom / 2;
           const front = box.top + box.height / 2 - step * zoom + toward * half;
           const room = Math.max(0, toward > 0 ? edge.bottom - front : front - edge.top) / zoom;
-          const expected = Math.min(full, Math.floor(room / 1.11 + 0.01));
+          const expected = Math.min(full, Math.floor(Math.floor(room + 0.01) / peak));
           // A card in a line in front limits the step further, so only the unobstructed ones are held to it.
-          const blocked = cards.some((other) => other !== card && toward * (other.getBoundingClientRect().top + other.getBoundingClientRect().height / 2 - (box.top + box.height / 2)) > half);
+          const blocked = cards.some((other) => {
+            const at = other.getBoundingClientRect();
+            return other !== card && Math.min(at.right, box.right) - Math.max(at.left, box.left) >= 1 && toward * (at.top + at.height / 2 - (box.top + box.height / 2)) > half;
+          });
           if (!blocked && Math.abs(step * toward - expected) > 1.5) short.push(`card ${id}: stepped ${(step * toward).toFixed(1)}px of ${expected}px (room ${room.toFixed(1)})`);
         }
         return { crossings, turned, slid, corner, overlaps, short };
-      }, { seat: attackingSeat, attackerIds });
+      }, { seat: attackingSeat, attackerIds, peak: springPeakMultiplier(PERMANENT_SPRING) });
       // Serra Angel has vigilance and stays upright: the other two attackers turn.
       expect(seen.turned, "the tapped attackers are turned").toBeGreaterThanOrEqual(2);
       expect(seen.crossings.slice(0, 5)).toEqual([]);
@@ -1592,3 +1608,81 @@ for (const [width, height] of [[1920, 1080], [1180, 820], [1440, 900]] as const)
     expect(await past(), "the turned corner stays on its own side of the line").toBeLessThanOrEqual(0.5);
   });
 }
+
+/** Pick one of the viewer's creatures on a running declare-attackers board and follow its lunge, 60 ms at a time, on a controlled
+ * clock. `line` names which creature: one with nothing in front of it, or one with a card of the next line over it. */
+async function followLunge(page: Page, setup: Setup, line: "front" | "rear", reflow?: { width: number; height: number }) {
+  await page.clock.install();
+  await page.clock.resume();
+  await loadBoard(page, { ...setup, declare: true });
+  await expect(page.getByTestId("player-area-0")).toBeVisible();
+  await page.waitForTimeout(3500);
+  await page.clock.pauseAt(new Date((await page.evaluate(() => Date.now())) + 2000));
+  const picked = await page.evaluate((line) => {
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-battlefield-row="creatures"] [data-permanent-card]')).filter((card) => card.getBoundingClientRect().width > 0);
+    const inFront = (card: HTMLElement) => {
+      const box = card.getBoundingClientRect();
+      return cards.filter((other) => {
+        const at = other.getBoundingClientRect();
+        return other !== card && Math.min(at.right, box.right) - Math.max(at.left, box.left) >= 1 && box.top + box.height / 2 - (at.top + at.height / 2) > box.height / 2;
+      });
+    };
+    const card = cards.find((entry) => (inFront(entry).length > 0) === (line === "rear"));
+    if (!card) return null;
+    return { id: card.dataset.permanentCard!, front: inFront(card).map((entry) => entry.dataset.permanentCard!), top: card.getBoundingClientRect().top };
+  }, line);
+  expect(picked, `a ${line}-line creature is on the board`).not.toBeNull();
+  const card = page.locator(`[data-testid="player-area-0"] [data-permanent-card="${picked!.id}"]`);
+  await card.evaluate((el) => (el as HTMLElement).click());
+  const frames: { seat: number; obstacle: number; moved: number }[] = [];
+  for (let step = 0; step < 16; step++) {
+    await page.clock.runFor(60);
+    if (reflow && step === 2) {
+      await page.setViewportSize(reflow);
+      // The board measures its rows and the card its room over the next frames; the lunge is still winding up.
+      await page.clock.runFor(120);
+    }
+    frames.push(await page.evaluate(({ id, front, top }) => {
+      const area = document.querySelector('[data-testid="player-area-0"]')!;
+      const at = (card: string) => area.querySelector<HTMLElement>(`[data-permanent-card="${card}"]`)!.getBoundingClientRect();
+      const box = at(id);
+      // The card in front is taken where it is now: a reflow moves both.
+      const obstacle = Math.max(-Infinity, ...front.map((other) => {
+        const next = at(other);
+        const overlaps = Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top < box.top + box.height / 2;
+        return overlaps ? next.bottom - box.top : -Infinity;
+      }));
+      return { seat: area.getBoundingClientRect().top - box.top, obstacle, moved: top - box.top };
+    }, picked!));
+  }
+  return { frames, front: picked!.front.length };
+}
+
+const worst = (frames: { seat: number; obstacle: number }[], key: "seat" | "obstacle") => Math.max(...frames.map((frame) => frame[key]));
+
+// The lunge itself: it pulls back, strikes toward the line, and at no frame paints past the seat or over a card of the line in front.
+for (const [width, height] of [[1920, 1080], [1180, 820]] as const) {
+  test(`${width}x${height}: a picked attacker's lunge strikes and stays inside their own seat`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const { frames } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true }, "front");
+    expect(Math.min(...frames.map((frame) => frame.moved)), "it pulls back first").toBeLessThan(-3);
+    expect(Math.max(...frames.map((frame) => frame.moved)), "it strikes toward the line").toBeGreaterThan(0.5);
+    expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+  });
+}
+
+test("375x812: a rear-line attacker's lunge stops at the card in front of it and stays inside their own seat", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const { frames, front } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 10, tapped: "none", motion: true }, "rear");
+  expect(front, "a card of the next line is in front").toBeGreaterThan(0);
+  expect(Math.min(...frames.map((frame) => frame.moved)), "it pulls back first").toBeLessThan(-3);
+  expect(worst(frames, "obstacle"), "the live lunge never paints over the card in front").toBeLessThanOrEqual(0.5);
+  expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+});
+
+// The room shrinks while the lunge is winding up: the rest of the run fits the new one.
+test("1920x1080 to 1180x820 mid wind-up: the running lunge is held inside the new room and stays inside their own seat", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const { frames } = await followLunge(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true }, "front", { width: 1180, height: 820 });
+  expect(worst(frames.slice(3), "seat"), "after the reflow the lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+});

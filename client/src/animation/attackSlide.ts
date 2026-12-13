@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
+import { PERMANENT_SPRING, springPeakMultiplier } from "../components/board/permanentSpring.ts";
+import type { CardLunge } from "./attackLungeLedger.ts";
+
 /** How far an attacking creature steps toward the middle of the table. Compact
  * height uses a shorter step so it stays inside its small creature row. */
 export function attackSlidePx(isCompactHeight: boolean): number {
@@ -8,8 +11,13 @@ export function attackSlidePx(isCompactHeight: boolean): number {
 
 const AREA = '[data-testid^="player-area-"]';
 
-/** The first overshoot of the card's y spring (stiffness 300, damping 20): a step of `room` must be aimed this much shorter to stop at it. */
-export const ATTACK_SPRING_OVERSHOOT = 1.11;
+/** The first swing of the card's y spring past its target: a step of `room` must be aimed this much shorter to stop at it. */
+export const ATTACK_SPRING_OVERSHOOT = springPeakMultiplier(PERMANENT_SPRING);
+
+/** The resting step in `room`: the usual one, or what is free if less. Whole pixels, rounded down. */
+export function attackStepPx(room: number, full: number): number {
+  return Math.min(full, Math.floor(room / ATTACK_SPRING_OVERSHOOT));
+}
 
 /** A card's half height once it is turned `turnedDeg`, in its own CSS pixels. */
 export function turnedHalfHeight(card: HTMLElement | null, turnedDeg: number): number {
@@ -26,6 +34,29 @@ export function attackPeakScale(peakScale: number, room: number, halfHeight: num
  * leading edge by (peakScale - 1) of the half height, so that much of the room is kept back. */
 export function attackThrustPx(step: number, thrust: number, room: number, peakScale: number, halfHeight: number): number {
   return Math.max(0, Math.min(step * thrust, room - (peakScale - 1) * halfHeight));
+}
+
+/**
+ * A running lunge held inside the room there is now: forward travel and peak scale shrink to fit, its timing does not change, and the
+ * pull back (away from the line) is untouched. The same object when everything already fits (to within a pixel).
+ */
+export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, halfHeight: number): CardLunge {
+  const peak = attackPeakScale(Math.max(...lunge.scaleKeyframes), room / 2, halfHeight);
+  const reach = Math.max(0, room - (peak - 1) * halfHeight);
+  const last = lunge.yKeyframes.length - 1;
+  let changed = false;
+  const yKeyframes = lunge.yKeyframes.map((y, index) => {
+    const limit = index === last ? Math.min(reach, room / ATTACK_SPRING_OVERSHOOT) : reach;
+    if (y * direction <= limit + 1) return y;
+    changed = true;
+    return direction * limit;
+  });
+  const scaleKeyframes = lunge.scaleKeyframes.map((scale) => {
+    if ((scale - peak) * halfHeight <= 1) return scale;
+    changed = true;
+    return peak;
+  });
+  return changed ? { ...lunge, yKeyframes, scaleKeyframes } : lunge;
 }
 
 /**
@@ -66,49 +97,83 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   return Math.max(0, room / zoom);
 }
 
-/** The step an attacking card takes: the usual one, or what is free if less.
- * Measured again when the card renders, and, while it attacks, whenever its seat's layout moves: a row wrapping, a pile opening or a
- * seat zooming to fit changes the room without changing the card, so the card's own size is not enough to watch. */
-export function useAttackStep(
-  card: RefObject<HTMLElement | null>,
-  active: boolean,
-  direction: 1 | -1,
-  full: number,
-  turnedDeg: number,
-): number {
-  const [step, setStep] = useState(full);
-  // Whole pixels. The measurement leaves out the step the card has already taken, so re-measuring does not move it again.
-  const measure = useCallback(
-    () => Math.min(full, Math.floor(freeAttackRoom(card.current, direction, turnedDeg) / ATTACK_SPRING_OVERSHOOT + 0.01)),
-    [card, direction, full, turnedDeg],
-  );
-  // Before the first painted frame of an attack; every later change of layout is seen by the observers below.
-  useLayoutEffect(() => {
-    if (active) setStep(measure());
-  }, [active, measure]);
-  useEffect(() => {
-    const el = card.current;
-    const own = el?.closest(AREA);
-    if (!active || !own) return;
-    // Sizes change with a resize; positions change with an element's style or class, or with cards coming and going.
-    let frame = 0;
-    const schedule = () => {
-      frame ||= requestAnimationFrame(() => {
-        frame = 0;
-        setStep(measure());
-      });
-    };
-    const moved = new MutationObserver(schedule);
-    moved.observe(own, { subtree: true, childList: true, attributes: true, attributeFilter: ["style", "class"] });
-    const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
-    resized?.observe(own);
-    resized?.observe(el!);
-    schedule();
-    return () => {
+/** Whether a mutation can move a card's layout. Cards sliding and scaling (`translate`, `scale` inside `transform`) change nothing the
+ * measurement reads: it takes every card where its layout puts it. */
+function movesLayout(record: MutationRecord): boolean {
+  if (record.type !== "attributes" || record.attributeName !== "style") return true;
+  const still = (style: string | null) => (style ?? "")
+    .replace(/(?<![\w-])(translate(X|Y|Z|3d)?|scale(X|Y|Z|3d)?)\([^)]*\)\s*/g, "")
+    .replace(/(?<![\w-])transform:\s*(none)?\s*(;|$)/g, "")
+    .replace(/\s+/g, "");
+  return still(record.oldValue) !== still((record.target as Element).getAttribute("style"));
+}
+
+interface SeatWatch {
+  listeners: Set<() => void>;
+  resized: ResizeObserver | null;
+  schedule: () => void;
+  stop: () => void;
+}
+
+const seats = new Map<Element, SeatWatch>();
+
+function watchArea(area: Element): SeatWatch {
+  const listeners = new Set<() => void>();
+  let frame = 0;
+  const schedule = () => {
+    frame ||= requestAnimationFrame(() => {
+      frame = 0;
+      for (const listener of listeners) listener();
+    });
+  };
+  const moved = new MutationObserver((records) => {
+    if (records.some(movesLayout)) schedule();
+  });
+  moved.observe(area, { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ["style", "class"] });
+  const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
+  resized?.observe(area);
+  return {
+    listeners,
+    resized,
+    schedule,
+    stop: () => {
       moved.disconnect();
       resized?.disconnect();
       cancelAnimationFrame(frame);
-    };
+    },
+  };
+}
+
+/** One watcher per seat, however many of its cards attack: `listener` runs, at most once a frame, after anything that can move a card. */
+function watchSeat(area: Element, card: Element, listener: () => void): () => void {
+  const seat = seats.get(area) ?? watchArea(area);
+  seats.set(area, seat);
+  seat.listeners.add(listener);
+  seat.resized?.observe(card);
+  seat.schedule();
+  return () => {
+    seat.listeners.delete(listener);
+    seat.resized?.unobserve(card);
+    if (seat.listeners.size) return;
+    seat.stop();
+    seats.delete(area);
+  };
+}
+
+/** The room an attacking card has toward the line, in whole pixels of its own (Infinity until there is something to measure).
+ * Measured before the first painted frame of an attack, and again whenever its seat's layout moves: a row wrapping, a pile opening or
+ * a seat zooming to fit changes the room without changing the card. */
+export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boolean, direction: 1 | -1, turnedDeg: number): number {
+  const [room, setRoom] = useState(Infinity);
+  const measure = useCallback(() => Math.floor(freeAttackRoom(card.current, direction, turnedDeg) + 0.01), [card, direction, turnedDeg]);
+  useLayoutEffect(() => {
+    if (active) setRoom(measure());
+  }, [active, measure]);
+  useEffect(() => {
+    const el = card.current;
+    const area = el?.closest(AREA);
+    if (!active || !el || !area) return;
+    return watchSeat(area, el, () => setRoom(measure()));
   }, [card, active, measure]);
-  return Math.min(step, full);
+  return room;
 }

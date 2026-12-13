@@ -1,7 +1,8 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackThrustPx, freeAttackRoom, useAttackStep } from "../attackSlide.ts";
+import { PERMANENT_SPRING, springPeakMultiplier } from "../../components/board/permanentSpring.ts";
+import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackStepPx, attackThrustPx, fitLunge, freeAttackRoom, useAttackRoom } from "../attackSlide.ts";
 
 /** The painted box of a seat's area. */
 function area(seat: number, box: { left: number; top: number; right: number; bottom: number }, zoom = 1) {
@@ -81,15 +82,71 @@ describe("attack step", () => {
     area(1, { left: 0, top: 0, right: 800, bottom: 300 });
     const rear = permanent(1, 350, 100); // painted 100..180: the whole step is free
     const ref = { current: rear };
-    const { result } = renderHook(() => useAttackStep(ref, true, 1, 30, 0));
-    expect(result.current).toBe(30);
+    const { result } = renderHook(() => useAttackRoom(ref, true, 1, 0));
+    expect(result.current).toBe(120);
+    expect(attackStepPx(result.current, 30)).toBe(30);
 
     // The row wraps: a second line appears 12 px in front. The attacker itself neither renders nor resizes.
     await act(async () => {
       permanent(1, 360, 192);
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    expect(result.current).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
+    expect(result.current).toBe(12);
+    expect(attackStepPx(result.current, 30)).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
+  });
+});
+
+describe("a running lunge is held inside the room there is now", () => {
+  const lunge = { yKeyframes: [0, 10, -20, -3], scaleKeyframes: [1, 0.97, 1.09, 1], times: [0, 0.3, 0.7, 1], ease: "linear" as const, durationMs: 520, elapsedMs: 0 };
+
+  it("shrinks forward travel and peak scale, and leaves the pull back and the timing alone", () => {
+    // Stepping up (-1), 40 px half height: 8 px of room leaves 4 for the scale (1.09 needs 3.6) and the rest for travel.
+    const fitted = fitLunge(lunge, -1, 8, 40);
+    expect(fitted.yKeyframes[1]).toBe(10);
+    expect(fitted.yKeyframes[2]).toBeCloseTo(-(8 - 0.09 * 40), 5);
+    expect(fitted.scaleKeyframes[2]).toBe(1.09);
+    expect(fitted.times).toBe(lunge.times);
+    expect(fitted.durationMs).toBe(520);
+    const none = fitLunge(lunge, -1, 0, 40);
+    expect(none.yKeyframes).toEqual([0, 10, -0, -0]);
+    expect(Math.max(...none.scaleKeyframes)).toBe(1);
+  });
+
+  it("is the same lunge when it already fits", () => {
+    expect(fitLunge(lunge, -1, 40, 40)).toBe(lunge);
+    expect(fitLunge(lunge, -1, Infinity, 40)).toBe(lunge);
+  });
+});
+
+describe("attack step observers", () => {
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+  });
+
+  it("measures a seat once per change for all its attackers, and not at all while cards only slide", async () => {
+    area(1, { left: 0, top: 0, right: 800, bottom: 300 });
+    const first = permanent(1, 100, 100);
+    const second = permanent(1, 300, 100);
+    const neighbour = permanent(1, 500, 100);
+    const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const refs = [{ current: first }, { current: second }];
+    for (const ref of refs) renderHook(() => useAttackRoom(ref, true, 1, 0));
+    await act(frames);
+    const read = vi.spyOn(neighbour, "getBoundingClientRect");
+
+    await act(async () => {
+      neighbour.style.transform = "translateY(9px) scale(1.05)";
+      await frames();
+    });
+    expect(read).not.toHaveBeenCalled();
+
+    // A row changing its class is a layout change: each attacker reads the neighbour once.
+    await act(async () => {
+      neighbour.className = "wrapped";
+      await frames();
+    });
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -115,9 +172,13 @@ describe("lunge thrust", () => {
     expect(attackPeakScale(1.11, Infinity, 0)).toBe(1.11);
   });
 
-  it("aims the resting step short of the room by the spring's first overshoot", () => {
-    expect(ATTACK_SPRING_OVERSHOOT).toBeGreaterThan(1.1);
-    expect(30 / ATTACK_SPRING_OVERSHOOT).toBeLessThan(27.1);
+  it("aims the resting step short of the room by the first swing of the permanent spring", () => {
+    expect(ATTACK_SPRING_OVERSHOOT).toBe(springPeakMultiplier(PERMANENT_SPRING));
+    // Critically damped approaches from below; less damping swings further.
+    expect(springPeakMultiplier({ stiffness: 300, damping: 34.6, mass: 1 })).toBeCloseTo(1, 3);
+    expect(springPeakMultiplier({ stiffness: 300, damping: 10, mass: 1 })).toBeGreaterThan(ATTACK_SPRING_OVERSHOOT);
+    expect(attackStepPx(12, 30)).toBe(Math.floor(12 / ATTACK_SPRING_OVERSHOOT));
+    expect(attackStepPx(200, 30)).toBe(30);
   });
 });
 

@@ -27,7 +27,7 @@ import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
-import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackSlidePx, attackThrustPx, freeAttackRoom, turnedHalfHeight, useAttackStep } from "../../animation/attackSlide.ts";
+import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackSlidePx, attackStepPx, attackThrustPx, fitLunge, freeAttackRoom, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -941,13 +941,26 @@ export const PermanentCard = memo(function PermanentCard({
   // other area's slide down; the card follows the area that renders it and
   // stops at the edge of that area, the line between the seats.
   const attackDirection = obj?.controller === perspectivePlayerId ? -1 : 1;
-  const attackStep = useAttackStep(
+  const attackTurn = obj?.tapped || tapAngle <= 45 ? tapAngle : 0;
+  const attackRoom = useAttackRoom(
     cardRef,
     committedAttackerIds.has(objectId) || (combatMode === "attackers" && selectedAttackers.includes(objectId)),
     attackDirection,
-    attackSlidePx(isCompactHeight),
-    obj?.tapped || tapAngle <= 45 ? tapAngle : 0,
+    attackTurn,
   );
+  const attackStep = attackStepPx(attackRoom, attackSlidePx(isCompactHeight));
+  // A lunge is recorded in pixels when it starts. If its room shrinks while it runs (a row wraps, the screen turns) or before a redrawn
+  // card picks it up, the rest of the run is held inside the room there is now: same timing, nothing replayed.
+  useLayoutEffect(() => {
+    if (!lunge) return;
+    const record = lungeRecord(objectId, sessionGeneration);
+    if (!record?.lunge) return;
+    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, turnedHalfHeight(cardRef.current, attackTurn));
+    if (fitted === record.lunge) return;
+    const next = { ...record, lunge: fitted };
+    recordLunge(objectId, next);
+    setLunge(remainingLunge(next, performance.now()));
+  }, [lunge, attackRoom, attackDirection, attackTurn, objectId, sessionGeneration]);
 
   if (!obj) return null;
 
