@@ -14876,22 +14876,21 @@ mod tests {
         }
     }
 
-    /// CR 608.2c: the engine wraps a gift card's first spell or activated
-    /// ability under a `GiftDelivery` root (`synthesize_gift`, an engine behaviour; for
-    /// a spell the gift effect happens first, CR 702.174j; Starforged Sword's
-    /// synthesized Equip sits under it), so an activated ability's effect on a
-    /// gift card is no resolved root and its suffix is an explicit gap. The
-    /// engine keys on the MTGJSON gift keyword, and the keyword router cannot
-    /// type every printed gift line, so the rows pass the MTGJSON keyword with
-    /// one printed line: Long River's Pull's (typed), Archival Whorl's "Gift a
-    /// Rhystic Study" and Octomancer's "Gift an Octopus" (both untyped); one
-    /// more row passes the typed line with no MTGJSON keyword (a multi-face
-    /// card gets the sentinel instead), which only the printed-line read
-    /// declines. Synthetic
-    /// text: those lines with `target_controller_suffix_on_an_activated_ability_binds`'s
-    /// activated ability. The reach guards parse the same activated line without
-    /// a gift line and assert it binds, and assert whether the router types
-    /// each gift line.
+    /// CR 608.2c: the engine handles gift cards differently for permanents vs spells.
+    /// For instants/sorceries, it wraps the first spell ability under a `GiftDelivery`
+    /// root (`synthesize_gift`; the gift effect happens first, CR 702.174j).
+    /// For permanents, it creates an ETB trigger with an intervening-if checking if
+    /// the gift cost was paid (CR 702.174b), so the permanent's activated abilities
+    /// (like Equip) remain separate resolved roots. The engine keys on the MTGJSON
+    /// gift keyword, and the keyword router cannot type every printed gift line, so
+    /// the rows pass the MTGJSON keyword with one printed line: Long River's Pull's
+    /// (typed), Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
+    /// Octopus" (both untyped); one more row passes the typed line with no MTGJSON
+    /// keyword (a multi-face card gets the sentinel instead), which only the
+    /// printed-line read declines. Synthetic text: those lines with
+    /// `target_controller_suffix_on_an_activated_ability_binds`'s activated ability.
+    /// The reach guards parse the same activated line without a gift line and assert
+    /// it binds, and assert whether the router types each gift line.
     #[test]
     fn target_controller_suffix_on_a_gift_cards_activated_ability_is_an_explicit_gap() {
         let condition = "its controller controls no creatures";

@@ -6997,11 +6997,14 @@ fn parse_normalized_oracle_ir(
     } else {
         ResolvedChainRoot::Proven
     };
-    // The engine wraps a gift card's FIRST ability, a spell or an activated
-    // ability, under a `GiftDelivery` root (`synthesize_gift`), so a gift
-    // card's activated ability is no resolved root either. The other rewrites
-    // above touch only the spell ability.
-    ctx.activated_chain_root = if gift_card {
+    // For instants/sorceries with gift, the engine wraps the first spell ability
+    // under a `GiftDelivery` root (`synthesize_gift`; CR 702.174j), so the spell
+    // ability is not a resolved root. For permanents with gift, the engine creates
+    // an ETB trigger for the gift (CR 702.174b), so the permanent's activated
+    // abilities (like Equip) remain resolved roots. The `activated_chain_root`
+    // is only Unproven for instants/sorceries with gift.
+    let is_instant_or_sorcery = types.iter().any(|t| t == "Instant" || t == "Sorcery");
+    ctx.activated_chain_root = if gift_card && is_instant_or_sorcery {
         ResolvedChainRoot::Unproven
     } else {
         ResolvedChainRoot::Proven

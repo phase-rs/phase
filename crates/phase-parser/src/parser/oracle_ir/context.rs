@@ -657,10 +657,10 @@ pub enum ResolvedChainRoot {
     /// root with its printed targets (a triggered ability's body, an activated
     /// ability's effect on a card without a gift keyword, the spell line of a
     /// card whose only non-keyword line it is and whose spell is not rewritten
-    /// at cast). A gift card is excluded for activated abilities too: the
-    /// engine wraps its first spell or activated ability under a `GiftDelivery`
-    /// root (`synthesize_gift`; Starforged Sword's synthesized Equip sits under
-    /// it).
+    /// at cast). A gift card is excluded for activated abilities on permanents:
+    /// the engine creates an ETB trigger for the gift (CR 702.174b) rather than
+    /// wrapping the first ability. For instants/sorceries, the engine still wraps
+    /// the first spell ability under a `GiftDelivery` root (`synthesize_gift`).
     Proven,
 }
 

@@ -1626,15 +1626,50 @@ pub fn synthesize_gift(face: &mut CardFace) {
     // Gift uses a zero-cost optional additional cost — the "cost" is just a decision.
     face.additional_cost = Some(gift_additional_cost());
 
-    // Inject GiftDelivery as a wrapper around the first spell ability.
-    // The delivery effect is a no-op when the gift wasn't promised, so the
-    // chain always flows through to the spell's normal effects.
-    if let Some(first_ability) = face.abilities.first_mut() {
-        let original = std::mem::replace(
-            first_ability,
-            AbilityDefinition::new(AbilityKind::Spell, Effect::GiftDelivery { kind: gift_kind }),
-        );
-        first_ability.sub_ability = Some(Box::new(original));
+    // CR 702.174b: Distinguish permanents from instants/sorceries.
+    // A card is a permanent if it has any permanent core type (artifact, creature, enchantment,
+    // land, planeswalker, battle). Instants and sorceries are not permanents.
+    let is_permanent = face
+        .card_type
+        .core_types
+        .iter()
+        .any(|ct| ct.is_permanent_type());
+
+    if is_permanent {
+        // For permanents: create an ETB trigger with an intervening-if checking if the gift was promised.
+        // The trigger delivers the gift when the permanent enters and the gift cost was paid.
+        let trigger = TriggerDefinition::new(TriggerMode::ChangesZone)
+            .destination(Zone::Battlefield)
+            .trigger_zones(vec![Zone::Battlefield])
+            .valid_card(TargetFilter::SelfRef)
+            .condition(TriggerCondition::AdditionalCostPaid {
+                source: AdditionalCostPaymentSource::Any,
+                origin: Some(AdditionalCostOrigin::Gift),
+                origin_ordinal: None,
+                variant: None,
+                kicker_cost: None,
+                min_count: 1,
+            })
+            .execute(AbilityDefinition::new(
+                AbilityKind::Spell,
+                Effect::GiftDelivery { kind: gift_kind },
+            ))
+            .description("CR 702.174b: Gift ETB trigger".to_string());
+        face.triggers.push(trigger);
+    } else {
+        // For instants/sorceries: wrap the first spell ability with GiftDelivery.
+        // The delivery effect is a no-op when the gift wasn't promised, so the
+        // chain always flows through to the spell's normal effects.
+        if let Some(first_ability) = face.abilities.first_mut() {
+            let original = std::mem::replace(
+                first_ability,
+                AbilityDefinition::new(
+                    AbilityKind::Spell,
+                    Effect::GiftDelivery { kind: gift_kind },
+                ),
+            );
+            first_ability.sub_ability = Some(Box::new(original));
+        }
     }
 }
 
