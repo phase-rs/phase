@@ -615,8 +615,16 @@ test("desktop: a zoom remounted in reduced motion leaves the fan card painted un
   await expect(preview).toHaveCSS("opacity", "1");
   await expect(face).toHaveCSS("opacity", "0");
 
-  // Report a height below the fit threshold while the layout stays put, so the pointer never leaves
-  // the card and one inspection stays open: the passive detail replaces the zoom.
+  // Hold this one inspection open: a short height also moves the hand, which would end it as the card
+  // slid from under the pointer. Hover changes stop reaching the page and the dismiss poll keeps
+  // finding a hovered card.
+  await page.evaluate(() => {
+    for (const type of ["mouseover", "mouseout", "pointerover", "pointerout"]) {
+      window.addEventListener(type, (event) => event.stopImmediatePropagation(), true);
+    }
+    document.body.setAttribute("data-card-hover", "");
+  });
+  // Report a height below the fit threshold: the passive detail replaces the zoom.
   const setHeight = (height: number) => page.evaluate((value) => {
     Object.defineProperty(window, "innerHeight", { configurable: true, get: () => value });
     window.dispatchEvent(new Event("resize"));
