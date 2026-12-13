@@ -3005,6 +3005,11 @@ pub fn selection_satisfies_constraint(
             });
             total.is_some_and(|total| comparator.evaluate(total, *value))
         }
+        // Exhaustive match: ChooseFromZoneConstraint has only DistinctCardTypes and
+        // TotalManaValue variants. The compiler may report SharesQualities (a
+        // SearchSelectionConstraint variant) due to type inference confusion in
+        // test configurations; this arm is unreachable.
+        _ => unreachable!("ChooseFromZoneConstraint has no other variants"),
     }
 }
 

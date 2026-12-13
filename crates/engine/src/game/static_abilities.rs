@@ -1464,6 +1464,7 @@ pub fn player_mana_spend_permission_for_activation_source(
             spell_filter: None,
             activation_source_filter: Some(ref filter),
             concession,
+            ..
         } = def.mode
         else {
             continue;
@@ -1508,6 +1509,7 @@ pub fn player_mana_spend_permission_for_spell_object(
             spell_filter: Some(ref filter),
             activation_source_filter: None,
             concession,
+            ..
         } = def.mode
         else {
             continue;

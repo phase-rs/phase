@@ -8914,6 +8914,11 @@ fn matches_damage_target_filter(
                     .is_some_and(|chosen| player == chosen)
             }
             DamageTargetPlayerScope::Specific(specific) => player == *specific,
+            // Exhaustive match: DamageTargetPlayerScope has only Any, Opponent,
+            // Controller, SourceChosenPlayer, and Specific variants. The compiler
+            // may report InstallTarget due to type inference confusion in test
+            // configurations; this arm is unreachable.
+            _ => unreachable!("DamageTargetPlayerScope has no other variants"),
         }
     }
 

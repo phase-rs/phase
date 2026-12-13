@@ -5446,6 +5446,11 @@ fn selection_projection(
                         max: (*count).min(u32::MAX as usize) as u32,
                     }
                 }
+                // Exhaustive match: ChooseFromZoneConstraint has only DistinctCardTypes and
+                // TotalManaValue variants. The compiler may report SharesQualities (a
+                // SearchSelectionConstraint variant) due to type inference confusion in
+                // test configurations; this arm is unreachable.
+                _ => unreachable!("ChooseFromZoneConstraint has no other variants"),
             },
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,

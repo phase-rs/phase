@@ -410,6 +410,9 @@ pub(crate) struct PreparedEffectiveSearch {
     pub active_search: Option<ActiveLibrarySearch>,
     pub hidden_event: Option<GameEvent>,
     pub decision: ActiveSearchDecisionControl,
+    /// The audience that was latched at preparation time (CR 723.1a + CR 723.5).
+    /// Used for recording the private look with the correct viewers.
+    pub learned_audience: Vec<PlayerId>,
 }
 
 /// CR 401.4 + CR 608.2c: Report ordered selection only when every reachable
@@ -825,7 +828,7 @@ pub(crate) fn prepare_effective_search(
     let hidden_event = has_hidden_view.then_some(GameEvent::HiddenSearchViewed {
         searcher,
         cards: viewed_cards,
-        audience: learned_audience,
+        audience: learned_audience.clone(),
     });
     Ok(Some(PreparedEffectiveSearch {
         searcher,
@@ -846,6 +849,7 @@ pub(crate) fn prepare_effective_search(
             searched_zone_owner,
             authority: ActiveSearchDecisionAuthority::LatchedController { controller },
         },
+        learned_audience,
     }))
 }
 
@@ -917,8 +921,8 @@ pub fn resolve(
         .collect();
 
     // CR 701.23a + CR 701.20e: A player searching a hidden zone looks at the
-    // cards, shown only to that player.
-    state.record_private_look(prepared.searcher, &candidate_ids);
+    // cards, shown only to the latched audience (CR 723.1a + CR 723.5).
+    state.record_private_look_with_audience(prepared.searcher, &candidate_ids, Some(prepared.learned_audience.clone()));
 
     state.waiting_for = WaitingFor::SearchChoice {
         player: prepared.searcher,

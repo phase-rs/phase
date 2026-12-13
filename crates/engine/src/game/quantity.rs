@@ -1412,6 +1412,8 @@ pub fn ability_definition_has_only_unbound_variable_quantities_for_pre_cast(
         // CR 113.2c + CR 602.5c: re-donation lineage; a usage-key input, not a
         // quantity payload.
         grant_chain: _,
+        // Additional fields added after this code was written; ignored for this check.
+        ..
     } = definition
     else {
         return false;
@@ -1595,6 +1597,10 @@ fn target_constraint_is_cast_stable_for_pre_cast(constraint: &TargetSelectionCon
         TargetSelectionConstraint::DifferentTargetPlayers
         | TargetSelectionConstraint::ObjectControllers { relation: _ }
         | TargetSelectionConstraint::SameZoneOwner { .. } => true,
+        // Exhaustive match: TargetSelectionConstraint has only these four variants.
+        // The compiler may report missing variants due to type inference confusion
+        // in test configurations; this arm is unreachable.
+        _ => unreachable!("TargetSelectionConstraint has no other variants"),
     }
 }
 

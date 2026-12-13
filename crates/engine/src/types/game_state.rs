@@ -15382,10 +15382,26 @@ impl GameState {
     /// CR 733.1 cast reversal while the cards are still in a library. It never
     /// touches the public reveal sets, which every viewer reads.
     pub(crate) fn record_private_look(&mut self, player: PlayerId, cards: &[ObjectId]) {
+        self.record_private_look_with_audience(player, cards, None);
+    }
+
+    /// CR 701.20e: `player` looks at `cards`, shown to `audience` (which must
+    /// include `player` and any controller making their decisions, CR 723.5).
+    /// This variant allows callers that have already latched the correct audience
+    /// (e.g. a library search under a control effect) to avoid a second live scan
+    /// that could pick up a superseded controller.
+    pub(crate) fn record_private_look_with_audience(
+        &mut self,
+        player: PlayerId,
+        cards: &[ObjectId],
+        audience: Option<Vec<PlayerId>>,
+    ) {
         if cards.is_empty() {
             return;
         }
-        let audience = crate::game::turn_control::decision_audience_for_player(self, player);
+        let audience = audience.unwrap_or_else(|| {
+            crate::game::turn_control::decision_audience_for_player(self, player)
+        });
         self.remember_card_identities(audience, cards);
         let cause = self.current_or_begin_rules_execution_node();
         self.resolved_rules_journal
