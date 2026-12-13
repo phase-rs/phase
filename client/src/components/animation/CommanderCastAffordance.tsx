@@ -158,7 +158,7 @@ export function CommanderCastAffordance({ active, armed, allowed, look, cost, ta
                 />
               ))}
             </motion.div>
-          ) : !calm && allowed &&Array.from({ length: 9 }, (_, i) => (
+          ) : !calm && allowed && Array.from({ length: 9 }, (_, i) => (
             <i
               key={i}
               data-testid="commander-cast-mote"
