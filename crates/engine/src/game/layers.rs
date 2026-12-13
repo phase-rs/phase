@@ -4364,6 +4364,7 @@ fn derive_layer_characteristics(state: &mut GameState) -> Vec<ObjectId> {
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
@@ -8101,6 +8102,7 @@ fn apply_layers_incremental(
                     &mut abilities_suppressed,
                     &mut zone_cache,
                     &mut started_effect_sets,
+                    &mut layer_7c_totals,
                 );
             } else {
                 let ordered = if layer.has_dependency_ordering() {
@@ -11127,6 +11129,7 @@ fn apply_type_effects_with_creature_type_grants(
     abilities_suppressed: &mut HashSet<ObjectId>,
     zone_cache: &mut LayerZoneObjectCache,
     started_effect_sets: &mut StartedContinuousEffectSets,
+    layer_7c_totals: &mut Layer7cTotals,
 ) {
     let sorted = sorted_for_dependency_ordering(effects);
     let (members, node_of) = effect_nodes_with_index(&sorted, state);
@@ -11179,6 +11182,7 @@ fn apply_type_effects_with_creature_type_grants(
                 abilities_suppressed,
                 zone_cache,
                 started_effect_sets,
+                layer_7c_totals,
             );
         }
     }
