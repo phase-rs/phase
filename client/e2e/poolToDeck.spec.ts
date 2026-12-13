@@ -132,6 +132,8 @@ async function drag(page: Page, source: Locator, target: Locator) {
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 8 });
   await page.mouse.up();
+  // The dropped card stays hidden under its settling projection until it lands.
+  await expect(page.locator("[data-drag-projection]")).toHaveCount(0);
 }
 
 async function addForests(page: Page, count: number) {
@@ -191,22 +193,30 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
     await expect(deck.locator(exact)).toBeVisible();
     await drag(page, deck.locator(exact), pool.locator("[data-card-area]").first());
     await expect(pool.locator(exact)).toBeVisible();
-    await card.locator("button").click({ position: { x: 12, y: 6 } });
+    // The drop decides where the copy lands in the Pool, so address it exactly.
+    await pool.locator(exact).locator("button").click({ position: { x: 12, y: 6 } });
     await expect(deck.locator(exact)).toBeVisible();
     await deck.locator(exact).locator("button").click({ position: { x: 12, y: 6 } });
     await expect(pool.locator(exact)).toBeVisible();
-    const spell = pool.locator("[data-instance-id]").filter({ hasNot: page.getByRole("img", { name: NONBASIC }) }).first();
-    const spellId = await spell.getAttribute("data-instance-id");
-    await spell.locator("button").click({ position: { x: 12, y: 6 } });
+    // Three distinct physical copies of any type: the Quick Draft pool only
+    // guarantees one land and one spell.
+    const addFirstPoolCopy = async () => {
+      const copy = pool.locator("[data-instance-id]").first();
+      const copyId = await copy.getAttribute("data-instance-id");
+      await copy.locator("button").click({ position: { x: 12, y: 6 } });
+      await expect(deck.locator(`[data-instance-id="${copyId}"]`)).toBeVisible();
+      await expect(pool.locator(`[data-instance-id="${copyId}"]`)).toHaveCount(0);
+      return copyId;
+    };
+    const firstCopyId = await addFirstPoolCopy();
     if (mode === "Sealed") {
       await page.getByRole("button", { name: "Clear deck", exact: true }).click();
       await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
       await page.getByRole("button", { name: "Undo", exact: true }).click();
-      await expect(deck.locator(`[data-instance-id="${spellId}"]`)).toBeVisible();
+      await expect(deck.locator(`[data-instance-id="${firstCopyId}"]`)).toBeVisible();
     }
-    for (let index = 0; index < 2; index += 1) {
-      await spell.locator("button").click({ position: { x: 12, y: 6 } });
-    }
+    const copyIds = new Set([firstCopyId, await addFirstPoolCopy(), await addFirstPoolCopy()]);
+    expect(copyIds.size).toBe(3);
     await expect(deck.locator("[data-instance-id]")).toHaveCount(3);
     await addForests(page, 36);
     await expectFooterInViewport(39);
@@ -323,6 +333,8 @@ for (const viewport of [{ width: 320, height: 700 }, { width: 390, height: 844 }
       await page.getByRole("button", { name: "Create Pod", exact: true }).tap();
       await expect(page.getByRole("checkbox", { name: "Fill empty seats with bots" })).toBeChecked();
       await page.getByRole("button", { name: "Start Draft", exact: true }).tap();
+      // The pod shows the same draft intro as Quick Draft before the first pack.
+      await page.getByRole("button", { name: "Start Drafting", exact: true }).tap();
 
       const top = page.locator("[data-shell-top-row]");
       await page.locator("[data-pack-card-activation]").first().tap();

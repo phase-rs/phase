@@ -63,6 +63,7 @@ export interface CardPoolBoardProps {
   forceShowHeaders?: boolean;
   phoneToolbar?: boolean;
   phoneLayoutDialog?: boolean;
+  layoutControls?: "inline" | "popover";
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
   responsiveDraftGrouping?: boolean;
@@ -160,6 +161,7 @@ export function CardPoolBoard({
   forceShowHeaders = false,
   phoneToolbar = false,
   phoneLayoutDialog = false,
+  layoutControls = "inline",
   phonePortraitDeckToolbar = false,
   tabletMode = false,
   responsiveDraftGrouping = false,
@@ -549,6 +551,7 @@ export function CardPoolBoard({
         interactionLocked={interactionLocked}
         phoneMode={phoneToolbar}
         phoneLayoutDialog={phoneLayoutDialog}
+        layoutControls={layoutControls}
         phonePortraitDeckToolbar={phonePortraitDeckToolbar}
         tabletMode={tabletMode}
         responsiveDraftGrouping={responsiveDraftGrouping}

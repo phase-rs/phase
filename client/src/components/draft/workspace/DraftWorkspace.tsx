@@ -766,6 +766,9 @@ export function DraftWorkspace({
           forceShowHeaders={phoneLayout}
           phoneToolbar={phoneLayout || tabletLayout}
           phoneLayoutDialog={phoneLayout || tabletLayout}
+          // The narrow desktop rail keeps its layout controls behind one button,
+          // so the empty Deck's card area stays on screen beneath them.
+          layoutControls={desktopDeckRail ? "popover" : "inline"}
           phonePortraitDeckToolbar={responsiveLayout === "phone-portrait"}
           tabletMode={tabletLayout}
           responsiveDraftGrouping={responsiveContext === "draft" && (phoneLayout || tabletLayout)}

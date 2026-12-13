@@ -23,6 +23,9 @@ interface DraftWorkspaceToolbarProps {
   interactionLocked?: boolean;
   phoneMode?: boolean;
   phoneLayoutDialog?: boolean;
+  /** Where the desktop layout controls render: in the toolbar row, or behind a
+   *  Layout button for a narrow board such as the desktop Deck rail. */
+  layoutControls?: "inline" | "popover";
   phonePortraitDeckToolbar?: boolean;
   tabletMode?: boolean;
   responsiveDraftGrouping?: boolean;
@@ -46,6 +49,7 @@ export function DraftWorkspaceToolbar({
   interactionLocked = false,
   phoneMode = false,
   phoneLayoutDialog = false,
+  layoutControls = "inline",
   phonePortraitDeckToolbar = false,
   tabletMode = false,
   responsiveDraftGrouping = false,
@@ -177,6 +181,28 @@ export function DraftWorkspaceToolbar({
         </button>
       </div>
     );
+  const desktopLayoutControls = (
+    <>
+      <label className="flex min-w-0 max-w-full items-center gap-2 text-sm text-fg-muted">
+        <span className="shrink-0">{t("workspace.sort.label")}</span>
+        <select
+          aria-label={t("workspace.sort.label")}
+          title={t("workspace.sort.label")}
+          value={preferences.sort}
+          className="min-h-9 min-w-0 max-w-48 rounded-[8px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 focus:border-jade/40 focus:outline-none focus:ring-2 focus:ring-jade/20"
+          onChange={(event) => onChange({ ...preferences, sort: event.target.value as DraftBoardSort })}
+          disabled={interactionLocked}
+        >
+          {sorts.map((sort) => (
+            <option key={sort} value={sort}>{t(`workspace.sort.${sort}`)}</option>
+          ))}
+        </select>
+      </label>
+      {rowControls}
+      {columnControls}
+      {showHeadersControl}
+    </>
+  );
   const phoneVisualTrailingControls = compactPhoneDraft ? (
     <div data-phone-draft-visual-trailing className="flex min-w-0 flex-nowrap items-center gap-1">
       {deckTypeCounts !== undefined && (
@@ -284,28 +310,32 @@ export function DraftWorkspaceToolbar({
             </button>
           ))}
         </PopoverMenu>
-      ) : (
-        <>
-          <label className="flex min-w-0 max-w-full items-center gap-2 text-sm text-fg-muted">
-            <span className="shrink-0">{t("workspace.sort.label")}</span>
-            <select
-              aria-label={t("workspace.sort.label")}
-              title={t("workspace.sort.label")}
-              value={preferences.sort}
-              className="min-h-9 min-w-0 max-w-48 rounded-[8px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 focus:border-jade/40 focus:outline-none focus:ring-2 focus:ring-jade/20"
-              onChange={(event) => onChange({ ...preferences, sort: event.target.value as DraftBoardSort })}
+      ) : layoutControls === "popover" ? (
+        <PopoverMenu
+          ariaLabel={t("workspace.layout.label")}
+          variant="dialog"
+          menuWidthPx={320}
+          renderTrigger={({ ref, open, toggle }) => (
+            <button
+              ref={ref}
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={open}
               disabled={interactionLocked}
+              onClick={toggle}
+              className="inline-flex min-h-9 items-center gap-2 rounded-[6px] border border-hairline bg-slate-950/72 px-3 text-sm text-fg transition-colors hover:border-hairline-hover hover:bg-slate-900/88 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              {sorts.map((sort) => (
-                <option key={sort} value={sort}>{t(`workspace.sort.${sort}`)}</option>
-              ))}
-            </select>
-          </label>
-          {rowControls}
-          {columnControls}
-          {showHeadersControl}
-        </>
-      )}
+              {t("workspace.layout.label")}
+            </button>
+          )}
+        >
+          {() => (
+            <div data-layout-popover-controls className="flex flex-col items-start gap-3 p-3">
+              {desktopLayoutControls}
+            </div>
+          )}
+        </PopoverMenu>
+      ) : desktopLayoutControls}
       {builderTouchVisualToolbar ? (
         <>
           {deckControls}

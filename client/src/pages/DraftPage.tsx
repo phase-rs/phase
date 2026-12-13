@@ -724,8 +724,10 @@ export function DraftPage() {
             || tabletDeckbuilding || desktopDeckbuilding
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
+          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
         >
-        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : ""}`}>
+        {/* The desktop builder page scrolls, so this column grows with the builder. */}
+        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? desktopDeckbuilding ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
         {resumeLoading ? (
           <div className="flex items-center justify-center py-24">
             <div className="h-8 w-8 animate-spin rounded-full border-2 border-gray-500 border-t-white" />

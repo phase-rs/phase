@@ -869,6 +869,79 @@ describe("LimitedDeckBuilder", () => {
     expect(submitDeck).toHaveBeenCalledWith([]);
   });
 
+  it("fills a scrolling desktop page column with the editable builder at its content height", () => {
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{
+          view: TEST_VIEW,
+          workspace: { schemaVersion: 1, placements: {}, virtualBasics: [] },
+          preferences: createDefaultDraftWorkspacePreferences(),
+          interactionLocked: false,
+          onWorkspaceChange: () => {},
+          onPreferencesChange: () => {},
+          onSubmitDeck: () => {},
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout="desktop"
+        responsiveHeightMode="container"
+      />,
+    );
+
+    // Sized by its column rather than a percentage of it, so the column
+    // above the builder does not push the Submit footer past the page's end.
+    const builder = container.querySelector("[data-responsive-builder-layout='desktop']");
+    expect(builder).toHaveClass("flex-1", "min-h-min");
+    expect(builder).not.toHaveClass("h-full");
+  });
+
+  it("keeps the desktop Deck rail's board layout controls behind one Layout button", () => {
+    const onPreferencesChange = vi.fn();
+    const { container } = render(
+      <LimitedDeckBuilder
+        local={{
+          view: TEST_VIEW,
+          workspace: { schemaVersion: 1, placements: {}, virtualBasics: [] },
+          preferences: createDefaultDraftWorkspacePreferences(),
+          interactionLocked: false,
+          onWorkspaceChange: () => {},
+          onPreferencesChange,
+          onSubmitDeck: () => {},
+          onAddBasicLand: () => {},
+          onRemoveBasicLand: () => {},
+        }}
+        responsiveLayout="desktop"
+      />,
+    );
+
+    const pool = container.querySelector<HTMLElement>("[data-workspace-composition='pool-first'] > [data-zone='sideboard']")!;
+    const deck = container.querySelector<HTMLElement>("[data-builder-deck-rail] [data-zone='deck']")!;
+    // The wide Pool keeps its controls in the toolbar row.
+    expect(within(pool).getByRole("combobox", { name: "Group by" })).toBeInTheDocument();
+    expect(within(pool).getByRole("group", { name: "Board rows" })).toBeInTheDocument();
+    // The empty Deck's toolbar holds one button, and the card area follows it.
+    const toolbar = within(deck).getByRole("toolbar", { name: "Board layout" });
+    expect(within(toolbar).getAllByRole("button").map((button) => button.textContent)).toEqual(["Layout"]);
+    expect(within(deck).queryByRole("combobox", { name: "Group by" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("group", { name: "Board rows" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("group", { name: "Board columns" })).not.toBeInTheDocument();
+    expect(within(deck).queryByRole("checkbox", { name: "Show headers" })).not.toBeInTheDocument();
+    expect(deck.querySelector("[data-card-area]")).toBeInTheDocument();
+
+    const layout = within(toolbar).getByRole("button", { name: "Layout" });
+    expect(layout).toHaveAttribute("aria-haspopup", "dialog");
+    fireEvent.click(layout);
+    const dialog = screen.getByRole("dialog", { name: "Layout" });
+    expect(within(dialog).getByRole("combobox", { name: "Group by" })).toHaveValue("cmc");
+    expect(within(dialog).getByRole("group", { name: "Board columns" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: "Show headers" })).toBeChecked();
+    fireEvent.click(within(within(dialog).getByRole("group", { name: "Board rows" })).getByRole("button", { name: "Two rows" }));
+    expect(onPreferencesChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      deck: expect.objectContaining({ rows: "two" }),
+      sideboard: expect.objectContaining({ rows: "one" }),
+    }));
+  });
+
   it.each([
     ["desktop", "[data-desktop-deck-controls]", undefined],
     ["tablet-portrait", "[data-tablet-builder-actions]", "grid-cols-2"],

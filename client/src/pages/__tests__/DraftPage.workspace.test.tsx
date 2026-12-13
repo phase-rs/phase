@@ -78,7 +78,7 @@ const formatGate = vi.hoisted(() => ({
 const captured = vi.hoisted(() => ({
   local: null as LocalDeckBuilderController | null,
   preview: null as { mode?: string; hoverDelayMs?: number } | null,
-  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean } | null,
+  menuShell: null as { layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string } | null,
   pack: null as PackDisplayController | null,
   presentation: null as PackDisplayPresentation | null,
   phoneToolbarPinned: null as boolean | null,
@@ -115,7 +115,7 @@ vi.mock("../../components/chrome/ShellContext", async (importOriginal) => ({
     captured.showProgress = showProgress ?? true;
   },
 }));
-vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean }) => {
+vi.mock("../../components/menu/MenuShell", () => ({ MenuShell: (props: { children: ReactNode; layout?: string; contentWidthClass?: string; compactTopPadding?: boolean; fillEmbeddedHeight?: boolean; embeddedOverflow?: string }) => {
   captured.menuShell = props;
   return <>{props.children}</>;
 } }));
@@ -521,6 +521,29 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(screen.getByTestId("limited-deck-builder")).toBeInTheDocument();
   });
 
+  it("grows the scrolling desktop builder column with its content", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1280 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 320 });
+    wasm.start_quick_draft.mockReturnValue(started({ pool: [card("c1")] }));
+    await act(async () => useDraftStore.getState().startDraft("pool", "TST", "Test", 2));
+    act(() => useDraftStore.setState({ phase: "deckbuilding" }));
+
+    const { container } = render(
+      <ShellProvider value>
+        <MemoryRouter><DraftPage /></MemoryRouter>
+      </ShellProvider>,
+    );
+
+    // The scene scrolls, and neither the shell column nor the page column is
+    // held at the scene's height, so scrolling reaches the bottom of Submit.
+    expect(container.querySelector(".menu-scene")).toHaveClass("overflow-y-auto");
+    expect(captured.menuShell).toMatchObject({ fillEmbeddedHeight: true, embeddedOverflow: "grow" });
+    const column = screen.getByTestId("limited-deck-builder").parentElement!;
+    expect(column).toHaveClass("flex", "flex-col", "flex-1");
+    expect(column).not.toHaveClass("h-full");
+    expect(column).not.toHaveClass("min-h-0");
+  });
+
   it.each([
     ["tablet-portrait", 768, 1024],
     ["tablet-landscape", 1024, 768],
@@ -536,7 +559,7 @@ describe("DraftPage local deckbuilding wiring", () => {
     expect(captured.shellMode).toBe("tablet-deckbuilding");
     expect(captured.steps).toBeNull();
     expect(container.querySelector("[data-draft-steps-spacing]")).not.toBeInTheDocument();
-    expect(captured.menuShell).toMatchObject({ compactTopPadding: true });
+    expect(captured.menuShell).toMatchObject({ compactTopPadding: true, embeddedOverflow: "contain" });
     expect(screen.getByTestId("limited-deck-builder")).toBeInTheDocument();
   });
 
@@ -616,6 +639,7 @@ describe("DraftPage local deckbuilding wiring", () => {
             || tabletDeckbuilding || desktopDeckbuilding
           }
           fillEmbeddedHeight={fillEmbeddedHeight}
+          embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
         >`);
   });
 

@@ -2164,8 +2164,10 @@ function DraftPodPageContent() {
           || tabletDeckbuilding
         }
         fillEmbeddedHeight={fillEmbeddedHeight}
+        embeddedOverflow={desktopDeckbuilding ? "grow" : "contain"}
       >
-        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? "h-full min-h-0 flex-1" : ""}`}>
+        {/* The desktop builder page scrolls, so this column grows with the builder. */}
+        <div className={`flex w-full flex-col ${fillEmbeddedHeight ? desktopDeckbuilding ? "flex-1" : "h-full min-h-0 flex-1" : ""}`}>
           {screen === "betweenGames" && overlayDismissed && (
             <div
               role="status"
