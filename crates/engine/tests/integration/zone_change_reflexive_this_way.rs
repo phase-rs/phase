@@ -1160,9 +1160,10 @@ fn nyssa_body_that_many_bounds_targets_and_draw() {
 /// reflexive (which has no target) it would match nothing, so the gate would
 /// pass with "that many" at zero. SYNTHETIC text: no printed card has a
 /// zone-change reflexive head that reads its ability's context. The nearest
-/// printed cards take this same inline route with a bare type head: Nyssa of
-/// Traken's "that many" body and Agatha's Soul Cauldron's "Exile target card
-/// from a graveyard" producer.
+/// printed card on this inline route is Agatha's Soul Cauldron, whose "Exile
+/// target card from a graveyard" producer this text reuses with a bare type
+/// head; the body is Nyssa of Traken's "that many" body (Nyssa itself reaches
+/// its reflexive through the paused-sacrifice continuation, not this route).
 #[test]
 fn inline_reflexive_counts_the_head_against_the_ability_the_gate_read() {
     const TEXT: &str = "Exile target card from a graveyard. When one or more cards with the same name as that card are exiled this way, tap up to that many target creatures and draw that many cards.";
