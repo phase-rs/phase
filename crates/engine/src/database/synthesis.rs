@@ -1242,14 +1242,38 @@ pub(crate) fn changeling_cda_definition() -> StaticDefinition {
         .cda()
 }
 
-pub fn synthesize_changeling_cda(face: &mut CardFace) {
-    if face
-        .keywords
-        .iter()
-        .any(|k| matches!(k, Keyword::Changeling))
+/// CR 702.73a: whether `definition` is the Changeling characteristic-defining
+/// ability ("This object is every creature type"). The one recognizer shared
+/// by every install seam and by `layers::apply_changeling_keyword_fixup`.
+pub(crate) fn is_changeling_cda(definition: &StaticDefinition) -> bool {
+    definition.characteristic_defining
+        && definition
+            .modifications
+            .contains(&ContinuousModification::AddAllCreatureTypes)
+}
+
+/// CR 702.73a + CR 604.3a: an object whose Changeling keyword is printed on it,
+/// granted to it as a token by the effect that created it, or acquired through
+/// a copy effect has the characteristic-defining ability, not a keyword-only
+/// grant. Push the shared CDA into `definitions` when `keywords` carry
+/// Changeling and no CDA is there yet. Idempotent. The single installer behind
+/// printed-card synthesis, token creation and every copy-exception seam (a copy
+/// "except it has changeling": Omni-Changeling, Moritte of the Frost, Dominion
+/// Infiltration), so the keyword never reaches the battlefield without the
+/// ability that applies first in layer 4 (CR 613.3).
+pub(crate) fn install_changeling_cda_for_keywords(
+    keywords: &[Keyword],
+    definitions: &mut Vec<StaticDefinition>,
+) {
+    if keywords.iter().any(|k| matches!(k, Keyword::Changeling))
+        && !definitions.iter().any(is_changeling_cda)
     {
-        face.static_abilities.push(changeling_cda_definition());
+        definitions.push(changeling_cda_definition());
     }
+}
+
+pub fn synthesize_changeling_cda(face: &mut CardFace) {
+    install_changeling_cda_for_keywords(&face.keywords, &mut face.static_abilities);
 }
 
 /// CR 702.114a + CR 604.3: Devoid is a characteristic-defining ability —
