@@ -1875,6 +1875,31 @@ test("a dragged rail remains reachable when its dock starts scrolling", async ({
   await resolve.click({ trial: true });
 });
 
+test("a held rail adopts and leaves scroll bounds without releasing the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });
+  await openCustomizeLayout(page);
+  const dock = page.locator("[data-action-dock]");
+  const rail = dock.locator('[data-flex-zone="actionRail"]');
+  const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
+  const box = (await rail.getByRole("button", { name: "Resolve", exact: true }).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(180, 290, { steps: 12 });
+  await expect.poll(left).toBeLessThan(-700);
+  await page.setViewportSize({ width: 1600, height: 375 });
+  await expect(dock).toHaveCSS("overflow-y", "auto");
+  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
+  await page.mouse.move(20, 175, { steps: 8 });
+  await expect.poll(left).toBeGreaterThanOrEqual(-0.5);
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await expect(dock).toHaveCSS("overflow-y", "visible");
+  await page.mouse.move(200, 420, { steps: 8 });
+  await expect.poll(left).toBeLessThan(-700);
+  await page.mouse.up();
+  await expect.poll(left).toBeLessThan(-700);
+});
+
 test("automatic rail clears the board on load and resize; a deliberate drop can overlap it", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1200 });
   await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", logPanelLastChoice: "closed" });

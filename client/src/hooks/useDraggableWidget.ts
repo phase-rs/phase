@@ -107,6 +107,14 @@ export function useDraggableWidget(
   } | null>(null);
   const { left, right, top, bottom } = offsetBounds ?? {};
   const bounded = offsetBounds !== undefined;
+  // Scroll clipping can start or stop mid-gesture. Unlike a fitted HUD,
+  // the rail must follow the current scrollport, not the initial anchor.
+  const rail = target.kind === "widget" && target.key === "actionRail";
+  const fitRail = useCallback(() => {
+    if (!rail || left === undefined || right === undefined || top === undefined || bottom === undefined) return;
+    x.set(Math.max(left, Math.min(right, x.get())));
+    y.set(Math.max(top, Math.min(bottom, y.get())));
+  }, [rail, left, right, top, bottom, x, y]);
   const measureAnchor = useCallback(() => {
     const el = ref.current;
     if (!el) return { x: 0, y: 0 };
@@ -119,10 +127,13 @@ export function useDraggableWidget(
   }, []);
 
   // CSS anchors can change even when the four translation limits do not.
-  // Compensate every layout commit before paint without refitting the hold.
+  // Compensate the fitted HUD before paint. A newly clipped rail must
+  // instead move inside the scrollport, even with a stationary pointer.
   useLayoutEffect(() => {
+    if (!dragInProgress.current) return;
+    if (rail) return fitRail();
     const sample = fittedDragSample.current;
-    if (!dragInProgress.current || !sample) return;
+    if (!sample) return;
     const anchor = measureAnchor();
     x.set(sample.screenX - anchor.x);
     y.set(sample.screenY - anchor.y);
@@ -173,7 +184,7 @@ export function useDraggableWidget(
 
   const onDragStart = useCallback((_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     dragInProgress.current = true;
-    const anchor = bounded ? measureAnchor() : null;
+    const anchor = bounded && !rail ? measureAnchor() : null;
     fittedDragSample.current = anchor ? {
       offsetX: 0, offsetY: 0,
       // Framer queues onDragStart after its first raw origin + offset write.
@@ -182,7 +193,7 @@ export function useDraggableWidget(
       screenX: anchor.x + x.get(), screenY: anchor.y + y.get(),
     } : null;
     setDragging(true);
-  }, [bounded, measureAnchor, x, y]);
+  }, [bounded, rail, measureAnchor, x, y]);
 
   // Framer writes origin + pointer offset on every frame, including stationary
   // samples. Our origin and fitted sample are screen-space positions, so a CSS
@@ -246,7 +257,7 @@ export function useDraggableWidget(
     dragMomentum: false,
     dragElastic: 0,
     onDragStart,
-    onDrag: bounded ? onDrag : undefined,
+    onDrag: bounded ? (rail ? fitRail : onDrag) : undefined,
     onDragEnd,
     onClickCapture: flexEditMode ? onClickCapture : undefined,
     dragging,

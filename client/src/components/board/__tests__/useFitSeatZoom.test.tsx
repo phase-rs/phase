@@ -307,7 +307,7 @@ describe("useFitSeatZoom", () => {
       vi.spyOn(document, "elementFromPoint").mockImplementation(() => (hold.style.display === "none" ? live : null));
       const picture = hold.querySelector("button")!;
       const touch = (type: string, pointerId: number) => picture.dispatchEvent(new Touch(type, { bubbles: true, cancelable: true, pointerId, clientX: 5, clientY: 5 }));
-      return { hold: () => view.container.querySelector("[data-seat-hold]"), live, seen, touch };
+      return { hold: () => view.container.querySelector("[data-seat-hold]"), live, seen, touch, unmount: view.unmount };
     };
     afterEach(() => {
       vi.unstubAllGlobals();
@@ -339,6 +339,87 @@ describe("useFitSeatZoom", () => {
         }
       },
     );
+
+    const nativePointer = (node: Element, type: string, pointerId: number) =>
+      node.dispatchEvent(new Touch(type, { pointerId, bubbles: true, cancelable: true }));
+
+    it.each(["Tab", "timeout", "unmount"])("cancels a live capture and rejects its late lift and click after %s", async (teardown) => {
+      const { live, touch, seen, hold, unmount } = await setup();
+      live.addEventListener("pointerdown", (e) => live.setPointerCapture(e.pointerId));
+      touch("pointerdown", 7);
+      await pass(60);
+      expect(live.hasPointerCapture(7)).toBe(true);
+      let target: HTMLElement = live;
+      if (teardown === "Tab") document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      else if (teardown === "timeout") await pass(3700);
+      else {
+        unmount();
+        target = render(<Seat strayLand />).getByRole("button");
+        for (const type of ["pointerup", "click"]) target.addEventListener(type, () => seen.push(type));
+      }
+      expect(hold()).toBeNull();
+      nativePointer(target, "pointerup", 7);
+      nativePointer(target, "click", 7);
+      expect(seen).toEqual(["pointerdown:7", "pointercancel:7"]);
+      expect(live.hasPointerCapture(7)).toBe(false);
+    });
+
+    it("checks a native capture that started before the picture existed", async () => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const { container, getByTestId } = render(<Seat strayLand />);
+      const live = getByTestId("content").querySelector("button")!;
+      const original = useGameStore.getState().waitingFor;
+      const seen: string[] = [];
+      for (const type of ["pointerup", "pointercancel", "click"]) live.addEventListener(type, () => seen.push(type));
+      await pass(5000);
+      nativePointer(live, "pointerdown", 8);
+      live.setPointerCapture(8);
+      container.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+      await pass(910);
+      expect(container.querySelector("[data-seat-hold]")).not.toBeNull();
+      try {
+        useGameStore.setState({ waitingFor: { type: "Priority", data: { player: 1 } } });
+        nativePointer(live, "pointerup", 8);
+        nativePointer(live, "click", 8);
+        expect(seen).toEqual(["pointercancel"]);
+        expect(live.hasPointerCapture(8)).toBe(false);
+      } finally {
+        useGameStore.setState({ waitingFor: original });
+      }
+    });
+
+    it.each([true, false])("keeps the capture owner when its hit child is replaced (stale: %s)", async (stale) => {
+      const { live, seen, touch } = await setup();
+      const artwork = document.createElement("span");
+      live.replaceChildren(artwork);
+      vi.mocked(document.elementFromPoint).mockReturnValue(artwork);
+      touch("pointerdown", 11);
+      await pass(60);
+      live.setPointerCapture(11);
+      live.replaceChildren(document.createElement("img"));
+      if (stale) live.closest("[data-permanent-card]")!.setAttribute("data-object-incarnation", "3");
+      nativePointer(live, "pointerup", 11);
+      nativePointer(live, "click", 11);
+      expect(seen).toEqual(stale ? ["pointerdown:11", "pointercancel:11"] : ["pointerdown:11", "pointerup:11", "click:11"]);
+    });
+
+    it.each(["picture", "live"])("refuses an ID-less click after two simultaneous releases on the %s", async (where) => {
+      const { seen, touch, live, hold } = await setup();
+      touch("pointerdown", 21);
+      touch("pointerdown", 22);
+      await pass(60);
+      for (const id of [21, 22]) {
+        if (where === "picture") touch("pointerup", id);
+        else nativePointer(live, "pointerup", id);
+      }
+      const target = where === "picture" ? hold()!.querySelector("button")! : live;
+      target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+      expect(seen).toEqual(["pointerdown:21", "pointerdown:22", "pointerup:21", "pointerup:22"]);
+      // Check before the next 900ms refit creates another picture.
+      await pass(110);
+      expect(hold()).toBeNull();
+      await pass(1000);
+    });
 
     it("gives the first touch its click after a second touch has come and gone", async () => {
       const { hold, seen, touch } = await setup();
