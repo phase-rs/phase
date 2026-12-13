@@ -10,8 +10,8 @@
  * screen edge clips (the mulligan panel's, on a narrow screen) reaches only what
  * is on screen. The added area is small and
  * sits where it takes least:
- *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog's
- *     own right edge, next to the 24-32px the drawn tab already covers (the
+ *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog,
+ *     just inside the 24-32px of it the drawn tab already covers (the
  *     placement below sets how far it hangs); its outer 4px lie in the gutter
  *     beside the dialog. A full-bleed `choice` card leaves no such gutter, so
  *     that placement grows 8px inward instead, and `ChoiceOverlay` reserves room
@@ -82,8 +82,8 @@ const HIT_INWARD =
  *    padded by `max(safe-area inset, 0.75rem)`, so the gutter to its right edge
  *    is that padding plus `(100cqw - card) / 2`: wide on a tablet, 12px where
  *    the card fills the padded width. `100cqw`, unlike `100vw`, follows the
- *    column beside a docked game log and the column's zoom. Its `right` is that
- *    gutter, plus the coarse pointer's 4px.
+ *    column beside a docked game log and the column's zoom. Its `right` is the
+ *    negative of that gutter (down to -12px), plus the coarse pointer's 4px.
  *
  * `right-0` lives in these strings rather than beside them in `PeekTab`: below
  * `lg` the edge-aware placements set `right` themselves, and two `right-*`
@@ -106,6 +106,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
-/** The restore tab is a fixed 12px in from the right edge of the screen (of the
- * board column, for the attack picker), whatever dialog it restores. */
+/** The restore tab is `fixed`, 12px in from the right edge of its containing block
+ * (the screen, or the board column where that contains it), whatever dialog it
+ * restores. */
 export const PEEK_RESTORE_TAB_HIT = HIT_INWARD;
