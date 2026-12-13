@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "配置順",
+    "top": "1番目のカードがライブラリーの一番上になります。",
+    "bottom": "1番目のカードがこの束の一番上になり、最後のカードがオーナーのライブラリーの一番下になります。",
+    "mulliganBottom": "1番目のカードがこの束の一番上になり、最後のカードがライブラリーの一番下になります。"
+  },
   "priorZoneChoices": {
     "heading": "これまでの選択",
     "declined": "選択しなかった",
@@ -1610,7 +1616,7 @@
     "dig": {
       "titleReorder": "カードを並べ替え",
       "title": "カードを選択",
-      "subtitleReorder": "{{count}}枚すべてを上から下の順に選択",
+      "subtitleReorder": "カードを上から下の順に並べ替える",
       "subtitleExact_one": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleExact_other": "{{count}}枚のカードを選択して{{destination}}",
       "subtitleUpTo_one": "最大{{count}}枚のカードを選択して{{destination}}",
@@ -2773,8 +2779,6 @@
     "confirmOrder": "順序を確認",
     "resolvesLast": "最後に解決（スタックの下）",
     "resolvesFirst": "最初に解決（スタックの上）",
-    "moveUp": "上へ移動",
-    "moveDown": "下へ移動",
     "triggerFallback": "誘発{{number}}"
   },
   "unhandledWaitingFor": {
@@ -2964,8 +2968,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "順序を確定",
     "cancel": "キャンセル",
-    "moveUp": "上に移動",
-    "moveDown": "下に移動",
     "reductionFallback": "軽減 {{number}}",
     "floor": "コストを{{count}}マナ未満にはできない"
   },

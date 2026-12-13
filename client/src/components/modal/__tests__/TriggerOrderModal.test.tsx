@@ -6,6 +6,11 @@ import { isWaitingForHandled } from "../../../game/waitingForRegistry.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { TriggerOrderModal } from "../TriggerOrderModal.tsx";
 
+vi.mock("../../../hooks/useLocalizedCardContent.ts", () => ({
+  useLocalizedCardContent: (name: string) =>
+    name === "Island" ? { name: "Île" } : null,
+}));
+
 function orderTriggersPrompt(
   sourceNames: [string, string],
   descriptions?: [string, string],
@@ -48,7 +53,7 @@ describe("TriggerOrderModal", () => {
 
     render(<TriggerOrderModal />);
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Move down" })[0]);
+    fireEvent.click(screen.getByRole("button", { name: "Move Dina later" }));
 
     useGameStore.setState({
       waitingFor: orderTriggersPrompt(["Soul Warden", "Ajani's Pridemate"]),
@@ -66,6 +71,20 @@ describe("TriggerOrderModal", () => {
       type: "OrderTriggers",
       data: { order: [0, 1] },
     });
+  });
+
+  it("uses the visible localized card name for drag and move controls", () => {
+    useGameStore.setState({
+      waitingFor: orderTriggersPrompt(["Island", "Mountain"]),
+      dispatch: vi.fn().mockResolvedValue([]),
+    });
+
+    render(<TriggerOrderModal />);
+
+    expect(screen.getByText("Île", { exact: true })).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Drag Île to reorder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Move Île earlier" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Move Île later" })).toBeEnabled();
   });
 
   it("renders mana symbols in trigger descriptions", () => {

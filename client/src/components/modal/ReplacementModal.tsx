@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
-import { Reorder, useDragControls } from "framer-motion";
 
 import type { ReplacementCandidateSummary } from "../../adapter/types.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
-import { flattenRichLabel, RichLabel } from "../mana/RichLabel.tsx";
+import { RichLabel } from "../mana/RichLabel.tsx";
 import { DialogShell } from "./DialogShell.tsx";
+import { ReorderRow, ReorderRowList } from "./reorder/ReorderRowList";
+import { useReorderList } from "./reorder/useReorderList";
 
 const EMPTY_CANDIDATES: ReplacementCandidateSummary[] = [];
 
@@ -61,9 +62,7 @@ export function ReplacementModal() {
   // rounds can carry the same candidate count.
   const rememberAvailable = isReplacementChoice && waitingFor.data.remember_identity !== undefined;
   const [remember, setRemember] = useState(false);
-  const [order, setOrder] = useState<number[]>(() =>
-    Array.from({ length: candidateCount }, (_, i) => i),
-  );
+  const { order, setOrder, move } = useReorderList(() => Array.from({ length: candidateCount }, (_, i) => i));
   // Reset on a genuinely NEW prompt, keyed on stable CONTENT rather than array
   // identity. `candidates` is a fresh array on every engine snapshot commit, so
   // depending on it would blow away an in-progress reorder whenever any
@@ -76,20 +75,7 @@ export function ReplacementModal() {
   useEffect(() => {
     setOrder(Array.from({ length: candidateCount }, (_, i) => i));
     setRemember(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- promptKey encodes
-    // candidateCount + candidate content; adding `candidates` would reintroduce
-    // the identity-churn reset this key exists to avoid.
-  }, [promptKey]);
-
-  const move = useCallback((from: number, to: number) => {
-    setOrder((prev) => {
-      if (to < 0 || to >= prev.length) return prev;
-      const next = prev.slice();
-      const [item] = next.splice(from, 1);
-      next.splice(to, 0, item);
-      return next;
-    });
-  }, []);
+  }, [candidateCount, promptKey, setOrder]);
 
   const handleChoose = useCallback(
     (index: number) => {
@@ -208,28 +194,32 @@ export function ReplacementModal() {
             ? t("replacement.appliedFirst")
             : t("replacement.appliedEarlier")}
         </div>
-        <Reorder.Group
-          as="ol"
-          axis="y"
-          values={order}
-          onReorder={setOrder}
-          className="flex flex-col gap-2"
-        >
-          {order.map((candidateIndex, position) => (
-            <ReplacementOrderRow
-              // Index-keyed, not source-keyed: an optional replacement sends
-              // the same `source_id` twice, so source ids are not unique.
-              key={candidateIndex}
-              candidateIndex={candidateIndex}
-              candidate={candidates[candidateIndex]}
-              label={labelFor(candidateIndex)}
-              position={position}
-              total={order.length}
-              hoverProps={hoverProps}
-              onMove={move}
-            />
-          ))}
-        </Reorder.Group>
+        <ReorderRowList order={order} onReorder={setOrder}>
+          {order.map((candidateIndex, position) => {
+            const candidate = candidates[candidateIndex];
+            const label = labelFor(candidateIndex);
+            return (
+              <ReorderRow
+                key={candidateIndex}
+                value={candidateIndex}
+                label={label}
+                position={position}
+                total={order.length}
+                onMove={move}
+                hoverProps={candidate ? hoverProps(candidate.source_id) : undefined}
+              >
+                <div className="font-semibold text-white">
+                  <RichLabel text={label} size="sm" />
+                </div>
+                {candidate?.source_name && (
+                  <div className="mt-0.5 text-xs text-white/60">
+                    {candidate.source_name}
+                  </div>
+                )}
+              </ReorderRow>
+            );
+          })}
+        </ReorderRowList>
         <div className="mt-2 text-xs uppercase tracking-wide text-cyan-300/80">
           {lastAppliedDecides
             ? t("replacement.appliedLast")
@@ -261,115 +251,5 @@ export function ReplacementModal() {
         </p>
       </div>
     </DialogShell>
-  );
-}
-
-interface ReplacementOrderRowProps {
-  candidateIndex: number;
-  candidate: ReplacementCandidateSummary | undefined;
-  label: string;
-  /** Zero-based place of this row in the current order. */
-  position: number;
-  total: number;
-  hoverProps: ReturnType<typeof useInspectHoverProps>;
-  onMove: (from: number, to: number) => void;
-}
-
-/**
- * One row of the CR 616.1 ordering list, dragged only by its grip.
- *
- * A row that is its own drag source claims every vertical swipe that starts
- * on it: the swipe would reorder the list instead of scrolling the dialog,
- * and on a short screen the rows below the fold could not be reached. Instead
- * the row runs with `dragListener={false}`, and the grip starts the drag
- * through the row's own {@link useDragControls} (a hook, so each row is its
- * own component, as PlayerArea's `MiddleRowCell` is). With no drag listener,
- * framer writes no `touch-action` on the row, so only the grip is
- * `touch-none` and a swipe anywhere else on the row scrolls.
- */
-function ReplacementOrderRow({
-  candidateIndex,
-  candidate,
-  label,
-  position,
-  total,
-  hoverProps,
-  onMove,
-}: ReplacementOrderRowProps) {
-  const { t } = useTranslation("game");
-  const dragControls = useDragControls();
-  // An accessible name cannot hold the mana symbols `RichLabel` draws, so the
-  // row's controls name it in the same flattened text.
-  const spokenLabel = flattenRichLabel(label);
-  return (
-    <Reorder.Item
-      as="li"
-      value={candidateIndex}
-      dragListener={false}
-      dragControls={dragControls}
-      whileDrag={{ scale: 1.03, zIndex: 20 }}
-      className="flex items-start gap-2 rounded-[16px] border border-white/8 bg-white/5 py-3 pl-1 pr-4"
-      {...(candidate ? hoverProps(candidate.source_id) : {})}
-    >
-      {/* A 44px touch target that spans the row's content height. It takes no
-          tab stop: the arrow buttons are the keyboard path. `select-none`
-          keeps a mouse drag from starting a text selection; framer only
-          sets that on an element it listens on, and it does not listen on
-          the row. */}
-      <span
-        role="img"
-        aria-label={t("replacement.dragHandleNamed", { name: spokenLabel })}
-        onPointerDown={(event) => {
-          dragControls.start(event);
-          // The drag owns this press, so it stops here, as ColumnEdgeHandle's
-          // does. Passed on to the row's long-press handler, a finger that
-          // rests before it moves would open the card preview mid-drag.
-          event.stopPropagation();
-        }}
-        className="flex min-h-11 min-w-11 cursor-grab touch-none select-none items-center justify-center self-stretch text-lg leading-none text-white/50 active:cursor-grabbing"
-      >
-        <span aria-hidden>⠿</span>
-      </span>
-      <div className="flex-1 text-left">
-        {/* Position is visually obvious from the list order but
-            invisible to a screen reader, which reads rows in isolation. */}
-        <span className="sr-only">
-          {t("replacement.positionAnnounce", {
-            position: position + 1,
-            total,
-          })}
-        </span>
-        <div className="font-semibold text-white">
-          <RichLabel text={label} size="sm" />
-        </div>
-        {candidate?.source_name && (
-          <div className="mt-0.5 text-xs text-white/60">
-            {candidate.source_name}
-          </div>
-        )}
-      </div>
-      {/* Arrow controls are the accessible path: a drag-only list is
-          unusable by keyboard and screen-reader users. */}
-      <div className="flex flex-col gap-1">
-        <button
-          type="button"
-          aria-label={t("replacement.moveUpNamed", { name: spokenLabel })}
-          disabled={position === 0}
-          onClick={() => onMove(position, position - 1)}
-          className="min-h-8 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-        >
-          ▲
-        </button>
-        <button
-          type="button"
-          aria-label={t("replacement.moveDownNamed", { name: spokenLabel })}
-          disabled={position === total - 1}
-          onClick={() => onMove(position, position + 1)}
-          className="min-h-8 rounded border border-white/10 px-2 text-white/80 transition hover:bg-white/10 disabled:opacity-30"
-        >
-          ▼
-        </button>
-      </div>
-    </Reorder.Item>
   );
 }

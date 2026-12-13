@@ -66,7 +66,7 @@ async function loadChoice(
   await restoreChoice(page, promptState, title);
 }
 
-async function restoreChoice(page: Page, promptState = state, title = "Scry") {
+async function restoreChoice(page: Page, promptState = state, title = "Scry", expectedRows = cards) {
   await page.keyboard.press("Backquote");
   await page.getByPlaceholder("Paste GameState JSON...").fill(JSON.stringify(promptState));
   await page.getByRole("button", { name: "Restore", exact: true }).click();
@@ -74,7 +74,7 @@ async function restoreChoice(page: Page, promptState = state, title = "Scry") {
   await expect(page.getByText("State restored from import", { exact: true })).toBeVisible();
   await page.keyboard.press("Backquote");
   await expect(page.getByRole("heading", { name: title, exact: true })).toBeVisible();
-  for (const card of cards) {
+  for (const card of expectedRows) {
     await expect(page.getByRole("group", { name: card.name, exact: true })).toBeVisible();
   }
 }
@@ -149,6 +149,7 @@ test("library rest toggle keeps document focus on its card after canonicalizing 
 
 type SavedView = {
   game_number?: number;
+  stack: { source_id: number }[];
   players: { id: number; library: number[]; graveyard: number[] }[];
   objects: Record<string, { zone: string }>;
   waiting_for: { type: string };
@@ -549,6 +550,205 @@ test.describe("immovable library cards on touch screens", () => {
     await expect(page.getByRole("heading", { name: "Scry", exact: true })).toBeHidden();
     await expect.poll(() => readSavedState(page)).toMatchObject({
       players: [{ id: 0, library: [12, 10, 11, 13], graveyard: [] }, { id: 1 }],
+      waiting_for: { type: "Priority" },
+    });
+  });
+});
+
+async function dragGrip(page: Page, from: Locator, to: Locator, axis: "x" | "y") {
+  await from.scrollIntoViewIfNeeded();
+  const [start, destination] = await Promise.all([from.boundingBox(), to.boundingBox()]);
+  if (!start || !destination) throw new Error("Reorder grips have no drag geometry");
+  const x = start.x + start.width / 2;
+  const y = start.y + start.height / 2;
+  const target = axis === "x" ? destination.x + destination.width / 2 : destination.y + destination.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(axis === "x" ? target : x, axis === "y" ? target : y, { steps: 14 });
+  } finally {
+    await page.mouse.up();
+  }
+}
+
+test("a trigger grip reorders stack placement and an endpoint move retains keyboard focus", async ({ page }) => {
+  const sources = cards.slice(0, 2).map((card) => ({ ...card, zone: "Battlefield" as const }));
+  const triggers = sources.map((card, index) => ({
+    source_id: card.id, source_name: card.name,
+    description: index === 0 ? "Gain 1 life" : "Draw a card",
+  }));
+  const triggerState = {
+    ...state,
+    ...gameStateFactory.withPlayers(0, 1).withObjects(...sources)
+      .waitingFor({ type: "OrderTriggers", data: { player: 0, triggers } }).build(),
+    // Restore immediately after both abilities triggered. WASM owns the
+    // pending group and puts the abilities on the stack after Confirm.
+    pending_trigger_order: {
+      groups: [{
+        controller: 0,
+        ordered: false,
+        triggers: triggers.map(({ source_id, description }, index) => ({
+          placement_process: "UnderWay",
+          firing: "Ordinary",
+          pending: {
+            source_id, controller: 0, timestamp: index, description,
+            ability: {
+              source_id, controller: 0, targets: [],
+              effect: index === 0 ? { type: "GainLife" } : {
+                type: "Draw", count: { type: "Fixed", value: 1 }, target: { type: "Controller" },
+              },
+            },
+          },
+        })),
+      }],
+    },
+  };
+  await loadChoice(page);
+  await restoreChoice(page, triggerState, "Order Your Triggered Abilities", []);
+  await page.keyboard.press("f");
+  const first = page.getByRole("listitem").filter({ hasText: "Gain 1 life" });
+  const second = page.getByRole("listitem").filter({ hasText: "Draw a card" });
+  const down = first.getByRole("button", { name: "Move Island later" });
+  await tabTo(page, down);
+  await page.keyboard.press("ArrowDown");
+  await expect(down).toBeDisabled();
+  await expect(first).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(down).toBeEnabled();
+  await expect(first).toBeFocused();
+
+  const island = first.getByRole("img", { name: "Drag Island to reorder" });
+  const mountain = second.getByRole("img", { name: "Drag Mountain to reorder" });
+  await dragGrip(page, mountain, island, "y");
+  await expect(second.getByRole("button", { name: "Move Mountain earlier" })).toBeDisabled();
+  await page.getByRole("button", { name: "Confirm Order" }).click();
+  await expect.poll(async () => (await readSavedState(page)).stack.map((entry) => entry.source_id))
+    .toEqual([11, 10]);
+});
+
+test("a mulligan grip moves the selected cards in the order saved at the library bottom", async ({ page }) => {
+  const hand = cards.slice(0, 2).map((card) => ({ ...card, zone: "Hand" as const }));
+  const bottomState = {
+    ...state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [10, 11], library: [12] }, 1)
+      .withObjects(...hand, cards[2])
+      .waitingFor({
+        type: "MulliganDecision",
+        // CR 103.5: the opponent has already kept, so only this player's
+        // owed bottom remains. An AI seat still declaring here would act on
+        // its own (empty) fixture hand while the prompt is being exercised.
+        data: {
+          free_first_mulligan: false,
+          pending: [
+            { player: 0, mulligan_count: 2, phase: { type: "BottomCards", count: 2, then: { type: "Keep" } } },
+          ],
+        },
+      }).build(),
+    turn_number: 0,
+  };
+  await loadChoice(page);
+  await restoreChoice(page, bottomState, "Put 2 cards on the bottom", []);
+  const prompt = page.getByRole("dialog", { name: "Put 2 cards on the bottom" });
+  for (const name of ["Island", "Mountain"]) {
+    await prompt.getByRole("button", { name, exact: true }).click();
+  }
+  const strip = prompt.getByRole("region", { name: "Placement order" });
+  await dragGrip(
+    page,
+    strip.getByRole("img", { name: "Drag Mountain to reorder" }),
+    strip.getByRole("img", { name: "Drag Island to reorder" }),
+    "x",
+  );
+  await expect(strip.getByRole("button", { name: "Move Mountain at position 1 earlier" })).toBeDisabled();
+  // Hold the first priority window after the game begins, so auto-pass cannot
+  // reach the opponent's draw from its empty fixture library and end the game
+  // before the autosave is read.
+  await page.keyboard.press("f");
+  await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+    .toHaveAccessibleName("Priority control: Full control");
+  await prompt.getByRole("button", { name: "Confirm Selection" }).click();
+  // Both cards go under the existing library in the displayed order.
+  await expect.poll(async () => (await readSavedState(page)).players[0].library)
+    .toEqual([12, 11, 10]);
+});
+
+test.describe("grip-only placement on touch screens", () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test("a native card-face swipe pans movable cards and a grip drag reorders them", async ({ page }) => {
+    const digIds = scryCards.map((card) => card.id);
+    const digState = {
+      ...state,
+      ...gameStateFactory.withPlayers({ id: 0, library: digIds }, 1)
+        .withObjects(...scryCards)
+        .waitingFor({
+          type: "DigChoice",
+          // An unfiltered dig lists every looked-at card as selectable (the
+          // engine writes `selectable_cards` on every DigChoice it parks).
+          // Omitting it restores an empty list: a filter that matched nothing.
+          data: {
+            player: 0, cards: digIds, keep_count: digIds.length, selectable_cards: digIds,
+            kept_destination: "Library", rest_destination: "Library",
+          },
+        }).build(),
+    };
+    await loadChoice(page, state, "Scry", "large");
+    await restoreChoice(page, digState, "Reorder Cards", scryCards);
+    const region = page.getByRole("region", { name: "Placement order" });
+    const first = region.getByRole("group", { name: "Island", exact: true });
+    const scroller = first.locator("../..");
+    const arrangement = () => region.getByRole("group").evaluateAll((rows) =>
+      rows.map((row) => row.getAttribute("aria-label")));
+    await expect(first.getByRole("button", { name: "Move Island at position 1 later" })).toBeEnabled();
+    // Card art is not served here, so the face is the art-fallback tile. Its
+    // `img` role sits on the name line alone, which is too short to swipe from.
+    const face = first.getByTestId("card-art-fallback");
+    await expect(face.getByRole("img", { name: "Island", exact: true })).toBeVisible();
+    const [card, strip] = await Promise.all([face.boundingBox(), scroller.boundingBox()]);
+    if (!card || !strip) throw new Error("Placement strip has no touch geometry");
+    const x = Math.min(card.x + card.width - 10, strip.x + strip.width - 10);
+    const y = card.y + 24;
+    const offset = () => scroller.evaluate((element) => element.scrollLeft);
+    const start = await offset();
+    const touch = await page.context().newCDPSession(page);
+    async function swipe(x: number, y: number, endX: number) {
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      try {
+        for (let step = 1; step <= 12; step++) {
+          await touch.send("Input.dispatchTouchEvent", {
+            type: "touchMove", touchPoints: [{ x: x + (endX - x) * step / 12, y }],
+          });
+          await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        }
+      } finally {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      }
+    }
+    try {
+      expect(await face.evaluate((image, point) => image.contains(document.elementFromPoint(point.x, point.y)), { x, y })).toBe(true);
+      await swipe(x, y, strip.x + 8);
+      await expect.poll(offset).toBeGreaterThan(start + 20);
+      expect(await arrangement()).toEqual(["Island", "Mountain", "Forest", "Plains"]);
+
+      const forest = region.getByRole("img", { name: "Drag Forest to reorder" });
+      const plains = region.getByRole("img", { name: "Drag Plains to reorder" });
+      await forest.scrollIntoViewIfNeeded();
+      await plains.scrollIntoViewIfNeeded();
+      const [from, to] = await Promise.all([plains.boundingBox(), forest.boundingBox()]);
+      if (!from || !to) throw new Error("Placement grips have no touch geometry");
+      await swipe(from.x + from.width / 2, from.y + from.height / 2, to.x + to.width / 2);
+      await expect.poll(arrangement).toEqual(["Island", "Mountain", "Plains", "Forest"]);
+    } finally {
+      await touch.detach();
+    }
+    await page.keyboard.press("f");
+    await expect(page.getByTestId("bar-mode-chip").filter({ visible: true }))
+      .toHaveAccessibleName("Priority control: Full control");
+    await page.getByRole("button", { name: "Confirm Order (4/4)", exact: true }).tap();
+    await expect(page.getByRole("heading", { name: "Reorder Cards", exact: true })).toBeHidden();
+    // The kept cards go back on top in the displayed order, first card topmost.
+    await expect.poll(() => readSavedState(page)).toMatchObject({
+      players: [{ id: 0, library: [10, 11, 13, 12] }, { id: 1 }],
       waiting_for: { type: "Priority" },
     });
   });

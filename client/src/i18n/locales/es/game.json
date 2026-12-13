@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Orden de colocación",
+    "top": "La posición 1 queda en la parte superior de la biblioteca.",
+    "bottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de la biblioteca de su propietario.",
+    "mulliganBottom": "La posición 1 queda encima de este montón. La última carta queda en el fondo de tu biblioteca."
+  },
   "priorZoneChoices": {
     "heading": "Elecciones anteriores",
     "declined": "No eligió ninguno",
@@ -1569,7 +1575,7 @@
     "dig": {
       "titleReorder": "Reordenar cartas",
       "title": "Elegir cartas",
-      "subtitleReorder": "Selecciona las {{count}} cartas en orden de arriba a abajo",
+      "subtitleReorder": "Ordena las cartas de arriba a abajo",
       "subtitleExact_one": "Selecciona {{count}} carta para poner {{destination}}",
       "subtitleExact_other": "Selecciona {{count}} cartas para poner {{destination}}",
       "subtitleUpTo_one": "Selecciona hasta {{count}} carta para poner {{destination}}",
@@ -2732,8 +2738,6 @@
     "confirmOrder": "Confirmar orden",
     "resolvesLast": "Se resuelve la última (fondo de la pila)",
     "resolvesFirst": "Se resuelve la primera (cima de la pila)",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "triggerFallback": "Disparo {{number}}"
   },
   "costReductionOrder": {
@@ -2751,8 +2755,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Confirmar orden",
     "cancel": "Cancelar",
-    "moveUp": "Subir",
-    "moveDown": "Bajar",
     "reductionFallback": "Reducción {{number}}",
     "floor": "No puede reducir el coste por debajo de {{count}} de maná"
   },

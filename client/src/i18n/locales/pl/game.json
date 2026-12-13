@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Kolejność umieszczania",
+    "top": "Karta na pozycji 1 trafi na wierzch biblioteki.",
+    "bottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód biblioteki swojego właściciela.",
+    "mulliganBottom": "Karta na pozycji 1 trafi na wierzch tej sterty. Ostatnia karta trafi na spód twojej biblioteki."
+  },
   "priorZoneChoices": {
     "heading": "Poprzednie wybory",
     "declined": "Nie wybrano obiektu",
@@ -1569,7 +1575,7 @@
     "dig": {
       "titleReorder": "Zmień kolejność kart",
       "title": "Wybierz karty",
-      "subtitleReorder": "Wybierz wszystkie {{count}} kart w kolejności od wierzchu do spodu",
+      "subtitleReorder": "Ułóż karty od góry do dołu",
       "subtitleExact_one": "Wybierz {{count}} kartę, aby położyć {{destination}}",
       "subtitleExact_other": "Wybierz {{count}} kart, aby położyć {{destination}}",
       "subtitleUpTo_one": "Wybierz do {{count}} karty, aby położyć {{destination}}",
@@ -2732,8 +2738,6 @@
     "confirmOrder": "Potwierdź kolejność",
     "resolvesLast": "Rozpatrywany jako ostatni (spód stosu)",
     "resolvesFirst": "Rozpatrywany jako pierwszy (wierzch stosu)",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "triggerFallback": "Wyzwalacz {{number}}"
   },
   "costReductionOrder": {
@@ -2751,8 +2755,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Potwierdź kolejność",
     "cancel": "Anuluj",
-    "moveUp": "Przesuń w górę",
-    "moveDown": "Przesuń w dół",
     "reductionFallback": "Obniżka {{number}}",
     "floor": "Nie może obniżyć kosztu poniżej {{count}} many"
   },

@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ordine di collocazione",
+    "top": "La posizione 1 finisce in cima al grimorio.",
+    "bottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al grimorio del suo proprietario.",
+    "mulliganBottom": "La posizione 1 finisce in cima a questa pila. L’ultima carta finisce in fondo al tuo grimorio."
+  },
   "priorZoneChoices": {
     "heading": "Scelte precedenti",
     "declined": "Ha rinunciato",
@@ -1569,7 +1575,7 @@
     "dig": {
       "titleReorder": "Riordina carte",
       "title": "Scegli carte",
-      "subtitleReorder": "Seleziona tutte le {{count}} carte in ordine dall'alto verso il basso",
+      "subtitleReorder": "Disponi le carte dall’alto verso il basso",
       "subtitleExact_one": "Seleziona {{count}} carta da mettere {{destination}}",
       "subtitleExact_other": "Seleziona {{count}} carte da mettere {{destination}}",
       "subtitleUpTo_one": "Seleziona fino a {{count}} carta da mettere {{destination}}",
@@ -2732,8 +2738,6 @@
     "confirmOrder": "Conferma ordine",
     "resolvesLast": "Si risolve per ultima (fondo della pila)",
     "resolvesFirst": "Si risolve per prima (cima della pila)",
-    "moveUp": "Sposta su",
-    "moveDown": "Sposta giù",
     "triggerFallback": "Innesco {{number}}"
   },
   "costReductionOrder": {
@@ -2751,8 +2755,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Conferma ordine",
     "cancel": "Annulla",
-    "moveUp": "Sposta su",
-    "moveDown": "Sposta giù",
     "reductionFallback": "Riduzione {{number}}",
     "floor": "Non può ridurre il costo sotto {{count}} mana"
   },
