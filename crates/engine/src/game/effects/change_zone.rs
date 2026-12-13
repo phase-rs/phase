@@ -1761,9 +1761,18 @@ pub(super) fn resolve_with_arrivals(
             .active_return_result_occurrence
             .and_then(|id| state.return_result_frames.get(&id))
             .and_then(|frame| frame.get(result_id));
-        if !matches!(spec, InstructionResultRead::ZoneChanges(_))
-            || matches!(result, Some(InstructionResult::Choice(_)))
-        {
+        let wrong_kind = match spec {
+            InstructionResultRead::ZoneChanges(_) => matches!(
+                result,
+                Some(InstructionResult::Choice(_) | InstructionResult::Amount(_))
+            ),
+            InstructionResultRead::Choice { .. } => true,
+            InstructionResultRead::Amount => matches!(
+                result,
+                Some(InstructionResult::Choice(_) | InstructionResult::ZoneChanges(_))
+            ),
+        };
+        if wrong_kind {
             return Err(EffectError::InvalidParam(
                 "expected a zone-change instruction result".into(),
             ));

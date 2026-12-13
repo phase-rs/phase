@@ -99012,50 +99012,67 @@ fn shared_equal_to_quantity_unparseable_qty_stays_unimplemented() {
     }
 }
 
-/// CR 608.2c: Eventide's Shadow's verbatim second sentence shares a "this
-/// way" look-back (`PreviousEffectAmount`). Each conjunct re-stamps the
-/// previous-effect result, so the distributor must decline instead of cloning
-/// that quantity into a chained conjunct; the clause stays Unimplemented.
-/// Reach-guard: T2 proves the same Draw → LoseLife shape lowers fully when
-/// the shared quantity is not resolution-local.
 #[test]
-fn shared_equal_to_quantity_declines_previous_effect_look_back() {
-    let positive = parse_effect_chain(
-        "You draw cards and lose life equal to its power.",
+fn shared_equal_to_quantity_binds_counter_removal_amount() {
+    use crate::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+
+    let def = parse_effect_chain(
+        "Remove any number of counters from among permanents on the battlefield. You draw cards and lose life equal to the number of counters removed this way.",
         AbilityKind::Spell,
     );
-    assert_eq!(
-        shared_equal_to_chain_effects(&positive).len(),
-        2,
-        "reach-guard: parseable shared quantity lowers to a two-link chain"
-    );
-    assert_eq!(chain_unimplemented_count(&positive), 0, "reach-guard");
-
-    let reads_previous = |effect: &Effect| {
-        let mut hit = false;
-        effect.for_each_quantity_expr(&mut |qty| {
-            hit |= qty.any_ref(&mut |r| matches!(r, QuantityRef::PreviousEffectAmount { .. }));
-        });
-        hit
+    let Some(InstructionResultDeclaration::Amount(id)) = def.declares_return_result else {
+        panic!("the removal must declare an amount: {def:?}");
     };
-    for text in [
-        "You draw cards and lose life equal to the number of counters removed this way.",
-        "Remove any number of counters from among permanents on the battlefield. You draw cards and lose life equal to the number of counters removed this way.",
+    let draw = def.sub_ability.as_deref().expect("draw conjunct");
+    let loss = draw.sub_ability.as_deref().expect("life-loss conjunct");
+    let qty = QuantityExpr::Ref {
+        qty: QuantityRef::InstructionResultAmount { producer: Some(id) },
+    };
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { count, .. } if *count == qty));
+    assert!(matches!(loss.effect.as_ref(), Effect::LoseLife { amount, .. } if *amount == qty));
+    for reader in [draw, loss] {
+        assert_eq!(
+            reader.reads_return_result,
+            Some((id, InstructionResultRead::Amount))
+        );
+    }
+}
+
+#[test]
+fn shared_equal_to_quantity_checks_the_counter_removal_kind() {
+    let tail =
+        "You draw cards and lose life equal to the number of stun counters removed this way.";
+    for removal in [
+        "Remove any number of counters from among permanents on the battlefield.",
+        "Remove any number of charge counters from among permanents on the battlefield.",
     ] {
-        let def = parse_effect_chain(text, AbilityKind::Spell);
-        let effects = shared_equal_to_chain_effects(&def);
-        assert!(
-            !effects.windows(2).any(|pair| matches!(
-                pair,
-                [draw @ Effect::Draw { .. }, lose @ Effect::LoseLife { .. }]
-                    if reads_previous(draw) && reads_previous(lose)
-            )),
-            "{text}: must not chain Draw -> LoseLife sharing a previous-effect quantity, got {effects:?}"
-        );
-        assert!(
-            chain_has_unimplemented(&def),
-            "{text}: declined compound stays Unimplemented, got {def:?}"
-        );
+        let def = parse_effect_chain(&format!("{removal} {tail}"), AbilityKind::Spell);
+        assert!(chain_has_unimplemented(&def), "{def:?}");
+        assert!(!shared_equal_to_chain_effects(&def)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Draw { .. } | Effect::LoseLife { .. })));
+    }
+
+    let def = parse_effect_chain(
+        &format!(
+            "Remove any number of stun counters from among permanents on the battlefield. {tail}"
+        ),
+        AbilityKind::Spell,
+    );
+    assert!(!chain_has_unimplemented(&def), "{def:?}");
+    assert!(def.declares_return_result.is_some(), "{def:?}");
+}
+
+#[test]
+fn shared_equal_to_quantity_declines_missing_or_ambiguous_counter_removal() {
+    let tail = "You draw cards and lose life equal to the number of counters removed this way.";
+    let removal = "Remove all counters from all permanents.";
+    for text in [tail.to_string(), format!("{removal} {removal} {tail}")] {
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(chain_has_unimplemented(&def), "{text}: {def:?}");
+        assert!(!shared_equal_to_chain_effects(&def)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Draw { .. } | Effect::LoseLife { .. })));
     }
 }
 
@@ -121893,4 +121910,36 @@ fn become_restriction_split_preserves_other_animations() {
         .as_ref()
         .is_some_and(|sub| sub.condition.is_some()));
     assert!(azorius.abilities[1].sub_ability.is_none());
+}
+
+/// CR 120.3 + CR 608.2c: Thunderwave reads "deals 3 damage to each creature not
+/// chosen this way", where the exclusion depends on the preceding choice. The
+/// scanner reports the byte offset of the exclusion, so the separator before it
+/// may be a run of whitespace rather than one space; folding the run must not
+/// change the amount or the audience. Swept over the run widths rather than the
+/// printed single space alone, because the reader slices the suffix at
+/// `damage.len()` and any width-narrowing assumption would show up on a run.
+#[test]
+fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
+    let printed = "~ deals 3 damage to each creature not chosen this way";
+    let expected = super::parse_self_damage_excluding_chosen(printed)
+        .expect("the printed single-space clause must parse");
+    assert_eq!(
+        expected.0,
+        QuantityExpr::Fixed { value: 3 },
+        "the amount is the printed 3"
+    );
+
+    for width in 2..=4usize {
+        let clause = format!(
+            "~ deals 3 damage to each creature{}not chosen this way",
+            " ".repeat(width)
+        );
+        let spread = super::parse_self_damage_excluding_chosen(&clause)
+            .unwrap_or_else(|| panic!("a {width}-space run must not drop the clause"));
+        assert_eq!(
+            spread, expected,
+            "a {width}-space run must read as the same amount and audience"
+        );
+    }
 }
