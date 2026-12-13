@@ -305,6 +305,8 @@ type GamePageMode =
   | "draft-match"
   | "spectate";
 
+const DRAFT_POD_PATH = "/draft-pod";
+
 export function GamePage() {
   const { t } = useTranslation(["game", "multiplayer"]);
   const navigate = useNavigate();
@@ -897,7 +899,7 @@ export function GamePage() {
   }, []);
 
   const routesWsEvents = mode === "ai" || mode === "online" || mode === "spectate";
-  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join";
+  const routesP2PEvents = mode === "p2p-host" || mode === "p2p-join" || mode === "draft-match";
 
   if (!gameId) return null;
 
@@ -927,6 +929,9 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
+        state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
+      })}
       onResumeReset={handleResumeReset}
     >
       <GamePageContent
@@ -1148,6 +1153,14 @@ function GamePageContent({
     const choice = getBoardChoiceView(waitingFor, objects, gameState?.allows_cancel_cast);
     return canActForWaitingState && choice != null;
   }, [canActForWaitingState, gameState?.allows_cancel_cast, objects, waitingFor]);
+  // Publish the overlay flag for card surfaces outside this subtree (the
+  // command-zone rail and the hand fan's wings) so an already-active drag can
+  // refuse its release behind the overlay.
+  const setBoardChoiceLayerActive = useUiStore((s) => s.setBoardChoiceLayerActive);
+  useEffect(() => {
+    setBoardChoiceLayerActive(boardChoiceLayerActive);
+    return () => setBoardChoiceLayerActive(false);
+  }, [boardChoiceLayerActive, setBoardChoiceLayerActive]);
   const helpSheetOpen = useUiStore((s) => s.helpSheetOpen);
   const setHelpSheetOpen = useUiStore((s) => s.setHelpSheetOpen);
   const dismissedFlowHelpNudge = usePreferencesStore((s) => s.dismissedFlowHelpNudge);
@@ -1240,6 +1253,31 @@ function GamePageContent({
     !untapForcedSplit &&
     !multiplayerSplitLayoutNudgeDismissed;
   const gridTemplateRows = splitBoardActive ? splitGridTemplateRows : focusedGridTemplateRows;
+  // The table wash is painted in the battlefield row's box and starts at the
+  // screen's bottom: publish the room between that row and the grid's bottom.
+  // Neither element changes size when the board layout is reset (the rows
+  // move, keeping their heights), so a change of the resolved rows measures
+  // again too.
+  useEffect(() => {
+    const host = tableWashHost;
+    const grid = host?.parentElement;
+    if (!host || !grid) return;
+    const publish = () => {
+      const hostBox = host.getBoundingClientRect();
+      const scale = host.offsetHeight > 0 ? hostBox.height / host.offsetHeight : 1;
+      const below = Math.max(0, grid.getBoundingClientRect().bottom - hostBox.bottom) / (scale || 1);
+      host.style.setProperty("--wash-below", `${below}px`);
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(host);
+    observer.observe(grid);
+    window.addEventListener("resize", publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", publish);
+    };
+  }, [tableWashHost, gridTemplateRows]);
   const handleKickPlayer = useCallback((pid: number) => {
     const adapter = useGameStore.getState().adapter as
       | { kickPlayer?: (pid: number) => Promise<void> }
@@ -1265,9 +1303,8 @@ function GamePageContent({
     ),
     [handleKickPlayer, isOnlineMode, opponentDisplayName, isP2PHost, splitBoardActive],
   );
-  // The action rail's status row keeps clear of the HUD on short landscape
-  // screens, so it needs the HUD's node. A callback ref into state (the setter
-  // is stable, so the memo holds) hands over each node the HUD mounts with.
+  // Use the mounted bottom HUD for overlay geometry, not the acting seat:
+  // controlling another player's turn puts that player's plate here.
   const [playerHudElement, setPlayerHudElement] = useState<HTMLDivElement | null>(null);
   const [sideControlsHost, setSideControlsHost] = useState<HTMLDivElement | null>(null);
   // With the slim bar the action rail stops growing where the bar beside it
@@ -1547,6 +1584,16 @@ function GamePageContent({
     if (!rail) return;
     const slot = document.querySelector<HTMLElement>("[data-player-bar-slot]");
     const publish = () => {
+      const FAN_EDGE_SELECTOR =
+        "[data-flex-zone='playerHandRow'] :is([data-hand-card], [data-card-hover], [data-fan-edge])";
+      // The corner column grows with the screen (index.css), but the rail keeps
+      // the limits it has at its base size: room, scale cap and hand reserve are
+      // all taken from the column without that growth, which is then held to the
+      // room left beside the bar and the fan.
+      const column = rail.querySelector<HTMLElement>("[data-corner-controls]");
+      const grown = column ? Number.parseFloat(getComputedStyle(column).zoom) || 1 : 1;
+      const baseOffsetWidth = rail.offsetWidth / grown;
+      let roomForRail = Infinity;
       const hud = slot?.querySelector<HTMLElement>("[data-player-hud]");
       if (slot && hud?.offsetHeight && rail.offsetWidth) {
         const screenScale = hud.getBoundingClientRect().height / hud.offsetHeight;
@@ -1554,18 +1601,62 @@ function GamePageContent({
         // beside the rail, and the narrowest bar.
         const room = slot.clientWidth - parseFloat(getComputedStyle(slot).paddingLeft)
           - 24 - MIN_BAR_BESIDE_RAIL_PX * screenScale;
-        setRailMaxScale(Math.max(1, room / rail.offsetWidth));
+        setRailMaxScale(Math.max(1, room / baseOffsetWidth));
+        roomForRail = room;
       } else {
         setRailMaxScale(Infinity);
       }
-      const width = rail.getBoundingClientRect().width;
-      page.style.setProperty("--corner-column-width", `${width}px`);
-      page.style.setProperty("--corner-hand-reserve", `${width + 16}px`);
+      const box = rail.getBoundingClientRect();
+      const baseWidth = box.width / grown;
+      page.style.setProperty("--corner-column-width", `${baseWidth}px`);
+      page.style.setProperty("--corner-hand-reserve", `${baseWidth + 16}px`);
+      let fanCap = Infinity;
+      let fanRight = -Infinity;
+      // The fan's right edge includes the graveyard wing and the companion, which are not hand cards.
+      for (const card of document.querySelectorAll(FAN_EDGE_SELECTOR)) {
+        fanRight = Math.max(fanRight, card.getBoundingClientRect().right);
+      }
+      if (Number.isFinite(fanRight) && baseWidth > 0) {
+        const spare = box.right - 16 - fanRight;
+        fanCap = spare / baseWidth;
+      }
+      // Beside the bar, a rail already at its scale cap has no room to grow.
+      const railScaleNow = box.width / rail.offsetWidth;
+      const barCap = Number.isFinite(roomForRail) && railScaleNow > 0 ? roomForRail / (railScaleNow * baseOffsetWidth) : Infinity;
+      const cap = Math.min(fanCap, barCap);
+      if (Number.isFinite(cap)) page.style.setProperty("--corner-grow-cap", String(Math.max(1, Math.floor(cap * 100) / 100)));
+      else page.style.removeProperty("--corner-grow-cap");
+      // Cards size and slide to their places after a change, and each card's own
+      // size is part of the fan's edge: watch them, and look again once settled.
+      for (const card of document.querySelectorAll(FAN_EDGE_SELECTOR)) {
+        if (!watchedCards.has(card)) {
+          watchedCards.add(card);
+          observer.observe(card);
+        }
+      }
+      window.clearTimeout(settle);
+      settle = window.setTimeout(publishSettled, 500);
     };
-    publish();
+    // One more look after the fan has settled; it schedules no further look.
+    let settle = 0;
+    const watchedCards = new WeakSet<Element>();
+    const publishSettled = () => {
+      const before = page.style.getPropertyValue("--corner-grow-cap");
+      publish();
+      window.clearTimeout(settle);
+      if (page.style.getPropertyValue("--corner-grow-cap") !== before) settle = window.setTimeout(publishSettled, 500);
+    };
     const observer = new ResizeObserver(publish);
+    publish();
     observer.observe(rail);
     if (slot) observer.observe(slot);
+    // The fan's right edge moves with its cards and the row's width.
+    const handRow = document.querySelector<HTMLElement>("[data-flex-zone='playerHandRow']");
+    const handObserver = new MutationObserver(publish);
+    if (handRow) {
+      observer.observe(handRow);
+      handObserver.observe(handRow, { childList: true, subtree: true });
+    }
     // Flex Layout scales and moves the rail with a transform, which resizes
     // nothing; it arrives as a style write.
     const styleObserver = new MutationObserver(publish);
@@ -1573,6 +1664,9 @@ function GamePageContent({
     return () => {
       observer.disconnect();
       styleObserver.disconnect();
+      handObserver.disconnect();
+      window.clearTimeout(settle);
+      page.style.removeProperty("--corner-grow-cap");
       page.style.removeProperty("--corner-column-width");
       page.style.removeProperty("--corner-hand-reserve");
     };
@@ -1608,7 +1702,7 @@ function GamePageContent({
     : { "--card-w": "max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw))", "--card-h": "max(clamp(63px, 6.3vw, 98px), min(9.07vh, 5.11vw))" };
   const pileSize = isMobile
     ? { width: "38px", height: "53px" }
-    : { width: "max(clamp(45px, 4.5vw, 70px), min(6.48vh, 3.65vw))", height: "max(clamp(63px, 6.3vw, 98px), min(9.07vh, 5.11vw))" };
+    : { width: "var(--card-w)", height: "var(--card-h)" };
   const handleViewZone = useCallback(
     (
       zone: "graveyard" | "exile" | "library",
@@ -1709,6 +1803,7 @@ function GamePageContent({
         // opened it is gone (a drawer or viewer that closed as it opened it).
         data-focus-fallback=""
         tabIndex={-1}
+        data-game-board-column=""
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
         style={gamePageStyle}
@@ -1787,7 +1882,8 @@ function GamePageContent({
           DialogHost/TargetingOverlay so confirm controls are not hidden behind
           the player hand. Keep this ordering in GAME_Z_LAYER. */}
       <div
-        className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-w-0 h-full${isReconnecting ? " pointer-events-none" : ""}`}
+        data-board-grid=""
+        className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-w-0 h-full${isReconnecting ? " pointer-events-none [--tap-through-events:none]" : ""}`}
         style={{
           paddingTop: "var(--game-top-overlay-offset, 0px)",
           gridTemplateRows,
@@ -1859,7 +1955,7 @@ function GamePageContent({
         </div>
 
         {/* Row 2: Battlefield — takes remaining space; HUDs passed inline to PlayerAreas */}
-        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield">
+        <div className="relative z-30 flex min-h-0 min-w-0 flex-col" data-flex-zone="battlefield" data-tap-through>
           <GameBoard
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             oppHud={oppHud}
@@ -2008,7 +2104,10 @@ function GamePageContent({
         scaleKey="actionRail"
         maxScale={railMaxScale}
         resizeCorner="bl"
-        className="fixed z-30 flex flex-col items-end gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2"
+        // The rail spans the middle of tablet boards. Only its actual controls
+        // and its tooltip triggers (`.group`) should intercept pointer input; Flex
+        // Layout makes the whole rail draggable.
+        className="pointer-events-none fixed z-30 flex flex-col items-end gap-1.5 max-lg:portrait:w-full max-lg:portrait:flex-row max-lg:portrait:items-end max-lg:portrait:justify-between max-lg:portrait:gap-2 [&_button:enabled]:pointer-events-auto [&_.group]:pointer-events-auto"
         style={{
           bottom: "calc(env(safe-area-inset-bottom) + var(--action-btn-bottom))",
           right: "calc(env(safe-area-inset-right) + var(--game-edge-right) + var(--game-right-rail-offset, 0px))",
@@ -2032,17 +2131,18 @@ function GamePageContent({
         {!isSpectatorMode && (
           <div
             data-mobile-action-left
+            data-tap-through
             className="hidden flex-col gap-1 max-lg:portrait:flex max-lg:portrait:min-w-0"
           >
-            <div className="flex flex-col gap-1 max-lg:gap-1">
-              <div className="flex items-center gap-1.5">
+            <div data-tap-through className="flex flex-col gap-1 max-lg:gap-1">
+              <div data-tap-through className="flex items-center gap-1.5">
                 <MobilePhaseChip compact />
                 {isMobile && <PriorityModeChip />}
               </div>
               <HandBadge className="w-full" />
               <DayNightBadge />
             </div>
-            <div className="flex items-center gap-1.5">
+            <div data-tap-through className="flex items-center gap-1.5">
               <PriorityYieldList />
               <MayTriggerAutoChoiceList />
             </div>
@@ -2050,31 +2150,34 @@ function GamePageContent({
         )}
         <div
           data-mobile-action-right
+          data-corner-controls=""
+          data-tap-through
           // Beside the slim bar the column's width is fixed, since the bar is
           // placed from it: a wider one-time tip overhangs to the left instead.
-          className={`flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
+          className={`game-scaled-chrome flex flex-col items-end gap-1.5 max-lg:min-w-0 max-lg:portrait:items-stretch lg:items-end ${slimBar ? "w-[21.5rem] [&>[data-rail-nudge]]:w-max" : ""} tight-rail:w-[12.5rem] tight-rail:[&>*]:max-w-full`}
         >
           {railNudge === "flow" && !railNudgeYields && <FlowHelpNudge />}
           {railNudge === "sandbox" && !railNudgeYields && <SandboxToolsNudge />}
           {railNudge === "report" && !railNudgeYields && <ReportCardNudge />}
           {/* Combat steps live on the slim bar (or beside the stacked plate on a
               short desktop); only landscape phones keep this copy in the rail. */}
-          <div className="hidden max-lg:landscape:block">
+          <div data-tap-through className="hidden max-lg:landscape:block">
             <CombatPhaseIndicator />
           </div>
           {isSpectatorMode ? (
-            <div className="flex flex-row items-center gap-1.5">
+            <div data-tap-through className="flex flex-row items-center gap-1.5">
               <TurnStatusLine />
               <DayNightBadge />
             </div>
           ) : (
             <>
-              <div className="hidden max-lg:portrait:block max-lg:portrait:w-full">
+              <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
               <ActionRailStatusRow playerHud={playerHudElement} />
               <div
                 data-testid="action-column"
+                data-tap-through
                 // Beside the slim bar the column is one width whatever the button
                 // says: the bar is placed from it.
                 className={`flex min-w-[15rem] ${slimBar ? "w-[21.5rem]" : "w-fit"} flex-col gap-1.5 max-lg:portrait:w-full max-lg:portrait:min-w-0 tight-rail:w-full tight-rail:min-w-0 tight-rail:[&>:last-child_button]:!min-h-12`}
@@ -2192,7 +2295,7 @@ function GamePageContent({
           />
 
           {/* P2P host-only disconnect decision modal. */}
-          {isP2PHost && disconnectChoice !== null && (
+          {(isP2PHost || (mode === "draft-match" && adapter instanceof P2PHostAdapter)) && disconnectChoice !== null && (
             <DisconnectChoiceDialog
               isOpen
               playerLabel={getOpponentDisplayName(disconnectChoice.playerId)}
@@ -2328,7 +2431,7 @@ function GamePageContent({
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
-          <DiceRollOverlay />
+          <DiceRollOverlay boardRef={containerRef} />
           <ScryOutcomeOverlay />
           <UnActionsHost />
 
@@ -2357,7 +2460,7 @@ function GamePageContent({
           <DialogHost>
             {waitingFor != null &&
               isClickThroughWaitingFor(waitingFor, objects) &&
-              canActForWaitingState && <TargetingOverlay />}
+              canActForWaitingState && <TargetingOverlay boardRef={containerRef} playerHud={playerHudElement} />}
             {waitingFor != null &&
               MANA_PAYMENT_WAITING_FOR_TYPES.has(waitingFor.type) &&
               canActForWaitingState && <ManaPaymentUI />}
@@ -2806,6 +2909,7 @@ interface MulliganPanelProps {
   subtitle: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  scale?: "screen";
   dealing?: boolean;
 }
 
@@ -2815,6 +2919,7 @@ function MulliganPanel({
   subtitle,
   children,
   footer,
+  scale,
   dealing = false,
 }: MulliganPanelProps) {
   // Reuse the DialogHost peek affordance so the player can slide the (large)
@@ -2826,8 +2931,11 @@ function MulliganPanel({
   return (
     <>
     <div
-      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-4 lg:py-6"
-      style={{ pointerEvents: peeked ? "none" : undefined }}
+      className="fixed inset-0 z-50 overflow-x-hidden overflow-y-auto px-2 py-2 lg:px-[calc(1rem*var(--mulligan-panel-scale))] lg:py-[calc(1.5rem*var(--mulligan-panel-scale))]"
+      style={{
+        pointerEvents: peeked ? "none" : undefined,
+        "--mulligan-panel-scale": scale === "screen" ? "var(--screen-scale)" : 1,
+      } as React.CSSProperties}
     >
       <motion.div
         className="absolute inset-0 bg-[radial-gradient(circle_at_top,rgba(31,41,55,0.55),rgba(2,6,23,0.92)_58%,rgba(2,6,23,0.98))]"
@@ -2836,44 +2944,49 @@ function MulliganPanel({
       />
       <div className="relative flex min-h-full items-center justify-center pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
         {/* Grow with the card row so a whole hand shows without scrolling when
-            the viewport fits it; never narrower than 72rem (or the viewport),
-            never wider than the viewport (the row scrolls again below that). */}
+            the viewport fits it, with a minimum of 72rem before scaling.
+            Below that, cap the dialog at the viewport and scroll the row. */}
         {/* A non-modal dialog, so useKeyboardShortcuts leaves Enter/Space to
             the panel's controls; no aria-modal because it can be peeked away. */}
         <motion.div
-          className="card-scale-reset pointer-events-auto relative z-10 w-fit min-w-[min(100%,72rem)] max-w-full"
+          className="card-scale-reset pointer-events-auto relative z-10 w-fit min-w-[min(100%,calc(72rem*var(--mulligan-panel-scale)))] max-w-full"
           role="dialog"
           aria-labelledby={titleId}
           initial={{ opacity: 0, y: 18, scale: 0.98 }}
           animate={{ opacity: 1, scale: 1, ...slideTransform }}
           transition={{ duration: 0.24, ease: "easeOut" }}
         >
-          <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
-            <div className="modal-header-compact border-b border-white/10">
-              <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
-                {eyebrow}
+          {/* The capped card faces scale with their chrome. Keep the peek
+              transform outside the zoom (it moves in viewport coordinates),
+              and don't zoom nested chrome such as the art fallback twice. */}
+          <div className={`relative [zoom:var(--mulligan-panel-scale)] ${scale === "screen" ? "[--screen-scale:1]" : ""}`}>
+            <div className="flex w-full flex-col overflow-hidden rounded-[12px] border border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)]">
+              <div className="modal-header-compact border-b border-white/10">
+                <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500">
+                  {eyebrow}
+                </div>
+                <h2 id={titleId} className="font-semibold text-white">
+                  {title}
+                </h2>
+                <p className="modal-subtitle max-w-2xl text-slate-400">
+                  {subtitle}
+                </p>
+                <OpeningTurnPosition />
               </div>
-              <h2 id={titleId} className="font-semibold text-white">
-                {title}
-              </h2>
-              <p className="modal-subtitle max-w-2xl text-slate-400">
-                {subtitle}
-              </p>
-              <OpeningTurnPosition />
+
+              <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
+
+              {footer && (
+                <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
+                  {footer}
+                </div>
+              )}
             </div>
-
-            <div inert={dealing} className="flex flex-1 flex-col px-2 py-2 lg:px-5 lg:py-5">{children}</div>
-
-            {footer && (
-              <div inert={dealing} className="border-t border-white/10 bg-black/15 px-3 py-2 lg:px-6 lg:py-4">
-                {footer}
-              </div>
-            )}
+            <PeekTab
+              direction={isNarrow ? "bottom" : "right"}
+              onClick={togglePeek}
+            />
           </div>
-          <PeekTab
-            direction={isNarrow ? "bottom" : "right"}
-            onClick={togglePeek}
-          />
         </motion.div>
       </div>
     </div>
@@ -2904,8 +3017,18 @@ function MulliganDecisionPrompt({
   // when this prompt stays mounted (free reveals and Serum Powder included).
   // Buttons show once the last card lands, or at once for an empty hand.
   const [dealtHand, setDealtHand] = useState<string | null>(null);
-  const handKey = player?.hand.join(",") ?? "";
-  const buttonsVisible = dealtHand === handKey || (player?.hand.length ?? 0) === 0;
+  // Keyed by occurrence (id + incarnation, CR 400.7): a card that left and came
+  // back under the same id is a new card and deals again.
+  const handKey = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
+  // Each new hand key remounts the cards and replays the deal, so a completion
+  // recorded for an earlier generation of the same key (A → B → A) is dropped.
+  const [dealGeneration, setDealGeneration] = useState(handKey);
+  if (dealGeneration !== handKey) {
+    setDealGeneration(handKey);
+    setDealtHand(null);
+  }
+  const buttonsVisible = (dealGeneration === handKey && dealtHand === handKey)
+    || (player?.hand.length ?? 0) === 0;
 
   // Engine rule (CR 103.5 + 103.5c): bottom_count_on_keep = mulligan_count - (free_first ? 1 : 0).
   // The *next* mulligan is "free" iff applying that formula at mulligan_count + 1 yields 0.
@@ -2985,6 +3108,7 @@ function MulliganDecisionPrompt({
   const handObjects = player.hand.map((id) => objects[id]).filter(Boolean);
   return (
     <MulliganPanel
+      scale="screen"
       dealing={!buttonsVisible}
       eyebrow={
         mulliganCount > 0
@@ -3208,12 +3332,17 @@ function MulliganBottomCardsPrompt({
   const cycleSelectedCard = useUiStore((s) => s.cycleSelectedCard);
   const clearSelectedCards = useUiStore((s) => s.clearSelectedCards);
   const hoverProps = useInspectHoverProps();
-  // Cards whose deal animation has finished, by id, for the hand they were
-  // dealt in. Tracking ids rather than the last display index keeps the lock
-  // order-independent: a card dragged to the end mid-deal cannot strand it.
-  const [landed, setLanded] = useState<{ handKey: string; ids: ReadonlySet<number> }>(
-    () => ({ handKey: "", ids: new Set() }),
-  );
+  // Cards whose deal animation has finished, by id. Tracking ids rather than
+  // the last display index keeps the lock order-independent: a card dragged to
+  // the end mid-deal cannot strand it. A card stays landed while it stays in
+  // hand (its element is kept, so it never deals again); a card that joins the
+  // hand, as a sandbox draw can, must land before the prompt unlocks.
+  // Keyed by occurrence (id + incarnation, CR 400.7), so a card that leaves and
+  // returns under the same id, even between two rendered snapshots, deals again.
+  const [landedIds, setLandedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleSelectedCard = useUiStore((s) => s.toggleSelectedCard);
+  const handOccurrences = player?.hand.map((id) => `${id}:${objects?.[id]?.incarnation ?? 0}`).join(",") ?? "";
+  const committedOccurrences = useRef(handOccurrences);
 
   // Issue #1546: `selectedCardIds` is a single store array shared with targeting,
   // convoke, and tap-for-mana overlays. If a prior overlay left a stale selection
@@ -3225,6 +3354,21 @@ function MulliganBottomCardsPrompt({
     clearSelectedCards();
     return () => clearSelectedCards();
   }, [clearSelectedCards]);
+  // A selection belongs to the occurrence that was clicked (CR 400.7). When a
+  // selected card leaves the hand (a sandbox removal), or leaves and returns
+  // under the same id, its choice is dropped, so Confirm never submits a card
+  // the player did not choose in its current form. Reads the store at the time
+  // of the hand change, so it cannot re-add an id the mount clear removed.
+  useEffect(() => {
+    const before = new Set(committedOccurrences.current.split(",").filter(Boolean));
+    committedOccurrences.current = handOccurrences;
+    const now = new Map(handOccurrences.split(",").filter(Boolean)
+      .map((key) => [Number(key.split(":")[0]), key] as const));
+    for (const id of useUiStore.getState().selectedCardIds) {
+      const key = now.get(id);
+      if (key === undefined || !before.has(key)) toggleSelectedCard(id);
+    }
+  }, [handOccurrences, toggleSelectedCard]);
 
   if (!player || !objects) return null;
 
@@ -3235,20 +3379,20 @@ function MulliganBottomCardsPrompt({
     .filter((id) => id !== excludedCardId)
     .map((id) => objects[id])
     .filter(Boolean);
-  // This prompt never redeals, so the key ignores order: reordering the hand
-  // while the panel is peeked must not lock the cards again.
-  const handKey = handObjects.map((obj) => obj.id).sort((a, b) => a - b).join(",");
-  const landedIds = landed.handKey === handKey ? landed.ids : null;
-  const buttonsVisible = handObjects.every((obj) => landedIds?.has(obj.id) === true);
-  const markLanded = (id: number) => {
-    setLanded((prev) => {
-      if (prev.handKey === handKey && prev.ids.has(id)) return prev;
-      const ids = new Set(prev.handKey === handKey ? prev.ids : []);
-      ids.add(id);
-      return { handKey, ids };
-    });
+  // A card that leaves the hand forgets its landing, so if it returns (and
+  // remounts) it must land again.
+  const occurrence = (obj: { id: number; incarnation?: number }) => `${obj.id}:${obj.incarnation ?? 0}`;
+  const inHand = new Set(handObjects.map(occurrence));
+  if ([...landedIds].some((key) => !inHand.has(key))) {
+    setLandedIds(new Set([...landedIds].filter((key) => inHand.has(key))));
+  }
+  const buttonsVisible = handObjects.every((obj) => landedIds.has(occurrence(obj)));
+  const markLanded = (key: string) => {
+    setLandedIds((prev) => (prev.has(key) ? prev : new Set(prev).add(key)));
   };
-  const isReady = buttonsVisible && selectedCardIds.length === count;
+  const handIdSet = new Set(handObjects.map((obj) => obj.id));
+  const isReady = buttonsVisible && selectedCardIds.length === count
+    && selectedCardIds.every((id) => handIdSet.has(id));
 
   const handleConfirm = () => {
     onChoose(selectedCardIds.join(","));
@@ -3256,6 +3400,7 @@ function MulliganBottomCardsPrompt({
 
   return (
     <MulliganPanel
+      scale="screen"
       dealing={!buttonsVisible}
       eyebrow={
         openingHandBottom
@@ -3310,7 +3455,7 @@ function MulliganBottomCardsPrompt({
               const isSelected = selectedCardIds.includes(obj.id);
               return (
                 <motion.button
-                  key={obj.id}
+                  key={occurrence(obj)}
                   onClick={() => cycleSelectedCard(obj.id, count)}
                   disabled={!buttonsVisible}
                   className={`flex-shrink-0 rounded-[18px] p-1 transition hover:z-50 ${
@@ -3329,7 +3474,7 @@ function MulliganBottomCardsPrompt({
                     ease: "easeOut",
                   }}
                   whileHover={buttonsVisible ? { scale: 1.06, y: -12 } : undefined}
-                  onAnimationComplete={() => markLanded(obj.id)}
+                  onAnimationComplete={() => markLanded(occurrence(obj))}
                   {...(buttonsVisible ? hoverProps(obj.id) : {})}
                 >
                   <CardImage
@@ -3574,7 +3719,7 @@ export function GameOverScreen({
     void useMultiplayerDraftStore
       .getState()
       .endCommanderSession()
-      .finally(() => navigate("/draft-pod"));
+      .finally(() => navigate(DRAFT_POD_PATH));
   };
 
   if (showingBoard) {

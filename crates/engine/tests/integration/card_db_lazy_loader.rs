@@ -135,7 +135,7 @@ fn walk(db: &CardDatabase) -> Walk {
     (
         faces,
         scan,
-        db.card_names(),
+        db.card_names().to_vec(),
         db.creature_type_vocabulary().to_vec(),
         subtypes,
         search,

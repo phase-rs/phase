@@ -17,9 +17,9 @@ use crate::types::counter::CounterType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     CastOfferKind, CollectEvidenceResume, CostResume, DeferredLifeCostResume, GameState,
-    ManaAbilityCostCursor, ManaAbilityResume, ManaChoiceContext, PendingCast, PendingCastOwner,
-    PendingCostMoveCompletion, PendingCostMoveResume, PendingManaAbility, StackEntryKind,
-    WaitingFor,
+    ManaAbilityCostCursor, ManaAbilityResume, ManaChoiceContext, NamedChoiceSource, PendingCast,
+    PendingCastOwner, PendingCostMoveCompletion, PendingCostMoveResume, PendingManaAbility,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
@@ -186,7 +186,17 @@ pub fn classify_payment_continuation(state: &GameState) -> PaymentContinuationSt
             ),
             Err(reason) => PaymentContinuationState::UnsupportedAffiliated(reason),
         },
-        WaitingFor::PayCost {
+        // CR 605.3b + CR 608.2d: the mana recipient decision still belongs
+        // to the inline activation and retains its enclosing payment root.
+        WaitingFor::NamedChoice {
+            source:
+                Some(NamedChoiceSource {
+                    pending_mana_ability: Some(mana_ability),
+                    ..
+                }),
+            ..
+        }
+        | WaitingFor::PayCost {
             resume: CostResume::ManaAbility { mana_ability },
             ..
         }
@@ -1577,7 +1587,15 @@ fn root_present(state: &GameState, root: &PaymentContinuationRoot) -> bool {
 
 fn waiting_for_contains_root(waiting_for: &WaitingFor, root: &PaymentContinuationRoot) -> bool {
     match waiting_for {
-        WaitingFor::PayCost {
+        WaitingFor::NamedChoice {
+            source:
+                Some(NamedChoiceSource {
+                    pending_mana_ability: Some(mana_ability),
+                    ..
+                }),
+            ..
+        }
+        | WaitingFor::PayCost {
             resume: CostResume::ManaAbility { mana_ability },
             ..
         }

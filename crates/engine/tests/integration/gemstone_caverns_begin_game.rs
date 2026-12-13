@@ -32,6 +32,7 @@ use engine::types::game_state::{
     GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt, WaitingFor,
 };
 use engine::types::mana::ManaType;
+use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use std::collections::HashSet;
@@ -50,7 +51,31 @@ fn setup_game_with_gemstone_owner(
     db: &CardDatabase,
     gemstone_owner: PlayerId,
 ) -> (GameState, usize) {
-    let mut state = GameState::new_two_player(42);
+    setup_table(db, 2, PlayerId(0), &[gemstone_owner])
+}
+
+/// The format that admits `player_count` seats: Standard seats exactly two
+/// players, so three or more seats use Free-for-All.
+fn format_for_seats(player_count: u8) -> engine::types::format::FormatConfig {
+    if player_count > 2 {
+        engine::types::format::FormatConfig::free_for_all()
+    } else {
+        engine::types::format::FormatConfig::standard()
+    }
+}
+
+/// Build a `player_count`-seat game where each seat in `gemstone_owners` has
+/// Gemstone Caverns plus six Forests as its whole library (so Caverns is in its
+/// opening hand) and every other seat has seven Forests. `starting_player`
+/// takes the first turn, so Caverns' "you're not the starting player"
+/// condition holds for every owner except that seat.
+fn setup_table(
+    db: &CardDatabase,
+    player_count: u8,
+    starting_player: PlayerId,
+    gemstone_owners: &[PlayerId],
+) -> (GameState, usize) {
+    let mut state = GameState::new(format_for_seats(player_count), player_count, 42);
 
     let gemstone = db
         .get_face_by_name("Gemstone Caverns")
@@ -64,8 +89,8 @@ fn setup_game_with_gemstone_owner(
         .position(|ability| ability.kind == AbilityKind::Activated && is_mana_ability(ability))
         .expect("exported Gemstone Caverns must include an activated mana ability");
 
-    for player in [PlayerId(0), PlayerId(1)] {
-        if player == gemstone_owner {
+    for player in (0..player_count).map(PlayerId) {
+        if gemstone_owners.contains(&player) {
             let gemstone_id = create_object_from_card_face(&mut state, gemstone, player);
             assert_eq!(
                 state.objects[&gemstone_id].abilities[gemstone_mana_ability_index],
@@ -82,9 +107,7 @@ fn setup_game_with_gemstone_owner(
         }
     }
 
-    // P0 starts → P1 is the non-starting player, matching Gemstone Caverns'
-    // flavor condition.
-    let result = start_game_with_starting_player(&mut state, PlayerId(0));
+    let result = start_game_with_starting_player(&mut state, starting_player);
     state.waiting_for = result.waiting_for;
     (state, gemstone_mana_ability_index)
 }
@@ -391,10 +414,28 @@ fn gemstone_caverns_accept_enters_with_luck_counter_and_prompts_exile() {
         Some(1),
         "Gemstone Caverns retains its luck counter after the exile rider"
     );
-    assert!(
-        matches!(&state.waiting_for, WaitingFor::Priority { player } if *player == PlayerId(1)),
-        "begin-game resolution must drain to P1 priority, got {:?}",
-        state.waiting_for
+    // CR 103.6 + CR 103.8: with the exile rider answered the pregame is over, so
+    // the starting player (P0), not P1, receives priority in the first turn's
+    // upkeep. P1 gets priority once P0 passes.
+    assert_eq!(
+        (state.phase, &state.waiting_for),
+        (
+            Phase::Upkeep,
+            &WaitingFor::Priority {
+                player: PlayerId(0)
+            }
+        ),
+        "the pregame must hand the first turn to the starting player"
+    );
+    let result = apply(&mut state, PlayerId(0), GameAction::PassPriority)
+        .expect("the starting player must be able to pass priority");
+    state.waiting_for = result.waiting_for;
+    assert_eq!(
+        state.waiting_for,
+        WaitingFor::Priority {
+            player: PlayerId(1)
+        },
+        "after P0 passes in an empty-stack upkeep, P1 receives priority"
     );
 
     let runtime_mana_ability = &state.objects[&gemstone_id].abilities[gemstone_mana_ability_index];
@@ -531,6 +572,496 @@ fn gemstone_caverns_without_luck_makes_colorless_despite_controller_luck_elsewhe
         runner.state().objects[&gemstone].tapped,
         "the public activation must pay Gemstone Caverns' tap cost"
     );
+}
+
+/// Accept Gemstone Caverns' begin-game opt-in for `player` and answer its
+/// "If you do, exile a card from your hand" choice with the first candidate
+/// named `exile_name`. Returns the exiled card. Leaves `state.waiting_for` at
+/// whatever the engine produced after the exile choice.
+fn accept_and_exile(
+    state: &mut GameState,
+    player: PlayerId,
+    exile_name: &str,
+) -> engine::types::identifiers::ObjectId {
+    let WaitingFor::OptionalEffectChoice {
+        player: prompted, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "expected the begin-game opt-in for {player:?}, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(
+        *prompted, player,
+        "the opt-in must be offered to {player:?}"
+    );
+
+    let result = apply(
+        state,
+        player,
+        GameAction::DecideOptionalEffect { accept: true },
+    )
+    .expect("accepting the begin-game opt-in must succeed");
+    state.waiting_for = result.waiting_for;
+
+    let WaitingFor::EffectZoneChoice {
+        player: chooser,
+        cards,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "accepting must surface the exile choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*chooser, player, "the exile choice belongs to {player:?}");
+    let exiled_card = *cards
+        .iter()
+        .find(|id| state.objects[id].name == exile_name)
+        .unwrap_or_else(|| panic!("{exile_name} must be a legal exile candidate: {cards:?}"));
+    let result = apply(
+        state,
+        player,
+        GameAction::SelectCards {
+            cards: vec![exiled_card],
+        },
+    )
+    .expect("exiling a card from hand must succeed");
+    state.waiting_for = result.waiting_for;
+    assert_eq!(state.objects[&exiled_card].zone, Zone::Exile);
+    exiled_card
+}
+
+/// CR 103.6 + CR 103.8: no beginning-of-game action is left, so the first turn
+/// proceeds to the starting player's upkeep priority and the pregame is over.
+fn assert_first_turn_begins(state: &GameState, starting_player: PlayerId) {
+    assert_eq!(
+        (
+            state.phase,
+            &state.waiting_for,
+            state.resolving_begin_game_abilities,
+            state.pending_begin_game_abilities.is_empty(),
+        ),
+        (
+            Phase::Upkeep,
+            &WaitingFor::Priority {
+                player: starting_player
+            },
+            false,
+            true,
+        ),
+        "the pregame must end and the starting player must receive upkeep priority"
+    );
+}
+
+/// Gemstone Caverns, printed text:
+///   "If this card is in your opening hand and you're not the starting player,
+///    you may begin the game with Gemstone Caverns on the battlefield with a
+///    luck counter on it. If you do, exile a card from your hand.
+///    {T}: Add {C}. If Gemstone Caverns has a luck counter on it, instead add
+///    one mana of any color."
+///
+/// CR 103.6 + CR 103.8: once the exile choice is answered, no beginning-of-game
+/// action is left, so the pregame must end and the starting player's first turn
+/// must proceed to their upkeep priority.
+#[test]
+fn gemstone_caverns_exile_choice_ends_the_pregame() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let (mut state, _) = setup_game(db);
+    keep_both_hands(&mut state);
+
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    assert_first_turn_begins(&state, PlayerId(0));
+}
+
+/// Both seats open with Gemstone Caverns. Only the non-starting player's copy
+/// is offered; the starting player keeps theirs in hand and the pregame still
+/// ends once P1's exile choice is answered.
+#[test]
+fn gemstone_caverns_in_both_hands_offers_only_the_non_starting_copy() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let (mut state, _) = setup_table(db, 2, PlayerId(0), &[PlayerId(0), PlayerId(1)]);
+    keep_both_hands(&mut state);
+
+    let starters_copy = gemstone_in_player_hand(&state, PlayerId(0));
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    assert_first_turn_begins(&state, PlayerId(0));
+    assert_eq!(
+        state.objects[&starters_copy].zone,
+        Zone::Hand,
+        "the starting player's Gemstone Caverns is never offered and stays in hand"
+    );
+}
+
+/// The non-starting seat is P0 when P1 takes the first turn: the same flow must
+/// end with P1 (the starting player) holding upkeep priority.
+#[test]
+fn gemstone_caverns_exile_choice_ends_the_pregame_when_p1_starts() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let (mut state, _) = setup_table(db, 2, PlayerId(1), &[PlayerId(0)]);
+    keep_both_hands(&mut state);
+
+    accept_and_exile(&mut state, PlayerId(0), "Forest");
+
+    assert_first_turn_begins(&state, PlayerId(1));
+}
+
+/// Four seats; every non-starting seat opens with Gemstone Caverns. Answering
+/// one seat's exile choice must hand the pregame to the next seat's opt-in, not
+/// end it, and only the last seat's answer starts the first turn.
+#[test]
+fn gemstone_caverns_exile_choice_continues_to_the_next_seat_then_ends() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let (mut state, _) = setup_table(db, 4, PlayerId(0), &[PlayerId(1), PlayerId(2), PlayerId(3)]);
+    keep_both_hands(&mut state);
+
+    // P1 accepts and exiles: the pregame is not over, P2's opt-in is next.
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+    let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
+        panic!(
+            "P2's begin-game opt-in must follow P1's exile choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(2));
+    assert!(state.resolving_begin_game_abilities);
+
+    // P2 declines: P3's opt-in is next.
+    let result = apply(
+        &mut state,
+        PlayerId(2),
+        GameAction::DecideOptionalEffect { accept: false },
+    )
+    .expect("declining the begin-game opt-in must succeed");
+    state.waiting_for = result.waiting_for;
+    let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
+        panic!(
+            "P3's begin-game opt-in must follow P2's decline, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(3));
+
+    // P3 accepts and exiles: nothing is left, so the first turn begins.
+    accept_and_exile(&mut state, PlayerId(3), "Forest");
+    assert_first_turn_begins(&state, PlayerId(0));
+}
+
+/// Build a `player_count`-seat game in which each listed seat's whole library
+/// (and so its opening hand) is the named cards; every other seat has seven
+/// Forests.
+fn setup_libraries(
+    db: &CardDatabase,
+    player_count: u8,
+    starting_player: PlayerId,
+    libraries: &[(PlayerId, Vec<&str>)],
+) -> GameState {
+    let mut state = GameState::new(format_for_seats(player_count), player_count, 42);
+    for player in (0..player_count).map(PlayerId) {
+        let names = libraries
+            .iter()
+            .find(|(seat, _)| *seat == player)
+            .map(|(_, names)| names.clone())
+            .unwrap_or_else(|| vec!["Forest"; 7]);
+        for name in names {
+            let face = db
+                .get_face_by_name(name)
+                .unwrap_or_else(|| panic!("{name} must be in the card database"));
+            create_object_from_card_face(&mut state, face, player);
+        }
+    }
+    let result = start_game_with_starting_player(&mut state, starting_player);
+    state.waiting_for = result.waiting_for;
+    state
+}
+
+/// Move the first card named `name` to the front of `player`'s opening hand, so
+/// its beginning-of-game ability is the first one that seat is offered.
+fn move_to_front_of_hand(state: &mut GameState, player: PlayerId, name: &str) {
+    let hand = &mut state.players[player.0 as usize].hand;
+    let index = hand
+        .iter()
+        .position(|id| state.objects[id].name == name)
+        .unwrap_or_else(|| panic!("{name} must be in {player:?}'s opening hand"));
+    let id = hand.remove(index);
+    hand.push_front(id);
+}
+
+/// Two Gemstone Caverns in one opening hand, and a later seat holding Leyline of
+/// the Void ("If this card is in your opening hand, you may begin the game with
+/// it on the battlefield. If a card would be put into an opponent's graveyard
+/// from anywhere, exile it instead."). Gemstone Caverns is legendary. State-based
+/// actions are not checked until the first upkeep (CR 103.6 + CR 103.8 + CR
+/// 117.5), so the later seat must still be offered Leyline first. At the first
+/// upkeep's check P1 chooses one Caverns to keep (CR 704.5j); the other would go
+/// to its owner P1's graveyard, so P2's Leyline exiles it instead.
+#[test]
+fn gemstone_caverns_pregame_finishes_before_the_legend_rule_runs() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = setup_libraries(
+        db,
+        3,
+        PlayerId(0),
+        &[
+            (
+                PlayerId(1),
+                vec![
+                    "Gemstone Caverns",
+                    "Gemstone Caverns",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                ],
+            ),
+            (
+                PlayerId(2),
+                vec![
+                    "Leyline of the Void",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                    "Forest",
+                ],
+            ),
+        ],
+    );
+    keep_both_hands(&mut state);
+
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    // Both Caverns are on the battlefield, yet nobody has been asked to choose
+    // a legend: the next seat takes its opening-hand action first.
+    let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
+        panic!(
+            "P2's Leyline of the Void opt-in must follow P1's last exile choice, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(2));
+    assert!(state.resolving_begin_game_abilities);
+
+    let result = apply(
+        &mut state,
+        PlayerId(2),
+        GameAction::DecideOptionalEffect { accept: true },
+    )
+    .expect("accepting Leyline of the Void's begin-game opt-in must succeed");
+    state.waiting_for = result.waiting_for;
+
+    // The first state-based-action check finds two legendary Gemstone Caverns.
+    let WaitingFor::ChooseLegend {
+        player, candidates, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "the legend rule must be applied once the pregame is over, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(1));
+    let (keep, extra) = (candidates[0], candidates[1]);
+    // Wizards' Gemstone Caverns ruling: the legend rule waits until just before
+    // the starting player gets priority in the game's first upkeep step.
+    assert_eq!(
+        (
+            state.phase,
+            state.resolving_begin_game_abilities,
+            state.pending_begin_game_abilities.is_empty(),
+        ),
+        (Phase::Upkeep, false, true),
+        "the legend rule is applied in the first upkeep, after the pregame ended"
+    );
+    let result = apply(&mut state, PlayerId(1), GameAction::ChooseLegend { keep })
+        .expect("choosing which Gemstone Caverns to keep must succeed");
+    state.waiting_for = result.waiting_for;
+
+    assert_first_turn_begins(&state, PlayerId(0));
+    assert_eq!(state.objects[&keep].zone, Zone::Battlefield);
+    assert_eq!(
+        state.objects[&extra].zone,
+        Zone::Exile,
+        "Leyline of the Void exiles the extra Gemstone Caverns instead of graveyarding it"
+    );
+}
+
+/// Leyline of Transformation: "If this card is in your opening hand, you may
+/// begin the game with it on the battlefield. As this enchantment enters, choose
+/// a creature type. ..." Its follow-up choice is a named-choice answer
+/// (`ChooseOption`), not a card selection: answering it must continue the same
+/// queue to P1's Gemstone Caverns, then start the first turn.
+#[test]
+fn gemstone_caverns_queue_continues_after_a_named_choice_answer() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = setup_libraries(
+        db,
+        2,
+        PlayerId(0),
+        &[(
+            PlayerId(1),
+            vec![
+                "Leyline of Transformation",
+                "Gemstone Caverns",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+            ],
+        )],
+    );
+    move_to_front_of_hand(&mut state, PlayerId(1), "Leyline of Transformation");
+    keep_both_hands(&mut state);
+
+    let result = apply(
+        &mut state,
+        PlayerId(1),
+        GameAction::DecideOptionalEffect { accept: true },
+    )
+    .expect("accepting Leyline of Transformation's begin-game opt-in must succeed");
+    state.waiting_for = result.waiting_for;
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "Leyline of Transformation must ask for a creature type, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(1));
+    let choice = options
+        .iter()
+        .find(|option| option.as_str() == "Human")
+        .cloned()
+        .expect("Human must be a legal creature type");
+    let result = apply(&mut state, PlayerId(1), GameAction::ChooseOption { choice })
+        .expect("choosing a creature type must succeed");
+    state.waiting_for = result.waiting_for;
+
+    // The answer is recorded on Leyline of Transformation, which is on the
+    // battlefield by way of the begin-game ability.
+    let leyline = state
+        .objects
+        .values()
+        .find(|object| object.name == "Leyline of Transformation")
+        .expect("Leyline of Transformation must exist");
+    assert_eq!(leyline.zone, Zone::Battlefield);
+    assert_eq!(leyline.chosen_creature_type(), Some("Human"));
+
+    // The named-choice answer continues the queue: P1's Gemstone Caverns is next.
+    let WaitingFor::OptionalEffectChoice { player, .. } = &state.waiting_for else {
+        panic!(
+            "Gemstone Caverns' opt-in must follow the creature-type answer, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(1));
+    assert!(state.resolving_begin_game_abilities);
+
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+    assert_first_turn_begins(&state, PlayerId(0));
+}
+
+/// Devourer of Destiny: "You may reveal this card from your opening hand. If
+/// you do, at the beginning of your first upkeep, look at the top four cards of
+/// your library. You may put one of those cards back on top of your library.
+/// Exile the rest." Its reveal is offered only to a card still in the opening
+/// hand (CR 103.6): when Gemstone Caverns' earlier exile choice exiles it, the
+/// queued offer is gone and the pregame ends.
+#[test]
+fn gemstone_caverns_exiling_a_queued_begin_game_card_drops_its_offer() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = setup_libraries(
+        db,
+        2,
+        PlayerId(0),
+        &[(
+            PlayerId(1),
+            vec![
+                "Gemstone Caverns",
+                "Devourer of Destiny",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+            ],
+        )],
+    );
+    move_to_front_of_hand(&mut state, PlayerId(1), "Gemstone Caverns");
+    keep_both_hands(&mut state);
+
+    let devourer = accept_and_exile(&mut state, PlayerId(1), "Devourer of Destiny");
+
+    assert_first_turn_begins(&state, PlayerId(0));
+    assert_eq!(state.objects[&devourer].zone, Zone::Exile);
+}
+
+/// Positive control for the Devourer of Destiny test above: when Gemstone
+/// Caverns exiles a Forest instead, Devourer is still in P1's opening hand and
+/// its optional reveal is offered before the first turn begins.
+#[test]
+fn gemstone_caverns_leaves_a_queued_begin_game_card_still_in_hand_offered() {
+    let Some(db) = load_db() else {
+        return;
+    };
+    let mut state = setup_libraries(
+        db,
+        2,
+        PlayerId(0),
+        &[(
+            PlayerId(1),
+            vec![
+                "Gemstone Caverns",
+                "Devourer of Destiny",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+                "Forest",
+            ],
+        )],
+    );
+    move_to_front_of_hand(&mut state, PlayerId(1), "Gemstone Caverns");
+    keep_both_hands(&mut state);
+
+    accept_and_exile(&mut state, PlayerId(1), "Forest");
+
+    let WaitingFor::OptionalEffectChoice {
+        player, source_id, ..
+    } = &state.waiting_for
+    else {
+        panic!(
+            "Devourer of Destiny's reveal must still be offered, got {:?}",
+            state.waiting_for
+        );
+    };
+    assert_eq!(*player, PlayerId(1));
+    assert_eq!(state.objects[source_id].name, "Devourer of Destiny");
+    assert!(state.resolving_begin_game_abilities);
 }
 
 #[test]

@@ -5988,6 +5988,7 @@ fn floating_replacement_can_name_object(
         mode,
         valid_card,
         triggering_spell,
+        purpose: _,
         condition,
         damage_modification,
         damage_source_filter,
@@ -29200,10 +29201,14 @@ mod tests {
         filter: crate::types::ability::TargetFilter,
     ) -> crate::types::game_state::DelayedTrigger {
         use crate::types::ability::{
-            DelayedTriggerCondition, Effect, QuantityExpr, ResolvedAbility, TargetFilter,
+            DelayedTriggerCondition, DelayedTriggerLifetime, Effect, QuantityExpr, ResolvedAbility,
+            TargetFilter,
         };
         crate::types::game_state::DelayedTrigger::new(
-            DelayedTriggerCondition::WhenDies { filter },
+            DelayedTriggerCondition::WhenDies {
+                filter,
+                lifetime: DelayedTriggerLifetime::Persistent,
+            },
             Box::new(ResolvedAbility::new(
                 Effect::GainLife {
                     amount: QuantityExpr::Fixed { value: 1 },

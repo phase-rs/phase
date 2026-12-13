@@ -437,7 +437,7 @@ describe("ActionButton while Pass turn is held for a response (the engine's real
       expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith(
         { type: "PassPriority" },
         0,
-        { automated: true },
+        { automated: true, onCardGestureDrop: expect.any(Function) },
       );
       controller.dispose();
     });

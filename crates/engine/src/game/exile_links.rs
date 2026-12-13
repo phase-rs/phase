@@ -1157,6 +1157,7 @@ mod tests {
         let play_grant = exiled(
             "Play grant",
             CastingPermission::PlayFromExile {
+                graveyard_replacement: None,
                 provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 mode: crate::types::ability::CardPlayMode::Play,
                 duration: Duration::UntilSourceExilesAnotherCard,
@@ -1164,6 +1165,7 @@ mod tests {
                 frequency: CastFrequency::Unlimited,
                 source_id: Some(source),
                 invalidation: None,
+                source_name: None,
                 exiled_by_ability_controller: Some(PlayerId(0)),
                 mana_spend_permission: None,
                 card_filter: None,
@@ -1338,12 +1340,14 @@ mod tests {
 
     fn play_from_exile_permission(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
             granted_to: PlayerId(0),
             frequency: CastFrequency::Unlimited,
             source_id: Some(source_id),
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,
@@ -3039,6 +3043,7 @@ mod object_sweep_sharing_tests {
     /// A "play from exile" permission with the given lifetime and source.
     fn play_from_exile(duration: Duration, source_id: ObjectId) -> CastingPermission {
         CastingPermission::PlayFromExile {
+            graveyard_replacement: None,
             provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
             mode: crate::types::ability::CardPlayMode::Play,
             duration,
@@ -3046,6 +3051,7 @@ mod object_sweep_sharing_tests {
             frequency: crate::types::statics::CastFrequency::Unlimited,
             source_id: Some(source_id),
             invalidation: None,
+            source_name: None,
             exiled_by_ability_controller: None,
             mana_spend_permission: None,
             card_filter: None,

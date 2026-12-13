@@ -806,6 +806,7 @@
     "fillHint": "(shift-click to add all of one source)"
   },
   "hand": {
+    "reorderCard": "Drag {{card}} to reorder",
     "viewFullHand_one": "View full hand ({{count}} card)",
     "viewFullHand_other": "View full hand ({{count}} cards)",
     "handLabel": "Hand {{count}}",
@@ -1010,8 +1011,9 @@
     "confirmTap": "Confirm Tap ({{selected}}/{{count}})",
     "confirmSacrifice": "Sacrifice ({{selected}}/{{count}})",
     "skipSacrifice": "Skip Sacrifice",
-    "keepCurrentTargets": "Keep Current Targets",
+    "keepRemainingCopyTargets": "Keep All Remaining Targets",
     "keepCurrentTarget": "Keep This Target",
+    "keepCurrentTargetAndContinue": "Keep This Target and Continue",
     "skip": "Skip",
     "opponentChoice": "(opponent's choice)"
   },
@@ -1604,6 +1606,8 @@
       "labelSkip": "Skip"
     },
     "reorderHint": "Drag to reorder · the top card is drawn first",
+    "moveCardEarlier": "Move {{card}} earlier",
+    "moveCardLater": "Move {{card}} later",
     "scry": {
       "title": "Scry",
       "subtitle_one": "Look at the top {{count}} card of your library",
@@ -1617,6 +1621,8 @@
       "subtitleExact_other": "Select {{count}} cards to put {{destination}}",
       "subtitleUpTo_one": "Select up to {{count}} card to put {{destination}}",
       "subtitleUpTo_other": "Select up to {{count}} cards to put {{destination}}",
+      "subtitleManaValueUpTo_one": "Select up to {{count}} card with total mana value {{value}} or less to put {{destination}}",
+      "subtitleManaValueUpTo_other": "Select up to {{count}} cards with total mana value {{value}} or less to put {{destination}}",
       "destinationTop": "on top of your library",
       "destinationBattlefield": "onto the battlefield",
       "destinationHand": "into your hand",

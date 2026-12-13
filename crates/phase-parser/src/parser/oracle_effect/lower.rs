@@ -1381,6 +1381,26 @@ pub(super) fn attach_cast_cost_modifier_to_previous_play_from_exile(
     true
 }
 
+/// CR 614.1a + CR 608.2c: Attach the redirect to the preceding cast grant.
+pub(super) fn attach_graveyard_redirect_rider_to_previous_play_from_exile(
+    defs: &mut [AbilityDefinition],
+    destination: SpellStackToGraveyardReplacement,
+) -> bool {
+    let Some(CastingPermission::PlayFromExile {
+        provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
+        graveyard_replacement,
+        ..
+    }) = find_prev_play_from_exile_permission_mut(defs)
+    else {
+        return false;
+    };
+    if graveyard_replacement.is_some() {
+        return false;
+    }
+    *graveyard_replacement = Some(destination);
+    true
+}
+
 /// Walk the previous def and its `sub_ability` chain for the rider slot on a
 /// `CastFromZone` with a lingering driver. Mirrors
 /// [`find_prev_play_from_exile_permission_mut`]: the grant lands as a sibling
@@ -2378,11 +2398,12 @@ pub(super) fn refuse_cast_rider_on_lingering_grant(def: &mut AbilityDefinition) 
 pub(super) const UNENFORCED_AGGREGATE_RESOLUTION_SELECTION_GAP: &str =
     "unenforced_aggregate_resolution_selection";
 
-/// CR 608.2d + CR 202.3 + CR 115.1: refuse a resolution-timed `ChangeZone`
+/// CR 608.2d + CR 115.1: refuse a resolution-timed `ChangeZone`
 /// selection whose aggregate budget constraint has no enforcement channel.
 ///
-/// The constraint is AGGREGATE: `TargetSelectionConstraint::TotalManaValue`
-/// bounds the COMBINED mana value (CR 202.3) of the whole chosen set, so it can
+/// The constraint is AGGREGATE: `TargetSelectionConstraint::Total`
+/// bounds the COMBINED value of one characteristic across the whole chosen set
+/// (mana value per CR 202.3, power per CR 208.1), so it can
 /// never be folded into the per-card filter the resolution prompt is built from.
 /// Its only ENFORCEMENT site is
 /// `game::ability_utils::validate_target_constraints`, which runs on the
@@ -2430,7 +2451,7 @@ pub(super) fn refuse_unenforced_aggregate_resolution_selection(def: &mut Ability
                 matches!(node.target_choice_timing, TargetChoiceTiming::Resolution)
                     && matches!(&*node.effect, Effect::ChangeZone { .. })
                     && node.target_constraints.iter().any(|constraint| {
-                        matches!(constraint, TargetSelectionConstraint::TotalManaValue { .. })
+                        matches!(constraint, TargetSelectionConstraint::Total { .. })
                     });
             if aggregate_budget_selection {
                 let fragment = node.description.clone().unwrap_or_else(|| {
@@ -7594,7 +7615,7 @@ fn parse_repeat_count_tail(input: &str) -> OracleResult<'_, QuantityExpr> {
 /// Strip "each player/opponent [verb]s" subject prefix.
 /// Returns the PlayerFilter scope and the predicate with deconjugated verb.
 /// "Each opponent discards a card" → (Some(Opponent), "discard a card")
-/// "Each other player sacrifices a creature" → (Some(Opponent), "sacrifice a creature")
+/// "Each other player sacrifices a creature" → (Some(AllExcept { exclude: Controller }), "sacrifice a creature")
 /// "Each player draws a card" → (Some(All), "draw a card")
 pub(crate) fn strip_player_scope_subject(
     text: &str,
@@ -7787,7 +7808,17 @@ fn strip_each_player_subject_with_discard_antecedent(
                     PlayerFilter::HighestSpeed,
                     tag("each player with the highest speed among players "),
                 ),
-                value(PlayerFilter::Opponent, tag("each other player ")),
+                // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+                // other players on their team, and opponents are all players not on their
+                // team. "each other player" = every player except the controller, so it is
+                // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+                value(
+                    PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::Controller),
+                        relation: PlayerRelation::All,
+                    },
+                    tag("each other player "),
+                ),
                 // CR 102.2 + CR 603.2: "each of ⟨that player | its controller⟩'s
                 // opponents" — the TRIGGERING player's opponents (mandatory variant),
                 // fanned out per-player. Must precede the bare "each opponent " arm,
@@ -8045,7 +8076,13 @@ pub(super) fn strip_each_scope_who_cant_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8075,7 +8112,13 @@ pub(super) fn strip_each_scope_who_doesnt_subject(text: &str) -> Option<(PlayerF
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8112,7 +8155,13 @@ pub(super) fn strip_each_scope_who_does_subject(text: &str) -> Option<(PlayerFil
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8169,7 +8218,13 @@ pub(super) fn strip_each_scope_who_didnt_verb_filter_this_way_subject(
     let lower = text.to_lowercase();
     nom_on_lower(text, &lower, |i| {
         let (i, scope) = alt((
-            value(PlayerFilter::Opponent, tag("each other player who ")),
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("each other player who "),
+            ),
             value(PlayerFilter::Opponent, tag("each opponent who ")),
             value(PlayerFilter::All, tag("each player who ")),
         ))
@@ -8911,7 +8966,8 @@ pub(super) fn parse_damage_player_scope(
 /// so the dispatch routes to `OpponentOtherThanTriggering` (a `PlayerFilter`
 /// variant that excludes both the controller and the triggering player).
 /// "each other player" excludes the controller (the only "other" antecedent
-/// available outside trigger context) and reduces to plain `Opponent`.
+/// available outside trigger context) and lowers to `AllExcept { exclude:
+/// Controller }`, so the controller's teammates are included (CR 102.3).
 ///
 /// `target_anchor_in_scope` is the caller's `chain_prior_targeted_player`: it
 /// gates ONLY the "each of your other opponents/foes" arm, whose "other"
@@ -9103,7 +9159,17 @@ fn parse_damage_each_player_scope_with_remainder(
                     tag("other foe"),
                 )),
             ),
-            value(PlayerFilter::Opponent, tag("other player")),
+            // CR 102.3: In a multiplayer game between teams, a player's teammates are the
+            // other players on their team, and opponents are all players not on their
+            // team. "each other player" = every player except the controller, so it is
+            // teammate-inclusive in team games — unlike "each opponent" (Opponent).
+            value(
+                PlayerFilter::AllExcept {
+                    exclude: Box::new(PlayerFilter::Controller),
+                    relation: PlayerRelation::All,
+                },
+                tag("other player"),
+            ),
             // CR 109.5: "your" on an object refers to the object's controller, so
             // "each of your opponents" is the PARTITIVE spelling of the same
             // player scope as "each opponent" — a surface variant, not a new
@@ -10410,8 +10476,9 @@ pub(crate) fn apply_optional_target_fixup(clause: &mut ParsedEffectClause, claus
     clause.multi_target = Some(spec);
 }
 
-/// CR 115.1d: Recover "verb up to N <filter>" when the phrase omits the word
-/// "target" — "untap up to five lands" (Peregrine Drake). Delegates to
+/// CR 115.10a + CR 608.2d: Recover "verb up to N <filter>" when the phrase omits the word
+/// "target" — "untap up to five lands" (Peregrine Drake), "You untap up to six
+/// lands" (Time Spiral). Delegates to
 /// `strip_any_number_quantifier`, which is the single authority for that shape.
 pub(crate) fn extract_verb_up_to_multi_target(text: &str) -> Option<MultiTargetSpec> {
     let (_, multi_target) = strip_any_number_quantifier(text);
@@ -10478,44 +10545,49 @@ pub(super) fn parse_same_zone_owner_target_constraint(
         })
 }
 
-/// CR 202.3 + CR 115.1: Detect a "with total mana value <N|X> or less" target-set
-/// constraint anywhere in the clause and build the typed
-/// `TargetSelectionConstraint::TotalManaValue`. Literal numbers stay fixed;
-/// X remains a variable placeholder for the where-X form (Ancient Brass Dragon)
-/// so `apply_where_x_*` later rebinds it to the die-result `EventContextAmount`.
-///
-/// Target side accepts only the "or less" (LE) comparator — see
-/// `validate_target_constraints` / the parser strip in `oracle_effect/mod.rs`
-/// for why GE is never emitted for targeting.
-pub(super) fn parse_total_mana_value_target_constraint(
-    text: &str,
-) -> Option<TargetSelectionConstraint> {
-    let lower = text.to_lowercase();
-    let (_, (value, comparator), _) =
-        nom_primitives::scan_preceded(lower.as_str(), total_mana_value_bound)?;
-    if comparator != Comparator::LE {
-        return None;
-    }
-    Some(TargetSelectionConstraint::TotalManaValue {
+/// CR 601.2c: attach the set-wide bound to the declaration. Variable
+/// quantities also participate in the normal where-X binding pass.
+pub(super) fn parse_total_target_constraint(text: &str) -> Option<TargetSelectionConstraint> {
+    let lower = text.to_ascii_lowercase();
+    let (_, (property, value), _) = scan_total_target_bound(&lower)?;
+    Some(TargetSelectionConstraint::Total {
+        property,
         comparator: Comparator::LE,
         value,
     })
 }
 
-/// "with total mana value <N|X> or less/greater": the bound shared by the
-/// TotalManaValue detector and the TargetOnly fallback's exemption.
-fn total_mana_value_bound(input: &str) -> OracleResult<'_, (QuantityExpr, Comparator)> {
+fn total_target_bound(input: &str) -> OracleResult<'_, (ObjectProperty, QuantityExpr)> {
     preceded(
-        tag("with total mana value "),
+        tag("with total "),
         (
-            nom_quantity::parse_quantity_expr_number,
             alt((
-                value(Comparator::LE, tag(" or less")),
-                value(Comparator::GE, tag(" or greater")),
+                value(ObjectProperty::ManaValue, tag("mana value ")),
+                value(ObjectProperty::Power, tag("power ")),
             )),
+            terminated(nom_quantity::parse_quantity_expr_number, tag(" or less")),
         ),
     )
     .parse(input)
+}
+
+fn scan_total_target_bound(lower: &str) -> Option<(&str, (ObjectProperty, QuantityExpr), &str)> {
+    let (before, (property, value), after) =
+        nom_primitives::scan_preceded(lower, total_target_bound)?;
+    // CR 601.2c + CR 608.2d: signed totals are supported for declared
+    // targets. A descriptor-only power budget needs a resolution choice.
+    if property == ObjectProperty::Power && !nom_primitives::scan_contains(before, "target ") {
+        return None;
+    }
+    Some((before, (property, value), after))
+}
+
+pub(super) fn strip_total_target_phrase(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (before, _, rest) = scan_total_target_bound(&lower)?;
+    let before = text[..before.len()].trim_end();
+    let after = text[lower.len() - rest.len()..].trim_start();
+    Some(format!("{before} {after}").trim().to_string())
 }
 
 /// CR 115.1: a remainder that is exactly a target-set constraint phrase; clause
@@ -10527,15 +10599,7 @@ pub(super) fn is_assembly_target_set_constraint(remainder: &str) -> bool {
         value((), tag(CONTROLLED_BY_DIFFERENT_PLAYERS)),
         value((), tag(CONTROLLED_BY_SAME_PLAYER)),
         value((), preceded(tag(" "), tag(SAME_ZONE_OWNER_GRAVEYARD))),
-        value(
-            (),
-            preceded(
-                tag(" "),
-                verify(total_mana_value_bound, |(_, comparator)| {
-                    *comparator == Comparator::LE
-                }),
-            ),
-        ),
+        value((), preceded(tag(" "), total_target_bound)),
     ))
     .parse(lower.as_str());
     matches!(constraint, Ok((rest, ())) if super::imperative::terminal_punctuation_only(rest))
@@ -10834,16 +10898,37 @@ const REQUIRED_TARGET_COUNT_ONLY_VERBS: &[&str] = &["put"];
 /// required announced target count is recovered post-parse — every
 /// `MULTI_TARGET_VERBS` verb plus `REQUIRED_TARGET_COUNT_ONLY_VERBS`.
 fn parse_required_target_count_verb(input: &str) -> OracleResult<'_, ()> {
-    for &verb in MULTI_TARGET_VERBS
-        .iter()
-        .chain(REQUIRED_TARGET_COUNT_ONLY_VERBS)
-    {
+    parse_listed_verb(MULTI_TARGET_VERBS, input)
+        .or_else(|_| parse_listed_verb(REQUIRED_TARGET_COUNT_ONLY_VERBS, input))
+}
+
+/// The imperative verb (and its trailing space) drawn from `verbs`.
+fn parse_listed_verb<'a>(verbs: &[&str], input: &'a str) -> OracleResult<'a, ()> {
+    for &verb in verbs {
         if let Ok((rest, _)) = terminated(tag::<_, _, OracleError<'_>>(verb), tag(" ")).parse(input)
         {
             return Ok((rest, ()));
         }
     }
     Err(oracle_err(input))
+}
+
+/// CR 109.5 + CR 115.10a: The head of a clause whose unguarded "up to N" /
+/// "any number of" counts the verb's object set — a `MULTI_TARGET_VERBS` verb,
+/// optionally preceded by the controller subject "you". "You" names the
+/// ability's controller (CR 109.5), the same player an imperative instructs, and
+/// the second-person verb is the bare imperative form, so "You untap up to six
+/// lands" (Time Spiral) is the instruction "Untap up to six lands" (Frantic
+/// Search). Third-person subjects ("each player returns …") conjugate the verb
+/// and name other actors; they are not this head.
+fn parse_multi_target_verb_head(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (opt(tag::<_, _, OracleError<'_>>("you ")), |i| {
+            parse_listed_verb(MULTI_TARGET_VERBS, i)
+        }),
+    )
+    .parse(input)
 }
 
 /// CR 115.1d + CR 601.2d: The bounded target-cardinality lists. The stem carries
@@ -11071,22 +11156,39 @@ pub(super) fn strip_leading_quantifier(after_verb: &str) -> (&str, Option<MultiT
     (after_verb, None)
 }
 
-/// CR 115.1d: Strip "any number of" or "up to N" quantifier from imperative text.
-/// Only applies to verbs where the quantifier modifies target selection.
+/// CR 601.2c + CR 608.2d: Strip an "any number of" / "up to N" quantifier that
+/// counts a `MULTI_TARGET_VERBS` verb's object set, from imperative text or from
+/// a clause whose subject is the controller ("You untap up to six lands"; see
+/// `parse_multi_target_verb_head`, CR 109.5). The count bounds a targeted
+/// selection announced while casting (CR 601.2c) or an untargeted selection made
+/// while the effect is applied (CR 608.2d).
 pub(super) fn strip_any_number_quantifier(text: &str) -> (String, Option<MultiTargetSpec>) {
     let lower = text.to_lowercase();
     let tp = TextPair::new(text, &lower);
-    let verb = lower.split_whitespace().next().unwrap_or("");
-    if !MULTI_TARGET_VERBS.contains(&verb) {
+    let Ok((after_head, ())) = parse_multi_target_verb_head(&lower) else {
         return (text.to_string(), None);
-    }
-
-    let verb_end = lower.find(' ').map(|i| i + 1).unwrap_or(0);
-    let (verb_tp, after_verb_tp) = tp.split_at(verb_end);
-
-    let (rest, spec) = strip_leading_quantifier(after_verb_tp.original);
+    };
+    let verb_end = lower.len() - after_head.len();
+    let (_, after_verb_tp) = tp.split_at(verb_end);
+    let quantity_head = if (
+        opt(tag::<_, _, OracleError<'_>>("you ")),
+        tag::<_, _, OracleError<'_>>("return "),
+    )
+        .parse(lower.as_str())
+        .is_ok()
+    {
+        strip_leading_return_destination_ext(after_verb_tp.original).0
+    } else {
+        after_verb_tp.original
+    };
+    let prefix_len = if quantity_head.len() == after_verb_tp.original.len() {
+        verb_end
+    } else {
+        text.trim_end().len() - quantity_head.len()
+    };
+    let (rest, spec) = strip_leading_quantifier(quantity_head);
     match spec {
-        Some(spec) => (format!("{}{}", verb_tp.original, rest), Some(spec)),
+        Some(spec) => (format!("{}{rest}", &text[..prefix_len]), Some(spec)),
         None => (text.to_string(), None),
     }
 }
@@ -11622,12 +11724,31 @@ pub(super) fn strip_leading_return_destination_ext(
     text: &str,
 ) -> (&str, Option<ReturnDestination>) {
     let lower = text.to_lowercase();
-    if let Ok((rest, dest)) = parse_leading_return_destination(lower.as_str()) {
+    let destination_text = fronted_return_origin(&lower);
+    if let Ok((rest, dest)) = parse_leading_return_destination(destination_text) {
         let consumed = lower.len() - rest.len();
         return (text[consumed..].trim(), Some(dest));
     }
 
     (text, None)
+}
+
+/// CR 400.1: preserve the controller's source pile when the return grammar
+/// puts it before the destination and the card description.
+fn fronted_return_origin(input: &str) -> &str {
+    if tag::<_, _, OracleError<'_>>("from your ")
+        .parse(input)
+        .is_err()
+    {
+        return input;
+    }
+    crate::parser::oracle_target::parse_zone_suffix(input)
+        .filter(|(props, _, _)| {
+            props
+                .iter()
+                .any(|prop| matches!(prop, FilterProp::InZone { .. }))
+        })
+        .map_or(input, |(_, _, consumed)| input[consumed..].trim_start())
 }
 
 fn parse_leading_return_destination(input: &str) -> OracleResult<'_, ReturnDestination> {
@@ -14178,11 +14299,22 @@ fn parse_where_x_quantity_with_owner(
     player_antecedents: &PlayerAntecedents,
 ) -> Option<QuantityExpr> {
     let expression = where_x.trim().trim_end_matches('.');
-    let expression_lower = expression.to_ascii_lowercase();
+    let lower = expression.to_ascii_lowercase();
+    // CR 608.2h: "as this ability resolves" restates the default timing (the
+    // quantity is read once, when the effect is applied), so the qualifier is
+    // consumed and the rest must parse as an ordinary quantity.
+    let (expression, expression_lower) = all_consuming(terminated(
+        take_until::<_, _, OracleError<'_>>(" as this ability resolves"),
+        tag(" as this ability resolves"),
+    ))
+    .parse(lower.as_str())
+    .map_or((expression, lower.as_str()), |(_, quantity)| {
+        (&expression[..quantity.len()], quantity)
+    });
     // A recognized player population must bind before the generic readers
     // can apply an implicit controller or drop the zone's owner.
     if let Some(bound) =
-        nom_quantity::bind_where_x_player_population(&expression_lower, player_antecedents)
+        nom_quantity::bind_where_x_player_population(expression_lower, player_antecedents)
     {
         return bound.ok().map(|qty| QuantityExpr::Ref { qty });
     }
@@ -14192,7 +14324,7 @@ fn parse_where_x_quantity_with_owner(
         crate::parser::oracle_nom::condition::parse_apostrophe_s,
         tag(" power"),
     ))
-    .parse(expression_lower.as_str())
+    .parse(expression_lower)
     .is_ok()
     {
         return Some(QuantityExpr::Ref {
@@ -14211,7 +14343,7 @@ fn parse_where_x_quantity_with_owner(
         tag::<_, _, OracleError<'_>>("the number of creatures that convoked "),
         alt((tag("this creature"), tag("~"))),
     ))
-    .parse(expression_lower.as_str())
+    .parse(expression_lower)
     .is_ok()
     {
         return Some(QuantityExpr::Ref {
@@ -14241,8 +14373,7 @@ fn parse_where_x_quantity_with_owner(
     // ("amount of mana", never a resource-generic capture) so it structurally
     // cannot match the energy variants ("amount of {E} paid this way" — CR 106
     // vs CR 122), which are handled elsewhere.
-    if parse_amount_of_mana_paid_this_way(expression_lower.as_str())
-        .is_ok_and(|(rest, ())| rest.is_empty())
+    if parse_amount_of_mana_paid_this_way(expression_lower).is_ok_and(|(rest, ())| rest.is_empty())
     {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -14256,8 +14387,7 @@ fn parse_where_x_quantity_with_owner(
     // only limits what the player may choose — the actual drawn count is the
     // amount paid (resolved via `chosen_x`). Preserving Variable("X") lets the
     // existing PayAmountChoice → chosen_x → draw machinery work correctly.
-    if parse_comparator_prefix(expression_lower.as_str())
-        .is_some_and(|(_, bound)| !bound.trim().is_empty())
+    if parse_comparator_prefix(expression_lower).is_some_and(|(_, bound)| !bound.trim().is_empty())
     {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::Variable {
@@ -14272,7 +14402,7 @@ fn parse_where_x_quantity_with_owner(
             value(-1i32, tag(" minus ")),
         )),
     )
-        .parse(expression_lower.as_str())
+        .parse(expression_lower)
     {
         let consumed = expression_lower.len() - rest_lower.len();
         if let Some(inner) = parse_where_x_quantity_with_owner(
@@ -14314,12 +14444,11 @@ fn parse_where_x_quantity_with_owner(
     if let Some(expr) = parse_where_x_scry_look_count(expression) {
         return Some(expr);
     }
-    if let Some(expr) = parse_where_x_exiled_card_power(expression_lower.as_str()) {
+    if let Some(expr) = parse_where_x_exiled_card_power(expression_lower) {
         return Some(expr);
     }
-    let lower = expression.to_ascii_lowercase();
     if tag::<_, _, OracleError<'_>>("the number of times ")
-        .parse(lower.as_str())
+        .parse(expression_lower)
         .is_ok()
     {
         return None;
@@ -14345,7 +14474,7 @@ fn parse_where_x_quantity_with_owner(
     // `parse_event_context_quantity` would instead emit `Demonstrative` for it.
     // Restricted to the mana-value property only (CR 202.3), never power /
     // toughness.
-    if is_that_card_mana_value_where_x(expression_lower.as_str()) {
+    if is_that_card_mana_value_where_x(expression_lower) {
         // Pass the already-trimmed `expression` (trailing `.` stripped at the top
         // of this fn), not the raw `where_x`: the guard matches the
         // trimmed phrase, so a punctuation-bearing input like "that card's mana
@@ -14357,7 +14486,7 @@ fn parse_where_x_quantity_with_owner(
     // card" (Yuna's Whistle) — the same demonstrative, non-target referent as
     // the possessive above, so it binds the same `ObjectScope::Demonstrative`
     // (the effect-context object: e.g. a reveal-until hit's pre-move LKI).
-    if is_mana_value_of_that_card_where_x(expression_lower.as_str()) {
+    if is_mana_value_of_that_card_where_x(expression_lower) {
         return Some(QuantityExpr::Ref {
             qty: QuantityRef::ObjectManaValue {
                 scope: ObjectScope::Demonstrative,
@@ -14389,7 +14518,7 @@ fn parse_where_x_quantity_with_owner(
         relative_opponent_scope: player_antecedents.relative_opponent,
         ..ParseContext::default()
     };
-    let cda_expr = parse_cda_quantity_with_context(where_x, &mut cda_ctx);
+    let cda_expr = parse_cda_quantity_with_context(expression, &mut cda_ctx);
     if let Some(expr) = cda_expr {
         return Some(expr);
     }
@@ -14398,7 +14527,7 @@ fn parse_where_x_quantity_with_owner(
     // them. This supplies a single X value for past-tense event-subject forms
     // such as "the number of counters it had" without a card-name-specific
     // token parser.
-    if let Ok((_, qty)) = nom_quantity::parse_quantity_ref_complete(expression_lower.as_str()) {
+    if let Ok((_, qty)) = nom_quantity::parse_quantity_ref_complete(expression_lower) {
         return Some(QuantityExpr::Ref { qty });
     }
     // CR 107.3i + CR 115.1: Some where-X definitions spell the count as
@@ -14406,7 +14535,7 @@ fn parse_where_x_quantity_with_owner(
     // target player ("Islands target opponent controls"). Keep that grammar in
     // the shared where-X interpreter so every effect family gets the same
     // `ControllerRef::TargetPlayer` quantity binding.
-    if let Some(expr) = parse_where_x_number_of_for_each_clause(expression_lower.as_str()) {
+    if let Some(expr) = parse_where_x_number_of_for_each_clause(expression_lower) {
         return Some(expr);
     }
     // CR 107.3f + CR 113.7: "where X is [printed card name]'s power" refers to the
@@ -14414,7 +14543,7 @@ fn parse_where_x_quantity_with_owner(
     // `parse_event_context_quantity`, which only recognizes anaphoric/participle
     // possessives.
     if possessive == PrintedNamePossessive::Source {
-        if let Some(expr) = parse_where_x_printed_name_possessive_stat(expression_lower.as_str()) {
+        if let Some(expr) = parse_where_x_printed_name_possessive_stat(expression_lower) {
             return Some(expr);
         }
     }
@@ -14426,7 +14555,7 @@ fn parse_where_x_quantity_with_owner(
     // CDA-handled phrases, so CDA must win first. `parse_cda_quantity` returns
     // `None` for the bare die-result phrase (see `cda_quantity_returns_none_for_the_result`),
     // so this fallback is what binds Ancient Bronze Dragon's "where X is the result".
-    crate::parser::oracle_quantity::parse_event_context_quantity(where_x)
+    crate::parser::oracle_quantity::parse_event_context_quantity(expression)
 }
 
 /// CR 607.2a + CR 607.3 + CR 608.2h: "where X is the power of the exiled card"
@@ -14820,6 +14949,12 @@ pub(super) fn apply_where_x_effect_expression(effect: &mut Effect, where_x: Wher
     let mut unbound_where_x: Option<String> = None;
     let mut unbound_prevention_where_x: Option<String> = None;
     match effect {
+        Effect::ReduceNextSpellCost { amount, .. } => {
+            bind_where_x_quantity(amount, where_x, &mut unbound_where_x);
+            if matches!(amount, QuantityExpr::Ref { qty: QuantityRef::Variable { name } } if name.eq_ignore_ascii_case("X")) {
+                unbound_where_x = Some(where_x.expression.unwrap_or("missing definition").to_string());
+            }
+        }
         Effect::DealDamage { amount, .. }
         | Effect::DamageAll { amount, .. }
         | Effect::DamageEachPlayer { amount, .. }
@@ -15908,7 +16043,7 @@ fn apply_where_x_to_target_constraint(
     where_x: WhereXBinding<'_>,
     unbound: &mut Option<String>,
 ) {
-    if let TargetSelectionConstraint::TotalManaValue { value, .. } = constraint {
+    if let TargetSelectionConstraint::Total { value, .. } = constraint {
         bind_where_x_quantity(value, where_x, unbound);
     }
 }
@@ -16901,6 +17036,28 @@ mod tests {
     }
 
     #[test]
+    fn where_x_with_owner_binds_pronoun_with_resolution_suffix() {
+        let owner = ObjectScope::EventSource;
+        let bare = parse_where_x_quantity_expression_with_owner("its power", owner);
+        assert!(matches!(
+            bare,
+            Some(QuantityExpr::Ref {
+                qty: QuantityRef::Power {
+                    scope: ObjectScope::EventSource,
+                    ..
+                },
+            })
+        ));
+        assert_eq!(
+            parse_where_x_quantity_expression_with_owner(
+                "its power as this ability resolves",
+                owner,
+            ),
+            bare,
+        );
+    }
+
+    #[test]
     fn where_x_with_owner_preserves_explicit_self_reference() {
         assert_eq!(
             parse_where_x_quantity_expression_with_owner("~'s power", ObjectScope::EventSource),
@@ -17862,6 +18019,41 @@ mod tests {
         assert_eq!(
             spec,
             MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 5 })
+        );
+    }
+
+    #[test]
+    fn strip_any_number_quantifier_accepts_controller_subject() {
+        // Time Spiral: the controller subject "You" heads a multi-target verb.
+        assert_eq!(
+            super::strip_any_number_quantifier("You untap up to six lands."),
+            (
+                "You untap lands.".to_string(),
+                Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 6 }))
+            )
+        );
+        assert_eq!(
+            super::extract_verb_up_to_multi_target("You untap up to six lands"),
+            Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 6 }))
+        );
+        // Trade Secrets: "draw" is not a multi-target verb.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target("you draw up to four cards"),
+            None
+        );
+        // Phyrexian Dreadnought: sacrifice is excluded from the multi-target verbs.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target(
+                "you sacrifice any number of creatures with total power 12 or greater"
+            ),
+            None
+        );
+        // Sail into the West: a third-person subject is not the controller head.
+        assert_eq!(
+            super::extract_verb_up_to_multi_target(
+                "each player returns up to two cards from their graveyard to their hand"
+            ),
+            None
         );
     }
 
@@ -20385,7 +20577,8 @@ mod where_x_tests {
         use crate::types::ability::Comparator;
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
-        let mut constraint = TargetSelectionConstraint::TotalManaValue {
+        let mut constraint = TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::Variable { name: "X".into() },
@@ -20403,7 +20596,8 @@ mod where_x_tests {
         );
         assert_eq!(
             constraint,
-            TargetSelectionConstraint::TotalManaValue {
+            TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
@@ -20413,15 +20607,16 @@ mod where_x_tests {
     }
 
     #[test]
-    fn parse_total_mana_value_target_constraint_preserves_fixed_cap() {
+    fn parse_total_target_constraint_preserves_fixed_cap() {
         use crate::types::ability::Comparator;
         use crate::types::game_state_kinds::TargetSelectionConstraint;
 
         assert_eq!(
-            super::parse_total_mana_value_target_constraint(
+            super::parse_total_target_constraint(
                 "target creature cards with total mana value 6 or less from graveyards"
             ),
-            Some(TargetSelectionConstraint::TotalManaValue {
+            Some(TargetSelectionConstraint::Total {
+                property: crate::types::ability::ObjectProperty::ManaValue,
                 comparator: Comparator::LE,
                 value: QuantityExpr::Fixed { value: 6 },
             })
@@ -20850,6 +21045,7 @@ mod where_x_tests {
                                 source: DigSource::Library,
                                 enter_with_counters: vec![],
                                 second_keep: None,
+                                constraint: None,
                             },
                         ),
                     )),

@@ -91,6 +91,29 @@ describe("LifeTotal", () => {
     expect(screen.getByText("20")).toBeInTheDocument();
   });
 
+  it("keeps one HUD total when the seventh life change leaves a player at 7", () => {
+    setLife(0, 14);
+    render(<LifeTotal playerId={0} hideLabel pop />);
+
+    for (let life = 13; life >= 7; life -= 1) {
+      const effect: AnimationStep["effects"][number] = {
+        event: { type: "LifeChanged", data: { player_id: 0, amount: -1, new_total: { total: life } } },
+        duration: 300,
+      };
+      const effects = [effect];
+      act(() => {
+        useAnimationStore.setState({ activeStep: { effects, duration: 300, snapshotSeq: 1 } });
+        stepLandings(effects).presentLife(effect, () => setLife(0, life));
+      });
+    }
+
+    act(() => {
+      useAnimationStore.setState({ activeStep: null });
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getAllByText("7")).toHaveLength(1);
+  });
+
   it("always renders the snapshot life while a stale damage animation is active", () => {
     render(<LifeTotal playerId={0} />);
     act(() => {

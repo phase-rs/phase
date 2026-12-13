@@ -1077,6 +1077,11 @@ impl ProtectionSourceRef<'_> {
 
     pub(crate) fn with_colors<T>(&self, read: impl FnOnce(&[ManaColor]) -> T) -> T {
         match self {
+            // CR 601.2a + CR 709.3a: An announced spell presents its stack
+            // characteristics while the engine retains the stored zone for payment.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                object.with_effective_colors_in_zone(Zone::Stack, read)
+            }
             // CR 709.4b: split-aware combined colors for a live source.
             Self::Live(object) => object.with_effective_colors(read),
             Self::Lki(lki) => read(&lki.colors),
@@ -1107,6 +1112,11 @@ impl ProtectionSourceRef<'_> {
     /// captured value of a departed one. `None` when neither is known.
     pub(crate) fn mana_value(&self) -> Option<u32> {
         match self {
+            // CR 601.2a + CR 709.3a: Match the spell before and after payment
+            // using the same characteristic rules.
+            Self::Live(object) if object.spell_announcement.is_some() => {
+                Some(object.spell_mana_value())
+            }
             Self::Live(object) => Some(object.effective_mana_value()),
             Self::Lki(lki) => Some(lki.mana_value),
             Self::NameOnly => None,

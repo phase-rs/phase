@@ -1135,7 +1135,9 @@ fn state_frame(message: &ServerMessage) -> StateFrame<'_> {
         | ServerMessage::TournamentListUpdate { .. }
         | ServerMessage::TournamentActionAck { .. }
         | ServerMessage::TournamentActionRejected { .. }
-        | ServerMessage::TournamentCredentialRenewed { .. } => StateFrame::NonState,
+        | ServerMessage::TournamentCredentialRenewed { .. }
+        | ServerMessage::HostedSeatGranted { .. }
+        | ServerMessage::HostedSeatRefused { .. } => StateFrame::NonState,
     }
 }
 
