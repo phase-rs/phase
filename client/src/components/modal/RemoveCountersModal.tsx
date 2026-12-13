@@ -139,7 +139,10 @@ function RemovalStepper({
     ? projection.controls
     : undefined;
 
-  useEffect(() => () => useUiStore.setState({ focusedRemovalObjectId: null }), []);
+  useEffect(() => () => useUiStore.setState({
+    focusedRemovalObjectId: null,
+    hoveredRemovalObjectId: null,
+  }), []);
 
   useEffect(() => {
     let active = true;
@@ -194,17 +197,33 @@ function RemovalStepper({
           const reference = objectId === undefined ? undefined : t("priorZoneChoices.object", { id: objectId });
           const name = row.name ?? reference ?? HIDDEN_CARD_NAME;
           const counter = formatCounterType(row.counterType);
+          const inspectProps = objectId === undefined ? undefined : hoverProps(objectId);
           const rowLabel = row.name && reference ? `${name} (${reference}) ${counter}` : `${name} ${counter}`;
           return (
             <StepperRow
               key={row.key}
               disabledMode="aria"
-              hoverProps={objectId === undefined ? undefined : hoverProps(objectId)}
+              hoverProps={inspectProps && objectId !== undefined ? {
+                ...inspectProps,
+                onPointerEnter: (event) => {
+                  if (event.pointerType !== "touch") {
+                    useUiStore.setState({ hoveredRemovalObjectId: objectId });
+                  }
+                  inspectProps.onPointerEnter(event);
+                },
+                onPointerLeave: (event) => {
+                  useUiStore.setState({ hoveredRemovalObjectId: null });
+                  inspectProps.onPointerLeave(event);
+                },
+              } : undefined}
               focusProps={objectId === undefined ? undefined : {
                 tabIndex: 0,
                 onFocus: (event) => {
                   if (event.target.matches(":focus-visible")) {
-                    useUiStore.setState({ focusedRemovalObjectId: objectId });
+                    useUiStore.setState({
+                      focusedRemovalObjectId: objectId,
+                      hoveredRemovalObjectId: null,
+                    });
                   }
                 },
                 onBlur: (event) => {

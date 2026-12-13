@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +18,7 @@ import {
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
+import { BoardInteractionContext, useBoardInteractionState } from "../../board/BoardInteractionContext.tsx";
 import { PermanentCard } from "../../board/PermanentCard.tsx";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
@@ -38,6 +39,15 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
   dispatchInteraction: (...args: unknown[]) => dispatchInteractionMock(...args),
 }));
 
+function CommittedAttackers({ ids }: { ids: number[] }) {
+  const board = useBoardInteractionState();
+  return (
+    <BoardInteractionContext.Provider value={{ ...board, committedAttackerIds: new Set(ids) }}>
+      {ids.map((id) => <PermanentCard key={id} objectId={id} />)}
+    </BoardInteractionContext.Provider>
+  );
+}
+
 function renderRemoval(
   maxTotal?: number,
   viewerInteraction: ViewerInteraction | null = null,
@@ -45,16 +55,17 @@ function renderRemoval(
   optionality?: Extract<WaitingFor, { type: "RemoveCountersChoice" }>["data"]["optionality"],
   faceDown = false,
   firstTapped = faceDown,
+  attacking = false,
 ) {
   const controller = faceDown ? 1 : 0;
   const first = gameObjectFactory.creature(2, 2).onBattlefield().withId(7)
     .ownedBy(controller).controlledBy(controller)
     .named(faceDown ? HIDDEN_CARD_NAME : "Grizzly Bears")
-    .params({ face_down: faceDown, tapped: firstTapped }).build();
+    .params({ face_down: faceDown, tapped: firstTapped, counters: { P1P1: 1 } }).build();
   const second = gameObjectFactory.creature(2, 2).onBattlefield().withId(9)
     .ownedBy(controller).controlledBy(controller)
     .named(faceDown ? HIDDEN_CARD_NAME : "Runeclaw Bear")
-    .params({ face_down: faceDown }).build();
+    .params({ face_down: faceDown, tapped: attacking, counters: { P1P1: 1 } }).build();
   const gameState = gameStateFactory.withPlayers({ id: 0 }, { id: 1 })
     .withObjects(first, second)
     .removeCounters({
@@ -70,7 +81,7 @@ function renderRemoval(
   setGameStoreForTest({ gameMode: "online", gameState, viewerInteraction });
   return render(
     <>
-      {faceDown && (
+      {attacking ? <CommittedAttackers ids={[first.id, second.id]} /> : faceDown && (
         <>
           <PermanentCard objectId={first.id} />
           <PermanentCard objectId={second.id} />
@@ -254,41 +265,54 @@ describe("RemoveCountersModal", () => {
     });
   });
 
-  it.each([true, false])("links masked rows to the board by hover and focus (first tapped: %s)", async (firstTapped) => {
+  it.each([
+    { firstTapped: true, attacking: false },
+    { firstTapped: false, attacking: false },
+    { firstTapped: true, attacking: true },
+  ])("links masked rows by hover and focus ($attacking attacking, first tapped: $firstTapped)", async ({ firstTapped, attacking }) => {
     const { cardPreviewMode, cardPreviewHoverDelayMs } = usePreferencesStore.getState();
     usePreferencesStore.setState({ cardPreviewMode: "follow", cardPreviewHoverDelayMs: 0 });
     try {
-      const { container } = renderRemoval(2, counterRemovalInteraction(false, true, firstTapped), 0, undefined, true, firstTapped);
+      const interaction = counterRemovalInteraction(false, true, firstTapped, attacking);
+      const { container } = renderRemoval(2, interaction, 0, undefined, true, firstTapped, attacking);
 
       const tapped = screen.getByText("Object #7");
       const untapped = screen.getByText("Object #9");
       const tappedPermanent = container.querySelector('[data-permanent-card="7"]');
       const untappedPermanent = container.querySelector('[data-permanent-card="9"]');
-      expect(screen.queryAllByText("Tapped")).toHaveLength(firstTapped ? 1 : 0);
+      const dialog = within(screen.getByRole("dialog", { name: "Remove counters" }));
+      expect(dialog.queryAllByText("Tapped")).toHaveLength(attacking ? 2 : Number(firstTapped));
+      expect(screen.getAllByRole("img", { name: "Card back" })).toHaveLength(2);
+      if (attacking) {
+        expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+        expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      }
       expect(screen.queryByText(HIDDEN_CARD_NAME)).not.toBeInTheDocument();
 
       fireEvent.pointerEnter(tapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(7);
-      expect(tappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
-      expect(untappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+      expect(tappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #7");
+      if (attacking) expect(tappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      expect(untappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
       fireEvent.pointerLeave(tapped, { pointerType: "mouse" });
       fireEvent.pointerEnter(untapped, { pointerType: "mouse" });
       expect(useUiStore.getState().inspectedObjectId).toBe(9);
-      expect(untappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
-      expect(tappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+      expect(untappedPermanent?.querySelector("[data-removal-highlight]")).toHaveTextContent("Object #9");
+      if (attacking) expect(untappedPermanent?.querySelector(".ring-teal-300")).toBeInTheDocument();
+      expect(tappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
 
-      fireEvent.pointerLeave(untapped, { pointerType: "mouse" });
       const firstIncrement = await screen.findByRole("button", { name: "+ Object #7 +1/+1" });
       const secondIncrement = screen.getByRole("button", { name: "+ Object #9 +1/+1" });
       await waitFor(() => expect(firstIncrement).toHaveAttribute("aria-disabled", "false"));
       act(() => firstIncrement.focus());
       expect(firstIncrement).toHaveFocus();
-      expect(tappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
-      expect(untappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+      expect(tappedPermanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
+      expect(untappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
+      fireEvent.pointerLeave(untapped, { pointerType: "mouse" });
       act(() => secondIncrement.focus());
       expect(secondIncrement).toHaveFocus();
-      expect(untappedPermanent?.querySelector(".ring-white")).toBeInTheDocument();
-      expect(tappedPermanent?.querySelector(".ring-white")).not.toBeInTheDocument();
+      expect(untappedPermanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
+      expect(tappedPermanent?.querySelector("[data-removal-highlight]")).not.toBeInTheDocument();
       expect(screen.getByRole("button", { name: "- Object #9 +1/+1" })).toHaveAttribute("aria-disabled", "true");
 
       fireEvent.click(secondIncrement);
@@ -317,12 +341,12 @@ describe("RemoveCountersModal", () => {
 
     act(() => incrementButton.focus());
     expect(incrementButton).toHaveFocus();
-    expect(permanent?.querySelector(".ring-white")).toBeInTheDocument();
+    expect(permanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
     await user.keyboard("{Enter}");
 
     expect(controlsMock).toHaveBeenLastCalledWith([[1, 0], [2, 1]], 2);
     expect(incrementButton).toHaveFocus();
-    expect(permanent?.querySelector(".ring-white")).toBeInTheDocument();
+    expect(permanent?.querySelector("[data-removal-highlight]")).toBeInTheDocument();
     expect(incrementButton).toBeEnabled();
     expect(incrementButton).toHaveAttribute("aria-disabled", "true");
     expect(decrementButton).toHaveAttribute("aria-disabled", "true");

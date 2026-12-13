@@ -973,3 +973,115 @@ fn a_copy_of_valgavoth_keeps_its_replacement_pile() {
     assert_eq!(runner.state().objects[&milled].zone, Zone::Battlefield);
     assert_eq!(runner.state().players[P0.0 as usize].life, 18);
 }
+
+#[test]
+fn cost_projection_excludes_stun_protected_by_fear_of_sleep_paralysis() {
+    use engine::game::derived_views::derive_filtered_views;
+    use engine::game::visibility::filter_state_for_viewer;
+    use engine::types::game_state::CounterRemovalBudget;
+    use engine::types::mana::{ManaCost, ManaCostShard};
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_library_top(P0, &["Island", "Island"]);
+    scenario.with_library_top(P1, &["Island", "Island"]);
+    let dawnhand = scenario.add_real_card(P0, DAWNHAND, Zone::Battlefield, parser_db());
+    let serpent = scenario
+        .add_creature_to_hand_from_oracle(
+            P0,
+            "Stonecoil Serpent",
+            0,
+            0,
+            "Reach, trample, protection from multicolored\nThis creature enters with X +1/+1 counters on it.",
+        )
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::X], generic: 0 })
+        .id();
+    let fear = scenario.add_real_card(P1, "Fear of Sleep Paralysis", Zone::Hand, db());
+    let retriever = scenario.add_real_card(P0, "Myr Retriever", Zone::Graveyard, db());
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 5],
+    );
+    for _ in 0..2 {
+        scenario.add_basic_land(P0, ManaColor::Blue);
+    }
+    for _ in 0..6 {
+        scenario.add_basic_land(P1, ManaColor::Blue);
+    }
+
+    let mut runner = scenario.build();
+    runner.cast(serpent).x(5).resolve();
+    assert_eq!(
+        runner.state().objects[&serpent].counters[&CounterType::Plus1Plus1],
+        5
+    );
+    exile(&mut runner, dawnhand, retriever, serpent);
+    assert_eq!(
+        runner.state().objects[&serpent].counters[&CounterType::Plus1Plus1],
+        3
+    );
+
+    runner.advance_to_phase(Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    runner
+        .act(cast_action(&runner, fear, CastPaymentMode::Auto))
+        .expect("cast Fear");
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P1, .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(serpent)),
+        })
+        .expect("target Stonecoil with Fear's eerie trigger");
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&serpent].counters[&CounterType::Stun],
+        1
+    );
+
+    advance_to_next_own_main(&mut runner);
+    runner
+        .act(cast_action(&runner, retriever, CastPaymentMode::Auto))
+        .expect("cast Retriever via Dawnhand");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: PayCostKind::RemoveCounter { count: 3, .. },
+            player: P0,
+            ..
+        }
+    ));
+    let state = runner.state();
+    assert_eq!(state.objects[&serpent].counters[&CounterType::Stun], 1);
+    let filtered = filter_state_for_viewer(state, P0);
+    let views = derive_filtered_views(state, &filtered, Some(P0));
+    assert_eq!(
+        views.counter_removal_cost_budgets,
+        vec![CounterRemovalBudget {
+            object_id: serpent,
+            counters: vec![(CounterType::Plus1Plus1, 3)],
+        }]
+    );
+    runner
+        .act(GameAction::ChooseRemoveCounterCostDistribution {
+            distribution: vec![CounterCostChoice {
+                object_id: serpent,
+                counter_type: CounterType::Plus1Plus1,
+                count: 3,
+            }],
+        })
+        .expect("pay with three +1/+1 counters");
+    runner.advance_until_stack_empty();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&retriever].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&serpent].zone, Zone::Graveyard);
+}

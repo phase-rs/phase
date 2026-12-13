@@ -14,10 +14,8 @@ import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import type {
-  CounterMatch,
   CounterType,
   ExileCostSourceZone,
-  GameObject,
   ManaType,
   ObjectId,
   OutsideGameChoiceEntry,
@@ -2193,20 +2191,6 @@ function RemoveCounterModal({ data }: { data: PayCost["data"] }) {
   );
 }
 
-function removableCounterCostEntries(
-  obj: GameObject,
-  counterType: CounterMatch,
-): [CounterType, number][] {
-  if (counterType.type === "OfType") {
-    const count = obj.counters[counterType.data] ?? 0;
-    return count > 0 ? [[counterType.data, count]] : [];
-  }
-  return Object.entries(obj.counters).filter(
-    (entry): entry is [CounterType, number] =>
-      typeof entry[1] === "number" && entry[1] > 0,
-  );
-}
-
 function RemoveCounterDistributionCostModal({
   data,
 }: {
@@ -2215,6 +2199,7 @@ function RemoveCounterDistributionCostModal({
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
+  const budgets = useGameStore((s) => s.gameState?.derived?.counter_removal_cost_budgets);
   const hoverProps = useInspectHoverProps();
   const [amounts, setAmounts] = useState<Record<string, number>>({});
 
@@ -2232,7 +2217,7 @@ function RemoveCounterDistributionCostModal({
     0,
   );
   const remaining = requiredCount - assigned;
-  const isReady = assigned === requiredCount;
+  const isReady = budgets !== undefined && assigned === requiredCount;
 
   const amountKey = (id: ObjectId, counterType: CounterType) =>
     `${id}:${counterType}`;
@@ -2250,19 +2235,13 @@ function RemoveCounterDistributionCostModal({
   };
 
   const handleConfirm = () => {
-    if (!isReady) return;
-    const distribution = data.choices
-      .flatMap((id) => {
-        const obj = objects[id];
-        if (!obj) return [];
-        return removableCounterCostEntries(obj, counterKind.counter_type).map(
-          ([counterType]) => ({
-            object_id: id,
-            counter_type: counterType,
-            count: amounts[amountKey(id, counterType)] ?? 0,
-          }),
-        );
-      })
+    if (!isReady || !budgets) return;
+    const distribution = budgets
+      .flatMap(({ object_id, counters }) => counters.map(([counter_type]) => ({
+        object_id,
+        counter_type,
+        count: amounts[amountKey(object_id, counter_type)] ?? 0,
+      })))
       .filter((choice) => choice.count > 0);
     dispatch({
       type: "ChooseRemoveCounterCostDistribution",
@@ -2289,13 +2268,9 @@ function RemoveCounterDistributionCostModal({
       }
     >
       <ScrollableCardStrip>
-        {data.choices.map((id, index) => {
+        {budgets?.map(({ object_id: id, counters: entries }, index) => {
           const obj = objects[id];
           if (!obj) return null;
-          const entries = removableCounterCostEntries(
-            obj,
-            counterKind.counter_type,
-          );
           const selectedAmount = entries.reduce(
             (sum, [counterType]) =>
               sum + (amounts[amountKey(id, counterType)] ?? 0),

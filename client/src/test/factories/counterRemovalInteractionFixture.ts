@@ -45,6 +45,7 @@ export function counterRemovalInteraction(
   optional = false,
   faceDown = false,
   firstTapped = faceDown,
+  secondTapped = false,
 ): ViewerInteraction {
   const controller = faceDown ? 1 : 0;
   return {
@@ -73,7 +74,7 @@ export function counterRemovalInteraction(
           },
           candidates: [
             counterChoice(firstCounterChoice, 7, faceDown ? null : "Grizzly Bears", 1, controller, firstTapped),
-            counterChoice(secondCounterChoice, 9, faceDown ? null : "Runeclaw Bear", faceDown ? 1 : 2, controller, false),
+            counterChoice(secondCounterChoice, 9, faceDown ? null : "Runeclaw Bear", faceDown ? 1 : 2, controller, secondTapped),
           ],
         },
       },

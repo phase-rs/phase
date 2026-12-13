@@ -2879,6 +2879,7 @@ pub(crate) fn finalize_persisted_restore(
     // finalization below.
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
+    effects::counters::restore_counter_removal_choice(state);
     finalize_display_state(state);
     Ok(())
 }

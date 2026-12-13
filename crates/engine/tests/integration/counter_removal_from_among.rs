@@ -100,9 +100,19 @@ fn assert_finished(runner: &GameRunner) {
 // looking at either printed face.
 #[test]
 fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
+    use crate::support::shared_card_db;
+    use engine::game::scenario_db::GameScenarioDbExt;
+
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &["Plains"; 3]);
+    scenario.with_library_top(P1, &["Forest"; 3]);
+    scenario.add_real_card(
+        P0,
+        "Vedalken Orrery",
+        Zone::Battlefield,
+        shared_card_db().expect("printed card fixture"),
+    );
     let second = scenario.add_land_to_library_top(P1, "Forest").id();
     let first = scenario.add_land_to_library_top(P1, "Island").id();
     let ambush = scenario
@@ -120,13 +130,27 @@ fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
     runner.act(GameAction::PassPriority).expect("pass to P1");
     runner.cast(ambush).commit();
     resolve_one(&mut runner);
-    for (id, tapped) in [(first, true), (second, false)] {
+    for id in [first, second] {
         let object = runner.state_mut().objects.get_mut(&id).unwrap();
         assert_eq!((object.controller, object.zone), (P1, Zone::Battlefield));
         assert!(object.face_down && object.back_face.is_some());
         object.counters.insert(CounterType::Plus1Plus1, 1);
-        object.tapped = tapped;
     }
+    runner.advance_to_phase(Phase::End);
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[
+            (first, AttackTarget::Player(P0)),
+            (second, AttackTarget::Player(P0)),
+        ])
+        .expect("both manifested permanents attack");
+    assert_eq!(runner.state().phase, Phase::DeclareAttackers);
+    assert!(runner.state().objects[&first].tapped && runner.state().objects[&second].tapped);
+    runner
+        .act(GameAction::PassPriority)
+        .expect("give the defending player priority");
     bind_interaction_authority(
         runner.state_mut(),
         InteractionSessionId("eventide-face-down".into()),
@@ -154,7 +178,7 @@ fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
         panic!("Eventide requires an election, with zero allowed");
     };
     assert_eq!(candidates.len(), 2);
-    let [first_choice, second_choice] = [(first, true), (second, false)].map(|(id, tapped)| {
+    let [first_choice, second_choice] = [first, second].map(|id| {
         let object = &filtered.objects[&id];
         assert!(object.face_down && object.back_face.is_none() && object.printed_ref.is_none());
         assert_eq!(object.name, engine::game::visibility::HIDDEN_CARD_NAME);
@@ -171,9 +195,9 @@ fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
                             name: None,
                             zone: Some(InteractionZoneCode::Battlefield),
                             controller: Some(1),
-                            tapped: Some(candidate_tapped),
+                            tapped: Some(true),
                             ..
-                        } if candidate == &reference && *candidate_tapped == tapped
+                        } if candidate == &reference
                     )
                 })
             })
@@ -194,7 +218,7 @@ fn eventide_shadow_distinguishes_opponents_face_down_permanents() {
             },
         },
     )
-    .expect("remove from the tapped permanent through its public row");
+    .expect("remove from the selected attacker through its public row");
 
     assert_finished(&runner);
     assert_eq!(counters(&runner, first, CounterType::Plus1Plus1), 0);

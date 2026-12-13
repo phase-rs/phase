@@ -4054,6 +4054,34 @@ pub(crate) fn counter_removal_budgets(
         .collect()
 }
 
+/// CR 608.2d + CR 101.2: Rebuild the parked offer after rehydration.
+/// The saved rows identify the objects chosen when the instruction suspended.
+/// An empty offer still accepts an elected zero through the continuation.
+pub(crate) fn restore_counter_removal_choice(state: &mut GameState) {
+    let WaitingFor::RemoveCountersChoice {
+        available,
+        pending_effect,
+        ..
+    } = &state.waiting_for
+    else {
+        return;
+    };
+    let Effect::RemoveCounter { counter_type, .. } = &pending_effect.effect else {
+        return;
+    };
+    let counter_type = counter_type
+        .clone()
+        .map_or(CounterMatch::Any, CounterMatch::OfType);
+    let budgets = counter_removal_budgets(
+        state,
+        available.iter().map(|budget| budget.object_id),
+        &counter_type,
+    );
+    if let WaitingFor::RemoveCountersChoice { available, .. } = &mut state.waiting_for {
+        *available = budgets;
+    }
+}
+
 /// CR 107.1c + CR 608.2d: The controller chooses a distribution within the
 /// public budgets and the total cap fixed as the instruction is applied.
 fn resolve_remove_interactive(

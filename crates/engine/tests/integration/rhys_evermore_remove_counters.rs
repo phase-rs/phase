@@ -796,3 +796,126 @@ fn ai_counter_removal_candidates_respect_the_up_to_cap() {
     );
     assert!(totals.iter().all(|total| *total <= 2), "{totals:?}");
 }
+
+#[test]
+fn legacy_rhys_prompt_rechecks_stun_removability_on_restore() {
+    use crate::support::shared_card_db;
+    use engine::game::printed_cards::{
+        rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+    };
+    use engine::game::scenario::GameRunner;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::game_state::{
+        CounterRemovalBudget, PersistedGameState, PersistedRestoreFinalization,
+    };
+    use engine::types::zones::Zone;
+    use serde_json::json;
+
+    let db = shared_card_db().expect("printed card fixtures");
+    for protected in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let rhys = scenario.add_real_card(P0, "Rhys, the Evermore", Zone::Battlefield, db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        scenario.with_counter(bears, CounterType::Stun, 1);
+        if protected {
+            scenario.add_real_card(P1, "Fear of Sleep Paralysis", Zone::Battlefield, db);
+            // A legal counter keeps the fresh Rhys activation parked so we can
+            // write a legacy snapshot of the same activation with only stun.
+            scenario.with_counter(bears, CounterType::Plus1Plus1, 1);
+        }
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        start_main_phase(&mut runner);
+        let index = remove_ability_index(runner.state(), rhys);
+        runner.activate(rhys, index).target_object(bears).resolve();
+        let WaitingFor::RemoveCountersChoice { available, .. } = &runner.state().waiting_for else {
+            panic!("Rhys must park at its counter selection");
+        };
+        let expected_counter = if protected {
+            CounterType::Plus1Plus1
+        } else {
+            CounterType::Stun
+        };
+        assert_eq!(
+            available,
+            &[CounterRemovalBudget {
+                object_id: bears,
+                counters: vec![(expected_counter, 1)],
+            }]
+        );
+
+        let mut legacy =
+            serde_json::to_value(PersistedGameState::capture(runner.state().clone())).unwrap();
+        let state = &mut legacy["state"];
+        let saved_bears = &mut state["objects"][bears.0.to_string()];
+        saved_bears["counters"] = json!({ "stun": 1 });
+        saved_bears["tapped"] = json!(true);
+        let prompt = state["waiting_for"]["data"].as_object_mut().unwrap();
+        prompt.insert("source_id".into(), json!(bears));
+        prompt.insert("available".into(), json!([[CounterType::Stun, 1]]));
+        prompt.remove("optionality");
+        let restore = serde_json::from_value::<PersistedGameState>(legacy)
+            .expect("decode legacy tuples")
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .expect("prepare legacy save")
+            .finalize_after_rehydration(|state| {
+                rehydrate_game_from_card_db_with_finalization(
+                    state,
+                    db,
+                    CardDbRehydrationFinalization::Defer,
+                );
+                Ok(())
+            })
+            .expect("finalize the restored board");
+        let WaitingFor::RemoveCountersChoice {
+            player, available, ..
+        } = &restore.waiting_for
+        else {
+            panic!("the restored activation must be answerable");
+        };
+        assert_eq!(*player, P0);
+        let expected_budgets = if protected {
+            vec![]
+        } else {
+            vec![CounterRemovalBudget {
+                object_id: bears,
+                counters: vec![(CounterType::Stun, 1)],
+            }]
+        };
+        assert_eq!(*available, expected_budgets);
+
+        let stun = CounterCostChoice {
+            object_id: bears,
+            counter_type: CounterType::Stun,
+            count: 1,
+        };
+        let mut runner = GameRunner::from_state(restore);
+        if protected {
+            assert!(runner
+                .act(GameAction::ChooseCountersToRemove {
+                    response: CounterRemovalResponse::Remove(vec![stun.clone()]),
+                })
+                .is_err());
+        }
+        let rows = if protected { vec![] } else { vec![stun] };
+        runner
+            .act(GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(rows),
+            })
+            .expect("complete the restored choice");
+        runner.advance_until_stack_empty();
+        assert!(runner.state().stack.is_empty());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(
+            counters(runner.state(), bears, &CounterType::Stun),
+            u32::from(protected)
+        );
+    }
+}

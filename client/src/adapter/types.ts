@@ -5015,6 +5015,8 @@ export interface DerivedViews {
    * Face-down permanents are excluded per CR 708.2. Absent when empty.
    */
   copied_permanents?: ObjectId[];
+  /** Removable counter budgets for the current from-among cost. */
+  counter_removal_cost_budgets?: CounterRemovalBudget[];
   /**
    * CR 704.5j + CR 707.2 / CR 708.2: identity for every current legend-rule
    * candidate. The choice modal renders this engine-authored map directly.

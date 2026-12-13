@@ -19209,7 +19209,8 @@ mod legacy_unrecognized_static_condition_tests {
     }
 }
 
-/// Lift the old single-object removal prompt into the current budget format.
+/// Lift old single-object tuples into the current wire shape. Restore
+/// finalization rebuilds the offer on the rehydrated board before play resumes.
 fn migrate_legacy_remove_counters_choice(value: &mut serde_json::Value) {
     let Some(waiting) = value.get_mut("waiting_for") else {
         return;

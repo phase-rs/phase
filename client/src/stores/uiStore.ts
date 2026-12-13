@@ -264,6 +264,7 @@ interface UiStoreState {
   hoveredObjectId: ObjectId | null;
   inspectedObjectId: ObjectId | null;
   focusedRemovalObjectId: ObjectId | null;
+  hoveredRemovalObjectId: ObjectId | null;
   /** Public printed-card name retained by a historical log entry when its live
    * object is no longer in the current game state. */
   inspectedCardName: string | null;
@@ -537,6 +538,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   hoveredObjectId: null,
   inspectedObjectId: null,
   focusedRemovalObjectId: null,
+  hoveredRemovalObjectId: null,
   inspectedCardName: null,
   inspectedFaceIndex: 0,
   previewPlacement: "cursor",

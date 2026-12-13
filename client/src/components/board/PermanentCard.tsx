@@ -495,8 +495,7 @@ export const PermanentCard = memo(function PermanentCard({
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
   const isRemovalRowHighlighted = useUiStore((s) =>
-    s.focusedRemovalObjectId === objectId ||
-      (s.focusedRemovalObjectId == null && obj?.face_down && s.inspectedObjectId === objectId),
+    (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
   );
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
@@ -1044,7 +1043,7 @@ export const PermanentCard = memo(function PermanentCard({
   } else if (isUndoableTap) {
     glowClass =
       "ring-1 ring-amber-400/40 shadow-[0_0_6px_1px_rgba(201,176,55,0.3)]";
-  } else if (isSelected || (isRemovalRowHighlighted && waitingFor?.type === "RemoveCountersChoice")) {
+  } else if (isSelected) {
     glowClass =
       "ring-2 ring-white shadow-[0_0_8px_2px_rgba(255,255,255,0.6)]";
   }
@@ -1608,6 +1607,19 @@ export const PermanentCard = memo(function PermanentCard({
           data-card-affordance-highlight="true"
           className={`pointer-events-none absolute inset-0 z-30 ${highlightRadiusClass} ${glowClass}`}
         />
+      )}
+
+      {isRemovalRowHighlighted && waitingFor?.type === "RemoveCountersChoice" && (
+        <div
+          data-removal-highlight
+          className={`pointer-events-none absolute inset-0 z-40 border-2 border-white ${highlightRadiusClass}`}
+        >
+          {obj.face_down && (
+            <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
+              {t("priorZoneChoices.object", { id: objectId })}
+            </span>
+          )}
+        </div>
       )}
 
       {isSelectableForBoardChoice && boardChoice && (
