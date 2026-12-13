@@ -140,6 +140,8 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+  /** The art the card already shows, so the zoom can draw it before its own loads. */
+  artSrc?: string;
   /** The game session the inspection of this card began in. */
   sessionGeneration: number;
 }
@@ -211,6 +213,12 @@ export function CardPreview({
       return;
     }
 
+    const source = document.querySelector<HTMLElement>(
+      `[data-hand-card][data-object-id="${handSourceObjectId}"]`,
+    );
+    const art = source?.querySelector<HTMLImageElement>("[data-hand-card-face] img");
+    const artSrc = art?.currentSrc || art?.getAttribute("src") || undefined;
+
     // The source card leaves the fan as soon as the hold becomes active. Keep
     // using the geometry captured immediately before that collapse so the
     // preview still grows from the card the player's finger actually lifted.
@@ -221,14 +229,12 @@ export function CardPreview({
           objectId: handSourceObjectId,
           sessionGeneration: inspectionRef.current.generation,
           ...heldSourceOrigin,
+          artSrc,
         },
       });
       return;
     }
 
-    const source = document.querySelector<HTMLElement>(
-      `[data-hand-card][data-object-id="${handSourceObjectId}"]`,
-    );
     // The same hand object can also render inside an overlay (most notably the
     // mulligan screen) while the board's resting PlayerHand remains mounted
     // underneath. Require either desktop hover or the explicit mobile scrub
@@ -255,6 +261,7 @@ export function CardPreview({
         centerX: rect.left + rect.width / 2,
         rotation: Number.isFinite(rotation) ? rotation : 0,
         width: source.offsetWidth || rect.width,
+        artSrc,
         sessionGeneration: inspectionRef.current.generation,
       },
     });
@@ -432,9 +439,14 @@ function CardPreviewInner({
   // store only names the hold while the finger is down, so mouse hover and the
   // board/drawer previews never take this path.
   const touchHoldObjectId = useUiStore((s) => s.touchHoldObjectId);
-  const touchHoldPreview = touchHoldObjectId != null
-    && previewObjectId != null
-    && touchHoldObjectId === previewObjectId;
+  // False once this zoom has started to leave (AnimatePresence keeps it mounted until then).
+  const isPresent = useIsPresent();
+  // Lifting the finger clears the hold in the same update that closes the zoom. The leaving
+  // zoom keeps the centred view it had, or it would redraw as the hand hover on its way out.
+  const touchHoldPreview = useRetainedWhileStale(
+    touchHoldObjectId != null && previewObjectId != null && touchHoldObjectId === previewObjectId,
+    isPresent,
+  );
   // Past a replaced game the id names whatever the new game put there.
   const inObjectsGame = useGameStore(
     (s) => objectGeneration === undefined || s.gameSessionGeneration === objectGeneration,
@@ -976,6 +988,8 @@ function CardPreviewInner({
       return;
     }
 
+    if (!isPresent) return;
+
     const handSourceChanged =
       handOrigin != null
       && (handPreview || touchHoldCard)
@@ -1016,6 +1030,7 @@ function CardPreviewInner({
     handPreviewScale,
     handPreviewX,
     handPreviewY,
+    isPresent,
     movePreview,
     previewControls,
     shouldReduceMotion,
@@ -1043,7 +1058,6 @@ function CardPreviewInner({
   const handZoomOwner = useUiStore((s) => s.handZoomOwner);
   // An exiting zoom (presence ended) keeps its claim but never renews it: a
   // drag start releases the id on purpose while the zoom is still leaving.
-  const isPresent = useIsPresent();
   // Reduced motion (or the speed multiplier's fade-only path) does not grow the
   // zoom out of the card: it fades in and out in place. The source may only be
   // hidden while that fade is fully opaque, otherwise the card vanishes before
@@ -1221,6 +1235,7 @@ function CardPreviewInner({
             showOtherFace={showOtherFace}
             otherFaceCost={showOtherFace ? obj?.back_face?.mana_cost ?? null : null}
             art={activeArt}
+            underlaySrc={showOtherFace ? undefined : handOrigin?.artSrc}
             flip180={flip180}
             backFaceHint={primaryImage.isFlip
               ? (flip180 ? null : t("preview.holdCtrlFlip"))
@@ -1500,6 +1515,7 @@ function CardImagePreview({
   showOtherFace,
   otherFaceCost,
   art,
+  underlaySrc,
   flip180,
   backFaceHint,
   altAvailable,
@@ -1518,6 +1534,8 @@ function CardImagePreview({
   showOtherFace?: boolean;
   otherFaceCost?: ManaCost | null;
   art: CardPreviewArt;
+  /** Art already on screen for this card; shows until this face's own image draws. */
+  underlaySrc?: string;
   flip180?: boolean;
   backFaceHint: string | null;
   altAvailable: boolean;
@@ -1541,6 +1559,7 @@ function CardImagePreview({
         ? "h-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] w-[max(clamp(308px,36.4vw,661px),min(61.2vh,34.4vw))] max-h-[45vw] max-w-[80vh]"
         : "max-h-[80vh] max-w-[42vw] w-[max(clamp(220px,26vw,472px),min(43.7vh,24.6vw))] md:max-w-[45vw]";
   const renderInfoPanel = showFooter && showInfoPanel;
+  const underlay = art.kind === "face" && !isRotated && !flip180 ? underlaySrc : undefined;
   const containerClass = handWidth != null ? "" : renderInfoPanel
     ? mobileMode
       ? isRotated
@@ -1619,10 +1638,13 @@ function CardImagePreview({
     >
       <div
         data-preview-face
+        style={underlay ? { backgroundImage: `url("${underlay}")`, backgroundSize: "100% 100%" } : undefined}
         className={`${frameClass} ${handWidth == null && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
       >
         {art.kind === "back" ? (
           <CardBackFallback sleeve={art.sleeve} className={`${frameClass} rounded-[4%] border border-gray-600 shadow-2xl`} />
+        ) : isLoading && underlay ? (
+          <img src={underlay} alt={cardName} className={imageClass} draggable={false} />
         ) : isLoading ? (
           <div
             className={`${frameClass} ${handWidth == null ? "aspect-[488/680]" : ""} animate-pulse rounded-[4%] bg-gray-700`}

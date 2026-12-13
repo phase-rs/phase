@@ -1,4 +1,5 @@
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
+import { AnimatePresence } from "framer-motion";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { GameObject } from "../../../adapter/types.ts";
@@ -179,5 +180,44 @@ describe("CardPreview touch hold", () => {
     expect(preview.style.bottom).toBe("0px");
     expect(preview.style.left).not.toContain("calc(");
     expect(preview.style.top).toBe("");
+  });
+
+  it("leaves from the centred view it had, not as the hand hover, once the finger lifts", () => {
+    setViewport(390, 844);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const view = (shown: boolean) => (
+      <AnimatePresence>
+        {shown && <CardPreview key="zoom" cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />}
+      </AnimatePresence>
+    );
+    const { container, rerender } = render(view(true));
+    const held = faceBox(container).width;
+
+    act(() => useUiStore.getState().dismissPreview());
+    rerender(view(false));
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(preview.style.left).toContain("calc(50%");
+    expect(faceBox(container).width).toBeCloseTo(held, 5);
+  });
+
+  it("draws the hand card's loaded art behind the growing face", () => {
+    setViewport(390, 844);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.dataset.handTouchActive = "true";
+    source.innerHTML = '<div data-hand-card-face><img src="small-art.png"></div>';
+    document.body.appendChild(source);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    expect(faceBox(container).face.style.backgroundImage).toContain("small-art.png");
   });
 });
