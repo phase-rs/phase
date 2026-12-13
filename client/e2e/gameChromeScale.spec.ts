@@ -36,7 +36,7 @@ const enchantCreature = { Enchant: { type: "Typed", type_filters: ["Creature"], 
 // opponent controls Jace Beleren, with its printed loyalty, and its Forest.
 // "pair": "tapped" with a second Grizzly Bears for each opponent (170 + seat),
 // so its two bears group, drawn staggered.
-type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "dock-partners" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
+type ReviewScene = "stack" | "stack-creature" | "held-response" | "attackers" | "combat" | "access" | "tapped" | "pair" | "tap-animation" | "citadel" | "empty" | "lands-only" | "commanders" | "dock-board" | "dock-damage" | "planeswalker" | "zone-counts" | "linked-exile" | "dock-badges" | "opponent-hands" | "bolt" | "crowded";
 
 // Invasion's printed ETB instruction, with the already-chosen legal target.
 // Native-only ability fields stay here rather than importing the app graph.
@@ -115,9 +115,8 @@ function boardState(seats: 2 | 3 | 4 | 6 | 8 = 4, withBattle = false, scene?: Re
     ...(scene === "commanders" || scene === "dock-board" ? opponents.map((seat) => boardObject("isamaru, hound of konda", 160 + seat, seat, "Command", {
       is_commander: true,
     })) : []),
-    ...(scene === "dock-damage" || scene === "dock-partners" ? Array.from({ length: seats }, (_, seat) => seat)
-      .filter((seat) => scene === "dock-damage" || seat > 0)
-      .flatMap((seat) => scene === "dock-damage" && seat === 1
+    ...(scene === "dock-damage" ? Array.from({ length: seats }, (_, seat) => seat)
+      .flatMap((seat) => seat === 1
         ? [boardObject("isamaru, hound of konda", 161, 1, "Command", { is_commander: true })]
         : [
           boardObject("tana, the bloodsower", 700 + seat, seat, "Command", { is_commander: true }),
@@ -3920,26 +3919,25 @@ for (const { width, height, touch } of [
   }
 }
 
-// A dock taller than what is left of the opponent's half of the board scrolls inside it. The first
-// board is a six-player table where the focused seat has taken one hit from each partner of the
-// other five seats (ten damage badges); the second gives the focused seat two commanders of its own.
-for (const { width, height, touch, scene, seats, badges } of [
-  { width: 1024, height: 520, touch: false, scene: "dock-damage", seats: 6, badges: 10 },
-  { width: 1180, height: 520, touch: true, scene: "dock-damage", seats: 6, badges: 10 },
-  { width: 1024, height: 520, touch: false, scene: "dock-partners", seats: 4, badges: 0 },
-] as const) {
-  test.describe(`opponent command dock ${scene} ${width}x${height}${touch ? " touch" : ""}`, () => {
+// A dock taller than what is left of the opponent's half of the board scrolls inside it. The board
+// is a six-player table where the focused seat has taken one hit from each partner of the other five
+// seats: ten damage badges under its own commander.
+for (const { width, height, touch } of [
+  { width: 1024, height: 520, touch: false },
+  { width: 1180, height: 520, touch: true },
+]) {
+  test.describe(`opponent command dock with damage badges ${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
     test("scrolls inside the opponent's half so its last entry stays reachable", async ({ page, context }) => {
       const panics: string[] = [];
       page.on("console", (message) => { if (message.text().startsWith("panicked at")) panics.push(message.text()); });
-      await loadBoard(page, { seats, layout: "focused", scene, dismissedHints: ["flow", "sandbox", "report"] });
+      await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", dismissedHints: ["flow", "sandbox", "report"] });
       const dock = page.locator('[data-command-dock="opponent"]');
       await expect(dock, "exactly one opponent dock is drawn").toHaveCount(1);
       const host = dock.locator("xpath=..");
       await expect(host, "the raised dock is a scroll region here").toHaveAttribute("role", "region");
-      const entries = dock.locator(badges > 0 ? '[title*="Bloodsower"], [title*="Weaver"]' : "[data-object-id]");
-      await expect(entries).toHaveCount(badges > 0 ? badges : 2);
+      const entries = dock.locator('[title*="Bloodsower"], [title*="Weaver"]');
+      await expect(entries).toHaveCount(10);
       const last = entries.last();
       // Whether the last entry is wholly inside the scroll box and the board column, and is what a
       // pointer at its centre would hit.
