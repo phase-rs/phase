@@ -303,6 +303,10 @@ test.describe("iPad landscape, touch hold", () => {
         document.querySelector<HTMLElement>("[data-card-preview]")?.style.bottom === "0px");
       return held && (await measure(page)).zoom === 1;
     }).toBe(true);
+    // It grows out of the hand card: measure once it has reached its size.
+    await expect.poll(async () => Math.abs(await page.evaluate(() =>
+      document.querySelector("[data-card-preview] [data-preview-face]")?.getBoundingClientRect().height ?? 0) - 537.6 * 0.85))
+      .toBeLessThanOrEqual(2);
     const box = await page.evaluate(() => {
       const face = document.querySelector("[data-card-preview] [data-preview-face]");
       if (!face) return null;

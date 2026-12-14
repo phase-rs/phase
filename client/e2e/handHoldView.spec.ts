@@ -201,6 +201,10 @@ for (const screen of screens) {
         return preview?.style.bottom === "0px" ? 1 : 0;
       }), { timeout: 10_000 }).toBe(1);
 
+      // It grows out of the hand card: measure once it has reached its size.
+      const longEdge = screen.height * screen.fraction * 0.85;
+      await expect.poll(async () => Math.abs(((await heldCard(page, at!.x, at!.y))?.height ?? 0) - longEdge))
+        .toBeLessThanOrEqual(2);
       const held = await heldCard(page, at!.x, at!.y);
       expect(held).not.toBeNull();
       // Over the held card and on the screen's bottom edge (the safe-area insets
