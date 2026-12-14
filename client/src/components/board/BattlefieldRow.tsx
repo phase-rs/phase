@@ -487,7 +487,21 @@ export function BattlefieldRow({
             bestRows = 1;
             touchGap = Math.max(gap, TOUCH_PX - bestH * activeAr);
           } else {
+            // The floor is wider than the size the lines were counted at: the lines it wraps to decide whether the row scrolls.
             bestH = MINI_CARD_H;
+            bestRows = 1;
+            let used = 0;
+            renderedGroups.forEach(({ group, renderMode }, i) => {
+              const { faces, scale } = tappedGroups[i];
+              const width = visibleCardSlotWidth(renderMode, group) * activeAr * bestH + visibleStaggerCount(renderMode, group) * groupStaggerPx(rowType)
+                + 2 * faces * (overhangFixedPx + scale * overhang.inline * bestH);
+              if (used > 0 && used + gap + width > cw - fanPx + 0.5) {
+                bestRows += 1;
+                used = width;
+              } else {
+                used += (used > 0 ? gap : 0) + width;
+              }
+            });
           }
         }
         railTargets = touchGap !== null;

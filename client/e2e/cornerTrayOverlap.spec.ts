@@ -427,6 +427,21 @@ test("the commander and a collapsed support tile are cleared like any card", asy
   })).toBe(0);
 });
 
+/** What the viewer's plate and phase chips are over, read in one pass of the page. */
+const plateClearance = (page: Page) => page.evaluate(() => {
+    const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
+    const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
+    const on = (surfaces: string) => {
+      const under = Array.from(document.querySelectorAll(surfaces), (surface) => surface.getBoundingClientRect());
+      return drawn.filter((box) => under.some((card) => box.left < card.right - 0.5 && box.right > card.left + 0.5 && box.top < card.bottom - 0.5 && box.bottom > card.top + 0.5)).length;
+    };
+    return {
+      offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
+      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
+      onHand: on("[data-hand-card]"),
+    };
+});
+
 // A split seat fitted to a small screen is zoomed (useFitSeatZoom): what the plate is moved by is in its pixels.
 for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
   test(`the moved plate clears the cards in a fitted split seat at ${width}x${height}`, async ({ page }) => {
@@ -437,19 +452,23 @@ for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
     await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
     await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
     // Once settled, read in one go: clear of the cards and the hand, and nothing it draws off the screen.
-    await expect.poll(() => page.evaluate(() => {
-      const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
-      const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
-      const on = (surfaces: string) => {
-        const under = Array.from(document.querySelectorAll(surfaces), (surface) => surface.getBoundingClientRect());
-        return drawn.filter((box) => under.some((card) => box.left < card.right - 0.5 && box.right > card.left + 0.5 && box.top < card.bottom - 0.5 && box.bottom > card.top + 0.5)).length;
-      };
-      return {
-        offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
-        onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
-        onHand: on("[data-hand-card]"),
-      };
-    })).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
+    await expect.poll(() => plateClearance(page)).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
+  });
+}
+
+// The hand moved under the plate leaves no spot at its own height, so it has to lift clear.
+for (const [width, height] of [[640, 360], [667, 375]] as const) {
+  test(`a fitted seat's plate lifts over a hand it cannot pass at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")?.style.getPropertyValue("--rail-shift"))).toBeTruthy();
+    await page.addStyleTag({ content: "[data-player-hand] { transform: translate(-120px, -30px); }" });
+    // A resize places it again, against the hand where it now is.
+    await page.setViewportSize({ width: width - 1, height });
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => parseFloat(document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-drop")))).toBeLessThan(0);
+    await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
+    await expect.poll(() => plateClearance(page)).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
   });
 }
 
@@ -727,7 +746,9 @@ test("a melded creature's extra width is counted in the one-line size beside the
   await loadBoard(page, 2, "art_crop", { creatures: 5, melded: true });
   const cards = page.locator("[data-rail-padded] [data-battlefield-row='creatures'] [data-permanent-card]");
   await expect(cards).toHaveCount(6, { timeout: 30_000 });
-  // The top corners: at this size the player plate has nowhere free and lies over a lower corner of the second line.
-  await expectOwnTaps(page, cards, [[-16, -18], [16, -18]]);
+  // At this size the row takes the floor: its lines scroll inside their own band.
+  const row = page.locator("[data-rail-padded] [data-battlefield-row='creatures']");
+  expect(await row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
+  await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
 });

@@ -23,6 +23,12 @@ describe("choosePlateSpot", () => {
     expect(choosePlateSpot(plate, cards, hand, 0)).toEqual({ left: 0, up: 10, scale: 1 });
   });
 
+  it("takes a smaller lift that clears the hand card in the way when the highest one is blocked", () => {
+    const hand = [box(0, 120, 100, 100), box(170, 130, 80, 100)];
+    // Lifting over the tallest hand card would run into this battlefield card.
+    expect(choosePlateSpot(plate, [box(80, 50, 130, 35)], hand, 0)).toEqual({ left: 0, up: 10, scale: 1 });
+  });
+
   it("falls back to clearing the battlefield alone where nothing clears both", () => {
     // Cards right down to the hand: every spot clear of them lies on the hand.
     const cards = [box(0, 40, 80, 100), box(250, 40, 80, 100), box(80, 40, 170, 80)];

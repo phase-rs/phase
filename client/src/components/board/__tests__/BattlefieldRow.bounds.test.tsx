@@ -343,6 +343,8 @@ describe("BattlefieldRow beside the rail", () => {
     if (meld) {
       expect(row.hasAttribute("data-rail-targets")).toBe(false);
       expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBeGreaterThanOrEqual(44);
+      // At the floor the faces wrap to more lines than the band holds, so they stay inside it.
+      expect([row.style.overflowY, row.style.maxHeight]).toEqual(["auto", `${height}px`]);
       return;
     }
     expect(row.hasAttribute("data-rail-targets")).toBe(true);

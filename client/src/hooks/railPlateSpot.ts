@@ -41,9 +41,10 @@ function gap(parts: Box[], obstacles: Box[], areaLeft: number): PlateSpot | null
 
 /**
  * Every spot is tried against the battlefield and the hand together: where the parts are, a gap at
- * that height, then the same two lifted clear of the hand. Only where nothing is clear of both does
- * the battlefield alone decide (the plate then lies on the hand, as it does without the rail's
- * room). Null when no spot is clear of the battlefield either.
+ * that height, then the same two lifted to the top of each hand card in turn, the smallest lift
+ * first. Only where nothing is clear of both does the battlefield alone decide (the plate then lies
+ * on the hand, as it does without the rail's room). Null when no spot is clear of the battlefield
+ * either.
  */
 export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLeft: number): PlateSpot | null {
   const here: PlateSpot = { left: 0, up: 0, scale: 1 };
@@ -51,8 +52,12 @@ export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLef
   const everything = [...cards, ...hand];
   const level = clear(parts, everything);
   if (level) return level;
-  const up = Math.max(...parts.map((part) => part.bottom)) - Math.min(...hand.map((box) => box.top));
-  if (up > 0 && Math.min(...parts.map((part) => part.top)) >= up) {
+  const top = Math.min(...parts.map((part) => part.top));
+  const bottom = Math.max(...parts.map((part) => part.bottom));
+  const lifts = [...new Set(hand.map((box) => bottom - box.top))]
+    .filter((up) => up > 0 && up <= top)
+    .sort((a, b) => a - b);
+  for (const up of lifts) {
     const lifted = clear(parts.map((part) => ({ left: part.left, right: part.right, top: part.top - up, bottom: part.bottom - up })), everything);
     if (lifted) return { ...lifted, up };
   }
