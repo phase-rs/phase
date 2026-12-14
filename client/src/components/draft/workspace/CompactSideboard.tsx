@@ -27,6 +27,8 @@ import type {
 
 interface CompactSideboardProps {
   pool: readonly DraftCardInstance[];
+  /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
+  deckOnlyIds: ReadonlySet<string>;
   poolGroups: DraftPoolGroups;
   workspace: DraftWorkspaceState;
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>;
@@ -67,6 +69,7 @@ const RESPONSIVE_STACK_LAYOUTS: Readonly<Record<Exclude<ResponsiveDraftLayout, "
 
 export function CompactSideboard({
   pool,
+  deckOnlyIds,
   poolGroups,
   workspace,
   preferences,
@@ -226,7 +229,7 @@ export function CompactSideboard({
           preferences.deck,
         ),
         beforeInstanceId: null,
-      });
+      }, deckOnlyIds);
     if (next !== workspace) onWorkspaceChange(next);
   };
 
@@ -237,7 +240,7 @@ export function CompactSideboard({
       zone: "deck",
       column: Math.min(card.placement.column, preferences.deck.columnCount - 1),
       beforeInstanceId: null,
-    });
+    }, deckOnlyIds);
     if (next !== workspace && onWorkspaceChange(next) !== false) onCrossZoneFocus?.("deck", card.instanceId);
   };
 
@@ -295,6 +298,7 @@ export function CompactSideboard({
           preferences,
           card.instanceId,
           { ...normalizedTarget, beforeInstanceId: null },
+          deckOnlyIds,
         );
         if (next === workspace) return false;
         onWorkspaceChange(next);

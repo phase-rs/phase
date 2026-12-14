@@ -1,0 +1,244 @@
+/**
+ * Contract-faithful fakes of draft-core's workspace operations
+ * (`crates/draft-core/src/workspace.rs`) for unit tests, which cannot load the
+ * draft WASM. They implement the documented contract of
+ * `resolve_workspace_policy`, `plan_workspace_suggestion` and
+ * `analyze_workspace_deck` so component and store tests exercise the client's
+ * projection and application of engine answers. The rules themselves are
+ * tested in Rust; real-WASM behavior is covered by the browser specs.
+ *
+ * Install with `vi.mock` on the draft adapter, replacing the four exports:
+ *
+ *   vi.mock("<path>/adapter/draft-adapter", async (importOriginal) => ({
+ *     ...await importOriginal<typeof import("<path>/adapter/draft-adapter")>(),
+ *     ...(await import("<path>/test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+ *   }));
+ */
+import type {
+  DraftCardInstance,
+  DraftWorkspaceDeckAnalysis,
+  DraftWorkspaceDeckRequest,
+  DraftWorkspacePolicy,
+  DraftWorkspacePolicyRequest,
+  DraftWorkspaceSuggestionPlan,
+  DraftWorkspaceSuggestionRequest,
+  DraftWorkspaceTypeRowKind,
+} from "../../adapter/draft-adapter";
+
+/** A card's typed identity as the fake card database knows it. */
+export interface FakeWorkspaceCard {
+  core_types: string[];
+  supertypes?: string[];
+  subtypes?: string[];
+  mana_value?: number;
+  /** Mana symbols per color, WUBRG. */
+  pips?: readonly [number, number, number, number, number];
+}
+
+/** Mirrors `draft_core::validation::STANDARD_BASIC_LANDS`. */
+const STANDARD_BASIC_LANDS = new Set([
+  "Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes",
+  "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
+  "Snow-Covered Mountain", "Snow-Covered Forest",
+]);
+const MAX_MATERIALIZED_VIRTUAL_ADDITIONS = 1000;
+const TYPE_ROWS: readonly DraftWorkspaceTypeRowKind[] = [
+  "Land", "Sorcery", "Creature", "Planeswalker", "Artifact", "Enchantment", "Instant",
+];
+
+const registered = new Map<string, FakeWorkspaceCard>();
+const unknownNames = new Set<string>();
+
+/** Teach the fake card database typed cards (replacing earlier entries). */
+export function registerFakeWorkspaceCards(cards: Readonly<Record<string, FakeWorkspaceCard>>): void {
+  for (const [name, card] of Object.entries(cards)) {
+    registered.set(name, card);
+    unknownNames.delete(name);
+  }
+}
+
+/** Make names unknown to the fake card database, as a missing record would be. */
+export function forgetFakeWorkspaceCards(...names: string[]): void {
+  for (const name of names) {
+    registered.delete(name);
+    unknownNames.add(name);
+  }
+}
+
+export function resetFakeWorkspaceCards(): void {
+  registered.clear();
+  unknownNames.clear();
+}
+
+/**
+ * The fake database's record for `name`. Registered cards win; a standard basic
+ * land name is a Basic (Snow) Land; a physical pool card falls back to its
+ * printed type line and mana value, standing in for the record the real export
+ * holds for it. Anything else is unknown.
+ */
+function lookup(name: string, physical?: DraftCardInstance): FakeWorkspaceCard | null {
+  if (unknownNames.has(name)) return null;
+  const card = registered.get(name);
+  if (card !== undefined) return card;
+  if (STANDARD_BASIC_LANDS.has(name)) {
+    return {
+      core_types: ["Land"],
+      supertypes: name.startsWith("Snow-Covered ") ? ["Basic", "Snow"] : ["Basic"],
+      subtypes: [],
+      mana_value: 0,
+    };
+  }
+  if (physical === undefined) return null;
+  const words = physical.type_line.split(/[\s—-]+/).filter(Boolean);
+  return {
+    core_types: ["Artifact", "Creature", "Enchantment", "Instant", "Land", "Planeswalker", "Sorcery", "Battle"]
+      .filter((type) => words.includes(type)),
+    supertypes: ["Legendary", "Basic", "Snow", "World"].filter((type) => words.includes(type)),
+    subtypes: [],
+    mana_value: physical.cmc,
+  };
+}
+
+const isLand = (card: FakeWorkspaceCard) => card.core_types.includes("Land");
+const isBasicLand = (card: FakeWorkspaceCard) => isLand(card) && (card.supertypes ?? []).includes("Basic");
+
+// Every request field defaults when absent, as the Rust DTOs' `#[serde(default)]` do.
+function grantFor(request: DraftWorkspacePolicyRequest, name: string) {
+  return (request.grantable_commander_fillers ?? []).find((grant) => grant.card_name === name);
+}
+
+export function resolveWorkspacePolicyFake(request: DraftWorkspacePolicyRequest): DraftWorkspacePolicy {
+  const copies = request.virtual_copies ?? [];
+  const removed = new Set(copies
+    .filter((copy) => copy.zone === "pool" && grantFor(request, copy.name) !== undefined)
+    .map((copy) => copy.instance_id));
+  const retained = copies.filter((copy) => !removed.has(copy.instance_id));
+  const remaining = Math.max(0, MAX_MATERIALIZED_VIRTUAL_ADDITIONS - retained.length);
+  const names = [...new Set([
+    ...(request.addable_cards ?? []),
+    ...(request.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
+  ])];
+  return {
+    addable: names.map((name) => {
+      const grant = grantFor(request, name);
+      const perName = grant === undefined
+        ? remaining
+        : Math.max(0, grant.max_copies - retained.filter((copy) => copy.name === name).length);
+      return { name, remaining: Math.min(perName, remaining) };
+    }),
+    remaining_materialization: remaining,
+    virtual_deck_only_ids: retained
+      .filter((copy) => grantFor(request, copy.name) !== undefined)
+      .map((copy) => copy.instance_id),
+    remove_virtual_ids: copies
+      .filter((copy) => removed.has(copy.instance_id))
+      .map((copy) => copy.instance_id),
+  };
+}
+
+export function planWorkspaceSuggestionFake(request: DraftWorkspaceSuggestionRequest): DraftWorkspaceSuggestionPlan {
+  const { policy } = request;
+  const removed = [...resolveWorkspacePolicyFake(policy).remove_virtual_ids];
+  const inScope = (name: string) => request.mode === "FullDeck" || STANDARD_BASIC_LANDS.has(name);
+  const wanted = new Map(Object.entries(request.requested)
+    .filter(([name]) => inScope(name) && (policy.addable_cards ?? []).includes(name) && grantFor(policy, name) === undefined)
+    .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)));
+  const kept = new Map<string, number>();
+  let retained = 0;
+  for (const copy of policy.virtual_copies ?? []) {
+    if (removed.includes(copy.instance_id)) continue;
+    if (!inScope(copy.name)) {
+      retained += 1;
+      continue;
+    }
+    if (copy.zone !== "pool" && (wanted.get(copy.name) ?? 0) > (kept.get(copy.name) ?? 0)) {
+      kept.set(copy.name, (kept.get(copy.name) ?? 0) + 1);
+      retained += 1;
+    } else {
+      removed.push(copy.instance_id);
+    }
+  }
+  let available = Math.max(0, MAX_MATERIALIZED_VIRTUAL_ADDITIONS - retained);
+  const additions = [...wanted].flatMap(([name, count]) => {
+    const add = Math.min(Math.max(0, count - (kept.get(name) ?? 0)), available);
+    available -= add;
+    return add > 0 ? [{ name, count: add }] : [];
+  });
+  return { remove_virtual_ids: removed, additions };
+}
+
+export async function analyzeWorkspaceDeckFake(request: DraftWorkspaceDeckRequest): Promise<DraftWorkspaceDeckAnalysis> {
+  const physicalByName = new Map(request.physical_deck.map((card) => [card.name, card]));
+  const resolve = (name: string) => lookup(name, physicalByName.get(name));
+  const deck = [
+    ...request.physical_deck.map((card) => ({ id: card.instance_id, card: lookup(card.name, card) })),
+    ...request.virtual_deck.map((copy) => ({ id: copy.instance_id, card: resolve(copy.name) })),
+  ];
+  const unresolved = deck.filter(({ card }) => card === null).map(({ id }) => id);
+  const deckResolved = unresolved.length === 0;
+  for (const copy of request.virtual_pool) {
+    if (resolve(copy.name) === null) unresolved.push(copy.instance_id);
+  }
+  const resolvedDeck = deck.flatMap(({ card }) => (card === null ? [] : [card]));
+  const curve = [0, 0, 0, 0, 0, 0, 0];
+  const pips = [0, 0, 0, 0, 0];
+  let spells = 0;
+  let manaValueSum = 0;
+  for (const card of resolvedDeck) {
+    (card.pips ?? [0, 0, 0, 0, 0]).forEach((count, index) => { pips[index] += count; });
+    if (isLand(card)) continue;
+    spells += 1;
+    manaValueSum += card.mana_value ?? 0;
+    curve[Math.min(6, card.mana_value ?? 0)] += 1;
+  }
+  return {
+    additions: request.authorized_addition_names.map((name) => {
+      const card = resolve(name);
+      return card === null
+        ? { name, card_type: null, basic_land: null, land: null, snow: null }
+        : {
+            name,
+            card_type: { supertypes: card.supertypes ?? [], core_types: card.core_types, subtypes: card.subtypes ?? [] },
+            basic_land: isBasicLand(card),
+            land: isLand(card),
+            snow: (card.supertypes ?? []).includes("Snow"),
+          };
+    }),
+    total: deck.length,
+    basic_land_ids: deck.filter(({ card }) => card !== null && isBasicLand(card)).map(({ id }) => id),
+    nonbasic_physical_deck_ids: request.physical_deck
+      .filter((physical) => {
+        const card = lookup(physical.name, physical);
+        return card !== null && !isBasicLand(card);
+      })
+      .map((physical) => physical.instance_id),
+    removable_virtual_ids: [...request.virtual_deck, ...request.virtual_pool]
+      .filter((copy) => {
+        const card = resolve(copy.name);
+        return card !== null && !isBasicLand(card);
+      })
+      .map((copy) => copy.instance_id),
+    unresolved_ids: unresolved,
+    statistics: deckResolved ? {
+      lands: resolvedDeck.length - spells,
+      spells,
+      basic_lands: resolvedDeck.filter(isBasicLand).length,
+      curve,
+      mean_mana_value: spells === 0 ? 0 : manaValueSum / spells,
+      type_rows: TYPE_ROWS.map((coreType) => ({
+        core_type: coreType,
+        count: resolvedDeck.filter((card) => card.core_types.includes(coreType)).length,
+      })),
+      color_pips: pips,
+    } : null,
+  };
+}
+
+/** The adapter exports the fakes replace. */
+export const draftWorkspaceEngineFakeExports = {
+  prepareWorkspacePolicy: async () => {},
+  workspacePolicyPrepared: () => true,
+  resolveWorkspacePolicy: resolveWorkspacePolicyFake,
+  planWorkspaceSuggestion: planWorkspaceSuggestionFake,
+  analyzeWorkspaceDeck: analyzeWorkspaceDeckFake,
+};

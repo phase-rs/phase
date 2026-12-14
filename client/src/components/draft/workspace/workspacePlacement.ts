@@ -1,24 +1,30 @@
 import type { ParseKeys } from "i18next";
-import type {
-  DraftCardInstance,
-  DraftPoolGroup,
-  DraftPlayerView,
-  GrantableCommanderFiller,
-  DraftPoolGroupKind,
-  DraftPoolGroups,
-  DraftWorkspaceCapabilities,
+import {
+  planWorkspaceSuggestion,
+  resolveWorkspacePolicy,
+  type DraftCardInstance,
+  type DraftPoolGroup,
+  type DraftPlayerView,
+  type DraftPoolGroupKind,
+  type DraftPoolGroups,
+  type DraftWorkspaceCapabilities,
+  type DraftWorkspaceDeckAnalysis,
+  type DraftWorkspacePolicy,
+  type DraftWorkspacePolicyRequest,
+  type DraftWorkspaceSuggestionMode,
+  type DraftWorkspaceZone,
 } from "../../../adapter/draft-adapter";
-import { BASIC_LAND_NAMES } from "../../../constants/game";
 import type { SourcePrinting } from "../../../hooks/useCardImage";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { POOL_GROUP_LABEL_KEYS } from "../poolGroupLabels";
-import { removeVirtualBasic } from "./workspaceProjection";
+import { addVirtualBasic, removeVirtualBasic } from "./workspaceProjection";
 import {
   DRAFT_WORKSPACE_SCHEMA_VERSION,
   SORT_GROUP_KINDS,
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   type DraftCardPlacement,
   type DraftWorkspaceState,
+  type DraftWorkspaceVirtualBasic,
   type DraftZone,
 } from "./types";
 import {
@@ -30,31 +36,155 @@ import {
 
 export const DEFAULT_PHYSICAL_DRAFT_ZONE = "sideboard" satisfies DraftZone;
 
-export const isLand = (typeLine: string) => /\bland\b/i.test(typeLine);
-export const isBasicLand = (typeLine: string) => /\bbasic\b/i.test(typeLine) && isLand(typeLine);
+/** The view fields the engine's workspace policy reads. */
+export type WorkspacePolicyView = Pick<
+  DraftPlayerView,
+  "pool" | "addable_cards" | "grantable_commander_fillers"
+>;
 
-type CommanderGrants = readonly GrantableCommanderFiller[] | null | undefined;
-
-function commanderGrant(name: string, grants: CommanderGrants) {
-  return grants?.find((grant) => grant.card_name === name);
-}
-
-export function hasDisplacedCommanderGrant(state: DraftWorkspaceState, grants: CommanderGrants): boolean {
-  return state.virtualBasics.some((card) => (
-    state.placements[card.instanceId]?.zone === "sideboard" && commanderGrant(card.name, grants) !== undefined
-  ));
-}
-
-export function canAddWorkspaceCard(
+/**
+ * The virtual additions that survive structural reconciliation: duplicate
+ * identities and identities colliding with a pool instance are dropped, as
+ * `reconcileWorkspaceState` drops them, so the engine is only ever asked about
+ * (and only ever names) identities the workspace can act on.
+ */
+function structuralVirtualCopies(
   state: DraftWorkspaceState,
-  view: Pick<DraftPlayerView, "addable_cards" | "grantable_commander_fillers">,
+  pool: readonly DraftCardInstance[],
+): DraftWorkspaceVirtualBasic[] {
+  const poolInstanceIds = new Set(pool.map((card) => card.instance_id));
+  const seen = new Set<string>();
+  return state.virtualBasics.filter((basic) => {
+    if (poolInstanceIds.has(basic.instanceId) || seen.has(basic.instanceId)) return false;
+    seen.add(basic.instanceId);
+    return true;
+  });
+}
+
+function policyZone(placement: DraftCardPlacement | undefined): DraftWorkspaceZone {
+  if (placement === undefined) return "unplaced";
+  return placement.zone === "deck" ? "deck" : "pool";
+}
+
+/** Project the workspace's virtual additions and the view's authority for the engine. */
+export function workspacePolicyRequest(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): DraftWorkspacePolicyRequest {
+  return {
+    addable_cards: view.addable_cards,
+    grantable_commander_fillers: view.grantable_commander_fillers ?? [],
+    virtual_copies: structuralVirtualCopies(state, view.pool).map((basic) => ({
+      instance_id: basic.instanceId,
+      name: basic.name,
+      zone: policyZone(state.placements[basic.instanceId]),
+    })),
+  };
+}
+
+/**
+ * The engine's addition capabilities for `state`, or `null` while the draft
+ * engine is not prepared (every capability then reads as unavailable).
+ */
+export function resolveDraftWorkspacePolicy(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): DraftWorkspacePolicy | null {
+  return resolveWorkspacePolicy(workspacePolicyRequest(state, view));
+}
+
+/** How many more copies of `name` the engine's policy admits; 0 when it admits none. */
+export function workspaceAdditionCapacity(policy: DraftWorkspacePolicy | null, name: string): number {
+  return policy?.addable.find((entry) => entry.name === name)?.remaining ?? 0;
+}
+
+function removeVirtualInstance(state: DraftWorkspaceState, instanceId: string): DraftWorkspaceState {
+  let next = state;
+  for (let removed = removeVirtualBasic(next, instanceId); removed !== next; removed = removeVirtualBasic(next, instanceId)) {
+    next = removed;
+  }
+  return next;
+}
+
+export interface ReconciledDraftWorkspace {
+  workspace: DraftWorkspaceState;
+  /** The virtual identities the engine's policy removed. */
+  repairedIds: readonly string[];
+}
+
+/**
+ * Structural reconciliation plus the engine's repair. The engine names the
+ * saved virtual additions the event does not permit where they sit (CR 903.13e:
+ * an added commander filler cannot occupy the Pool); exactly those are removed
+ * with their placements, and physical instances are never touched. A
+ * workspace with no virtual additions has nothing the policy could name.
+ */
+export function reconcileDraftWorkspace(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+): ReconciledDraftWorkspace {
+  const request = workspacePolicyRequest(state, view);
+  const repairedIds = request.virtual_copies.length === 0
+    ? []
+    : resolveWorkspacePolicy(request)?.remove_virtual_ids ?? [];
+  let repaired = state;
+  for (const instanceId of repairedIds) repaired = removeVirtualInstance(repaired, instanceId);
+  return { workspace: reconcileWorkspaceState(repaired, view.pool), repairedIds };
+}
+
+/**
+ * One interactive addition of `name`: the workspace is reconciled and repaired
+ * first, the engine's capacity is read on that repaired base, and the new copy
+ * is appended to the same base, so the repair and the addition install
+ * together. `null` when the engine admits no further copy.
+ */
+export function addWorkspaceAddition(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
   name: string,
-): boolean {
-  if (state.virtualBasics.length >= MAX_MATERIALIZED_VIRTUAL_BASICS) return false;
-  const grant = commanderGrant(name, view.grantable_commander_fillers);
-  return grant
-    ? state.virtualBasics.filter((card) => card.name === name).length < grant.max_copies
-    : view.addable_cards.includes(name);
+): DraftWorkspaceState | null {
+  const { workspace } = reconcileDraftWorkspace(state, view);
+  if (workspaceAdditionCapacity(resolveDraftWorkspacePolicy(workspace, view), name) <= 0) return null;
+  const instanceId = makeInteractiveVirtualBasicInstanceId(workspace, view.pool);
+  const next = addVirtualBasic(workspace, view.pool, { instanceId, name });
+  return next === workspace ? null : next;
+}
+
+/**
+ * Apply a suggester's per-name quantities through the engine's suggestion
+ * plan: its removals, then exactly its additions, in the Deck. Quantities are
+ * sanitized at this numeric boundary (non-numbers, fractions of nothing and
+ * negatives are dropped; the ceiling bounds the rest). `null` while the engine
+ * is not prepared.
+ */
+export function applyWorkspaceSuggestion(
+  state: DraftWorkspaceState,
+  view: WorkspacePolicyView,
+  mode: DraftWorkspaceSuggestionMode,
+  suggested: Readonly<Record<string, unknown>>,
+): DraftWorkspaceState | null {
+  const requested: Record<string, number> = {};
+  for (const [name, value] of Object.entries(suggested)) {
+    const count = typeof value === "number" && Number.isFinite(value) && value > 0
+      ? Math.min(Math.floor(value), MAX_MATERIALIZED_VIRTUAL_BASICS)
+      : 0;
+    if (count > 0) requested[name] = count;
+  }
+  const plan = planWorkspaceSuggestion({
+    policy: workspacePolicyRequest(state, view),
+    mode,
+    requested,
+  });
+  if (plan === null) return null;
+  let next = state;
+  for (const instanceId of plan.remove_virtual_ids) next = removeVirtualInstance(next, instanceId);
+  for (const { name, count } of plan.additions) {
+    for (let index = 0; index < count; index += 1) {
+      const instanceId = makeInteractiveVirtualBasicInstanceId(next, view.pool);
+      next = addVirtualBasic(next, view.pool, { instanceId, name });
+    }
+  }
+  return next;
 }
 
 const UUID_ATTEMPTS = 4;
@@ -116,23 +246,18 @@ export function createDraftWorkspaceState(): DraftWorkspaceState {
   };
 }
 
+/**
+ * Structural reconciliation only: identities, placements and defaults. Rule
+ * decisions about which additions may stay where are the engine's
+ * (`reconcileDraftWorkspace`).
+ */
 export function reconcileWorkspaceState(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
-  grants?: CommanderGrants,
 ): DraftWorkspaceState {
   const poolInstanceIds = new Set(pool.map((card) => card.instance_id));
-  const virtualInstanceIds = new Set<string>();
-  const virtualBasics = state.virtualBasics.filter((basic) => {
-    if (poolInstanceIds.has(basic.instanceId) || virtualInstanceIds.has(basic.instanceId)) {
-      return false;
-    }
-    if (state.placements[basic.instanceId]?.zone === "sideboard" && commanderGrant(basic.name, grants)) {
-      return false;
-    }
-    virtualInstanceIds.add(basic.instanceId);
-    return true;
-  });
+  const virtualBasics = structuralVirtualCopies(state, pool);
+  const virtualInstanceIds = new Set(virtualBasics.map((basic) => basic.instanceId));
 
   const placements: Record<string, DraftCardPlacement> = {};
   for (const [instanceId, placement] of Object.entries(state.placements)) {
@@ -903,10 +1028,10 @@ export function moveWorkspaceInstance(
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
   instanceId: string,
   target: WorkspaceMoveTarget,
-  grants?: CommanderGrants,
+  /** The engine's `virtual_deck_only_ids`: copies that may sit only in the Deck. */
+  deckOnlyIds: ReadonlySet<string>,
 ): DraftWorkspaceState {
-  const virtual = state.virtualBasics.find((card) => card.instanceId === instanceId);
-  if (target.zone === "sideboard" && virtual && commanderGrant(virtual.name, grants)) return state;
+  if (target.zone === "sideboard" && deckOnlyIds.has(instanceId)) return state;
   const isKnown = pool.some((card) => card.instance_id === instanceId)
     || state.virtualBasics.some((basic) => basic.instanceId === instanceId);
   if (!isKnown || state.placements[instanceId] === undefined) return state;
@@ -945,22 +1070,35 @@ export function activateWorkspaceInstance(
     preferences[targetZone],
     poolGroups.workspace_capabilities,
   );
+  // Only a physical instance reaches this move (a virtual one was removed
+  // above), and no physical instance is ever Deck-only.
   return moveWorkspaceInstance(state, pool, poolGroups, preferences, instanceId, {
     zone: targetZone,
     column: Math.min(source.column, targetPreferences.columnCount - 1),
     beforeInstanceId: null,
-  });
+  }, NO_DECK_ONLY_IDS);
 }
 
+/** No Deck-only copies: the capability of a workspace whose phase offers no grants. */
+export const NO_DECK_ONLY_IDS: ReadonlySet<string> = new Set();
+
+/**
+ * Clear the Deck by the engine's classification (CR 205.4c): every physical
+ * Deck card it resolved as anything but a basic land returns to the Pool in
+ * board order, every virtual addition it resolved likewise is removed, and
+ * basic lands -- physical or virtual, authorized or not -- stay. A card the
+ * engine could not classify is in neither list and is left where it is.
+ */
 export function clearWorkspaceDeck(
   state: DraftWorkspaceState,
   pool: readonly DraftCardInstance[],
   groups: DraftPoolGroups,
   preferences: Readonly<Record<DraftZone, DraftBoardPreferences>>,
-  grants?: CommanderGrants,
+  analysis: Pick<DraftWorkspaceDeckAnalysis, "nonbasic_physical_deck_ids" | "removable_virtual_ids">,
 ): { workspace: DraftWorkspaceState; returned: number; removed: number } {
+  const returningIds = new Set(analysis.nonbasic_physical_deck_ids);
   const returning = pool.filter((card) => (
-    state.placements[card.instance_id]?.zone === "deck" && !isBasicLand(card.type_line)
+    returningIds.has(card.instance_id) && state.placements[card.instance_id]?.zone === "deck"
   )).sort((left, right) => {
     const a = state.placements[left.instance_id];
     const b = state.placements[right.instance_id];
@@ -972,10 +1110,10 @@ export function clearWorkspaceDeck(
   }
 
   let removed = 0;
-  for (const card of state.virtualBasics) {
-    if (BASIC_LAND_NAMES.has(card.name) && !commanderGrant(card.name, grants)) continue;
-    workspace = removeVirtualBasic(workspace, card.instanceId);
-    removed += 1;
+  for (const instanceId of new Set(analysis.removable_virtual_ids)) {
+    const next = removeVirtualInstance(workspace, instanceId);
+    if (next !== workspace) removed += 1;
+    workspace = next;
   }
   return { workspace, returned: returning.length, removed };
 }

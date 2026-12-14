@@ -396,6 +396,8 @@
     "setCompanion": "Imposta come compagno",
     "compatibilityPending": "Verifica della compatibilità del mazzo...",
     "compatibilityUnavailable": "La compatibilità del mazzo non è disponibile al momento: riprova prima di inviarlo.",
+    "statisticsPending": "Lettura delle statistiche del mazzo...",
+    "statisticsUnavailable": "Le statistiche del mazzo non sono disponibili al momento — alcune carte non sono state identificate.",
     "grantedFiller": "La tua riserva include anche fino a {{maximum}} × {{name}}, utilizzabile solo come comandante."
   },
   "landing": {

@@ -69,6 +69,8 @@ vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => ({
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
     draftProcedure = doubles.draftProcedure;
   },
@@ -236,7 +238,7 @@ describe("admitting a native draft setup", () => {
       const double = doubles.instances[0]!;
       expect(double.url).toBe("ws://b:9374/ws");
       if (start === "create") expect(double.createCalls).toHaveLength(1);
-      else expect(double.joinCalls).toEqual([["NAT123", "Alice", undefined]]);
+      else expect(double.joinCalls).toEqual([["NAT123", "Alice", undefined, expect.any(Function)]]);
       // A later explicit action supersedes the entry recovery's failure.
       expect(pod().nativeRecoveryFailure).toBeNull();
     });

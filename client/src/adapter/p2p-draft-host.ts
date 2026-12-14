@@ -10,7 +10,7 @@ import { workspaceStatesEqual } from "../components/draft/workspace/types";
  * Requirements: P2P-01, P2P-03, P2P-05, P2P-06, P2P-07.
  */
 
-import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
+import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution, prepareWorkspacePolicy, workspacePolicyPrepared } from "./draft-adapter";
 import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
@@ -55,7 +55,7 @@ import {
   validateWorkspaceState,
   type DraftWorkspaceState,
 } from "../components/draft/workspace/types";
-import { reconcileWorkspaceState } from "../components/draft/workspace/workspacePlacement";
+import { reconcileDraftWorkspace } from "../components/draft/workspace/workspacePlacement";
 import { projectWorkspaceMainDeck } from "../components/draft/workspace/workspaceProjection";
 import { assertNever } from "../utils/assertNever";
 
@@ -787,6 +787,9 @@ export class P2PDraftHost {
   // ── Initialization ─────────────────────────────────────────────────
 
   async initialize(): Promise<void> {
+    // The workspace policy reconciles every seat's workspace synchronously, so
+    // it is ready before any guest can deliver one.
+    if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
     // FIRST, before `onGuestConnected` registers the handler behind two of
     // `buildLobbyView()`'s three callers (the welcome view and the reconnect
     // ack). That ordering is the binding-time guarantee for those two paths.
@@ -1641,7 +1644,7 @@ export class P2PDraftHost {
       maxPlacementCount: view.pool.length + MAX_MATERIALIZED_VIRTUAL_BASICS,
     });
     if ("error" in validated) throw new Error(validated.error);
-    const reconciled = reconcileWorkspaceState(validated, view.pool, view.grantable_commander_fillers);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     this.perSeatWorkspaceSnapshots.set(seat, reconciled);
     await this.persistSessionStrict();
   }
@@ -1657,7 +1660,7 @@ export class P2PDraftHost {
       this.perSeatWorkspaceSnapshots.delete(seat);
       return { workspaceState: null, changed: true };
     }
-    const reconciled = reconcileWorkspaceState(validated, view.pool, view.grantable_commander_fillers);
+    const reconciled = reconcileDraftWorkspace(validated, view).workspace;
     if (!workspaceStatesEqual(reconciled, state)) {
       this.perSeatWorkspaceSnapshots.set(seat, reconciled);
       return { workspaceState: reconciled, changed: true };
@@ -4246,6 +4249,8 @@ export class P2PDraftHost {
 
     const draftSessionJson = session.draftSessionJson;
     if (draftSessionJson) {
+      // Ready before the retained workspaces below are reconciled or delivered.
+      if (!workspacePolicyPrepared()) await prepareWorkspacePolicy();
       const view = await this.awaitAdmittedHostView(() => this.adapter.importSession(draftSessionJson, 2));
       this.restoredDeckSubmission = view.p2p_deck_submission;
       const missingOwners = [...new Set([...this.deckSubmissionReceipts.values()].map(({ seat }) => seat))]

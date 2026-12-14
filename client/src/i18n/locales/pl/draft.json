@@ -396,6 +396,8 @@
     "setCompanion": "Ustaw jako towarzysza",
     "compatibilityPending": "Sprawdzanie zgodności talii...",
     "compatibilityUnavailable": "Sprawdzanie zgodności talii jest teraz niedostępne — spróbuj ponownie przed zatwierdzeniem.",
+    "statisticsPending": "Odczytywanie statystyk talii...",
+    "statisticsUnavailable": "Statystyki talii są teraz niedostępne — nie udało się rozpoznać niektórych kart.",
     "grantedFiller": "Twoja pula zawiera także do {{maximum}} × {{name}}, do użycia wyłącznie jako dowódca."
   },
   "landing": {

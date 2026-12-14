@@ -396,6 +396,8 @@
     "setCompanion": "Als Gefährten festlegen",
     "compatibilityPending": "Deckkompatibilität wird geprüft...",
     "compatibilityUnavailable": "Die Deckkompatibilität ist derzeit nicht verfügbar — versuche es vor dem Einreichen erneut.",
+    "statisticsPending": "Deckstatistik wird gelesen …",
+    "statisticsUnavailable": "Die Deckstatistik ist gerade nicht verfügbar — einige Karten konnten nicht erkannt werden.",
     "grantedFiller": "Dein Pool enthält außerdem bis zu {{maximum}} × {{name}}, nur als Kommandeur verwendbar."
   },
   "landing": {

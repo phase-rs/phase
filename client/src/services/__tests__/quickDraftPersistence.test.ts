@@ -31,6 +31,7 @@ import {
   moveWorkspaceInstance,
   rebuildWorkspaceZone,
   resolveWorkspacePickPlacement,
+  NO_DECK_ONLY_IDS,
 } from "../../components/draft/workspace/workspacePlacement";
 import type { DraftBoardPreferences } from "../../components/draft/workspace/workspacePreferences";
 
@@ -193,7 +194,7 @@ describe("quick draft persistence coordinator", () => {
 
     const workspace = moveWorkspaceInstance(
       sorted, pool, poolGroups, { deck: preferences, sideboard: preferences }, manalith.instance_id,
-      { zone: "sideboard", column: 0, beforeInstanceId: null },
+      { zone: "sideboard", column: 0, beforeInstanceId: null }, NO_DECK_ONLY_IDS,
     );
     expect(workspace.placements[manalith.instance_id].zone).toBe("sideboard");
     expect(resolveWorkspacePickPlacement(manalith, "deck", pool, poolGroups, workspace, preferences).column)

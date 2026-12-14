@@ -156,6 +156,19 @@ pub fn companion_has_drafted_copy_outside_deck(
     count(pool) > count(main_deck)
 }
 
+/// CR 903.13e: how many more copies of a granted filler a player may still add
+/// once `added` copies have been added on top of the drafted pool. `None` when
+/// `added` already exceeds the grant -- the deck is then illegal -- and
+/// `Some(0)` at exactly the cap, which is legal but leaves no room.
+///
+/// The single cap comparison shared by submission (`validate_limited_deck`,
+/// whose `added` is the deck count above the pool count) and the deck
+/// workspace (`workspace::resolve_workspace_policy`, whose `added` is the
+/// virtual additions it holds), so the two can never disagree about the cap.
+pub fn remaining_grant_copies(grant: &GrantableCommanderFiller, added: u32) -> Option<u32> {
+    grant.max_copies.checked_sub(added)
+}
+
 /// Validate a Limited deck against the drafted pool.
 ///
 /// Rules (per MTG Limited):
@@ -267,7 +280,7 @@ pub(crate) fn validate_limited_deck_with_companion_ownership(
         {
             let pooled = pool_counts.get(card_name).copied().unwrap_or(0);
             let added = requested.saturating_sub(pooled);
-            if added > filler.max_copies {
+            if remaining_grant_copies(filler, added).is_none() {
                 errors.push(LimitedDeckError::FillerExceedsGrant {
                     name: card_name.to_string(),
                     pooled,

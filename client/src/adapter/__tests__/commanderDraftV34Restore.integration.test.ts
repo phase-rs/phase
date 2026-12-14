@@ -265,6 +265,9 @@ it.each(["designated", "undesignated"] as const)(
             view: state.view!, workspace: state.workspaceState!, preferences,
             interactionLocked: false, onPreferencesChange: () => {},
             onWorkspaceChange: state.setWorkspaceState, onSubmitDeck: state.submitDeck,
+            onWorkspaceTransaction: (next, baseline) => (state.setWorkspaceState(next, baseline)
+              ? useMultiplayerDraftStore.getState().workspaceState
+              : null),
             onAddBasicLand: state.addBasicLand, onRemoveBasicLand: state.removeBasicLand,
           },
         });

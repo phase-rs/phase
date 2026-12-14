@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups, GrantableCommanderFiller } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../../stores/preferencesStore";
 import type { CardHoverInfo } from "../../card/CardPreview";
 import { PoolPanel } from "../PoolPanel";
@@ -111,7 +111,12 @@ export interface DraftWorkspaceProps {
   phoneDeckSection?: ReactNode;
   phoneAnalysis?: ReactNode;
   phoneDeckBasicIds?: ReadonlySet<string>;
-  grants?: readonly GrantableCommanderFiller[] | null;
+  /**
+   * The engine's `virtual_deck_only_ids` for this workspace: copies no move may
+   * send to the Pool. Every caller passes it; a phase that offers no grants
+   * passes an empty set.
+   */
+  deckOnlyIds: ReadonlySet<string>;
   fixedPool?: boolean;
   onWorkspaceChange(next: DraftWorkspaceState): void | boolean;
   onPreferencesChange(next: DraftWorkspacePreferences): void;
@@ -138,7 +143,7 @@ export function DraftWorkspace({
   phoneDeckSection,
   phoneAnalysis,
   phoneDeckBasicIds,
-  grants,
+  deckOnlyIds,
   fixedPool = false,
   onWorkspaceChange,
   onPreferencesChange,
@@ -524,7 +529,7 @@ export function DraftWorkspace({
       {renderedView === "board" ? (
         <CardPoolBoard
           {...boardFocus("deck")}
-          grants={grants}
+          deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
           heading={editableBuilder || phoneLayout || (responsiveContext === "builder" && tabletLayout)
             ? undefined
@@ -670,7 +675,7 @@ export function DraftWorkspace({
       >
         <CardPoolBoard
           {...boardFocus("sideboard")}
-          grants={grants}
+          deckOnlyIds={deckOnlyIds}
           crossZoneDirection={crossZoneDirection}
           heading={t("workspace.count.sideboard", { count: counts.sideboard })}
           zone="sideboard"
@@ -824,6 +829,7 @@ export function DraftWorkspace({
                   : "min-w-0"}
             >
               <CompactSideboard
+                deckOnlyIds={deckOnlyIds}
                 {...boardFocus("sideboard")}
                 pool={pool}
                 poolGroups={poolGroups}
@@ -864,7 +870,7 @@ export function DraftWorkspace({
             >
           <CardPoolBoard
             {...boardFocus("sideboard")}
-            grants={grants}
+            deckOnlyIds={deckOnlyIds}
             heading={t("workspace.count.sideboard", { count: counts.sideboard })}
             trailingControls={(
               <button

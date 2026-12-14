@@ -24,6 +24,12 @@ const harness = vi.hoisted(() => ({
   privateSaveGate: null as Promise<void> | null,
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../network/connection", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../network/connection")>()),
   joinRoom: harness.joinRoom,

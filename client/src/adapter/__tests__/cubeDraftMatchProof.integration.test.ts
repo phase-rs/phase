@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -235,13 +235,20 @@ describe("custom Cube submission to real Limited game", () => {
             view: state.view!, workspace: state.workspaceState!, preferences,
             interactionLocked: false, onPreferencesChange: () => {},
             onWorkspaceChange: state.setWorkspaceState, onSubmitDeck: state.submitDeck,
+            onWorkspaceTransaction: (next, baseline) => (state.setWorkspaceState(next, baseline)
+              ? useDraftStore.getState().workspaceState
+              : null),
             onAddBasicLand: state.addBasicLand, onRemoveBasicLand: state.removeBasicLand,
           },
         });
       }
 
       render(createElement(Builder));
-      fireEvent.click(screen.getByRole("button", { name: "Clear deck" }));
+      // Clear acts on the real engine's classification of this workspace, so
+      // it waits for that analysis (which loads the card data it needs).
+      const clear = screen.getByRole("button", { name: "Clear deck" });
+      await waitFor(() => expect(clear).toBeEnabled());
+      fireEvent.click(clear);
       const clearedPlacements = { ...restored.placements };
       delete clearedPlacements[virtualId];
       clearedPlacements[physical.instance_id] = { zone: "sideboard", column: 3, row: 0, order: 0 };

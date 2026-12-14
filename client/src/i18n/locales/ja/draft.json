@@ -457,6 +457,8 @@
     "setCompanion": "相棒に設定",
     "compatibilityPending": "デッキの適合性を確認中…",
     "compatibilityUnavailable": "現在デッキの適合性を確認できません。提出前にもう一度お試しください。",
+    "statisticsPending": "デッキの統計を読み込んでいます…",
+    "statisticsUnavailable": "現在デッキの統計を表示できません — 一部のカードを識別できませんでした。",
     "grantedFiller": "カードプールには{{name}}も最大{{maximum}}枚含まれます。統率者としてのみ使用できます。"
   },
   "landing": {

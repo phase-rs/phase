@@ -55,7 +55,7 @@ import {
   type ResponsiveDraftLayout,
 } from "../components/draft/workspace/workspacePreferences";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { DEFAULT_PHYSICAL_DRAFT_ZONE, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
+import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
   type DraftDropRequest,
@@ -1430,6 +1430,9 @@ function DraftingPhaseContent({
               preferences={workspacePreferences}
               interactionLocked={interactionLocked}
               dragController={dragController}
+              // Grants are never offered while drafting: the drafting phase's workspace
+              // holds no Deck-only addition, so the capability is explicitly empty.
+              deckOnlyIds={NO_DECK_ONLY_IDS}
               onWorkspaceChange={(next) => useMultiplayerDraftStore.getState().setWorkspaceState(next)}
               onPreferencesChange={handlePreferencesChange}
               onCardHover={setHoveredCard}
@@ -1548,6 +1551,9 @@ function PodDeckBuilder({
           interactionLocked,
           capabilities: { kind: "editable-pool", suggestions: mode.kind === "deckbuilding" },
           onWorkspaceChange: (next, baseline) => useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline),
+          onWorkspaceTransaction: (next, baseline) => (useMultiplayerDraftStore.getState().setWorkspaceState(next, baseline)
+            ? useMultiplayerDraftStore.getState().workspaceState
+            : null),
           onPreferencesChange: handlePreferencesChange,
           onAddBasicLand: (name) => useMultiplayerDraftStore.getState().addBasicLand(name),
           onRemoveBasicLand: (name) => useMultiplayerDraftStore.getState().removeBasicLand(name),

@@ -1100,6 +1100,21 @@ export function useDraftWorkspaceDrag(options: UseDraftWorkspaceDragOptions): Dr
       suppressionRef.current = { kind: "none" };
       return true;
     }
+    // Before Safari 18.2 the trailing click is a plain MouseEvent, which
+    // carries no pointer id. It is still this drag's click when it lands on the
+    // drag's own surface and source (and pointer type, when it names one), so it
+    // is consumed exactly as an identified click would be.
+    if (
+      suppression.phase === "awaiting-click"
+      && activation.kind === "click"
+      && activation.pointerId === null
+      && activation.surface === suppression.surface
+      && activation.sourceInstanceId === suppression.sourceInstanceId
+      && (activation.pointerType === undefined || activation.pointerType === suppression.pointerType)
+    ) {
+      suppressionRef.current = { ...suppression, phase: "awaiting-double-click" };
+      return true;
+    }
     if (
       activation.pointerId === null
       || activation.pointerId !== suppression.pointerId

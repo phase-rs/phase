@@ -39,6 +39,18 @@ const artIO = vi.hoisted(() => ({
   // Present on the fake shared engine only while the default-wiring test runs.
   openCodec: null as null | (() => Promise<unknown>),
 }));
+// The draft engine's workspace policy is prepared before any attachment; a
+// test can hold that preparation open to exercise cancellation.
+const workspacePolicyGate = vi.hoisted(() => ({
+  prepared: true,
+  pending: null as Promise<void> | null,
+}));
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  workspacePolicyPrepared: () => workspacePolicyGate.prepared,
+  prepareWorkspacePolicy: () => workspacePolicyGate.pending ?? Promise.resolve(),
+}));
+
 vi.mock("../wasm-adapter", () => ({
   getSharedAdapter: () => ({
     getCardFaceData: artIO.face,
@@ -9456,5 +9468,114 @@ describe("ServerDraftAdapter — native view admission and seat credential", () 
     expect(MockWebSocket.last).toBeNull();
     expect(openedUrls.length).toBe(opened);
     expect(holding.credential).toEqual({ draftCode: "ABCD12", playerToken: "tok123", seatIndex: 0 });
+  });
+});
+
+describe("ServerDraftAdapter — workspace policy preparation fences attachment", () => {
+  const settings = {
+    displayName: "Alice",
+    setCodes: ["MKM"],
+    kind: "Premier" as const,
+    public: true,
+    tournamentFormat: "Swiss" as const,
+    podPolicy: "Competitive" as const,
+    podSize: 8,
+  };
+  let release!: () => void;
+  let fail!: (error: Error) => void;
+  let constructed: MockWebSocket[];
+  let OriginalWebSocket: typeof MockWebSocket;
+
+  beforeEach(() => {
+    MockWebSocket.last = null;
+    constructed = [];
+    OriginalWebSocket = MockWebSocket;
+    vi.stubGlobal("WebSocket", class extends MockWebSocket {
+      constructor(url: string) {
+        super(url);
+        constructed.push(this);
+      }
+    });
+    workspacePolicyGate.prepared = false;
+    workspacePolicyGate.pending = new Promise<void>((resolve, reject) => {
+      release = resolve;
+      fail = reject;
+    });
+  });
+
+  afterEach(() => {
+    workspacePolicyGate.prepared = true;
+    workspacePolicyGate.pending = null;
+    vi.stubGlobal("WebSocket", OriginalWebSocket);
+  });
+
+  const allFrames = () => constructed.flatMap((socket) => writtenFrames(socket));
+
+  it.each(["create", "join", "reconnect"] as const)(
+    "opens nothing for a %s whose owner was superseded during preparation",
+    async (kind) => {
+      const adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+      let current = true;
+      const owner = () => current;
+      const attempt = kind === "create"
+        ? adapter.createDraft(settings, owner)
+        : kind === "join"
+          ? adapter.joinDraft("ABCD12", "Bob", undefined, owner)
+          : adapter.reconnectDraft({ draftCode: "ABCD12", playerToken: "tok123", seatIndex: 0 }, owner);
+      const outcome = attempt.then(() => "settled", (error: unknown) => error);
+      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+      expect(constructed).toHaveLength(0);
+      current = false;
+      release();
+      const error = await outcome;
+      expect(error).toBeInstanceOf(AdapterError);
+      expect((error as AdapterError).message).toMatch(/superseded/);
+      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+      expect(constructed).toHaveLength(0);
+      expect(allFrames()).toEqual([]);
+      // A reconnect's credential is never written by the abandoned attempt.
+      expect(adapter.credential).toBeNull();
+      adapter.dispose();
+    },
+  );
+
+  it("opens nothing when the adapter is disposed during preparation", async () => {
+    const adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+    const outcome = adapter.createDraft(settings).then(() => "settled", (error: unknown) => error);
+    adapter.dispose();
+    release();
+    expect(await outcome).toBeInstanceOf(AdapterError);
+    expect(constructed).toHaveLength(0);
+  });
+
+  it("lets only the newest overlapping attempt attach, and a fresh one succeeds once", async () => {
+    const adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+    const stale = adapter.createDraft(settings).then(() => "settled", (error: unknown) => error);
+    const newest = adapter.createDraft(settings);
+    release();
+    expect(await stale).toBeInstanceOf(AdapterError);
+    const ws = await completeHandshake(CORRELATED_HELLO);
+    expect(constructed).toHaveLength(1);
+    expect(writtenFrames(ws).filter((frame) => frame.type === "CreateDraftWithSettings")).toHaveLength(1);
+    answerCreated(ws);
+    await expect(newest).resolves.toBeUndefined();
+    expect(adapter.credential).toMatchObject({ draftCode: "ABCD12", seatIndex: 0 });
+    adapter.dispose();
+  });
+
+  it("surfaces a failed preparation and attaches on a retry", async () => {
+    const adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+    const failed = adapter.joinDraft("ABCD12", "Bob").then(() => "settled", (error: unknown) => error);
+    fail(new Error("draft engine unavailable"));
+    expect(await failed).toEqual(new Error("draft engine unavailable"));
+    expect(constructed).toHaveLength(0);
+
+    workspacePolicyGate.prepared = true;
+    const joined = adapter.joinDraft("ABCD12", "Bob");
+    const ws = await completeHandshake(CORRELATED_HELLO);
+    expect(writtenFrames(ws).filter((frame) => frame.type === "JoinDraftWithPassword")).toHaveLength(1);
+    answerJoined(ws, createMockDraftView());
+    await expect(joined).resolves.toMatchObject({ status: expect.any(String) });
+    adapter.dispose();
   });
 });

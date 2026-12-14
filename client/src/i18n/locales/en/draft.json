@@ -404,6 +404,8 @@
     "setCompanion": "Set as companion",
     "compatibilityPending": "Checking deck compatibility...",
     "compatibilityUnavailable": "Deck compatibility is unavailable right now — try again before submitting.",
+    "statisticsPending": "Reading deck statistics...",
+    "statisticsUnavailable": "Deck statistics are unavailable right now — some cards could not be identified.",
     "grantedFiller": "Your pool also includes up to {{maximum}} × {{name}}, usable only as your commander."
   },
   "landing": {

@@ -952,6 +952,44 @@ describe("PackDisplay local workspace controller", () => {
     expect(onSelectionChange).toHaveBeenCalledOnce();
   });
 
+  // Before Safari 18.2 the trailing click is a MouseEvent with no pointer id.
+  it.each(["escaped", "released"] as const)(
+    "keeps_a_selected_pack_card_selected_when_a_legacy_click_follows_its_%s_drag",
+    (ending) => {
+      const onSelectionChange = vi.fn();
+      const rendered = render(<RealDragPackHarness onDrop={vi.fn() as never} onSelectionChange={onSelectionChange} />);
+      const cardElement = () => rendered.container.querySelector<HTMLElement>('[data-instance-id="unknown"]')!;
+      const activation = () => within(cardElement()).getByRole("button", { name: "Same" });
+      cardElement().setPointerCapture = vi.fn();
+      cardElement().releasePointerCapture = vi.fn();
+      fireEvent.pointerDown(activation(), { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+      fireEvent.pointerUp(cardElement(), { clientX: 10, clientY: 10, pointerId: 1, pointerType: "mouse" });
+      firePointerActivation(activation(), "click", { detail: 1, pointerId: 1, pointerType: "mouse" });
+      expect(cardElement()).toHaveAttribute("data-visual-state", "selected");
+      onSelectionChange.mockClear();
+
+      fireEvent.pointerDown(activation(), { button: 0, clientX: 10, clientY: 10, isPrimary: true, pointerId: 1, pointerType: "mouse" });
+      fireEvent.pointerMove(cardElement(), { clientX: 40, clientY: 30, pointerId: 1, pointerType: "mouse" });
+      expect(cardElement()).toHaveClass("opacity-35");
+      if (ending === "escaped") fireEvent.keyDown(window, { key: "Escape" });
+      fireEvent.pointerUp(cardElement(), { clientX: 40, clientY: 30, pointerId: 1, pointerType: "mouse" });
+      // A plain MouseEvent click: detail 1 and no pointerId at all.
+      const legacyClick = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+      expect("pointerId" in legacyClick).toBe(false);
+      fireEvent(activation(), legacyClick);
+
+      expect(onSelectionChange).not.toHaveBeenCalled();
+      expect(cardElement()).toHaveAttribute("data-visual-state", "selected");
+      // The fence ends with that click: keyboard activation and a fresh click
+      // on another card reach their handlers.
+      fireEvent.click(activation(), { detail: 0 });
+      expect(onSelectionChange).toHaveBeenCalledOnce();
+      const other = rendered.container.querySelector<HTMLElement>('[data-instance-id="common"]')!;
+      fireEvent(within(other).getAllByRole("button")[0], new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 }));
+      expect(onSelectionChange).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("activates_once_from_the_keyboard_between_an_escaped_pack_drag_and_its_release", () => {
     const onSelectionChange = vi.fn();
     const rendered = render(<RealDragPackHarness onDrop={vi.fn() as never} onSelectionChange={onSelectionChange} />);

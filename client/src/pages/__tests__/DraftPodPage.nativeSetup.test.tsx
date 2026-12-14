@@ -156,6 +156,8 @@ vi.mock("../../adapter/server-draft-adapter", async (importOriginal) => ({
 
 vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../adapter/draft-adapter")>()),
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   DraftAdapter: class {
     draftProcedure = mocks.draftProcedure;
   },
@@ -429,7 +431,7 @@ describe("DraftPodPage native setup route", () => {
 
       expect(native.state.instances).toHaveLength(1);
       expect(native.state.instances[0]!.url).toBe(ENDPOINT);
-      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT123", "Alice", undefined]]);
+      expect(native.state.instances[0]!.joinCalls).toEqual([["NAT123", "Alice", undefined, expect.any(Function)]]);
       expect(mocks.joinRoom).not.toHaveBeenCalled();
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", transport: "native", phase: "lobby" });
       expect(await screen.findByText(LOBBY_TEXT)).toBeInTheDocument();
@@ -448,7 +450,7 @@ describe("DraftPodPage native setup route", () => {
       });
 
       await userEvent.setup().click(screen.getByRole("button", { name: "Join Pod" }));
-      await waitFor(() => expect(native.state.instances[0]?.joinCalls).toEqual([["PROT12", "Alice", undefined]]));
+      await waitFor(() => expect(native.state.instances[0]?.joinCalls).toEqual([["PROT12", "Alice", undefined, expect.any(Function)]]));
       // Reach: the join is connecting on the admitted server.
       expect(useMultiplayerDraftStore.getState()).toMatchObject({ role: "guest", transport: "native", phase: "connecting" });
 

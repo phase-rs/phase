@@ -1440,7 +1440,10 @@ describe("useDraftWorkspaceDrag", () => {
     expect(screen.getByTestId("clicks")).toHaveTextContent("2:0");
   });
 
-  it("passes_keyboard_activation_and_retires_tokens_for_missing_and_mismatched_pointer_identity", async () => {
+  // A click with no pointer id on the drag's own surface and source is the
+  // legacy (pre-Safari 18.2) trailing click: it is consumed like an identified
+  // one. A click naming another pointer id or pointer type retires the token.
+  it("passes_keyboard_activation_consumes_a_legacy_trailing_click_and_retires_tokens_for_mismatched_pointer_identity", async () => {
     const interaction = createInteraction();
     const onDrop = vi.fn((request: DraftDropRequest): DraftDropDispatch => ({
       requestToken: request.requestToken,
@@ -1470,7 +1473,9 @@ describe("useDraftWorkspaceDrag", () => {
     await drag(44);
     firePointerActivation(source, "click", { detail: 1, pointerId: 44, pointerType: "pen" });
 
-    expect(screen.getByTestId("clicks")).toHaveTextContent("4:0");
+    // Keyboard (40), mismatched id (42) and mismatched type (44) activate; the
+    // legacy id-less click after drag 41 is that drag's own trailing click.
+    expect(screen.getByTestId("clicks")).toHaveTextContent("3:0");
   });
 
   it.each([

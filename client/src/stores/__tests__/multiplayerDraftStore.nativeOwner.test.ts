@@ -4,6 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { autosaveDraftDeck } from "../../services/draftDeckAutosave";
 
 vi.mock("../../services/draftDeckAutosave", { spy: true });
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /*
  * A server-hosted draft seat on the real lifecycle store. The native adapter
@@ -27,6 +33,7 @@ interface NativeDoubleShape {
   disposeCount: number;
   readonly joinCalls: string[];
   readonly reconnectCalls: NativeCredential[];
+  readonly ownerPredicates: ((() => boolean) | undefined)[];
   readonly submitDeck: ReturnType<typeof vi.fn>;
   emit: (event: unknown) => void;
 }
@@ -62,6 +69,8 @@ const native = vi.hoisted(() => {
     disposeCount = 0;
     readonly joinCalls: string[] = [];
     readonly reconnectCalls: NativeCredential[] = [];
+    /** The owner predicate each create, join or reconnect was handed, in call order. */
+    readonly ownerPredicates: ((() => boolean) | undefined)[] = [];
     readonly submitDeck = vi.fn();
     private listeners = new Set<NativeListener>();
     private pending = new Set<Settle>();
@@ -105,17 +114,20 @@ const native = vi.hoisted(() => {
       });
     }
 
-    createDraft(settings: unknown): Promise<unknown> {
+    createDraft(settings: unknown, isOwnerCurrent?: () => boolean): Promise<unknown> {
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("create", state.nextCreate.shift() ?? NativeDouble.answerCreate, [settings]);
     }
 
-    joinDraft(code: string, displayName: string, password?: string): Promise<unknown> {
+    joinDraft(code: string, displayName: string, password?: string, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.joinCalls.push(code);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("join", state.nextJoin.shift() ?? NativeDouble.answerJoin, [code, displayName, password]);
     }
 
-    reconnectDraft(credential: NativeCredential): Promise<unknown> {
+    reconnectDraft(credential: NativeCredential, isOwnerCurrent?: () => boolean): Promise<unknown> {
       this.reconnectCalls.push(credential);
+      this.ownerPredicates.push(isOwnerCurrent);
       return this.run("reconnect", state.nextReconnect.shift() ?? NativeDouble.answerReconnect, [credential]);
     }
 
@@ -764,6 +776,25 @@ describe("the native draft owner", () => {
       submittedCompanion: null,
       submittedWorkspaceState: null,
     });
+  });
+
+  // The adapter fences its pre-attachment preparation with the store's owner:
+  // the predicate it is handed is the store's live ownership, so a reset or a
+  // successor during preparation means no socket is ever opened.
+  it("hands the native adapter the store's live owner predicate for create, join and reconnect", async () => {
+    await expect(store().createNativeDraft({ endpoint: ENDPOINT, settings: createSettings }))
+      .resolves.toEqual({ status: "opened" });
+    const created = native.instances[0]!.ownerPredicates[0];
+    expect(created).toBeTypeOf("function");
+    expect(created!()).toBe(true);
+    await store().leave(true);
+    expect(created!()).toBe(false);
+
+    await joinNative();
+    const joined = native.instances.at(-1)!.ownerPredicates[0];
+    expect(joined!()).toBe(true);
+    store().reset();
+    expect(joined!()).toBe(false);
   });
 
   it("a native create commits its capability, then its owner publishes the pointer", async () => {

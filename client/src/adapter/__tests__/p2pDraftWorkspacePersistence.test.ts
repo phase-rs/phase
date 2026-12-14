@@ -24,6 +24,8 @@ const persistenceMocks = vi.hoisted(() => ({
 
 vi.mock("../../services/draftPersistence", () => persistenceMocks);
 vi.mock("../draft-adapter", async (importOriginal) => ({
+  // draft-core's workspace operations: contract-faithful fakes.
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
   draftViewPresentation: (await importOriginal<typeof import("../draft-adapter")>()).draftViewPresentation,
   isSharedStackDistribution: (await importOriginal<typeof import("../draft-adapter")>()).isSharedStackDistribution,
   DraftAdapter: vi.fn().mockImplementation(function () {

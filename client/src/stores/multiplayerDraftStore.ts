@@ -28,26 +28,23 @@ import type {
 import { draftViewPresentation } from "../adapter/draft-adapter";
 import type { EngineAdapter, GameAction, GameEvent, GameLogEntry, MatchScore, SubmitResult } from "../adapter/types";
 import type { AcceptedDraftDeckOwner, DraftCommanderLaunch, DraftMatchDeckPayload, DraftMatchLaunch, DraftMatchSettlement, DraftPauseReason } from "../network/draftProtocol";
-import { MAX_MATERIALIZED_VIRTUAL_BASICS } from "../components/draft/workspace/types";
 import type { DraftCardPlacement, DraftWorkspaceState, WorkspaceEditBaseline } from "../components/draft/workspace/types";
-import { BASIC_LAND_NAMES } from "../constants/game";
 import { autosaveDraftDeck } from "../services/draftDeckAutosave";
 import { ordinaryP2PDraftRoute, usesExactP2PDraftDecks } from "../adapter/p2p-draft-host";
 import { captureSubmissionArtPreferences, captureSeatSleeve, submitDeckList } from "../services/deckSubmission";
 import {
+  addWorkspaceAddition,
   appendWorkspaceInstanceToResolvedDestination,
+  applyWorkspaceSuggestion,
   createDraftWorkspaceState,
-  makeInteractiveVirtualBasicInstanceId,
   DEFAULT_PHYSICAL_DRAFT_ZONE,
-  canAddWorkspaceCard,
   placeArrivingPoolCards,
-  reconcileWorkspaceState,
+  reconcileDraftWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
 } from "../components/draft/workspace/workspacePlacement";
 import { getArrivingCardBoardPreferences } from "../components/draft/workspace/workspacePreferences";
 import {
-  addVirtualBasic,
   countProjectedNames,
   makeVirtualBasicInstanceId,
   projectWorkspaceLandCounts,
@@ -1189,34 +1186,6 @@ function workspaceFacades(workspace: DraftWorkspaceState, view: DraftPlayerView)
   };
 }
 
-function mergeSuggestedVirtualBasics(
-  workspace: DraftWorkspaceState,
-  pool: DraftPlayerView["pool"],
-  suggestions: Readonly<Record<string, number>>,
-): DraftWorkspaceState {
-  let next = workspace;
-  for (const basic of workspace.virtualBasics) {
-    if (BASIC_LAND_NAMES.has(basic.name)) {
-      next = removeVirtualBasic(next, basic.instanceId);
-    }
-  }
-
-  let remaining = MAX_MATERIALIZED_VIRTUAL_BASICS - next.virtualBasics.length;
-  for (const name of Object.keys(suggestions).sort()) {
-    if (!BASIC_LAND_NAMES.has(name)) continue;
-    const suggestion = suggestions[name];
-    if (!Number.isSafeInteger(suggestion) || suggestion < 0) continue;
-    const count = Math.min(suggestion, remaining);
-    for (let index = 0; index < count; index += 1) {
-      const instanceId = makeInteractiveVirtualBasicInstanceId(next, pool);
-      next = addVirtualBasic(next, pool, { instanceId, name });
-    }
-    remaining -= count;
-    if (remaining === 0) break;
-  }
-  return next;
-}
-
 function activeWorkspaceAdapter(): DraftPodHostAdapter | DraftPodGuestAdapter | null {
   const owner = installedDraftOwner;
   if (!owner || owner.role !== useMultiplayerDraftStore.getState().role) return null;
@@ -1259,7 +1228,7 @@ function installWorkspace(input: {
   publish: boolean;
   patch?: Partial<MultiplayerDraftState>;
 }): DraftWorkspaceState {
-  const workspace = reconcileWorkspaceState(input.base, input.view.pool, input.view.grantable_commander_fillers);
+  const workspace = reconcileDraftWorkspace(input.base, input.view).workspace;
   const current = useMultiplayerDraftStore.getState();
   const next = {
     ...input.patch,
@@ -1393,7 +1362,7 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
         : [];
     // Sort hint-less Pool arrivals before applying the request's exact copy order.
     let workspace = placeArrivingPoolCards(
-      reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool, acknowledgedView.grantable_commander_fillers),
+      reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
       // Against the PRE-reconcile workspace, so the cards this pick just added
       // still count as arriving; asked afterwards they would already hold
       // reconcile's column-0 default and be filtered out.
@@ -1458,7 +1427,7 @@ async function performPick(request: MultiplayerPickRequest): Promise<DraftPickOu
  * Everything else is `performPick`'s machinery unchanged — the read-only
  * refusal, the `exclusivePickToken` mutual exclusion, the `lifecycleGeneration` /
  * adapter-identity `isFresh` guard, and `installWorkspace`. The one further
- * difference: reconciliation is `reconcileWorkspaceState` ALONE, with no
+ * difference: reconciliation is `reconcileDraftWorkspace` ALONE, with no
  * `applyDestination`. A decision names no cards, so there is no instance to
  * place into a workspace zone; a take's new pool cards are picked up by
  * reconciliation as unplaced, exactly as a restored pool is.
@@ -1546,7 +1515,7 @@ async function performSharedStackDecision(
     installWorkspace({
       view: acknowledgedView,
       base: placeArrivingPoolCards(
-        reconcileWorkspaceState(state.workspaceState, acknowledgedView.pool, acknowledgedView.grantable_commander_fillers),
+        reconcileDraftWorkspace(state.workspaceState, acknowledgedView).workspace,
         unplacedPoolIds(state.workspaceState, acknowledgedView.pool),
         acknowledgedView.pool,
         acknowledgedView.pool_groups,
@@ -2528,10 +2497,12 @@ async function openNativeOwner(
   let written: NativeDraftCapabilityHold | null = null;
   try {
     if (start.kind === "create") {
-      await adapter.createDraft(start.settings);
+      // The owner predicate fences the adapter's pre-attachment preparation: a
+      // reset or successor during it means no socket is ever opened.
+      await adapter.createDraft(start.settings, isCurrentOwner);
     } else {
       // A join's admitted view arrives only as its result.
-      const view = await adapter.joinDraft(start.draftCode, start.displayName, start.password);
+      const view = await adapter.joinDraft(start.draftCode, start.displayName, start.password, isCurrentOwner);
       if (isCurrentOwner()) installEventView(view);
     }
     if (!isCurrentOwner()) {
@@ -3285,7 +3256,7 @@ export const useMultiplayerDraftStore = create<
           draftCode: record.draftCode,
           playerToken: record.playerToken,
           seatIndex: record.seatIndex,
-        });
+        }, () => isCurrentResume() && !abandoned);
       } catch (error) {
         // Nothing it buffered is delivered and nothing is written: whatever
         // is installed stays as it was, and so does the capability.
@@ -3510,11 +3481,10 @@ export const useMultiplayerDraftStore = create<
     try {
       const suggestions = await adapter.suggestLands();
       if (!isFresh()) return;
-      installWorkspace({
-        view,
-        base: mergeSuggestedVirtualBasics(workspaceState, view.pool, suggestions),
-        publish: true,
-      });
+      const base = applyWorkspaceSuggestion(workspaceState, view, "AutoLands", suggestions);
+      // A suggestion that changes nothing installs and publishes nothing.
+      if (base === null || base === workspaceState) return;
+      installWorkspace({ view, base, publish: true });
     } catch (error) {
       if (!isFresh()) return;
       set({ workspaceSyncError: error instanceof Error ? error.message : String(error) });
@@ -3526,7 +3496,7 @@ export const useMultiplayerDraftStore = create<
     if (baseline && (state.view !== baseline.view || state.workspaceState !== baseline.workspace)) return false;
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
       || draftViewPresentation(state.view).isReadOnly) return false;
-    const reconciled = reconcileWorkspaceState(next, state.view.pool, state.view.grantable_commander_fillers);
+    const reconciled = reconcileDraftWorkspace(next, state.view).workspace;
     if (reconciled === state.workspaceState) return false;
     installWorkspace({ view: state.view, base: reconciled, publish: true });
     return true;
@@ -3544,14 +3514,11 @@ export const useMultiplayerDraftStore = create<
   addBasicLand: (name) => {
     const state = get();
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
-      || draftViewPresentation(state.view).isReadOnly
-      || !canAddWorkspaceCard(state.workspaceState, state.view, name)) return;
-    const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
-    installWorkspace({
-      view: state.view,
-      base: addVirtualBasic(state.workspaceState, state.view.pool, { instanceId, name }),
-      publish: true,
-    });
+      || draftViewPresentation(state.view).isReadOnly) return;
+    // The engine's capacity, read on the repaired workspace the addition joins.
+    const base = addWorkspaceAddition(state.workspaceState, state.view, name);
+    if (base === null) return;
+    installWorkspace({ view: state.view, base, publish: true });
   },
 
   removeBasicLand: (name) => {
@@ -3572,13 +3539,13 @@ export const useMultiplayerDraftStore = create<
   retryWorkspaceSync: async () => {
     const state = get();
     if (!state.view || !state.workspaceState || draftViewPresentation(state.view).isReadOnly) return;
-    await publishWorkspace(reconcileWorkspaceState(state.workspaceState, state.view.pool, state.view.grantable_commander_fillers));
+    await publishWorkspace(reconcileDraftWorkspace(state.workspaceState, state.view).workspace);
   },
 
   setIntergameWorkspaceState: (next) => {
     const state = get();
     if (draftPodScreen(state) !== "betweenGames" || !state.view || !state.intergameWorkspaceState) return;
-    const workspace = reconcileWorkspaceState(next, state.view.pool, state.view.grantable_commander_fillers);
+    const workspace = reconcileDraftWorkspace(next, state.view).workspace;
     if (workspace === state.intergameWorkspaceState) return;
     set({ intergameWorkspaceState: workspace });
   },
@@ -3586,7 +3553,7 @@ export const useMultiplayerDraftStore = create<
   submitDeck: async (commanders = [], companion = null) => {
     const { role, view, workspaceState } = get();
     if (!view || !workspaceState) return;
-    const workspace = reconcileWorkspaceState(workspaceState, view.pool, view.grantable_commander_fillers);
+    const workspace = reconcileDraftWorkspace(workspaceState, view).workspace;
     const owner = installedDraftOwner;
     if (owner?.role === "native") {
       if (!view.deck_submission_open || view.commanders_required > 0) return;
@@ -4947,7 +4914,7 @@ export const useMultiplayerDraftStore = create<
     let intergameWorkspaceState: DraftWorkspaceState | null = null;
     let error = state.error;
     if (source && launch && view) {
-      const candidate = reconcileWorkspaceState(cloneWorkspace(source), view.pool, view.grantable_commander_fillers);
+      const candidate = reconcileDraftWorkspace(cloneWorkspace(source), view).workspace;
       const partition = projectWorkspacePartition(candidate, view.pool);
       const registered = localLaunchDeck(launch);
       if (sameNameMultiset(
@@ -5184,7 +5151,7 @@ function installEventView(view: DraftPlayerView, acceptedDeckOwner?: AcceptedDra
   // resume arrives holding a whole pool at once. Same treatment as the decision
   // path, for the same reason — otherwise they land in column 0.
   const workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(base, view.pool, view.grantable_commander_fillers),
+    reconcileDraftWorkspace(base, view).workspace,
     unplacedPoolIds(base, view.pool),
     view.pool,
     view.pool_groups,

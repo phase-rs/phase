@@ -1,4 +1,5 @@
 import type { DraftZone } from "../workspace/types";
+import { NO_DECK_ONLY_IDS } from "../workspace/workspacePlacement";
 import { Profiler, useState } from "react";
 import {
   act,
@@ -312,6 +313,7 @@ function StatefulWorkspace({
   responsiveLayout,
   responsiveContext,
   poolFirst = false,
+  deckOnlyIds = NO_DECK_ONLY_IDS,
 }: {
   cards: readonly DraftCardInstance[];
   initialWorkspace: DraftWorkspaceState;
@@ -325,11 +327,13 @@ function StatefulWorkspace({
   responsiveLayout?: "phone-portrait" | "phone-landscape" | "tablet-portrait" | "tablet-landscape" | "desktop";
   responsiveContext?: "draft" | "builder";
   poolFirst?: boolean;
+  deckOnlyIds?: ReadonlySet<string>;
 }) {
   const [workspace, setWorkspace] = useState(initialWorkspace);
   const [workspacePreferences, setPreferences] = useState(initialPreferences);
   return (
     <DraftWorkspace
+      deckOnlyIds={deckOnlyIds}
       pool={cards}
       poolGroups={poolGroups ?? groups(cards)}
       workspace={workspace}
@@ -373,6 +377,7 @@ function TouchDragWorkspace({
   return (
     <>
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={workspace}
@@ -464,6 +469,7 @@ describe("draft workspace shell", () => {
     });
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -526,6 +532,7 @@ describe("draft workspace shell", () => {
       const [mobileWorkspaceOpen, setMobileWorkspaceOpen] = useState(false);
       return (
         <DraftWorkspace
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           pool={cards}
           poolGroups={groups(cards)}
           workspace={state({
@@ -610,6 +617,7 @@ describe("draft workspace shell", () => {
       }));
       return (
         <DraftWorkspace
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           pool={cards}
           poolGroups={groups(cards)}
           workspace={state({
@@ -759,7 +767,7 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
     };
     const { container, rerender } = render(
-      <DraftWorkspace {...baseProps} responsiveLayout="phone-portrait" />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} responsiveLayout="phone-portrait" />,
     );
 
     const deckCard = () => within(container.querySelector<HTMLElement>('[data-zone="deck"]')!)
@@ -771,11 +779,11 @@ describe("draft workspace shell", () => {
     expect(within(sideboard()).getByRole("heading", { name: "Pool" })).toBeInTheDocument();
     expect(within(sideboard()).queryByText("Pool (1 card)")).not.toBeInTheDocument();
 
-    rerender(<DraftWorkspace {...baseProps} responsiveLayout="phone-landscape" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} responsiveLayout="phone-landscape" />);
     expect(sideboard()).toHaveAttribute("data-sideboard-collapsed", "false");
     expect(within(sideboard()).getByRole("heading", { name: "Pool (1 card)" })).toBeInTheDocument();
 
-    rerender(<DraftWorkspace {...baseProps} responsiveLayout="tablet-landscape" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} responsiveLayout="tablet-landscape" />);
     expect(deckCard()).toHaveClass("touch-pan-y");
     expect(sideboard().querySelector("[data-card-stack]")).toHaveClass("relative");
     expect(sideboard().querySelector("[data-card-stack]")).not.toHaveClass("grid-cols-2");
@@ -784,21 +792,22 @@ describe("draft workspace shell", () => {
     expect(expandedToggle).toHaveTextContent("▲");
     expect(expandedToggle.querySelector("span")).not.toHaveClass("rotate-90", "-rotate-90");
 
-    rerender(<DraftWorkspace {...baseProps} preferences={preferences({ sideboardCollapsed: true })} responsiveLayout="tablet-landscape" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} preferences={preferences({ sideboardCollapsed: true })} responsiveLayout="tablet-landscape" />);
     const collapsedToggle = within(sideboard()).getByRole("button", { name: "Show pool (1 card)" });
     expect(collapsedToggle).toHaveTextContent("▲");
     expect(collapsedToggle.querySelector("span")).toHaveClass("-rotate-90");
 
-    rerender(<DraftWorkspace {...baseProps} responsiveLayout="tablet-portrait" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} responsiveLayout="tablet-portrait" />);
     expect(sideboard().querySelector("[data-card-stack]")).toHaveClass("relative");
 
-    rerender(<DraftWorkspace {...baseProps} responsiveLayout="phone-portrait" responsiveContext="builder" fixedPool />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...baseProps} responsiveLayout="phone-portrait" responsiveContext="builder" fixedPool />);
     expect(deckCard()).toHaveClass("touch-pan-y");
   });
 
   it("layers_the_collapsed_draft_phone_landscape_sideboard_below_its_operable_rail_header", () => {
     render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={[card("side-card")]}
         poolGroups={groups([card("side-card")])}
         workspace={state({ "side-card": { zone: "sideboard", row: 0, column: 0, order: 0 } })}
@@ -829,6 +838,7 @@ describe("draft workspace shell", () => {
     const cards = [card("deck"), card("side")];
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -855,6 +865,7 @@ describe("draft workspace shell", () => {
     const cards = [card("deck"), card("side")];
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -900,7 +911,7 @@ describe("draft workspace shell", () => {
       onWorkspaceChange: vi.fn(),
       onPreferencesChange: vi.fn(),
     };
-    const { rerender } = render(<DraftWorkspace {...props} responsiveLayout="phone-portrait" />);
+    const { rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} responsiveLayout="phone-portrait" />);
     const stack = () => screen.getByRole("region", { name: "Compact pool" })
       .querySelector<HTMLElement>("[data-card-stack]")!;
     const cardArea = () => screen.getByRole("region", { name: "Compact pool" })
@@ -923,19 +934,19 @@ describe("draft workspace shell", () => {
     expect(stack().querySelector<HTMLElement>("[data-sideboard-stack-spacer]")!.style.marginBottom).toBe("56px");
     expect(screen.getByRole("region", { name: "Compact pool" }).querySelectorAll("header[aria-label^='Column ']")).toHaveLength(0);
 
-    rerender(<DraftWorkspace {...props} responsiveLayout="phone-landscape" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} responsiveLayout="phone-landscape" />);
     expect(stack()).toHaveAttribute("data-sideboard-column-count", "6");
     expect(positions().slice(0, 3)).toEqual([["0", "0"], ["1", "0"], ["2", "0"]]);
     expect(cardAt(1, 0).style.top).toBe("32px");
     expect(stack().querySelector<HTMLElement>("[data-sideboard-stack-spacer]")!.style.marginBottom).toBe("32px");
 
-    rerender(<DraftWorkspace {...props} responsiveLayout="tablet-portrait" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} responsiveLayout="tablet-portrait" />);
     expect(stack()).toHaveAttribute("data-sideboard-column-count", "4");
     expect(positions().slice(0, 4)).toEqual([["0", "0"], ["1", "0"], ["2", "0"], ["3", "0"]]);
     expect(cardAt(1, 0).style.top).toBe("72px");
     expect(stack().querySelector<HTMLElement>("[data-sideboard-stack-spacer]")!.style.marginBottom).toBe("72px");
 
-    rerender(<DraftWorkspace {...props} responsiveLayout="tablet-landscape" />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} responsiveLayout="tablet-landscape" />);
     expect(stack()).toHaveAttribute("data-sideboard-column-count", "6");
     expect(positions().slice(0, 3)).toEqual([["0", "0"], ["1", "0"], ["2", "0"]]);
     expect(cardAt(1, 0).style.top).toBe("40px");
@@ -943,6 +954,7 @@ describe("draft workspace shell", () => {
 
     rerender(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         {...props}
         preferences={preferences({
           sideboardCollapsed: false,
@@ -961,6 +973,7 @@ describe("draft workspace shell", () => {
     (responsiveContext) => {
       render(
         <DraftWorkspace
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           pool={[card("side-card")]}
           poolGroups={groups([card("side-card")])}
           workspace={state({ "side-card": { zone: "sideboard", row: 0, column: 0, order: 0 } })}
@@ -992,6 +1005,7 @@ describe("draft workspace shell", () => {
   ] as const)("keeps_the_empty_%s_draft_sideboard_on_the_shared_%s_column_cap", (responsiveLayout, columnCount) => {
     render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={[]}
         poolGroups={groups([])}
         workspace={state({})}
@@ -1036,6 +1050,7 @@ describe("draft workspace shell", () => {
 
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1115,6 +1130,7 @@ describe("draft workspace shell", () => {
       });
       return (
         <DraftWorkspace
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           pool={cards}
           poolGroups={groups(cards)}
           workspace={workspace}
@@ -1192,6 +1208,7 @@ describe("draft workspace shell", () => {
       return (
         <Profiler id="workspace" onRender={() => { commits += 1; }}>
           <DraftWorkspace
+            deckOnlyIds={NO_DECK_ONLY_IDS}
             pool={cards}
             poolGroups={groups(cards)}
             workspace={workspace}
@@ -1241,6 +1258,7 @@ describe("draft workspace shell", () => {
 
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1290,6 +1308,7 @@ describe("draft workspace shell", () => {
     });
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({ "deck-card": { zone: "deck", row: 0, column: 1, order: 0 } })}
@@ -1330,19 +1349,19 @@ describe("draft workspace shell", () => {
       liftedDrag: lifted,
       registerLiftedElement,
     });
-    const { container, rerender } = render(<DraftWorkspace {...props} dragController={controllerFor({ zone: "deck", column: 1, row: 0 })} />);
+    const { container, rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} dragController={controllerFor({ zone: "deck", column: 1, row: 0 })} />);
     const liftedElement = document.querySelector('[data-drag-projection="deck-card"]');
     const deck = container.querySelector<HTMLElement>('[data-zone="deck"]')!;
     const sideboard = container.querySelector<HTMLElement>('[data-zone="sideboard"]')!;
     expect(deck.querySelector('[data-board-column="1"] [data-drop-placeholder="deck-card"]')).toBeInTheDocument();
     expect(sideboard.querySelector("[data-drop-placeholder]")).not.toBeInTheDocument();
 
-    rerender(<DraftWorkspace {...props} dragController={controllerFor({ zone: "sideboard", column: 0, row: 0 })} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} dragController={controllerFor({ zone: "sideboard", column: 0, row: 0 })} />);
     expect(deck.querySelector("[data-drop-placeholder]")).not.toBeInTheDocument();
     expect(sideboard.querySelector('[data-board-column="0"] [data-drop-placeholder="deck-card"]')).toBeInTheDocument();
     expect(document.querySelector('[data-drag-projection="deck-card"]')).toBe(liftedElement);
 
-    rerender(<DraftWorkspace {...props} dragController={controllerFor(null)} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} dragController={controllerFor(null)} />);
     expect(container.querySelector("[data-drop-placeholder]")).not.toBeInTheDocument();
     expect(document.querySelector('[data-drag-projection="deck-card"]')).toBe(liftedElement);
   });
@@ -1382,6 +1401,7 @@ describe("draft workspace shell", () => {
       return (
         <>
           <DraftWorkspace
+            deckOnlyIds={NO_DECK_ONLY_IDS}
             pool={cards}
             poolGroups={groups(cards)}
             workspace={workspace}
@@ -1438,6 +1458,7 @@ describe("draft workspace shell", () => {
 
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({ "deck-card": { zone: "deck", row: 0, column: 0, order: 0 } })}
@@ -1470,6 +1491,7 @@ describe("draft workspace shell", () => {
         resolveCollapsedSideboardColumn: () => 0,
       });
       return <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={workspace}
@@ -1535,6 +1557,7 @@ describe("draft workspace shell", () => {
 
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={[]}
         poolGroups={groups([])}
         workspace={state({})}
@@ -1560,6 +1583,7 @@ describe("draft workspace shell", () => {
 
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({ "deck-card": { zone: "deck", row: 0, column: 0, order: 0 } })}
@@ -1610,6 +1634,7 @@ describe("draft workspace shell", () => {
     });
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1653,6 +1678,7 @@ describe("draft workspace shell", () => {
     });
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({ "deck-card": { zone: "deck", row: 0, column: 0, order: 0 } })}
@@ -1676,6 +1702,7 @@ describe("draft workspace shell", () => {
     const windowRemove = vi.spyOn(window, "removeEventListener");
     const { container, unmount } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={[]}
         poolGroups={groups([])}
         workspace={state({})}
@@ -1716,6 +1743,7 @@ describe("draft workspace shell", () => {
     const workspaceChanges = vi.fn();
     const { rerender } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1741,6 +1769,7 @@ describe("draft workspace shell", () => {
 
     rerender(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={repaired}
@@ -1760,6 +1789,7 @@ describe("draft workspace shell", () => {
     const workspaceChanges = vi.fn();
     render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1780,6 +1810,7 @@ describe("draft workspace shell", () => {
     const cards = [card("one"), card("two")];
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -1828,6 +1859,7 @@ describe("draft workspace shell", () => {
   it("keeps_empty_deck_and_sideboard_as_labeled_move_destinations", () => {
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={[]}
         poolGroups={groups([])}
         workspace={state({})}
@@ -1871,6 +1903,7 @@ describe("draft workspace shell", () => {
     ]);
     const { container, rerender } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={workspace}
@@ -1890,6 +1923,7 @@ describe("draft workspace shell", () => {
 
     rerender(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={{
@@ -1920,6 +1954,7 @@ describe("draft workspace shell", () => {
     };
     const { rerender } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         {...props}
         preferences={preferences({ explicitView: "compact" })}
       />,
@@ -1927,7 +1962,7 @@ describe("draft workspace shell", () => {
 
     expect(screen.queryByRole("group", { name: "Workspace view" })).not.toBeInTheDocument();
     expect(screen.getAllByRole("toolbar", { name: "Board layout" })).toHaveLength(2);
-    rerender(<DraftWorkspace {...props} preferences={preferences({ explicitView: "board" })} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ explicitView: "board" })} />);
     expect(screen.getAllByRole("toolbar", { name: "Board layout" })).toHaveLength(2);
     expect(workspaceChanges).not.toHaveBeenCalled();
   });
@@ -1947,7 +1982,7 @@ describe("draft workspace shell", () => {
       fixedPool: true,
     };
     const { container, rerender } = render(
-      <DraftWorkspace {...props} preferences={preferences({ explicitView: null })} />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ explicitView: null })} />,
     );
 
     expect(screen.getByRole("button", { name: "Visual builder" })).toHaveClass("min-h-11");
@@ -1962,7 +1997,7 @@ describe("draft workspace shell", () => {
     fireEvent.click(screen.getByRole("button", { name: "Visual builder" }));
     expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "board" }));
 
-    rerender(<DraftWorkspace {...props} preferences={preferences({ explicitView: "board" })} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ explicitView: "board" })} />);
     expect(screen.getByRole("button", { name: "Text builder" })).toHaveClass("ml-auto", "min-h-11");
     expect(screen.getByRole("region", { name: "Compact pool" })).toBeInTheDocument();
     expect(container.querySelector<HTMLElement>("[data-zone='deck']")).toHaveClass("overflow-y-auto", "overscroll-contain");
@@ -1970,6 +2005,7 @@ describe("draft workspace shell", () => {
     expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "compact" }));
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="desktop"
       preferences={preferences({ explicitView: "compact" })}
@@ -1978,6 +2014,7 @@ describe("draft workspace shell", () => {
     expect(screen.getAllByRole("toolbar", { name: "Board layout" })).toHaveLength(2);
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="phone-portrait"
       preferences={preferences({ explicitView: "compact" })}
@@ -1985,6 +2022,7 @@ describe("draft workspace shell", () => {
     expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="phone-portrait"
       preferences={preferences({ explicitView: "board" })}
@@ -1998,6 +2036,7 @@ describe("draft workspace shell", () => {
     ))).toEqual(["Layout", "Add Lands", "DeckTypeCounts", "Show headers", "Text builder"]);
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="tablet-portrait"
       preferences={preferences({ explicitView: "compact" })}
@@ -2017,6 +2056,7 @@ describe("draft workspace shell", () => {
     expect(within(tabletPrimary).getByRole("button", { name: "Group by" })).toBeInTheDocument();
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="tablet-portrait"
       preferences={preferences({ explicitView: "board" })}
@@ -2031,6 +2071,7 @@ describe("draft workspace shell", () => {
     expect(screen.getByRole("button", { name: "Text builder" })).toHaveClass("ml-auto");
 
     rerender(<DraftWorkspace
+      deckOnlyIds={NO_DECK_ONLY_IDS}
       {...props}
       responsiveLayout="tablet-landscape"
       preferences={preferences({ explicitView: "board" })}
@@ -2055,13 +2096,13 @@ describe("draft workspace shell", () => {
       };
       expect(shouldShowDraftWorkspaceDeck(true, true)).toBe(true);
       const { rerender } = render(
-        <DraftWorkspace {...props} preferences={preferences({ explicitView: "board" })} />,
+        <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ explicitView: "board" })} />,
       );
 
       fireEvent.click(screen.getByRole("button", { name: "Text builder" }));
       expect(preferenceChanges).toHaveBeenLastCalledWith(expect.objectContaining({ explicitView: "compact" }));
 
-      rerender(<DraftWorkspace {...props} preferences={preferences({ explicitView: "compact" })} />);
+      rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ explicitView: "compact" })} />);
       expect(screen.getByRole("button", { name: "Group by" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Add Lands" })).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Visual builder" })).toBeInTheDocument();
@@ -2081,13 +2122,13 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
       responsiveLayout: "desktop" as const,
     };
-    const { container, rerender } = render(<DraftWorkspace {...props} />);
+    const { container, rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} />);
     expect(container.querySelector<HTMLElement>("[data-workspace-composition='collapsed']")!.style
       .getPropertyValue("--collapsed-sideboard-card-width")).toBe(
         `clamp(166.4px, 16vw, ${DRAFT_WORKSPACE_COLLAPSED_SIDEBOARD_CARD_WIDTH_PX * 0.8}px)`,
       );
 
-    rerender(<DraftWorkspace {...props} responsiveContext="builder" fixedPool />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} responsiveContext="builder" fixedPool />);
     expect(container.querySelector<HTMLElement>("[data-workspace-composition='collapsed']")!.style
       .getPropertyValue("--collapsed-sideboard-card-width")).toBe("240.89999999999998px");
   });
@@ -2229,10 +2270,10 @@ describe("draft workspace shell", () => {
     document.body.append(pickControl);
     pickControl.focus();
 
-    const { container, rerender } = render(<DraftWorkspace {...props} interactionLocked={false} />);
+    const { container, rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} interactionLocked={false} />);
     expect(pickControl).toHaveFocus();
 
-    rerender(<DraftWorkspace {...props} interactionLocked />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} interactionLocked />);
 
     expect(pickControl).toHaveFocus();
     expect(container.querySelector('[aria-label="Deck workspace"] > [role="status"]'))
@@ -2253,13 +2294,13 @@ describe("draft workspace shell", () => {
       onPreferencesChange: vi.fn(),
     };
     const expanded = render(
-      <DraftWorkspace {...sharedProps} preferences={preferences({ sideboardCollapsed: false })} interactionLocked={false} />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...sharedProps} preferences={preferences({ sideboardCollapsed: false })} interactionLocked={false} />,
     );
     const deckImage = screen.getByAltText("Deck Card");
     const sideboardImage = screen.getByAltText("Sideboard Card");
 
     expanded.rerender(
-      <DraftWorkspace {...sharedProps} preferences={preferences({ sideboardCollapsed: false })} interactionLocked />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...sharedProps} preferences={preferences({ sideboardCollapsed: false })} interactionLocked />,
     );
 
     expect(screen.getByAltText("Deck Card")).toBe(deckImage);
@@ -2272,12 +2313,12 @@ describe("draft workspace shell", () => {
     expanded.unmount();
 
     const compact = render(
-      <DraftWorkspace {...sharedProps} preferences={preferences({ sideboardCollapsed: true })} interactionLocked={false} />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...sharedProps} preferences={preferences({ sideboardCollapsed: true })} interactionLocked={false} />,
     );
     const compactImage = screen.getByAltText("Sideboard Card");
 
     compact.rerender(
-      <DraftWorkspace {...sharedProps} preferences={preferences({ sideboardCollapsed: true })} interactionLocked />,
+      <DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...sharedProps} preferences={preferences({ sideboardCollapsed: true })} interactionLocked />,
     );
 
     expect(screen.getByAltText("Sideboard Card")).toBe(compactImage);
@@ -2312,6 +2353,58 @@ describe("draft workspace shell", () => {
       zone: "sideboard", row: 0, column: 1, order: 0,
     });
     expect(screen.getByText("Moved moving to Pool, column 2, position 1.")).toBeInTheDocument();
+  });
+
+  // R9/R11: the workspace hands the engine's Deck-only capability to every
+  // board it renders: the Deck and Pool boards and the collapsed sideboard.
+  it("passes_the_engine_deck_only_capability_to_every_board_and_the_collapsed_sideboard", () => {
+    const cards = [{ ...card("piper-twin"), name: "The Prismatic Piper" }];
+    const workspaceChanges = vi.fn();
+    const initialWorkspace = state({
+      "piper-twin": { zone: "deck", row: 0, column: 0, order: 0 },
+      "piper-virtual": { zone: "deck", row: 0, column: 0, order: 1 },
+      "island-pool": { zone: "sideboard", row: 0, column: 0, order: 0 },
+    }, [
+      { instanceId: "piper-virtual", name: "The Prismatic Piper" },
+      { instanceId: "island-pool", name: "Island" },
+    ]);
+    // An ordinary virtual Island deliberately marked Deck-only: the boards
+    // must follow the supplied capability, not a name.
+    const deckOnly = new Set(["piper-virtual", "island-pool"]);
+    const { unmount } = render(
+      <StatefulWorkspace
+        cards={cards}
+        initialWorkspace={initialWorkspace}
+        initialPreferences={preferences()}
+        workspaceChanges={workspaceChanges}
+        deckOnlyIds={deckOnly}
+      />,
+    );
+    const inspect = (id: string) => document.querySelector<HTMLElement>(`[data-instance-id="${id}"] button`)!;
+    fireEvent.keyDown(inspect("piper-virtual"), { key: "ArrowDown", ctrlKey: true, shiftKey: true });
+    expect(workspaceChanges).not.toHaveBeenCalled();
+    fireEvent.keyDown(inspect("piper-twin"), { key: "ArrowDown", ctrlKey: true, shiftKey: true });
+    expect(lastWorkspaceChange(workspaceChanges).placements["piper-twin"].zone).toBe("sideboard");
+    unmount();
+
+    // The compact sideboard takes the same capability: its keyboard return to
+    // the Deck is allowed for a Deck-only copy (only a Pool target is refused).
+    const compactChanges = vi.fn();
+    const { container } = render(
+      <CompactSideboard
+        deckOnlyIds={deckOnly}
+        pool={cards}
+        poolGroups={groups(cards)}
+        workspace={initialWorkspace}
+        preferences={{ deck: preferences().deck, sideboard: preferences().sideboard }}
+        collapsed={false}
+        onToggle={vi.fn()}
+        onWorkspaceChange={compactChanges}
+      />,
+    );
+    const compactCopy = container.querySelector<HTMLElement>('[data-instance-id="island-pool"] button')!;
+    fireEvent.keyDown(compactCopy, { key: "ArrowUp", ctrlKey: true, shiftKey: true });
+    expect(lastWorkspaceChange(compactChanges).placements["island-pool"].zone).toBe("deck");
   });
 
   it("moves_sideboard_to_deck_with_destination_columns_rows_position_and_announcement", () => {
@@ -2378,6 +2471,7 @@ describe("draft workspace shell", () => {
     const onCardHover = vi.fn();
     const { container } = render(
       <CompactSideboard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -2419,7 +2513,7 @@ describe("draft workspace shell", () => {
       onWorkspaceChange: vi.fn(),
       onPreferencesChange: vi.fn(),
     };
-    const { rerender } = render(<DraftWorkspace {...props} />);
+    const { rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} />);
     const collapsed = screen.getByRole("region", { name: "Compact pool" });
     const count = within(collapsed).getByRole("heading", { name: "Pool (1 card)" });
     const toggle = within(collapsed).getByRole("button", { name: "Show pool (1 card)" });
@@ -2436,12 +2530,12 @@ describe("draft workspace shell", () => {
     expect(collapsed.querySelector("[data-row-headers], header[aria-label^='Column ']"))
       .not.toBeInTheDocument();
 
-    rerender(<DraftWorkspace {...props} interactionLocked />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} interactionLocked />);
     expect(within(collapsed).getByRole("button", { name: "Show pool (1 card)" })).toBeDisabled();
     expect(within(collapsed).getByRole("button", { name: "Inspect Side Card" })).toBeDisabled();
     expect(within(collapsed).getByRole("button", { name: "Move Side Card to Deck" })).toBeDisabled();
 
-    rerender(<DraftWorkspace {...props} preferences={preferences({ sideboardCollapsed: false })} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ sideboardCollapsed: false })} />);
     expect(screen.queryByRole("region", { name: "Compact pool" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Show pool (1 card)" })).not.toBeInTheDocument();
   });
@@ -2475,7 +2569,7 @@ describe("draft workspace shell", () => {
       preferences: preferences({ sideboardCollapsed: true }), dragController: controller,
       onWorkspaceChange: vi.fn(), onPreferencesChange: vi.fn(),
     };
-    const { container, rerender } = render(<DraftWorkspace {...props} />);
+    const { container, rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} />);
     const target = container.querySelector<HTMLElement>('[data-drop-target="collapsed-sideboard"]')!;
     expect(registerCollapsedSideboard).toHaveBeenCalledWith(target);
     expect(target).toHaveAttribute("data-drop-state", "active");
@@ -2489,12 +2583,12 @@ describe("draft workspace shell", () => {
     expect(target.querySelector('[data-drop-highlight="active"]')).not.toBeInTheDocument();
 
     activeTarget = null;
-    rerender(<DraftWorkspace {...props} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} />);
     expect(target).toHaveAttribute("data-drop-state", "idle");
     expect(target).not.toHaveClass("draft-card-area-drop-active");
     expect(target.closest('[aria-label="Compact pool"]')).toHaveClass("overflow-hidden");
 
-    rerender(<DraftWorkspace {...props} preferences={preferences({ sideboardCollapsed: false })} />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} preferences={preferences({ sideboardCollapsed: false })} />);
     expect(container.querySelector('[data-drop-target="collapsed-sideboard"]')).not.toBeInTheDocument();
     expect(registerCollapsedSideboard.mock.calls.some(([element]) => element === null)).toBe(true);
     expect(registerSideboard).toHaveBeenCalledWith(expect.any(HTMLElement));
@@ -2537,6 +2631,7 @@ describe("draft workspace shell", () => {
     const cards = [card("deck"), card("side")];
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -2576,6 +2671,7 @@ describe("draft workspace shell", () => {
     ];
     const { container } = render(
       <DraftWorkspace
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         pool={cards}
         poolGroups={groups(cards)}
         workspace={state({
@@ -2758,7 +2854,7 @@ describe("draft workspace shell", () => {
       onWorkspaceChange: vi.fn(),
       onPreferencesChange: vi.fn(),
     };
-    const { container, rerender } = render(<DraftWorkspace {...props} />);
+    const { container, rerender } = render(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} />);
     const sideboard = container.querySelector<HTMLElement>('section[aria-label="Pool"]')!;
     const toolbar = within(sideboard).getByRole("toolbar", { name: "Board layout" });
     const toggle = within(toolbar).getByRole("button", { name: "Hide pool" });
@@ -2776,7 +2872,7 @@ describe("draft workspace shell", () => {
     const deck = container.querySelector<HTMLElement>('section[aria-label="Deck"]')!;
     expect(within(deck).queryByRole("button", { name: "Hide pool" })).not.toBeInTheDocument();
 
-    rerender(<DraftWorkspace {...props} interactionLocked />);
+    rerender(<DraftWorkspace deckOnlyIds={NO_DECK_ONLY_IDS} {...props} interactionLocked />);
     expect(within(sideboard).getByRole("button", { name: "Hide pool" })).toBeDisabled();
     expect(within(sideboard).getByRole("combobox", { name: "Group by" })).toBeDisabled();
   });

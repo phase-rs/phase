@@ -47,6 +47,10 @@ import {
   projectWorkspaceLandCounts,
   projectWorkspaceMainDeck,
 } from "../../components/draft/workspace/workspaceProjection";
+import {
+  planWorkspaceSuggestionFake,
+  resolveWorkspacePolicyFake,
+} from "../../test/helpers/draftWorkspaceEngineFake";
 
 const wasm = vi.hoisted(() => ({
   default: vi.fn(async () => undefined),
@@ -78,6 +82,10 @@ const wasm = vi.hoisted(() => ({
   local_fifo_build_llm_requests: vi.fn(),
   local_fifo_resolve_llm_pick: vi.fn(),
   local_fifo_view: vi.fn(),
+  // draft-core's workspace operations, served by contract-faithful fakes
+  // (installed in beforeEach) through the real adapter's JSON boundary.
+  resolve_workspace_policy: vi.fn((_json: string): unknown => null),
+  plan_workspace_suggestion: vi.fn((_json: string): unknown => null),
 }));
 
 const persistence = vi.hoisted(() => ({
@@ -396,6 +404,8 @@ describe("draft store workspace authority", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.clearAllMocks();
+    wasm.resolve_workspace_policy.mockImplementation((json) => resolveWorkspacePolicyFake(JSON.parse(json)));
+    wasm.plan_workspace_suggestion.mockImplementation((json) => planWorkspaceSuggestionFake(JSON.parse(json)));
     vi.stubGlobal("fetch", vi.fn(async () => new Response("typed database")));
     formatGate.evaluate.mockResolvedValue({ compatible: true, reasons: [] });
     persistence.inspectActiveQuickDraftLifecycle.mockResolvedValue(null);
@@ -839,7 +849,7 @@ describe("draft store workspace authority", () => {
       if (ts.isFunctionDeclaration(node) && node.name) nextFunction = node.name.text;
       if (ts.isCallExpression(node)
         && ts.isIdentifier(node.expression)
-        && node.expression.text === "reconcileWorkspaceState") {
+        && node.expression.text === "reconcileDraftWorkspace") {
         enclosingFunctions.push(nextFunction ?? "");
       }
       ts.forEachChild(node, (child) => visit(child, nextFunction));
@@ -2309,6 +2319,139 @@ describe("draft store workspace authority", () => {
     expect(next.virtualBasics[0]).toMatchObject({ name });
     expect(next.virtualBasics[0].instanceId).not.toBe("grant");
     expect(next.placements[next.virtualBasics[0].instanceId].zone).toBe("deck");
+  });
+
+  // R11 seam: the repair applied on restore is the ENGINE's answer, whatever
+  // it names, and the repaired snapshot is persisted on the skip path.
+  it("applies exactly the engine's repair on restore and persists it", async () => {
+    wasm.resolve_workspace_policy.mockImplementation((json) => {
+      const request = JSON.parse(json) as { virtual_copies: { instance_id: string }[] };
+      return {
+        addable: [],
+        remaining_materialization: 1000 - request.virtual_copies.length + 1,
+        virtual_deck_only_ids: [],
+        remove_virtual_ids: ["custom"],
+      };
+    });
+    const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+    await restoreLegacyQuick({
+      view: { ...view([card("drafted", "Wind Drake")]), addable_cards: ["Island", "Academy Ruins"] },
+      workspace: {
+        ...createDraftWorkspaceState(),
+        placements: { drafted: deck, custom: { ...deck, order: 1 }, island: { ...deck, order: 2 } },
+        virtualBasics: [{ instanceId: "custom", name: "Academy Ruins" }, { instanceId: "island", name: "Island" }],
+      },
+    });
+    const request = JSON.parse(wasm.resolve_workspace_policy.mock.calls[0]![0]);
+    expect(request).toEqual({
+      addable_cards: ["Island", "Academy Ruins"],
+      grantable_commander_fillers: [],
+      virtual_copies: [
+        { instance_id: "custom", name: "Academy Ruins", zone: "deck" },
+        { instance_id: "island", name: "Island", zone: "deck" },
+      ],
+    });
+    const restored = useDraftStore.getState().workspaceState!;
+    expect(restored.virtualBasics).toEqual([{ instanceId: "island", name: "Island" }]);
+    expect(restored.placements).not.toHaveProperty("custom");
+    expect(restored.placements.drafted).toEqual(deck);
+    await settleTimers();
+    expect(persistence.persistQuickDraftSnapshot).toHaveBeenCalledWith(
+      "legacy-draft", "session", expect.objectContaining({ workspace: restored }), expect.any(Object),
+    );
+  });
+
+  // R9: at the exact cap, the displaced copy is repaired before capacity is
+  // read, and the repair and the replacement install as one workspace.
+  it("adds a grant replacement against the repaired workspace at the exact cap", async () => {
+    const name = "The Prismatic Piper";
+    const grantView = { ...view([card("drafted", name)]), grantable_commander_fillers: [{ card_name: name, max_copies: 2 }] };
+    await restoreLegacyQuick({ view: grantView });
+    const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+    // An unreconciled workspace, as a store holding a legacy snapshot would.
+    useDraftStore.setState({
+      workspaceState: {
+        ...createDraftWorkspaceState(),
+        placements: {
+          drafted: { zone: "sideboard", row: 0, column: 0, order: 0 },
+          kept: deck,
+          displaced: { zone: "sideboard", row: 0, column: 0, order: 1 },
+        },
+        virtualBasics: [{ instanceId: "kept", name }, { instanceId: "displaced", name }],
+      },
+    });
+    const installs: unknown[] = [];
+    const unsubscribe = useDraftStore.subscribe((state, previous) => {
+      if (state.workspaceState !== previous.workspaceState) installs.push(state.workspaceState);
+    });
+    useDraftStore.getState().addBasicLand(name);
+    unsubscribe();
+    expect(installs).toHaveLength(1);
+    const installed = useDraftStore.getState().workspaceState!;
+    const ids = installed.virtualBasics.map(({ instanceId }) => instanceId);
+    expect(ids).toHaveLength(2);
+    expect(ids[0]).toBe("kept");
+    expect(ids).not.toContain("displaced");
+    expect(installed.placements).not.toHaveProperty("displaced");
+    expect(installed.placements[ids[1]].zone).toBe("deck");
+    expect(installed.placements.drafted.zone).toBe("sideboard");
+    await settleTimers();
+    expect(persistence.persistQuickDraftSnapshot).toHaveBeenLastCalledWith(
+      "legacy-draft", "session", expect.objectContaining({ workspace: installed }), expect.any(Object),
+    );
+    // The cap is exact: a third copy is refused.
+    useDraftStore.getState().addBasicLand(name);
+    expect(useDraftStore.getState().workspaceState).toBe(installed);
+  });
+
+  // R4: a CustomOnly cube authorizes Island and Academy Ruins, not Plains.
+  it.each(["Auto Lands", "Suggest Deck"] as const)(
+    "installs only authorized suggested names in a CustomOnly cube (%s)",
+    async (control) => {
+      const cube = { ...view([card("spell", "Spell")]), draft_set_codes: ["custom-cube"], addable_cards: ["Island", "Academy Ruins"] };
+      await restoreLegacyQuick({
+        view: cube,
+        workspace: {
+          ...createDraftWorkspaceState(),
+          placements: { spell: { zone: "deck", row: 0, column: 0, order: 0 }, ruins: { zone: "deck", row: 0, column: 0, order: 1 } },
+          virtualBasics: [{ instanceId: "ruins", name: "Academy Ruins" }],
+        },
+      });
+      if (control === "Auto Lands") {
+        wasm.suggest_lands.mockReturnValue({ Plains: 7, Island: 9 });
+        await useDraftStore.getState().autoSuggestLands();
+      } else {
+        wasm.suggest_deck.mockReturnValue({ main_deck: ["Spell"], lands: { Plains: 7, Island: 9 } });
+        await useDraftStore.getState().autoSuggestDeck();
+      }
+      const plan = JSON.parse(wasm.plan_workspace_suggestion.mock.lastCall![0]);
+      expect(plan).toMatchObject({ mode: control === "Auto Lands" ? "AutoLands" : "FullDeck", requested: { Plains: 7, Island: 9 } });
+      const installed = useDraftStore.getState().workspaceState!;
+      const names = installed.virtualBasics.map(({ name }) => name);
+      expect(names).not.toContain("Plains");
+      expect(names.filter((name) => name === "Island")).toHaveLength(9);
+      // Auto Lands keeps the custom addition; a full suggested deck replaces it.
+      expect(names.includes("Academy Ruins")).toBe(control === "Auto Lands");
+      await settleTimers();
+      expect(persistence.persistQuickDraftSnapshot).toHaveBeenLastCalledWith(
+        "legacy-draft", "session", expect.objectContaining({ workspace: installed }), expect.any(Object),
+      );
+    },
+  );
+
+  it("installs nothing when an unchanged suggestion plans no edit", async () => {
+    await restoreLegacyQuick({
+      view: { ...view([card("spell", "Spell")]), addable_cards: ["Island"] },
+      workspace: {
+        ...createDraftWorkspaceState(),
+        placements: { spell: { zone: "deck", row: 0, column: 0, order: 0 }, isle: { zone: "deck", row: 0, column: 0, order: 1 } },
+        virtualBasics: [{ instanceId: "isle", name: "Island" }],
+      },
+    });
+    const before = useDraftStore.getState().workspaceState;
+    wasm.suggest_lands.mockReturnValue({ Island: 1 });
+    await useDraftStore.getState().autoSuggestLands();
+    expect(useDraftStore.getState().workspaceState).toBe(before);
   });
 
   it("admits only exact addable basic names on a restored custom Cube workspace", async () => {

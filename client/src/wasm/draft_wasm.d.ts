@@ -10,6 +10,13 @@
 export function all_picks_submitted(): boolean;
 
 /**
+ * The engine's classification and statistics for a workspace's Deck
+ * (`draft_core::workspace::analyze_workspace_deck`), read against the
+ * installed card database. Stateless with respect to any draft session.
+ */
+export function analyze_workspace_deck(request_json: string): any;
+
+/**
  * Apply a draft action from any seat. Used by the P2P host to forward
  * picks from connected guests.
  *
@@ -49,6 +56,12 @@ export function booster_pack_pool_for_game(): any;
  * when it is absent.
  */
 export function buildLlmDraftPickRequests(endpoint_json: string, set_names_json: string): any;
+
+/**
+ * Whether a card database is installed. The workspace analysis needs one; a
+ * caller loads `card-data.json` first when this is false.
+ */
+export function card_database_loaded(): boolean;
 
 /**
  * Check a saved draft session against the draft engine's legacy admission
@@ -344,6 +357,13 @@ export function local_fifo_suggest_lands(owner: number, spells_json: string): an
 export function local_fifo_view(owner: number): any;
 
 /**
+ * The exact virtual-addition edit that applies a suggestion through the
+ * workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
+ * Stateless and database-free.
+ */
+export function plan_workspace_suggestion(request_json: string): any;
+
+/**
  * The complete engine-owned filter option lists for a pool, computed from
  * the instances alone (review round 5): the stateless path a display uses
  * when its delivered view predates the option fields, so legacy controls
@@ -367,6 +387,14 @@ export function prepare_bot_deck(bot_seat: number, main_deck_json: string, copy_
  * renders what comes back, and computes nothing.
  */
 export function resolve_shared_stack_bot_turns(): any;
+
+/**
+ * The deck workspace's addition capabilities and the repair a saved workspace
+ * needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
+ * database-free, so every route -- local, P2P host and guest, native server --
+ * asks it synchronously on its own view and workspace.
+ */
+export function resolve_workspace_policy(request_json: string): any;
 
 /**
  * Opt bots and auto-pick in or out of the built-in draft-guide pick
@@ -549,10 +577,12 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly all_picks_submitted: () => [number, number, number];
+    readonly analyze_workspace_deck: (a: number, b: number) => [number, number, number];
     readonly apply_draft_action: (a: number, b: number) => [number, number, number];
     readonly auto_pick: () => [number, number, number];
     readonly booster_pack_pool_for_game: () => [number, number, number];
     readonly buildLlmDraftPickRequests: (a: number, b: number, c: number, d: number) => [number, number, number];
+    readonly card_database_loaded: () => number;
     readonly check_restorable_draft_session: (a: number, b: number) => any;
     readonly companion_has_drafted_copy_outside_deck: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number];
     readonly create_multiplayer_draft: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number];
@@ -581,9 +611,11 @@ export interface InitOutput {
     readonly local_fifo_suggest_deck: (a: number) => [number, number, number];
     readonly local_fifo_suggest_lands: (a: number, b: number, c: number) => [number, number, number];
     readonly local_fifo_view: (a: number) => [number, number, number];
+    readonly plan_workspace_suggestion: (a: number, b: number) => [number, number, number];
     readonly pool_filter_options: (a: number, b: number) => [number, number, number];
     readonly prepare_bot_deck: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
     readonly resolve_shared_stack_bot_turns: () => [number, number, number];
+    readonly resolve_workspace_policy: (a: number, b: number) => [number, number, number];
     readonly set_draft_pick_enhancements: (a: number) => void;
     readonly set_seat_connected: (a: number, b: number) => [number, number, number];
     readonly shared_stack_forced_decision: (a: number) => [number, number, number];

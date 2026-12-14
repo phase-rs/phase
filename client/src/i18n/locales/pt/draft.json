@@ -396,6 +396,8 @@
     "setCompanion": "Definir como companheiro",
     "compatibilityPending": "Verificando a compatibilidade do deck...",
     "compatibilityUnavailable": "A compatibilidade do deck está indisponível no momento — tente novamente antes de enviar.",
+    "statisticsPending": "Lendo as estatísticas do deck...",
+    "statisticsUnavailable": "As estatísticas do deck estão indisponíveis no momento — algumas cartas não puderam ser identificadas.",
     "grantedFiller": "Sua reserva também inclui até {{maximum}} × {{name}}, utilizável apenas como seu comandante."
   },
   "landing": {

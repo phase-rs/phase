@@ -1,6 +1,6 @@
 import type { ParseKeys } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useLayoutEffect, useRef, type ReactNode } from "react";
+import { useId, useLayoutEffect, useRef, type KeyboardEvent, type ReactNode } from "react";
 
 import { useDraftStore } from "../../stores/draftStore";
 import type { PoolSortMode } from "../../stores/draftStore";
@@ -127,6 +127,9 @@ function groupsForSort(sort: DraftBoardSort, groups: DraftPoolGroups): readonly 
   }
 }
 
+/** The phone builder's two zone tabs, Pool first. */
+const BUILDER_TABS = ["sideboard", "deck"] as const;
+
 function ControlledPoolPanel({
   value,
   onCardHover,
@@ -137,9 +140,10 @@ function ControlledPoolPanel({
   const { t } = useTranslation("draft");
   const panelRef = useRef<HTMLElement>(null);
   const pendingFocus = useRef(false);
+  const tabsId = useId();
   useLayoutEffect(() => {
     if (!pendingFocus.current) return;
-    panelRef.current?.querySelector<HTMLButtonElement>('button[aria-pressed="true"][data-pool-tab]')?.focus();
+    panelRef.current?.querySelector<HTMLButtonElement>('button[aria-selected="true"][data-pool-tab]')?.focus();
     pendingFocus.current = false;
   });
   const effectiveSort = resolveAvailableBoardSort(
@@ -177,6 +181,18 @@ function ControlledPoolPanel({
   const sortButtonClass = (sort: DraftBoardSort, compactTouchTarget = false) => (
     `${compactTouchTarget ? "min-h-11" : "min-h-8"} px-2 text-xs ${effectiveSort === sort ? "bg-white/15 text-white" : "text-white/50"}`
   );
+
+  // APG tablist with automatic activation: Left/Right move selection and
+  // focus together, wrapping at either end.
+  const handleTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number;
+    if (event.key === "ArrowRight") next = (index + 1) % BUILDER_TABS.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + BUILDER_TABS.length) % BUILDER_TABS.length;
+    else return;
+    event.preventDefault();
+    pendingFocus.current = true;
+    value.onFilterChange(BUILDER_TABS[next]);
+  };
 
   const activate = (instanceId: string) => {
     const next = activateWorkspaceInstance(
@@ -303,22 +319,65 @@ function ControlledPoolPanel({
   return (
     <section ref={panelRef} className="flex h-full min-h-0 flex-col overflow-hidden" aria-label={t("workspace.pool.label")}>
       {value.builderCompact && !value.builderTabs && sortControls}
-      <div role="group" aria-label={t("workspace.pool.filterLabel")} className={`grid border-b border-white/10 ${value.builderTabs ? "grid-cols-2" : "grid-cols-3"}`}>
-        {(value.builderTabs ? (["sideboard", "deck"] as const) : (["combined", "deck", "sideboard"] as const)).map((filter) => (
-          <button
-            key={filter}
-            data-pool-tab={value.builderTabs ? filter : undefined}
-            type="button"
-            aria-pressed={value.filter === filter}
-            onClick={() => value.onFilterChange(filter)}
-            className={`min-h-10 px-2 text-xs ${value.filter === filter ? "bg-amber-300 text-black" : "text-white/70"}`}
-          >
-            {t(`workspace.pool.filter.${filter}`, { count: countFor(filter) })}
-          </button>
-        ))}
-      </div>
+      {value.builderTabs ? (
+        <div role="tablist" aria-label={t("workspace.pool.filterLabel")} className="grid grid-cols-2 border-b border-white/10">
+          {BUILDER_TABS.map((filter, index) => {
+            const selected = value.filter === filter;
+            return (
+              <button
+                key={filter}
+                id={`${tabsId}-tab-${filter}`}
+                data-pool-tab={filter}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls={`${tabsId}-panel-${filter}`}
+                // Roving tabindex: only the selected tab is in the tab sequence.
+                tabIndex={selected ? 0 : -1}
+                onClick={() => value.onFilterChange(filter)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
+                className={`min-h-10 px-2 text-xs ${selected ? "bg-amber-300 text-black" : "text-white/70"}`}
+              >
+                {t(`workspace.pool.filter.${filter}`, { count: countFor(filter) })}
+              </button>
+            );
+          })}
+        </div>
+      ) : (
+        <div role="group" aria-label={t("workspace.pool.filterLabel")} className="grid grid-cols-3 border-b border-white/10">
+          {(["combined", "deck", "sideboard"] as const).map((filter) => (
+            <button
+              key={filter}
+              type="button"
+              aria-pressed={value.filter === filter}
+              onClick={() => value.onFilterChange(filter)}
+              className={`min-h-10 px-2 text-xs ${value.filter === filter ? "bg-amber-300 text-black" : "text-white/70"}`}
+            >
+              {t(`workspace.pool.filter.${filter}`, { count: countFor(filter) })}
+            </button>
+          ))}
+        </div>
+      )}
       {(!value.builderCompact || value.builderTabs) && sortControls}
-      <div className="min-h-0 flex-1 overflow-y-auto p-2">
+      {value.builderTabs && BUILDER_TABS.filter((filter) => filter !== value.filter).map((filter) => (
+        // The inactive tab's panel exists for its tab to control, but mounts no
+        // cards: only the selected panel renders its zone.
+        <div
+          key={filter}
+          id={`${tabsId}-panel-${filter}`}
+          role="tabpanel"
+          aria-labelledby={`${tabsId}-tab-${filter}`}
+          hidden
+        />
+      ))}
+      <div
+        className="min-h-0 flex-1 overflow-y-auto p-2"
+        {...(value.builderTabs && (value.filter === "deck" || value.filter === "sideboard") ? {
+          id: `${tabsId}-panel-${value.filter}`,
+          role: "tabpanel",
+          "aria-labelledby": `${tabsId}-tab-${value.filter}`,
+        } : {})}
+      >
         {renderedGroups.map((group) => (
           <section key={group.key} className="mb-3">
             <h3 className="mb-1 text-xs font-semibold uppercase text-white/45">

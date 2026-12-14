@@ -9,6 +9,12 @@ import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import type { TransportConnection } from "../../network/transport";
 
 import { draftFirstContactV34 } from "./fixtures/draftFirstContactV34";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 function capturedFrame(name: keyof typeof draftFirstContactV34): Uint8Array {
   return Uint8Array.from(Buffer.from(draftFirstContactV34[name], "base64"));

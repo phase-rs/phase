@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 
-import type { DraftCardInstance, DraftPoolGroups, GrantableCommanderFiller } from "../../../adapter/draft-adapter";
+import type { DraftCardInstance, DraftPoolGroups } from "../../../adapter/draft-adapter";
 import { HoverCardPreview } from "../../card/HoverCardPreview";
 import { CardPoolColumn } from "./CardPoolColumn";
 import { DraftWorkspaceToolbar } from "./DraftWorkspaceToolbar";
@@ -37,7 +37,8 @@ import type { WorkspaceDropPlaceholderTarget, WorkspaceLiftedSource } from "./Wo
 
 export interface CardPoolBoardProps {
   heading?: string;
-  grants?: readonly GrantableCommanderFiller[] | null;
+  /** The engine's Deck-only virtual copies; a move never sends one to the Pool. */
+  deckOnlyIds: ReadonlySet<string>;
   crossZoneDirection?: "horizontal" | "vertical";
   focusInstanceId?: string;
   onCrossZoneFocus?(zone: DraftZone, instanceId: string): void;
@@ -135,7 +136,7 @@ function crossRowCard(
 
 export function CardPoolBoard({
   heading,
-  grants,
+  deckOnlyIds,
   crossZoneDirection = "vertical",
   focusInstanceId,
   onCrossZoneFocus,
@@ -270,7 +271,7 @@ export function CardPoolBoard({
       allPreferences,
       card.instanceId,
       target,
-      grants,
+      deckOnlyIds,
     );
     if (next === workspace || onWorkspaceChange(next) === false) return false;
     if (target.zone === zone) pendingCardFocus.current = card.key;

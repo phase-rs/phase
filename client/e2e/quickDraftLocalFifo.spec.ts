@@ -318,8 +318,15 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
   await page.getByRole("button", { name: "Start Draft", exact: true }).click();
   await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
 
+  // The exact copies this test drafts for their finishes, read live at the pick.
+  const draftedFoils: string[] = [];
   const selectSlot = async (slot: number) => {
-    await page.locator(`[data-instance-id$="-${slot}"] [data-pack-card-activation]`).first().click();
+    const copy = page.locator(`[data-instance-id$="-${slot}"]`)
+      .filter({ has: page.locator("[data-pack-card-activation]") }).first();
+    const id = await copy.getAttribute("data-instance-id");
+    if (id === null) throw new Error(`Pack slot ${slot} carries no instance id`);
+    if (!draftedFoils.includes(id)) draftedFoils.push(id);
+    await copy.locator("[data-pack-card-activation]").first().click();
     await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
   };
   await expect(position(page, "Pack 1 Pick 1")).toBeVisible();
@@ -333,8 +340,43 @@ test("launches, resumes, and rebuilds the frozen Quick Draft printing rows", asy
     else await pickFirstCard(page);
   }
 
+  // Picks open in the Pool: move exactly the drafted foil copies into the Deck
+  // through their real Pool cards, and see each land there by identity.
+  expect(draftedFoils).toHaveLength(3);
+  const builder = page.locator('[data-responsive-builder-layout="desktop"]');
+  const pool = builder.locator('[data-zone="sideboard"]');
+  const deck = builder.locator('[data-zone="deck"]');
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  for (const id of draftedFoils) {
+    // This run shows no owner printings, so the finish is read from the frozen
+    // printing rows below rather than from a card face.
+    const activation = pool.locator(`[data-instance-id="${id}"] > button`);
+    await activation.scrollIntoViewIfNeeded();
+    // Park the mouse off the board: a hovered stack card lifts above its
+    // neighbours and would cover the copy being addressed.
+    await page.mouse.move(0, 0);
+    // The first point of the card the stack leaves exposed to hit testing.
+    const point = await activation.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const top = Math.max(0, rect.top);
+      const bottom = Math.min(window.innerHeight, rect.bottom);
+      for (let y = top + 2; y < bottom; y += 3) {
+        for (const x of [rect.left + 12, rect.left + rect.width / 2, rect.right - 12]) {
+          if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+        }
+      }
+      return null;
+    });
+    if (point === null) throw new Error(`Pool copy ${id} exposes no clickable area`);
+    await page.mouse.click(point.x, point.y);
+    await expect(deck.locator(`[data-instance-id="${id}"]`)).toHaveCount(1);
+    await expect(pool.locator(`[data-instance-id="${id}"]`)).toHaveCount(0);
+  }
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(3);
+
   await page.getByRole("button", { name: "Add Lands", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Add Lands" });
+  await expect(dialog.getByRole("button", { name: "Add Forest", exact: true })).toBeEnabled();
   await dialog.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button) => {
     for (let copy = 0; copy < 40; copy++) (button as HTMLButtonElement).click();
   });

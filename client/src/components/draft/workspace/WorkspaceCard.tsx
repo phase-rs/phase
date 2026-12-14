@@ -133,7 +133,10 @@ export function WorkspaceCard({
 
   return (
     <div
-      className={`relative min-w-0 ${hoverRevealed ? "z-10" : ""} ${liftedPresentation === "ghost" ? "opacity-35" : liftedPresentation === "hidden" ? "opacity-0" : ""}`}
+      // While hidden for a landing the card keeps its slot's geometry (the
+      // workspace measures it), but it takes no pointer input anywhere in its
+      // subtree: a click there reaches whatever is beneath, never this card.
+      className={`relative min-w-0 ${hoverRevealed ? "z-10" : ""} ${liftedPresentation === "ghost" ? "opacity-35" : liftedPresentation === "hidden" ? "pointer-events-none opacity-0 [&_*]:pointer-events-none!" : ""}`}
       style={stackStyle ?? { marginTop: stackIndex === 0 ? undefined : "-123.3442622951%" }}
       data-instance-id={card.instanceId}
       data-lifted-source={liftedPresentation}

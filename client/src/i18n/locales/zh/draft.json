@@ -229,6 +229,8 @@
     "setCompanion": "设为行侣",
     "compatibilityPending": "正在检查套牌兼容性…",
     "compatibilityUnavailable": "套牌兼容性当前不可用 — 请在提交前重试。",
+    "statisticsPending": "正在读取套牌统计…",
+    "statisticsUnavailable": "套牌统计暂时不可用 — 部分卡牌无法识别。",
     "count": "数量",
     "countInCost": "费用中的数量",
     "deckStats": "套牌统计",

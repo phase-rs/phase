@@ -142,6 +142,8 @@ async function drag(page: Page, source: Locator, target: Locator) {
 async function addForests(page: Page, count: number) {
   await page.getByRole("button", { name: /^(Add Lands|Lands)$/ }).click();
   const picker = page.getByRole("dialog", { name: "Add Lands" });
+  // Each row increments once the engine has classified the authorized additions.
+  await expect(picker.getByRole("button", { name: "Add Forest", exact: true })).toBeEnabled();
   await picker.getByRole("button", { name: "Add Forest", exact: true }).evaluate((button, n) => {
     for (let i = 0; i < n; i += 1) (button as HTMLButtonElement).click();
   }, count);
@@ -212,11 +214,66 @@ test("Sealed desktop drag holds the card under the mouse and lands that exact co
   await expect(deck.locator(`[data-drop-placeholder="${id}"]`)).toBeVisible();
   await page.mouse.up();
 
+  // While the lifted copy lands, the dropped card holds its slot invisibly and
+  // takes no pointer input: a point over its exposed area hits what is beneath.
+  const landing = await page.evaluate((instanceId) => new Promise<{ sawHidden: boolean; hitHidden: boolean }>((resolve) => {
+    const started = performance.now();
+    const probe = () => {
+      const hidden = document.querySelector<HTMLElement>(
+        `[data-zone="deck"] [data-instance-id="${instanceId}"][data-lifted-source="hidden"]`,
+      );
+      if (hidden !== null) {
+        const rect = hidden.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + 6);
+        resolve({ sawHidden: true, hitHidden: hit !== null && hidden.contains(hit) });
+        return;
+      }
+      if (performance.now() - started > 2000) resolve({ sawHidden: false, hitHidden: false });
+      else requestAnimationFrame(probe);
+    };
+    probe();
+  }), id);
+  expect(landing.sawHidden, "the drop reached its landing presentation").toBe(true);
+  expect(landing.hitHidden, "the hidden landed card is outside the hit path").toBe(false);
+
   await expect(page.locator("[data-drag-projection]")).toHaveCount(0);
   await expect(deck.locator(exact)).toBeVisible();
+  // Revealed, the same exposed point reaches the card again.
+  expect(await deck.locator(exact).evaluate((card) => {
+    const rect = card.getBoundingClientRect();
+    return card.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 6));
+  })).toBe(true);
   await expect(deck.locator(exact)).not.toHaveAttribute("data-lifted-source");
   await expect(pool.locator(exact)).toHaveCount(0);
   await expect(page.locator("[data-drop-placeholder]")).toHaveCount(0);
+});
+
+// R3 / R10 through the real draft WASM: the status, curve and Deck Stats all
+// read the engine's one classification of the projected Deck -- virtual basics
+// and the drafted nonbasic land alike.
+test("Sealed Deck Stats and status agree on the engine's land and spell counts", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await startBuilder(page, "Sealed", "mouse");
+  const pool = page.locator('[data-workspace-composition="pool-first"] [data-zone="sideboard"]');
+  const deck = page.locator('[data-workspace-composition="pool-first"] [data-zone="deck"]');
+  const move = async (name: string) => {
+    const copy = pool.locator("[data-instance-id]").filter({ has: page.getByRole("img", { name, exact: true }) }).first();
+    const copyId = await copy.getAttribute("data-instance-id");
+    await copy.locator("button").first().click({ position: { x: 12, y: 6 } });
+    await expect(deck.locator(`[data-instance-id="${copyId}"]`)).toBeVisible();
+  };
+  await move(NONBASIC);
+  await move(SPELLS[0]);
+  await addForests(page, 2);
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(4);
+  await expect(page.locator("[data-deck-status]")).toContainText("1 spell + 3 lands");
+  await page.getByRole("button", { name: "Deck Stats", exact: true }).click();
+  const stats = page.getByRole("dialog", { name: "Deck Stats" });
+  const row = (label: string) => stats.getByRole("row").filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
+  await expect(row("Land")).toContainText("3");
+  await expect(row("Basic Land")).toContainText("2");
+  await expect(row("Creature")).toContainText("1");
+  await expect(stats.getByRole("meter", { name: "Mana value 0" })).toHaveAttribute("aria-valuenow", "1");
 });
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {
@@ -286,7 +343,7 @@ for (const mode of ["Sealed", "Quick Draft"] as const) {
       const poolTab = page.locator('[data-pool-tab="sideboard"]');
       const deckTab = page.locator('[data-pool-tab="deck"]');
       const dock = page.locator("[data-mobile-builder-submit-dock]");
-      await expect(poolTab).toHaveAttribute("aria-pressed", "true");
+      await expect(poolTab).toHaveAttribute("aria-selected", "true");
       await expect(deckTab).toHaveText("Deck (0)");
       const addLand = page.getByRole("button", { name: `Move ${NONBASIC} to Deck`, exact: true }).first();
       const id = await addLand.locator("..").getAttribute("data-instance-id");

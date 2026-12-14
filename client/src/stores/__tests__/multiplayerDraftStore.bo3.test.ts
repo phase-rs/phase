@@ -13,6 +13,12 @@ const mocks = vi.hoisted(() => ({
   loadCommands: vi.fn(async () => []),
 }));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them.
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
   DraftPodHostAdapter: vi.fn().mockImplementation(function () {
     return {

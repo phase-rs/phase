@@ -337,6 +337,32 @@ impl CardDatabase {
     pub(crate) fn off_stack_mana_costs_for_face(&self, face: &CardFace) -> Vec<ManaCost> {
         self.off_stack_mana_costs(FaceHeaderView::of_face(face))
     }
+
+    /// CR 709.4c + CR 205.2b: the off-stack type line of the whole card `face`
+    /// belongs to. A split card "has each card type specified on either of its
+    /// halves", so this is the union, in face order and without duplicates, of
+    /// both halves' supertypes, card types and subtypes; every other layout
+    /// keeps the selected face's own type line. Routed through the same
+    /// `off_stack_headers` authority as the off-stack mana value and costs, so
+    /// layout is read from the database, never inferred from a `//` in a name.
+    pub fn off_stack_card_type_for_face(&self, face: &CardFace) -> CardType {
+        let mut card_type = CardType::default();
+        for header in self.off_stack_headers(FaceHeaderView::of_face(face)) {
+            push_missing(&mut card_type.supertypes, &header.card_type.supertypes);
+            push_missing(&mut card_type.core_types, &header.card_type.core_types);
+            push_missing(&mut card_type.subtypes, &header.card_type.subtypes);
+        }
+        card_type
+    }
+}
+
+/// Append each of `items` that `into` does not already hold, keeping first-seen order.
+fn push_missing<T: Clone + PartialEq>(into: &mut Vec<T>, items: &[T]) {
+    for item in items {
+        if !into.contains(item) {
+            into.push(item.clone());
+        }
+    }
 }
 
 /// A card's colors per CR 105.2: the colors of its mana-cost symbols, plus any
@@ -400,6 +426,7 @@ fn color_letter(color: ManaColor) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::card_type::CoreType;
     use serde_json::{json, Value};
 
     /// Build one export entry. `shards`/`generic` form the mana cost (shard and
@@ -877,6 +904,81 @@ mod tests {
             });
             assert_eq!(res.results.len(), 1, "single-face search '{face}' matches");
         }
+    }
+
+    /// One face of a multiface card: the shared oracle id plus the export's
+    /// `layout` discriminant tell the database which faces belong together.
+    fn layout_face(
+        name: &str,
+        oracle_id: &str,
+        shards: &[&str],
+        generic: u32,
+        core_type: &str,
+        layout: &str,
+    ) -> Value {
+        let mut face = card(
+            name,
+            oracle_id,
+            shards,
+            generic,
+            core_type,
+            &[],
+            "",
+            json!({}),
+            &[],
+        );
+        face["layout"] = json!(layout);
+        face
+    }
+
+    /// CR 709.4c: Said // Done (Said {2}{U} Sorcery, Done {3}{U} Instant, MTGJSON
+    /// AtomicCards layout "split") has both halves' card types off the stack,
+    /// whichever half's face the lookup selected.
+    #[test]
+    fn off_stack_card_type_unions_both_split_halves() {
+        let db = db_from(&[
+            (
+                "said",
+                layout_face("Said", "o-said-done", &["Blue"], 2, "Sorcery", "split"),
+            ),
+            (
+                "done",
+                layout_face("Done", "o-said-done", &["Blue"], 3, "Instant", "split"),
+            ),
+        ]);
+        for name in ["Said", "Done", "Said // Done"] {
+            let face = db.get_face_by_name(name).expect("a split half resolves");
+            let mut core_types = db.off_stack_card_type_for_face(face).core_types;
+            core_types.sort();
+            assert_eq!(
+                core_types,
+                vec![CoreType::Instant, CoreType::Sorcery],
+                "{name} carries both halves' card types"
+            );
+        }
+    }
+
+    /// Only a Split layout unions its faces: a transforming card keeps the
+    /// selected face's own type line even though both faces share an oracle id.
+    #[test]
+    fn off_stack_card_type_keeps_the_face_for_non_split_multiface_cards() {
+        let db = db_from(&[
+            (
+                "front",
+                layout_face("Front", "o-front-back", &[], 2, "Creature", "transform"),
+            ),
+            (
+                "back",
+                layout_face("Back", "o-front-back", &[], 0, "Land", "transform"),
+            ),
+        ]);
+        let front = db
+            .get_face_by_name("Front")
+            .expect("the front face resolves");
+        assert_eq!(
+            db.off_stack_card_type_for_face(front).core_types,
+            vec![CoreType::Creature]
+        );
     }
 
     #[test]

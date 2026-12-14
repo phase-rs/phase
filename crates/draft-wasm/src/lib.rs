@@ -1276,6 +1276,79 @@ fn companion_backed_inner(
     )
 }
 
+/// The deck workspace's addition capabilities and the repair a saved workspace
+/// needs (`draft_core::workspace::resolve_workspace_policy`). Stateless and
+/// database-free, so every route -- local, P2P host and guest, native server --
+/// asks it synchronously on its own view and workspace.
+#[wasm_bindgen]
+pub fn resolve_workspace_policy(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_policy_inner(request_json)
+        .map(|policy| to_js(&policy))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `resolve_workspace_policy`.
+fn workspace_policy_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspacePolicy, String> {
+    let request: draft_core::workspace::DraftWorkspacePolicyRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace policy request: {error}"))?;
+    Ok(draft_core::workspace::resolve_workspace_policy(&request))
+}
+
+/// The exact virtual-addition edit that applies a suggestion through the
+/// workspace policy (`draft_core::workspace::plan_workspace_suggestion`).
+/// Stateless and database-free.
+#[wasm_bindgen]
+pub fn plan_workspace_suggestion(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_suggestion_inner(request_json)
+        .map(|plan| to_js(&plan))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `plan_workspace_suggestion`.
+fn workspace_suggestion_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspaceSuggestionPlan, String> {
+    let request: draft_core::workspace::DraftWorkspaceSuggestionRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace suggestion request: {error}"))?;
+    Ok(draft_core::workspace::plan_workspace_suggestion(&request))
+}
+
+/// Whether a card database is installed. The workspace analysis needs one; a
+/// caller loads `card-data.json` first when this is false.
+#[wasm_bindgen]
+pub fn card_database_loaded() -> bool {
+    CARD_DB.with(|cell| cell.borrow().is_some())
+}
+
+/// The engine's classification and statistics for a workspace's Deck
+/// (`draft_core::workspace::analyze_workspace_deck`), read against the
+/// installed card database. Stateless with respect to any draft session.
+#[wasm_bindgen]
+pub fn analyze_workspace_deck(request_json: &str) -> Result<JsValue, JsValue> {
+    workspace_analysis_inner(request_json)
+        .map(|analysis| to_js(&analysis))
+        .map_err(|error| JsValue::from_str(&error))
+}
+
+/// Native-testable core for `analyze_workspace_deck`.
+fn workspace_analysis_inner(
+    request_json: &str,
+) -> Result<draft_core::workspace::DraftWorkspaceDeckAnalysis, String> {
+    let request: draft_core::workspace::DraftWorkspaceDeckRequest =
+        serde_json::from_str(request_json)
+            .map_err(|error| format!("Failed to parse workspace deck request: {error}"))?;
+    CARD_DB.with(|cell| {
+        cell.borrow()
+            .as_ref()
+            .map(|db| draft_core::workspace::analyze_workspace_deck(db, &request))
+            .ok_or_else(|| "Card database is not loaded".to_string())
+    })
+}
+
 /// The complete engine-owned filter option lists for a pool, computed from
 /// the instances alone (review round 5): the stateless path a display uses
 /// when its delivered view predates the option fields, so legacy controls
@@ -11418,5 +11491,131 @@ mod local_fifo_runtime_tests {
         );
         assert_eq!(local_fifo_view_inner(a).unwrap_err(), STALE_LOCAL_OWNER);
         reset();
+    }
+}
+
+#[cfg(test)]
+mod workspace_bridge_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The mixed-grant seat view's inputs as the client sends them: a drafted
+    /// physical Piper never reaches the policy, only the virtual copies do.
+    #[test]
+    fn the_policy_bridge_round_trips_the_mixed_grant_repair() {
+        let request = json!({
+            "addable_cards": ["Plains", "Island", "Swamp", "Mountain", "Forest"],
+            "grantable_commander_fillers": [
+                { "card_name": "The Prismatic Piper", "max_copies": 2 },
+                { "card_name": "Faceless One", "max_copies": 2 }
+            ],
+            "virtual_copies": [
+                { "instance_id": "kept", "name": "The Prismatic Piper", "zone": "deck" },
+                { "instance_id": "displaced", "name": "The Prismatic Piper", "zone": "pool" },
+                { "instance_id": "faceless-kept", "name": "Faceless One", "zone": "deck" }
+            ]
+        });
+        let policy = workspace_policy_inner(&request.to_string()).expect("a well-formed request");
+        let response = serde_json::to_value(policy).unwrap();
+        assert_eq!(response["remove_virtual_ids"], json!(["displaced"]));
+        assert_eq!(
+            response["virtual_deck_only_ids"],
+            json!(["kept", "faceless-kept"])
+        );
+        assert_eq!(response["remaining_materialization"], json!(998));
+        assert_eq!(
+            response["addable"][5],
+            json!({ "name": "The Prismatic Piper", "remaining": 1 })
+        );
+        assert_eq!(
+            response["addable"][6],
+            json!({ "name": "Faceless One", "remaining": 1 })
+        );
+    }
+
+    #[test]
+    fn the_bridges_refuse_malformed_requests() {
+        assert!(workspace_policy_inner("{\"virtual_copies\": 3}").is_err());
+        assert!(
+            workspace_suggestion_inner("{}").is_err(),
+            "mode is required"
+        );
+        assert!(workspace_analysis_inner("[]").is_err());
+    }
+
+    #[test]
+    fn the_suggestion_bridge_drops_unauthorized_names() {
+        let request = json!({
+            "policy": {
+                "addable_cards": ["Island", "Academy Ruins"],
+                "virtual_copies": [
+                    { "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }
+                ]
+            },
+            "mode": "AutoLands",
+            "requested": { "Plains": 7, "Island": 9 }
+        });
+        let plan = workspace_suggestion_inner(&request.to_string()).expect("well-formed");
+        assert_eq!(
+            serde_json::to_value(plan).unwrap(),
+            json!({ "remove_virtual_ids": [], "additions": [{ "name": "Island", "count": 9 }] })
+        );
+    }
+
+    #[test]
+    fn the_analysis_bridge_needs_and_reads_the_installed_database() {
+        CARD_DB.with(|cell| *cell.borrow_mut() = None);
+        assert!(!card_database_loaded());
+        let request = json!({
+            "physical_deck": [{
+                "instance_id": "wastes", "name": "Wastes", "set_code": "OGW",
+                "collector_number": "183", "rarity": "common"
+            }],
+            "virtual_deck": [{ "instance_id": "ruins", "name": "Academy Ruins", "zone": "deck" }],
+            "virtual_pool": [],
+            "authorized_addition_names": ["Academy Ruins"]
+        })
+        .to_string();
+        assert_eq!(
+            workspace_analysis_inner(&request).unwrap_err(),
+            "Card database is not loaded"
+        );
+
+        let card = |name: &str, supertypes: &[&str]| {
+            json!({
+                "name": name, "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": supertypes, "core_types": ["Land"], "subtypes": [] },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [],
+                "replacements": [], "color_override": null, "color_identity": [],
+                "scryfall_oracle_id": format!("o-{name}")
+            })
+        };
+        let export = json!({
+            "wastes": card("Wastes", &["Basic"]),
+            "academy ruins": card("Academy Ruins", &["Legendary"]),
+        });
+        install_card_database(export.to_string().into_bytes()).expect("a well-formed export");
+        assert!(card_database_loaded());
+        let analysis =
+            serde_json::to_value(workspace_analysis_inner(&request).expect("loaded")).unwrap();
+        assert_eq!(analysis["total"], json!(2));
+        assert_eq!(analysis["basic_land_ids"], json!(["wastes"]));
+        assert_eq!(analysis["removable_virtual_ids"], json!(["ruins"]));
+        assert_eq!(analysis["statistics"]["lands"], json!(2));
+        assert_eq!(analysis["statistics"]["basic_lands"], json!(1));
+        assert_eq!(
+            analysis["statistics"]["curve"],
+            json!([0, 0, 0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            analysis["additions"],
+            json!([{
+                "name": "Academy Ruins",
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Land"], "subtypes": [] },
+                "basic_land": false, "land": true, "snow": false
+            }])
+        );
     }
 }

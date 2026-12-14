@@ -6,6 +6,7 @@ import { projectWorkspacePartition } from "../../components/draft/workspace/work
  * adapters are mocked — this layer tests the Zustand projection.
  */
 
+import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,6 +84,24 @@ const submissionIo = vi.hoisted(() => ({
 }));
 const hostRoomFull = vi.hoisted(() => vi.fn(() => true));
 
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+// A test may hand back a controlled policy answer instead (`workspacePolicyCourier`).
+const workspacePolicyCourier = vi.hoisted(() => ({
+  answer: null as null | ((request: import("../../adapter/draft-adapter").DraftWorkspacePolicyRequest) => unknown),
+  requests: [] as unknown[],
+}));
+vi.mock("../../adapter/draft-adapter", async (importOriginal) => {
+  const fake = (await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports;
+  return {
+    ...await importOriginal<typeof import("../../adapter/draft-adapter")>(),
+    ...fake,
+    resolveWorkspacePolicy: (request: import("../../adapter/draft-adapter").DraftWorkspacePolicyRequest) => {
+      workspacePolicyCourier.requests.push(request);
+      return workspacePolicyCourier.answer?.(request) ?? fake.resolveWorkspacePolicy(request);
+    },
+  };
+});
 vi.mock("../../services/scryfall", async (importOriginal) => ({
   ...await importOriginal<typeof Scryfall>(),
   getCardPrintings: submissionIo.printings,
@@ -3893,9 +3912,143 @@ describe("multiplayerDraftStore", () => {
       expect(mockHostAdapter.suggestLands).toHaveBeenCalledOnce();
       expect(mockHostAdapter.updateWorkspace).toHaveBeenCalledOnce();
       expect(workspace.placements.spell?.zone).toBe("deck");
+      // The unchanged Island keeps its identity; the custom addition stays;
+      // only the new Mountains are materialized, in name order.
       expect(workspace.virtualBasics.map((basic) => basic.name)).toEqual([
-        "Custom Basin", "Island", "Mountain", "Mountain",
+        "Island", "Custom Basin", "Mountain", "Mountain",
       ]);
+      expect(workspace.virtualBasics[0].instanceId).toBe("island");
+    });
+
+    // R11 seam: a guest's restored legacy workspace is repaired by the
+    // ENGINE's answer -- whatever it names -- and published once.
+    it("publishes the engine's repair of a restored guest workspace exactly once", async () => {
+      workspacePolicyCourier.answer = (request) => ({
+        addable: [],
+        remaining_materialization: 1000 - request.virtual_copies.length,
+        virtual_deck_only_ids: [],
+        // An ordinary Island in the Deck: no client rule would remove it.
+        remove_virtual_ids: ["island"],
+      });
+      try {
+        await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+        const deck = { zone: "deck", row: 0, column: 0, order: 0 } as const;
+        capturedGuestEventHandler!({
+          type: "workspaceRestored",
+          workspaceState: {
+            schemaVersion: 1,
+            placements: { spell: deck, island: { ...deck, order: 1 }, kept: { ...deck, order: 2 } },
+            virtualBasics: [{ instanceId: "island", name: "Island" }, { instanceId: "kept", name: "Plains" }],
+          },
+        });
+        mockGuestAdapter.updateWorkspace.mockClear();
+        workspacePolicyCourier.requests.length = 0;
+        const deckbuilding = { ...mockView("Deckbuilding"), pool: [card("spell", "Spell")] };
+        capturedGuestEventHandler!({ type: "viewUpdated", view: deckbuilding });
+
+        expect(workspacePolicyCourier.requests[0]).toMatchObject({
+          virtual_copies: [
+            { instance_id: "island", name: "Island", zone: "deck" },
+            { instance_id: "kept", name: "Plains", zone: "deck" },
+          ],
+        });
+        const workspace = useMultiplayerDraftStore.getState().workspaceState!;
+        expect(workspace.virtualBasics).toEqual([{ instanceId: "kept", name: "Plains" }]);
+        expect(workspace.placements).not.toHaveProperty("island");
+        expect(workspace.placements.spell.zone).toBe("deck");
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledWith(workspace);
+
+        // The same view again finds nothing to repair: no echo publication.
+        workspacePolicyCourier.answer = null;
+        capturedGuestEventHandler!({ type: "viewUpdated", view: { ...deckbuilding } });
+        expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+      } finally {
+        workspacePolicyCourier.answer = null;
+      }
+    });
+
+    // R4: a CustomOnly cube authorizes Island, not Plains; the guest's and the
+    // host's suggestions install only authorized names, keeping custom copies.
+    it.each(["host", "guest"] as const)("drops unauthorized suggested names as the %s", async (role) => {
+      if (role === "host") {
+        await useMultiplayerDraftStore.getState().hostDraft({
+          poolInput: { type: "Set", data: { set_pool_json: "{}" } },
+          kind: "Premier",
+          podSize: 8,
+          hostDisplayName: "Host",
+          tournamentFormat: "Swiss",
+          podPolicy: "Competitive",
+        });
+      } else {
+        await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+      }
+      const handler = role === "host" ? capturedHostEventHandler! : capturedGuestEventHandler!;
+      const adapter = role === "host" ? mockHostAdapter : mockGuestAdapter;
+      handler({
+        type: "workspaceRestored",
+        workspaceState: {
+          schemaVersion: 1,
+          placements: { ruins: { zone: "deck", row: 0, column: 0, order: 0 } },
+          virtualBasics: [{ instanceId: "ruins", name: "Academy Ruins" }],
+        },
+      });
+      handler({ type: "viewUpdated", view: { ...mockView("Deckbuilding"), addable_cards: ["Island", "Academy Ruins"] } });
+      adapter.updateWorkspace.mockClear();
+      adapter.suggestLands.mockResolvedValueOnce({ Plains: 7, Island: 9 });
+
+      await useMultiplayerDraftStore.getState().autoSuggestLands();
+
+      const names = useMultiplayerDraftStore.getState().workspaceState!.virtualBasics.map(({ name }) => name);
+      expect(adapter.suggestLands).toHaveBeenCalledOnce();
+      expect(names).not.toContain("Plains");
+      expect(names.filter((name) => name === "Island")).toHaveLength(9);
+      expect(names).toContain("Academy Ruins");
+      expect(adapter.updateWorkspace).toHaveBeenCalledOnce();
+      const published = (adapter.updateWorkspace.mock.calls as unknown as [DraftWorkspaceState][])[0][0];
+      expect(published.virtualBasics.map(({ name }) => name)).not.toContain("Plains");
+    });
+
+    // R9: the exact-cap replacement is read on the repaired workspace and
+    // published with the repair, once.
+    it("publishes a grant replacement together with the repair it needed", async () => {
+      const piper = "The Prismatic Piper";
+      await useMultiplayerDraftStore.getState().joinDraft({ kind: "new", roomCode: "ABCDE", displayName: "Guest" });
+      capturedGuestEventHandler!({ type: "workspaceRestored", workspaceState: null });
+      const grantView = {
+        ...mockView("Deckbuilding"),
+        kind: "CommanderDraft" as const,
+        pool: [card("drafted", piper)],
+        grantable_commander_fillers: [{ card_name: piper, max_copies: 2 }],
+      };
+      capturedGuestEventHandler!({ type: "viewUpdated", view: grantView });
+      // An unreconciled snapshot, as a legacy store state would hold.
+      useMultiplayerDraftStore.setState({
+        workspaceState: {
+          schemaVersion: 1,
+          placements: {
+            drafted: { zone: "sideboard", row: 0, column: 0, order: 0 },
+            kept: { zone: "deck", row: 0, column: 0, order: 0 },
+            displaced: { zone: "sideboard", row: 0, column: 0, order: 1 },
+          },
+          virtualBasics: [{ instanceId: "kept", name: piper }, { instanceId: "displaced", name: piper }],
+        },
+      });
+      mockGuestAdapter.updateWorkspace.mockClear();
+
+      useMultiplayerDraftStore.getState().addBasicLand(piper);
+
+      const workspace = useMultiplayerDraftStore.getState().workspaceState!;
+      const ids = workspace.virtualBasics.map(({ instanceId }) => instanceId);
+      expect(ids).toHaveLength(2);
+      expect(ids[0]).toBe("kept");
+      expect(ids).not.toContain("displaced");
+      expect(workspace.placements).not.toHaveProperty("displaced");
+      expect(workspace.placements.drafted.zone).toBe("sideboard");
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledWith(workspace);
+      useMultiplayerDraftStore.getState().addBasicLand(piper);
+      expect(mockGuestAdapter.updateWorkspace).toHaveBeenCalledOnce();
     });
 
     it("routes an Auto Lands request through the guest adapter", async () => {

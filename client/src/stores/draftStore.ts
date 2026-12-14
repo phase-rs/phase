@@ -11,6 +11,7 @@ import {
   draftViewPresentation,
   draftViewPrompt,
   draftViewSessionId,
+  fetchDraftCardDatabase,
   sameDraftPrompt,
   withDraftEngineOperation,
   type CubeDraftSettings,
@@ -45,25 +46,22 @@ import type { LlmDraftOutcome, LlmProfile } from "../services/llm/types";
 import { draftProfile, useLlmStore } from "./llmStore";
 import { exactAddedIds, poolMultiplicity } from "./draftPickAcknowledgement";
 import {
-  MAX_MATERIALIZED_VIRTUAL_BASICS,
   migrateLegacyWorkspace,
   normalizeVirtualBasicCount,
 } from "../components/draft/workspace/workspaceMigration";
 import {
+  addWorkspaceAddition,
   appendWorkspaceInstanceToResolvedDestination,
+  applyWorkspaceSuggestion,
   createDraftWorkspaceState,
-  makeInteractiveVirtualBasicInstanceId,
   DEFAULT_PHYSICAL_DRAFT_ZONE,
-  canAddWorkspaceCard,
-  hasDisplacedCommanderGrant,
   placeArrivingPoolCards,
-  reconcileWorkspaceState,
+  reconcileDraftWorkspace,
   unplacedPoolIds,
   updateWorkspacePlacement,
 } from "../components/draft/workspace/workspacePlacement";
 import { getArrivingCardBoardPreferences } from "../components/draft/workspace/workspacePreferences";
 import {
-  addVirtualBasic,
   projectDeckNames,
   projectWorkspaceMainDeck,
   projectWorkspaceSubmission,
@@ -578,9 +576,11 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
   // placement call.
   const arriving = unplacedPoolIds(operation.baseWorkspace, operation.authoritativeView.pool)
     .filter((instanceId) => !ownPlacement.includes(instanceId));
+  // The engine's repair (CR 903.13e) applies with structural reconciliation.
+  const reconciled = reconcileDraftWorkspace(operation.baseWorkspace, operation.authoritativeView);
   // Sort hint-less Pool arrivals before applying the request's exact copy order.
   let workspace = placeArrivingPoolCards(
-    reconcileWorkspaceState(operation.baseWorkspace, operation.authoritativeView.pool, operation.authoritativeView.grantable_commander_fillers),
+    reconciled.workspace,
     arriving,
     operation.authoritativeView.pool,
     operation.authoritativeView.pool_groups,
@@ -628,15 +628,9 @@ function installWorkspace(operation: WorkspaceInstallOperation): void {
       ? { interactionGeneration: nextInteractionGeneration(), interactionGenerationCause: promptMoveCause(operation) }
       : {}),
   });
-  const repairedDisplacedGrant = operation.persistence === "skip" && hasDisplacedCommanderGrant(
-    operation.baseWorkspace, operation.authoritativeView.grantable_commander_fillers,
-  );
-  if (operation.persistence === "schedule" || repairedDisplacedGrant) schedulePersistence(0);
-}
-
-async function prepareCardDatabase(): Promise<Uint8Array> {
-  const response = await fetch(__CARD_DATA_URL__);
-  return new Uint8Array(await response.arrayBuffer());
+  // A restored snapshot the engine repaired is persisted even on the skip path,
+  // so the next restore starts from the repaired workspace.
+  if (operation.persistence === "schedule" || reconciled.repairedIds.length > 0) schedulePersistence(0);
 }
 
 /**
@@ -663,7 +657,7 @@ async function startLocalDraft(input: {
     if (lifecycle !== lifecycleGeneration) return;
     await inspectActiveQuickDraftLifecycle("consume");
     if (lifecycle !== lifecycleGeneration) return;
-    const database = await prepareCardDatabase();
+    const database = await fetchDraftCardDatabase();
     const adapter = new DraftAdapter();
     // A FIFO start tells its constructor the drafting the player's LLM
     // settings ask for, read before the lease as a resume reads it.
@@ -1446,33 +1440,6 @@ async function performPickOnce(request: PickRequest): Promise<DraftPickOutcome> 
   }
 }
 
-function replaceDeckVirtualBasics(
-  workspace: DraftWorkspaceState,
-  pool: DraftPlayerView["pool"],
-  counts: Readonly<Record<string, unknown>>,
-  removeSideboard: boolean,
-  preserveCustom: boolean,
-): DraftWorkspaceState {
-  let next = workspace;
-  for (const basic of workspace.virtualBasics) {
-    if (preserveCustom && !BASIC_LAND_NAMES.has(basic.name)) continue;
-    if (removeSideboard || workspace.placements[basic.instanceId]?.zone === "deck") {
-      next = removeVirtualBasic(next, basic.instanceId);
-    }
-  }
-  let remaining = MAX_MATERIALIZED_VIRTUAL_BASICS - next.virtualBasics.length;
-  for (const name of Object.keys(counts).sort()) {
-    const count = Math.min(normalizeVirtualBasicCount(counts[name]), remaining);
-    for (let index = 0; index < count; index += 1) {
-      const instanceId = makeInteractiveVirtualBasicInstanceId(next, pool);
-      next = addVirtualBasic(next, pool, { instanceId, name });
-    }
-    remaining -= count;
-    if (remaining === 0) break;
-  }
-  return next;
-}
-
 function arraysEqual(left: readonly string[], right: readonly string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
 }
@@ -1866,7 +1833,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
     }
     if (!saved) return submitted ? installRunOnly() : unavailable(i18n.t("draft:run.resumeUnavailable"));
     try {
-      const database = await prepareCardDatabase();
+      const database = await fetchDraftCardDatabase();
       const adapter = new DraftAdapter();
       // The engine keeps no LLM drafting across installs: the store declares
       // it, which also runs any bot the saved session left waiting.
@@ -2046,12 +2013,13 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
   addBasicLand: (name) => {
     const state = get();
     if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return;
-    if (!canAddWorkspaceCard(state.workspaceState, state.view, name)) return;
-    const instanceId = makeInteractiveVirtualBasicInstanceId(state.workspaceState, state.view.pool);
+    // The engine's capacity, read on the repaired workspace the addition joins.
+    const workspace = addWorkspaceAddition(state.workspaceState, state.view, name);
+    if (workspace === null) return;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
-      baseWorkspace: addVirtualBasic(state.workspaceState, state.view.pool, { instanceId, name }),
+      baseWorkspace: workspace,
       patch: {},
       persistence: "schedule",
     });
@@ -2113,7 +2081,11 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       });
       if (count > 0) remaining.set(card.name, count - 1);
     }
-    workspace = replaceDeckVirtualBasics(workspace, state.view.pool, result.lands, true, false);
+    const suggested = applyWorkspaceSuggestion(workspace, state.view, "FullDeck", result.lands);
+    if (suggested === null) return;
+    // A suggestion that changes nothing installs nothing, so it retires no Undo.
+    if (suggested === state.workspaceState) return;
+    workspace = suggested;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
@@ -2151,10 +2123,12 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       throw error;
     }
     if (!fresh()) return;
+    const workspace = applyWorkspaceSuggestion(state.workspaceState, state.view, "AutoLands", lands);
+    if (workspace === null || workspace === state.workspaceState) return;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
-      baseWorkspace: replaceDeckVirtualBasics(state.workspaceState, state.view.pool, lands, true, true),
+      baseWorkspace: workspace,
       patch: {},
       persistence: "schedule",
     });

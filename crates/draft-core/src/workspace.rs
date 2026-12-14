@@ -1,0 +1,1276 @@
+//! The Limited deck workspace's engine-owned decisions.
+//!
+//! The deck builder arranges exact pool instances and the *virtual additions*
+//! (basic lands, a cube's custom addable cards, CR 903.13e commander fillers)
+//! a player materializes on top of the pool. Every decision about what those
+//! additions may be -- how many more of a name the event authorizes, which
+//! saved copies the event no longer permits where they sit, how a suggestion
+//! replaces them -- and every fact about what a card IS (its type line, mana
+//! value and mana symbols) is answered here, so the display layer only
+//! projects the identities it holds and applies the identities it is given.
+//!
+//! The operations are stateless: they read the request alone (plus the card
+//! database for [`analyze_workspace_deck`]), never a draft session, so a P2P
+//! guest, a native-server player and a local draft ask them alike.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use engine::database::CardDatabase;
+use engine::game::deck_loading::DeckEntry;
+use engine::game::deck_validation::GrantableCommanderFiller;
+use engine::types::card_type::{CardType, CoreType, Supertype};
+use engine::types::mana::{ManaColor, ManaCost};
+use serde::{Deserialize, Serialize};
+
+use crate::types::DraftCardInstance;
+use crate::validation::{remaining_grant_copies, STANDARD_BASIC_LANDS};
+
+/// The most virtual additions one workspace may materialize. Mirrored by the
+/// client's structural admission of saved and networked workspaces
+/// (`MAX_MATERIALIZED_VIRTUAL_BASICS`); a client test pins the two together.
+pub const MAX_MATERIALIZED_VIRTUAL_ADDITIONS: u32 = 1000;
+
+/// Where a virtual addition sits in the workspace. `Unplaced` is a saved copy
+/// whose placement is missing; the workspace gives it its default (Deck) seat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DraftWorkspaceZone {
+    Deck,
+    /// CR 100.4b: the player's sideboard -- pool cards outside the deck.
+    Pool,
+    Unplaced,
+}
+
+/// One virtual addition the workspace holds, by its workspace identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceVirtualCopy {
+    pub instance_id: String,
+    pub name: String,
+    pub zone: DraftWorkspaceZone,
+}
+
+/// The event's addition authority plus the virtual additions a workspace holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspacePolicyRequest {
+    /// Names the event lets a player add in unlimited quantity (the view's
+    /// `addable_cards`).
+    #[serde(default)]
+    pub addable_cards: Vec<String>,
+    /// CR 903.13e: the commander fillers the event grants, with their caps.
+    #[serde(default)]
+    pub grantable_commander_fillers: Vec<GrantableCommanderFiller>,
+    #[serde(default)]
+    pub virtual_copies: Vec<DraftWorkspaceVirtualCopy>,
+}
+
+/// How many more copies of an authorized name the workspace may add now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceAdditionCapacity {
+    pub name: String,
+    /// Already bounded by `DraftWorkspacePolicy::remaining_materialization`.
+    pub remaining: u32,
+}
+
+/// The workspace's addition capabilities, computed AFTER the repair it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspacePolicy {
+    /// Every authorized name, in authorization order (addable names, then any
+    /// granted name not among them), with its per-name remaining capacity.
+    pub addable: Vec<DraftWorkspaceAdditionCapacity>,
+    /// Virtual additions the workspace may still materialize across all names.
+    /// A batch of additions is bounded by this total and by each name's own
+    /// `remaining`.
+    pub remaining_materialization: u32,
+    /// Retained virtual copies that may sit only in the Deck.
+    pub virtual_deck_only_ids: Vec<String>,
+    /// Saved virtual copies the event does not permit where they sit; the
+    /// workspace removes exactly these (with their placements).
+    pub remove_virtual_ids: Vec<String>,
+}
+
+/// CR 903.13e: the grant naming `name`, if the event grants one. Checked BEFORE
+/// the unlimited `addable_cards`, as submission does, so a name listed by both
+/// authorities keeps its cap.
+fn grant_for<'a>(
+    grants: &'a [GrantableCommanderFiller],
+    name: &str,
+) -> Option<&'a GrantableCommanderFiller> {
+    grants.iter().find(|grant| grant.card_name == name)
+}
+
+/// CR 903.13e: "each player may add up to two cards named The Prismatic Piper
+/// to their card pool, but only if those cards are used as the player's
+/// commander(s)". An ADDED filler exists only to be a commander, and a
+/// commander is a card of the deck, so a virtual filler copy cannot occupy the
+/// Pool: a saved one found there is removed. A drafted twin of the same name
+/// is an ordinary pool card and never reaches this input.
+fn repair_removals(request: &DraftWorkspacePolicyRequest) -> HashSet<&str> {
+    request
+        .virtual_copies
+        .iter()
+        .filter(|copy| {
+            copy.zone == DraftWorkspaceZone::Pool
+                && grant_for(&request.grantable_commander_fillers, &copy.name).is_some()
+        })
+        .map(|copy| copy.instance_id.as_str())
+        .collect()
+}
+
+fn count_u32(count: usize) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// The workspace's addition capabilities and the repair a saved workspace
+/// needs, resolved together so capacity is measured on the repaired workspace.
+pub fn resolve_workspace_policy(request: &DraftWorkspacePolicyRequest) -> DraftWorkspacePolicy {
+    let removed = repair_removals(request);
+    let retained: Vec<&DraftWorkspaceVirtualCopy> = request
+        .virtual_copies
+        .iter()
+        .filter(|copy| !removed.contains(copy.instance_id.as_str()))
+        .collect();
+    let remaining_materialization =
+        MAX_MATERIALIZED_VIRTUAL_ADDITIONS.saturating_sub(count_u32(retained.len()));
+
+    let mut names: Vec<&str> = Vec::new();
+    for name in request.addable_cards.iter().chain(
+        request
+            .grantable_commander_fillers
+            .iter()
+            .map(|grant| &grant.card_name),
+    ) {
+        if !names.contains(&name.as_str()) {
+            names.push(name);
+        }
+    }
+    let addable = names
+        .into_iter()
+        .map(|name| {
+            let per_name = match grant_for(&request.grantable_commander_fillers, name) {
+                Some(grant) => {
+                    let added = count_u32(retained.iter().filter(|copy| copy.name == name).count());
+                    // An over-cap saved workspace has nothing left to add; the
+                    // deck itself is refused at submission by the same seam.
+                    remaining_grant_copies(grant, added).unwrap_or(0)
+                }
+                None => remaining_materialization,
+            };
+            DraftWorkspaceAdditionCapacity {
+                name: name.to_string(),
+                remaining: per_name.min(remaining_materialization),
+            }
+        })
+        .collect();
+
+    DraftWorkspacePolicy {
+        addable,
+        remaining_materialization,
+        virtual_deck_only_ids: retained
+            .iter()
+            .filter(|copy| grant_for(&request.grantable_commander_fillers, &copy.name).is_some())
+            .map(|copy| copy.instance_id.clone())
+            .collect(),
+        remove_virtual_ids: request
+            .virtual_copies
+            .iter()
+            .filter(|copy| removed.contains(copy.instance_id.as_str()))
+            .map(|copy| copy.instance_id.clone())
+            .collect(),
+    }
+}
+
+/// Which virtual additions a suggestion replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DraftWorkspaceSuggestionMode {
+    /// A whole suggested deck: every virtual addition is replaced.
+    FullDeck,
+    /// Suggested lands: only the standard basic land copies are replaced; a
+    /// cube's custom additions and commander fillers stay.
+    AutoLands,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceSuggestionRequest {
+    pub policy: DraftWorkspacePolicyRequest,
+    pub mode: DraftWorkspaceSuggestionMode,
+    /// The suggestion's per-name quantities, as the suggester produced them.
+    #[serde(default)]
+    pub requested: BTreeMap<String, u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceAdditionQuantity {
+    pub name: String,
+    pub count: u32,
+}
+
+/// The exact edit that applies a suggestion: remove these virtual copies, then
+/// materialize these quantities, all in the Deck.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceSuggestionPlan {
+    pub remove_virtual_ids: Vec<String>,
+    pub additions: Vec<DraftWorkspaceAdditionQuantity>,
+}
+
+/// Plan a suggestion's write through the same authority as interactive adds.
+///
+/// Repairs first, then replaces the mode's scope. A suggested name is honored
+/// only when the event authorizes it as an ordinary (uncapped) addition and it
+/// lies in the mode's scope; a granted filler is never a suggested land, since
+/// CR 903.13e lets it be added only as a commander. Quantities are allocated in
+/// stable name order under the shared materialization ceiling. A name whose
+/// Deck quantity already matches keeps its existing copies rather than being
+/// removed and recreated, so an unchanged suggestion plans no edit at all.
+pub fn plan_workspace_suggestion(
+    request: &DraftWorkspaceSuggestionRequest,
+) -> DraftWorkspaceSuggestionPlan {
+    let policy = &request.policy;
+    let mut removed: Vec<String> = resolve_workspace_policy(policy).remove_virtual_ids;
+    let in_scope = |name: &str| match request.mode {
+        DraftWorkspaceSuggestionMode::FullDeck => true,
+        DraftWorkspaceSuggestionMode::AutoLands => STANDARD_BASIC_LANDS.contains(&name),
+    };
+    let wanted: BTreeMap<&str, u32> = request
+        .requested
+        .iter()
+        .filter(|(name, _)| {
+            in_scope(name)
+                && policy.addable_cards.iter().any(|addable| addable == *name)
+                && grant_for(&policy.grantable_commander_fillers, name).is_none()
+        })
+        .map(|(name, count)| (name.as_str(), *count))
+        .collect();
+
+    let mut kept: HashMap<&str, u32> = HashMap::new();
+    let mut retained = 0u32;
+    for copy in &policy.virtual_copies {
+        if removed.contains(&copy.instance_id) {
+            continue;
+        }
+        if !in_scope(&copy.name) {
+            retained += 1;
+            continue;
+        }
+        // A suggestion puts its additions in the Deck, so a Pool copy is never
+        // the copy a suggestion keeps.
+        let keepable = copy.zone != DraftWorkspaceZone::Pool
+            && wanted.get(copy.name.as_str()).copied().unwrap_or(0)
+                > kept.get(copy.name.as_str()).copied().unwrap_or(0);
+        if keepable {
+            *kept.entry(copy.name.as_str()).or_insert(0) += 1;
+            retained += 1;
+        } else {
+            removed.push(copy.instance_id.clone());
+        }
+    }
+
+    let mut available = MAX_MATERIALIZED_VIRTUAL_ADDITIONS.saturating_sub(retained);
+    let additions = wanted
+        .into_iter()
+        .filter_map(|(name, count)| {
+            let missing = count.saturating_sub(kept.get(name).copied().unwrap_or(0));
+            let count = missing.min(available);
+            available -= count;
+            (count > 0).then(|| DraftWorkspaceAdditionQuantity {
+                name: name.to_string(),
+                count,
+            })
+        })
+        .collect();
+
+    DraftWorkspaceSuggestionPlan {
+        remove_virtual_ids: removed,
+        additions,
+    }
+}
+
+/// What the workspace's Deck holds, plus the additions the event authorizes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckRequest {
+    /// The physical pool instances placed in the Deck.
+    #[serde(default)]
+    pub physical_deck: Vec<DraftCardInstance>,
+    /// The virtual additions placed in the Deck (or awaiting their default
+    /// Deck seat).
+    #[serde(default)]
+    pub virtual_deck: Vec<DraftWorkspaceVirtualCopy>,
+    /// The virtual additions placed in the Pool: classified for Clear's
+    /// dispositions only, never counted in the deck statistics.
+    #[serde(default)]
+    pub virtual_pool: Vec<DraftWorkspaceVirtualCopy>,
+    /// Every name the event authorizes the player to add.
+    #[serde(default)]
+    pub authorized_addition_names: Vec<String>,
+}
+
+/// An authorized addition's engine classification. Every field is `None` when
+/// the card database does not know the name: the row stays addable, but
+/// nothing about it is invented.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceAddition {
+    pub name: String,
+    pub card_type: Option<CardType>,
+    /// CR 205.4c: a land with the Basic supertype.
+    pub basic_land: Option<bool>,
+    pub land: Option<bool>,
+    /// CR 205.4a: the Snow supertype.
+    pub snow: Option<bool>,
+}
+
+/// One card-type row of the deck statistics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftWorkspaceTypeRow {
+    pub core_type: CoreType,
+    pub count: usize,
+}
+
+/// The deck's statistics, available only when every Deck instance resolved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckStatistics {
+    pub lands: usize,
+    pub spells: usize,
+    /// CR 205.4c: Basic is a supertype, so basic lands are their own count
+    /// rather than a card-type row.
+    pub basic_lands: usize,
+    /// Nonland cards by mana value: 0, 1, 2, 3, 4, 5 and 6-or-more.
+    pub curve: [usize; 7],
+    /// The nonland cards' mean mana value; 0.0 when the deck has none.
+    pub mean_mana_value: f64,
+    /// Card counts per type, in the builder's row order. A card of several
+    /// types (CR 205.2b) counts once in each of its rows.
+    pub type_rows: Vec<DraftWorkspaceTypeRow>,
+    /// Mana symbols of each color across the deck's mana costs, WUBRG.
+    pub color_pips: [usize; 5],
+}
+
+/// The engine's reading of a workspace's Deck.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DraftWorkspaceDeckAnalysis {
+    /// One entry per authorized addition name, in request order.
+    pub additions: Vec<DraftWorkspaceAddition>,
+    /// The Deck's card count, known whether or not every card resolved.
+    pub total: usize,
+    /// Deck instances (physical and virtual) that are basic lands.
+    pub basic_land_ids: Vec<String>,
+    /// Physical Deck instances resolved as anything but a basic land.
+    pub nonbasic_physical_deck_ids: Vec<String>,
+    /// Virtual additions, in either zone, resolved as anything but a basic land.
+    pub removable_virtual_ids: Vec<String>,
+    /// Instances the card database could not classify, in either zone.
+    pub unresolved_ids: Vec<String>,
+    /// `None` whenever a Deck instance is unresolved.
+    pub statistics: Option<DraftWorkspaceDeckStatistics>,
+}
+
+/// The builder's type rows, in display order.
+const TYPE_ROWS: [CoreType; 7] = [
+    CoreType::Land,
+    CoreType::Sorcery,
+    CoreType::Creature,
+    CoreType::Planeswalker,
+    CoreType::Artifact,
+    CoreType::Enchantment,
+    CoreType::Instant,
+];
+
+/// A card's off-stack characteristics, read through the engine's authorities.
+struct ResolvedCard {
+    card_type: CardType,
+    mana_value: u32,
+    mana_costs: Vec<ManaCost>,
+}
+
+impl ResolvedCard {
+    fn is_land(&self) -> bool {
+        self.card_type.core_types.contains(&CoreType::Land)
+    }
+
+    /// CR 205.4c: "Any land with the supertype 'basic' is a basic land."
+    fn is_basic_land(&self) -> bool {
+        self.is_land() && self.card_type.supertypes.contains(&Supertype::Basic)
+    }
+}
+
+/// CR 202.3d + CR 709.4b + CR 709.4c: resolve `name` the way a deck entry is
+/// resolved, so a split card reports its combined mana value, both halves'
+/// mana costs and both halves' card types.
+fn resolve_card(db: &CardDatabase, name: &str) -> Option<ResolvedCard> {
+    let face = db.get_face_by_name(name)?;
+    let entry = DeckEntry::from_resolved_face(db, face, 1);
+    Some(ResolvedCard {
+        card_type: db.off_stack_card_type_for_face(face),
+        mana_value: entry.off_stack_mana_value(),
+        mana_costs: entry.off_stack_mana_costs().to_vec(),
+    })
+}
+
+/// Classify the workspace's Deck (and the virtual Pool copies Clear acts on)
+/// against the card database. Physical copies resolve by their canonical
+/// draft name; the printing is provenance and never changes what a card is.
+pub fn analyze_workspace_deck(
+    db: &CardDatabase,
+    request: &DraftWorkspaceDeckRequest,
+) -> DraftWorkspaceDeckAnalysis {
+    let mut cache: HashMap<&str, Option<ResolvedCard>> = HashMap::new();
+    let names = request
+        .physical_deck
+        .iter()
+        .map(|card| card.name.as_str())
+        .chain(request.virtual_deck.iter().map(|copy| copy.name.as_str()))
+        .chain(request.virtual_pool.iter().map(|copy| copy.name.as_str()))
+        .chain(request.authorized_addition_names.iter().map(String::as_str));
+    for name in names {
+        cache.entry(name).or_insert_with(|| resolve_card(db, name));
+    }
+    let lookup = |name: &str| cache.get(name).and_then(Option::as_ref);
+
+    let additions = request
+        .authorized_addition_names
+        .iter()
+        .map(|name| match lookup(name) {
+            Some(card) => DraftWorkspaceAddition {
+                name: name.clone(),
+                card_type: Some(card.card_type.clone()),
+                basic_land: Some(card.is_basic_land()),
+                land: Some(card.is_land()),
+                snow: Some(card.card_type.supertypes.contains(&Supertype::Snow)),
+            },
+            None => DraftWorkspaceAddition {
+                name: name.clone(),
+                card_type: None,
+                basic_land: None,
+                land: None,
+                snow: None,
+            },
+        })
+        .collect();
+
+    let deck: Vec<(&str, &str)> = request
+        .physical_deck
+        .iter()
+        .map(|card| (card.instance_id.as_str(), card.name.as_str()))
+        .chain(
+            request
+                .virtual_deck
+                .iter()
+                .map(|copy| (copy.instance_id.as_str(), copy.name.as_str())),
+        )
+        .collect();
+
+    let mut basic_land_ids = Vec::new();
+    let mut unresolved_ids = Vec::new();
+    let mut resolved_deck = Vec::new();
+    for (instance_id, name) in &deck {
+        match lookup(name) {
+            Some(card) => {
+                if card.is_basic_land() {
+                    basic_land_ids.push(instance_id.to_string());
+                }
+                resolved_deck.push(card);
+            }
+            None => unresolved_ids.push(instance_id.to_string()),
+        }
+    }
+    let nonbasic_physical_deck_ids = request
+        .physical_deck
+        .iter()
+        .filter(|card| lookup(&card.name).is_some_and(|resolved| !resolved.is_basic_land()))
+        .map(|card| card.instance_id.clone())
+        .collect();
+    // The Deck's unresolved copies are already listed; the Pool's join them.
+    let deck_resolved = unresolved_ids.is_empty();
+    unresolved_ids.extend(
+        request
+            .virtual_pool
+            .iter()
+            .filter(|copy| lookup(&copy.name).is_none())
+            .map(|copy| copy.instance_id.clone()),
+    );
+    let removable_virtual_ids = request
+        .virtual_deck
+        .iter()
+        .chain(&request.virtual_pool)
+        .filter(|copy| lookup(&copy.name).is_some_and(|card| !card.is_basic_land()))
+        .map(|copy| copy.instance_id.clone())
+        .collect();
+
+    let statistics = deck_resolved.then(|| deck_statistics(&resolved_deck));
+
+    DraftWorkspaceDeckAnalysis {
+        additions,
+        total: deck.len(),
+        basic_land_ids,
+        nonbasic_physical_deck_ids,
+        removable_virtual_ids,
+        unresolved_ids,
+        statistics,
+    }
+}
+
+fn deck_statistics(deck: &[&ResolvedCard]) -> DraftWorkspaceDeckStatistics {
+    let mut curve = [0usize; 7];
+    let mut mana_value_sum = 0u64;
+    let mut spells = 0usize;
+    let mut color_pips = [0usize; 5];
+    for card in deck {
+        // CR 709.4b: a split card's symbols are read from each half's cost.
+        // A hybrid symbol shows each of its colors; a Phyrexian or monocolored
+        // symbol its one color.
+        for cost in &card.mana_costs {
+            if let ManaCost::Cost { shards, .. } = cost {
+                for shard in shards {
+                    for (index, color) in ManaColor::ALL.into_iter().enumerate() {
+                        if shard.contributes_to(color) {
+                            color_pips[index] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if card.is_land() {
+            continue;
+        }
+        spells += 1;
+        mana_value_sum += u64::from(card.mana_value);
+        let bucket = usize::try_from(card.mana_value).map_or(6, |value| value.min(6));
+        curve[bucket] += 1;
+    }
+    let mean_mana_value = if spells == 0 {
+        0.0
+    } else {
+        mana_value_sum as f64 / spells as f64
+    };
+    DraftWorkspaceDeckStatistics {
+        lands: deck.len() - spells,
+        spells,
+        basic_lands: deck.iter().filter(|card| card.is_basic_land()).count(),
+        curve,
+        mean_mana_value,
+        type_rows: TYPE_ROWS
+            .into_iter()
+            .map(|core_type| DraftWorkspaceTypeRow {
+                core_type,
+                count: deck
+                    .iter()
+                    .filter(|card| card.card_type.core_types.contains(&core_type))
+                    .count(),
+            })
+            .collect(),
+        color_pips,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::DeckAddableCards;
+    use crate::validation::{validate_limited_deck, LimitedDeckError};
+    use serde_json::{json, Value};
+
+    const PIPER: &str = "The Prismatic Piper";
+    const FACELESS: &str = "Faceless One";
+
+    fn copy(id: &str, name: &str, zone: DraftWorkspaceZone) -> DraftWorkspaceVirtualCopy {
+        DraftWorkspaceVirtualCopy {
+            instance_id: id.to_string(),
+            name: name.to_string(),
+            zone,
+        }
+    }
+
+    fn grant(name: &str, max_copies: u32) -> GrantableCommanderFiller {
+        GrantableCommanderFiller {
+            card_name: name.to_string(),
+            max_copies,
+        }
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| (*name).to_string()).collect()
+    }
+
+    fn capacity(policy: &DraftWorkspacePolicy, name: &str) -> Option<u32> {
+        policy
+            .addable
+            .iter()
+            .find(|entry| entry.name == name)
+            .map(|entry| entry.remaining)
+    }
+
+    /// Mixed-grant fixture: a Commander Draft that contained both granting sets.
+    fn mixed_grant_request(copies: Vec<DraftWorkspaceVirtualCopy>) -> DraftWorkspacePolicyRequest {
+        DraftWorkspacePolicyRequest {
+            addable_cards: names(&["Plains", "Island", "Swamp", "Mountain", "Forest"]),
+            grantable_commander_fillers: vec![grant(PIPER, 2), grant(FACELESS, 2)],
+            virtual_copies: copies,
+        }
+    }
+
+    #[test]
+    fn a_displaced_grant_is_repaired_before_capacity_is_measured() {
+        let policy = resolve_workspace_policy(&mixed_grant_request(vec![
+            copy("kept", PIPER, DraftWorkspaceZone::Deck),
+            copy("displaced", PIPER, DraftWorkspaceZone::Pool),
+            copy("faceless-kept", FACELESS, DraftWorkspaceZone::Deck),
+        ]));
+
+        assert_eq!(policy.remove_virtual_ids, names(&["displaced"]));
+        assert_eq!(
+            policy.virtual_deck_only_ids,
+            names(&["kept", "faceless-kept"])
+        );
+        // CR 903.13e: one retained added Piper of two -- the displaced copy no
+        // longer blocks its replacement.
+        assert_eq!(capacity(&policy, PIPER), Some(1));
+        assert_eq!(capacity(&policy, FACELESS), Some(1));
+        assert_eq!(policy.remaining_materialization, 998);
+        assert_eq!(capacity(&policy, "Plains"), Some(998));
+    }
+
+    #[test]
+    fn the_grant_cap_admits_exactly_the_granted_copies() {
+        let at_cap = resolve_workspace_policy(&mixed_grant_request(vec![
+            copy("one", PIPER, DraftWorkspaceZone::Deck),
+            copy("two", PIPER, DraftWorkspaceZone::Unplaced),
+        ]));
+        assert_eq!(capacity(&at_cap, PIPER), Some(0));
+        assert!(at_cap.remove_virtual_ids.is_empty(), "unplaced copies stay");
+        assert_eq!(at_cap.virtual_deck_only_ids, names(&["one", "two"]));
+
+        let over_cap = resolve_workspace_policy(&mixed_grant_request(vec![
+            copy("one", PIPER, DraftWorkspaceZone::Deck),
+            copy("two", PIPER, DraftWorkspaceZone::Deck),
+            copy("three", PIPER, DraftWorkspaceZone::Deck),
+        ]));
+        assert_eq!(capacity(&over_cap, PIPER), Some(0));
+    }
+
+    #[test]
+    fn a_name_both_addable_and_granted_keeps_its_cap() {
+        let mut request = mixed_grant_request(vec![
+            copy("one", PIPER, DraftWorkspaceZone::Deck),
+            copy("two", PIPER, DraftWorkspaceZone::Deck),
+        ]);
+        request.addable_cards.push(PIPER.to_string());
+        let policy = resolve_workspace_policy(&request);
+        assert_eq!(capacity(&policy, PIPER), Some(0));
+        assert_eq!(
+            policy
+                .addable
+                .iter()
+                .filter(|entry| entry.name == PIPER)
+                .count(),
+            1,
+            "each authorized name is listed once"
+        );
+        assert_eq!(
+            capacity(&policy, "Academy Ruins"),
+            None,
+            "unlisted names are not addable"
+        );
+    }
+
+    #[test]
+    fn ordinary_virtual_pool_copies_are_kept_and_movable() {
+        let policy = resolve_workspace_policy(&mixed_grant_request(vec![
+            copy("island-pool", "Island", DraftWorkspaceZone::Pool),
+            copy("island-unplaced", "Island", DraftWorkspaceZone::Unplaced),
+        ]));
+        assert!(policy.remove_virtual_ids.is_empty());
+        assert!(policy.virtual_deck_only_ids.is_empty());
+    }
+
+    /// A1: at the materialization ceiling, the repair frees exactly the room
+    /// the displaced grant held, for its own replacement.
+    #[test]
+    fn the_shared_ceiling_is_measured_after_repair() {
+        let mut copies: Vec<DraftWorkspaceVirtualCopy> = (0..999)
+            .map(|index| {
+                copy(
+                    &format!("plains-{index}"),
+                    "Plains",
+                    DraftWorkspaceZone::Deck,
+                )
+            })
+            .collect();
+        copies.push(copy("displaced", PIPER, DraftWorkspaceZone::Pool));
+        let policy = resolve_workspace_policy(&mixed_grant_request(copies));
+        assert_eq!(policy.remove_virtual_ids, names(&["displaced"]));
+        assert_eq!(policy.remaining_materialization, 1);
+        assert_eq!(capacity(&policy, PIPER), Some(1));
+        assert_eq!(capacity(&policy, "Plains"), Some(1));
+
+        let full: Vec<DraftWorkspaceVirtualCopy> = (0..1000)
+            .map(|index| {
+                copy(
+                    &format!("plains-{index}"),
+                    "Plains",
+                    DraftWorkspaceZone::Deck,
+                )
+            })
+            .collect();
+        let policy = resolve_workspace_policy(&mixed_grant_request(full));
+        assert_eq!(policy.remaining_materialization, 0);
+        assert!(policy.addable.iter().all(|entry| entry.remaining == 0));
+    }
+
+    /// The workspace's capacity and submission's cap are one rule: for every
+    /// added count, the workspace offers another copy exactly when submission
+    /// would accept one more, and submission refuses exactly the over-cap deck.
+    #[test]
+    fn workspace_capacity_and_submission_share_the_grant_cap() {
+        let pool = names(&["Drafted Card"]);
+        for added in 0..=3u32 {
+            let copies = (0..added)
+                .map(|index| copy(&format!("piper-{index}"), PIPER, DraftWorkspaceZone::Deck))
+                .collect();
+            let policy = resolve_workspace_policy(&mixed_grant_request(copies));
+            assert_eq!(
+                capacity(&policy, PIPER),
+                Some(2u32.saturating_sub(added)),
+                "{added} added"
+            );
+
+            let mut deck = vec!["Drafted Card".to_string(); 1];
+            deck.extend((0..added).map(|_| PIPER.to_string()));
+            let commanders: Vec<String> = (0..added).map(|_| PIPER.to_string()).collect();
+            let result = validate_limited_deck(
+                &deck,
+                &pool,
+                &DeckAddableCards::standard_basics(),
+                1,
+                &[grant(PIPER, 2)],
+                &commanders,
+                0,
+                None,
+            );
+            let exceeds = result.err().is_some_and(|errors| {
+                errors
+                    .iter()
+                    .any(|error| matches!(error, LimitedDeckError::FillerExceedsGrant { .. }))
+            });
+            assert_eq!(exceeds, added > 2, "{added} added");
+        }
+    }
+
+    fn suggestion(
+        addable: &[&str],
+        copies: Vec<DraftWorkspaceVirtualCopy>,
+        mode: DraftWorkspaceSuggestionMode,
+        requested: &[(&str, u32)],
+    ) -> DraftWorkspaceSuggestionPlan {
+        plan_workspace_suggestion(&DraftWorkspaceSuggestionRequest {
+            policy: DraftWorkspacePolicyRequest {
+                addable_cards: names(addable),
+                grantable_commander_fillers: vec![grant(PIPER, 2)],
+                virtual_copies: copies,
+            },
+            mode,
+            requested: requested
+                .iter()
+                .map(|(name, count)| ((*name).to_string(), *count))
+                .collect(),
+        })
+    }
+
+    fn quantity(name: &str, count: u32) -> DraftWorkspaceAdditionQuantity {
+        DraftWorkspaceAdditionQuantity {
+            name: name.to_string(),
+            count,
+        }
+    }
+
+    #[test]
+    fn auto_lands_replaces_standard_basics_and_honors_only_authorized_names() {
+        // A CustomOnly cube authorizing Island and Academy Ruins.
+        let plan = suggestion(
+            &["Island", "Academy Ruins"],
+            vec![
+                copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck),
+                copy("piper", PIPER, DraftWorkspaceZone::Deck),
+                copy("old-island", "Island", DraftWorkspaceZone::Pool),
+                copy("stale-plains", "Plains", DraftWorkspaceZone::Deck),
+            ],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Plains", 7), ("Island", 9)],
+        );
+        assert_eq!(
+            plan.remove_virtual_ids,
+            names(&["old-island", "stale-plains"])
+        );
+        assert_eq!(plan.additions, vec![quantity("Island", 9)]);
+    }
+
+    #[test]
+    fn an_unchanged_suggestion_plans_no_edit() {
+        let plan = suggestion(
+            &["Island"],
+            vec![
+                copy("island-1", "Island", DraftWorkspaceZone::Deck),
+                copy("island-2", "Island", DraftWorkspaceZone::Deck),
+            ],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Island", 2)],
+        );
+        assert_eq!(plan, DraftWorkspaceSuggestionPlan::default());
+
+        let fewer = suggestion(
+            &["Island"],
+            vec![
+                copy("island-1", "Island", DraftWorkspaceZone::Deck),
+                copy("island-2", "Island", DraftWorkspaceZone::Deck),
+            ],
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Island", 1)],
+        );
+        assert_eq!(fewer.remove_virtual_ids, names(&["island-2"]));
+        assert!(fewer.additions.is_empty());
+    }
+
+    #[test]
+    fn a_full_deck_suggestion_replaces_every_addition_and_never_suggests_a_grant() {
+        let plan = suggestion(
+            &["Island", "Academy Ruins", PIPER],
+            vec![
+                copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck),
+                copy("piper", PIPER, DraftWorkspaceZone::Deck),
+                copy("displaced", PIPER, DraftWorkspaceZone::Pool),
+            ],
+            DraftWorkspaceSuggestionMode::FullDeck,
+            &[("Island", 3), (PIPER, 1)],
+        );
+        assert_eq!(
+            plan.remove_virtual_ids,
+            names(&["displaced", "ruins", "piper"])
+        );
+        assert_eq!(plan.additions, vec![quantity("Island", 3)]);
+    }
+
+    #[test]
+    fn suggested_quantities_share_the_ceiling_in_name_order() {
+        let copies = (0..995)
+            .map(|index| {
+                copy(
+                    &format!("ruins-{index}"),
+                    "Academy Ruins",
+                    DraftWorkspaceZone::Deck,
+                )
+            })
+            .collect();
+        let plan = suggestion(
+            &["Island", "Forest", "Academy Ruins"],
+            copies,
+            DraftWorkspaceSuggestionMode::AutoLands,
+            &[("Island", 4), ("Forest", 4)],
+        );
+        assert_eq!(
+            plan.additions,
+            vec![quantity("Forest", 4), quantity("Island", 1)]
+        );
+    }
+
+    // ── Deck analysis ───────────────────────────────────────────────────
+
+    fn face(
+        name: &str,
+        oracle_id: &str,
+        cost: Value,
+        supertypes: &[&str],
+        core_types: &[&str],
+        subtypes: &[&str],
+    ) -> Value {
+        json!({
+            "name": name,
+            "mana_cost": cost,
+            "card_type": { "supertypes": supertypes, "core_types": core_types, "subtypes": subtypes },
+            "power": null, "toughness": null, "loyalty": null, "defense": null,
+            "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+            "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+            "color_override": null, "color_identity": [], "scryfall_oracle_id": oracle_id,
+            "legalities": {}
+        })
+    }
+
+    fn cost(shards: &[&str], generic: u32) -> Value {
+        json!({ "type": "Cost", "shards": shards, "generic": generic })
+    }
+
+    fn split(mut face: Value) -> Value {
+        face["layout"] = json!("split");
+        face
+    }
+
+    /// Typed records for real cards (MTGJSON AtomicCards): Academy Ruins is a
+    /// Legendary Land; Walking Corpse a {1}{B} Creature; Llanowar Elves a {G}
+    /// Creature; Savannah a Land -- Forest Plains with no Basic supertype;
+    /// Wastes a Basic Land; Snow-Covered Wastes a Basic Snow Land; Fire // Ice
+    /// and Said // Done split cards (Fire {1}{R} Instant, Ice {1}{U} Instant;
+    /// Said {2}{U} Sorcery, Done {3}{U} Instant).
+    fn fixture_db(extra: &[(&str, Value)]) -> CardDatabase {
+        let no_cost = json!({ "type": "NoCost" });
+        let mut map = serde_json::Map::new();
+        for (key, value) in [
+            (
+                "academy ruins",
+                face(
+                    "Academy Ruins",
+                    "o-ruins",
+                    no_cost.clone(),
+                    &["Legendary"],
+                    &["Land"],
+                    &[],
+                ),
+            ),
+            (
+                "walking corpse",
+                face(
+                    "Walking Corpse",
+                    "o-corpse",
+                    cost(&["Black"], 1),
+                    &[],
+                    &["Creature"],
+                    &["Zombie"],
+                ),
+            ),
+            (
+                "llanowar elves",
+                face(
+                    "Llanowar Elves",
+                    "o-elves",
+                    cost(&["Green"], 0),
+                    &[],
+                    &["Creature"],
+                    &["Elf", "Druid"],
+                ),
+            ),
+            (
+                "savannah",
+                face(
+                    "Savannah",
+                    "o-savannah",
+                    no_cost.clone(),
+                    &[],
+                    &["Land"],
+                    &["Forest", "Plains"],
+                ),
+            ),
+            (
+                "wastes",
+                face(
+                    "Wastes",
+                    "o-wastes",
+                    no_cost.clone(),
+                    &["Basic"],
+                    &["Land"],
+                    &[],
+                ),
+            ),
+            (
+                "snow-covered wastes",
+                face(
+                    "Snow-Covered Wastes",
+                    "o-snow-wastes",
+                    no_cost.clone(),
+                    &["Basic", "Snow"],
+                    &["Land"],
+                    &[],
+                ),
+            ),
+            (
+                "fire",
+                split(face(
+                    "Fire",
+                    "o-fire-ice",
+                    cost(&["Red"], 1),
+                    &[],
+                    &["Instant"],
+                    &[],
+                )),
+            ),
+            (
+                "ice",
+                split(face(
+                    "Ice",
+                    "o-fire-ice",
+                    cost(&["Blue"], 1),
+                    &[],
+                    &["Instant"],
+                    &[],
+                )),
+            ),
+            (
+                "said",
+                split(face(
+                    "Said",
+                    "o-said-done",
+                    cost(&["Blue"], 2),
+                    &[],
+                    &["Sorcery"],
+                    &[],
+                )),
+            ),
+            (
+                "done",
+                split(face(
+                    "Done",
+                    "o-said-done",
+                    cost(&["Blue"], 3),
+                    &[],
+                    &["Instant"],
+                    &[],
+                )),
+            ),
+        ] {
+            map.insert(key.to_string(), value);
+        }
+        for (key, value) in extra {
+            map.insert((*key).to_string(), value.clone());
+        }
+        CardDatabase::from_json_str(&Value::Object(map).to_string()).unwrap()
+    }
+
+    fn physical(id: &str, name: &str, type_line: &str) -> DraftCardInstance {
+        DraftCardInstance {
+            instance_id: id.to_string(),
+            name: name.to_string(),
+            set_code: "TST".to_string(),
+            collector_number: "1".to_string(),
+            rarity: "common".to_string(),
+            printing: None,
+            colors: Vec::new(),
+            cmc: 0,
+            type_line: type_line.to_string(),
+            draft_effect: None,
+        }
+    }
+
+    fn row(statistics: &DraftWorkspaceDeckStatistics, core_type: CoreType) -> usize {
+        statistics
+            .type_rows
+            .iter()
+            .find(|row| row.core_type == core_type)
+            .map_or(0, |row| row.count)
+    }
+
+    #[test]
+    fn virtual_additions_count_by_their_engine_classification() {
+        let analysis = analyze_workspace_deck(
+            &fixture_db(&[]),
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![physical("elves", "Llanowar Elves", "Creature — Elf Druid")],
+                virtual_deck: vec![
+                    copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck),
+                    copy("corpse", "Walking Corpse", DraftWorkspaceZone::Deck),
+                ],
+                virtual_pool: vec![copy(
+                    "corpse-pool",
+                    "Walking Corpse",
+                    DraftWorkspaceZone::Pool,
+                )],
+                authorized_addition_names: Vec::new(),
+            },
+        );
+        let statistics = analysis.statistics.expect("every Deck card resolved");
+        assert_eq!(analysis.total, 3);
+        assert_eq!((statistics.lands, statistics.spells), (1, 2));
+        assert_eq!(statistics.basic_lands, 0);
+        assert_eq!(statistics.curve, [0, 1, 1, 0, 0, 0, 0]);
+        assert_eq!(statistics.mean_mana_value, 1.5);
+        assert_eq!(row(&statistics, CoreType::Land), 1);
+        assert_eq!(row(&statistics, CoreType::Creature), 2);
+        assert_eq!(statistics.color_pips, [0, 0, 1, 0, 1]);
+        assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["elves"]));
+        assert_eq!(
+            analysis.removable_virtual_ids,
+            names(&["ruins", "corpse", "corpse-pool"])
+        );
+        assert!(analysis.unresolved_ids.is_empty());
+    }
+
+    #[test]
+    fn a_split_card_counts_once_with_its_combined_value_and_separate_symbols() {
+        let db = fixture_db(&[]);
+        let fire_ice = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                virtual_deck: vec![copy("fire-ice", "Fire // Ice", DraftWorkspaceZone::Deck)],
+                ..Default::default()
+            },
+        );
+        let statistics = fire_ice.statistics.expect("resolved");
+        assert_eq!(statistics.curve, [0, 0, 0, 0, 1, 0, 0]);
+        assert_eq!(statistics.mean_mana_value, 4.0);
+        assert_eq!(statistics.color_pips, [0, 1, 0, 1, 0]);
+        assert_eq!(row(&statistics, CoreType::Instant), 1);
+        assert_eq!(statistics.spells, 1);
+
+        // CR 709.4c: Said // Done is a sorcery AND an instant off the stack.
+        let said_done = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                virtual_deck: vec![copy("said-done", "Said // Done", DraftWorkspaceZone::Deck)],
+                ..Default::default()
+            },
+        );
+        let statistics = said_done.statistics.expect("resolved");
+        assert_eq!(statistics.spells, 1);
+        assert_eq!(statistics.curve, [0, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(row(&statistics, CoreType::Instant), 1);
+        assert_eq!(row(&statistics, CoreType::Sorcery), 1);
+        assert_eq!(statistics.color_pips, [0, 2, 0, 0, 0]);
+    }
+
+    #[test]
+    fn an_empty_or_all_land_deck_has_a_zero_mean() {
+        let db = fixture_db(&[]);
+        let empty = analyze_workspace_deck(&db, &DraftWorkspaceDeckRequest::default());
+        assert_eq!(empty.statistics.expect("resolved").mean_mana_value, 0.0);
+        let lands = analyze_workspace_deck(
+            &db,
+            &DraftWorkspaceDeckRequest {
+                physical_deck: vec![physical("wastes", "Wastes", "Basic Land")],
+                virtual_deck: vec![copy("ruins", "Academy Ruins", DraftWorkspaceZone::Deck)],
+                ..Default::default()
+            },
+        );
+        let statistics = lands.statistics.expect("resolved");
+        assert_eq!(statistics.mean_mana_value, 0.0);
+        assert_eq!(statistics.curve, [0; 7]);
+        assert_eq!(statistics.lands, 2);
+    }
+
+    /// A4: an unresolved Deck card withholds the aggregates rather than
+    /// guessing, but the known total and the unresolved identity remain.
+    #[test]
+    fn an_unresolved_deck_card_withholds_the_statistics() {
+        let request = DraftWorkspaceDeckRequest {
+            physical_deck: vec![physical("mystery", "Mystery Card", "Creature")],
+            virtual_deck: vec![copy("corpse", "Walking Corpse", DraftWorkspaceZone::Deck)],
+            ..Default::default()
+        };
+        let unresolved = analyze_workspace_deck(&fixture_db(&[]), &request);
+        assert_eq!(unresolved.total, 2);
+        assert_eq!(unresolved.unresolved_ids, names(&["mystery"]));
+        assert_eq!(unresolved.statistics, None);
+        assert!(
+            unresolved.nonbasic_physical_deck_ids.is_empty(),
+            "Clear never acts on an unclassified card"
+        );
+
+        let resolved = analyze_workspace_deck(
+            &fixture_db(&[(
+                "mystery card",
+                face(
+                    "Mystery Card",
+                    "o-mystery",
+                    cost(&["White"], 2),
+                    &[],
+                    &["Creature"],
+                    &[],
+                ),
+            )]),
+            &request,
+        );
+        let statistics = resolved.statistics.expect("every Deck card now resolves");
+        assert!(resolved.unresolved_ids.is_empty());
+        assert_eq!(row(&statistics, CoreType::Creature), 2);
+        assert_eq!(statistics.curve, [0, 0, 1, 1, 0, 0, 0]);
+    }
+
+    /// R10: basic-land identity comes from typed card data (CR 205.4c), never
+    /// from a printed type line or a list of names.
+    #[test]
+    fn basic_land_identity_comes_from_the_card_database() {
+        let analysis = analyze_workspace_deck(
+            &fixture_db(&[]),
+            &DraftWorkspaceDeckRequest {
+                // A legacy instance with no type line at all.
+                physical_deck: vec![
+                    physical("wastes", "Wastes", ""),
+                    physical("savannah", "Savannah", "Land — Forest Plains"),
+                ],
+                virtual_deck: vec![copy(
+                    "snow-wastes",
+                    "Snow-Covered Wastes",
+                    DraftWorkspaceZone::Deck,
+                )],
+                virtual_pool: Vec::new(),
+                authorized_addition_names: names(&[
+                    "Snow-Covered Wastes",
+                    "Academy Ruins",
+                    "Walking Corpse",
+                    "Unknown Addition",
+                ]),
+            },
+        );
+        assert_eq!(analysis.basic_land_ids, names(&["wastes", "snow-wastes"]));
+        assert_eq!(analysis.nonbasic_physical_deck_ids, names(&["savannah"]));
+        assert!(analysis.removable_virtual_ids.is_empty());
+        let statistics = analysis.statistics.expect("resolved");
+        assert_eq!(statistics.basic_lands, 2);
+        assert_eq!(statistics.lands, 3);
+
+        let flags: Vec<_> = analysis
+            .additions
+            .iter()
+            .map(|addition| {
+                (
+                    addition.name.as_str(),
+                    addition.basic_land,
+                    addition.land,
+                    addition.snow,
+                )
+            })
+            .collect();
+        assert_eq!(
+            flags,
+            vec![
+                ("Snow-Covered Wastes", Some(true), Some(true), Some(true)),
+                ("Academy Ruins", Some(false), Some(true), Some(false)),
+                ("Walking Corpse", Some(false), Some(false), Some(false)),
+                ("Unknown Addition", None, None, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn workspace_dtos_round_trip_through_serde() {
+        let request: DraftWorkspacePolicyRequest = serde_json::from_value(json!({
+            "addable_cards": ["Island"],
+            "grantable_commander_fillers": [{ "card_name": PIPER, "max_copies": 2 }],
+            "virtual_copies": [
+                { "instance_id": "kept", "name": PIPER, "zone": "deck" },
+                { "instance_id": "displaced", "name": PIPER, "zone": "pool" },
+                { "instance_id": "loose", "name": "Island", "zone": "unplaced" }
+            ]
+        }))
+        .unwrap();
+        let policy = serde_json::to_value(resolve_workspace_policy(&request)).unwrap();
+        assert_eq!(
+            policy,
+            json!({
+                "addable": [
+                    { "name": "Island", "remaining": 998 },
+                    { "name": PIPER, "remaining": 1 }
+                ],
+                "remaining_materialization": 998,
+                "virtual_deck_only_ids": ["kept"],
+                "remove_virtual_ids": ["displaced"]
+            })
+        );
+
+        let suggestion: DraftWorkspaceSuggestionRequest = serde_json::from_value(json!({
+            "policy": { "addable_cards": ["Island"] },
+            "mode": "AutoLands",
+            "requested": { "Island": 2 }
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(plan_workspace_suggestion(&suggestion)).unwrap(),
+            json!({
+                "remove_virtual_ids": [],
+                "additions": [{ "name": "Island", "count": 2 }]
+            })
+        );
+    }
+}

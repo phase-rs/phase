@@ -192,6 +192,7 @@ describe("visual-pack draft and sealed surfaces", () => {
       preferences: createDefaultDraftWorkspacePreferences(),
       interactionLocked: false,
       onWorkspaceChange: vi.fn(),
+      onWorkspaceTransaction: vi.fn(() => null),
       onPreferencesChange: vi.fn(),
       onAddBasicLand: vi.fn(),
       onRemoveBasicLand: vi.fn(),

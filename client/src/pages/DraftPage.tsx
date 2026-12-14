@@ -21,7 +21,7 @@ import { DraftSteps } from "../components/draft/DraftSteps";
 import { SetSelector } from "../components/draft/SetSelector";
 import { PackDisplay, type PackDisplayController } from "../components/draft/PackDisplay";
 import { DraftWorkspace } from "../components/draft/workspace/DraftWorkspace";
-import { DEFAULT_PHYSICAL_DRAFT_ZONE, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
+import { DEFAULT_PHYSICAL_DRAFT_ZONE, NO_DECK_ONLY_IDS, resolveWorkspacePickPlacement } from "../components/draft/workspace/workspacePlacement";
 import {
   useDraftWorkspaceDrag,
   type DraftDropRequest,
@@ -859,6 +859,9 @@ export function DraftPage() {
                   mobileOverlay
                   mobileWorkspaceOpen={mobileWorkspaceOpen}
                   onMobileWorkspaceOpenChange={setMobileWorkspaceOpen}
+                  // Grants are never offered while drafting: the drafting phase's workspace
+                  // holds no Deck-only addition, so the capability is explicitly empty.
+                  deckOnlyIds={NO_DECK_ONLY_IDS}
                   onWorkspaceChange={(next) => useDraftStore.getState().setWorkspaceState(next)}
                   onPreferencesChange={handleWorkspacePreferencesChange}
                   onCardHover={setHoveredCard}
@@ -878,6 +881,9 @@ export function DraftPage() {
               preferences: workspacePreferences,
               interactionLocked: pickInteractionLocked,
               onWorkspaceChange: (next, baseline) => useDraftStore.getState().setWorkspaceState(next, baseline),
+              onWorkspaceTransaction: (next, baseline) => (useDraftStore.getState().setWorkspaceState(next, baseline)
+                ? useDraftStore.getState().workspaceState
+                : null),
               onPreferencesChange: handleWorkspacePreferencesChange,
               onAddBasicLand: (name) => useDraftStore.getState().addBasicLand(name),
               onRemoveBasicLand: (name) => useDraftStore.getState().removeBasicLand(name),

@@ -396,6 +396,8 @@
     "setCompanion": "Définir comme compagnon",
     "compatibilityPending": "Vérification de la compatibilité du deck...",
     "compatibilityUnavailable": "La compatibilité du deck est indisponible pour le moment — réessayez avant de le soumettre.",
+    "statisticsPending": "Lecture des statistiques du deck…",
+    "statisticsUnavailable": "Les statistiques du deck sont indisponibles pour le moment — certaines cartes n'ont pas pu être identifiées.",
     "grantedFiller": "Votre réserve comprend également jusqu'à {{maximum}} × {{name}}, utilisable uniquement comme commandant."
   },
   "landing": {
