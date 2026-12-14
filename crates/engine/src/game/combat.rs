@@ -5186,10 +5186,22 @@ fn no_requirement_tax_free_satisfiable(
     requirements: &[BlockDeclarationRequirement],
     pairs: &[(ObjectId, ObjectId)],
 ) -> bool {
+    // F2: requirement-free decline performs no candidate tax quotes.
+    if requirements.is_empty() {
+        return true;
+    }
+    // F2: block taxes quote per blocker (not per pair), so quote once per
+    // distinct blocker across its eligible pairs instead of rescanning
+    // battlefield + command zone per pair.
+    let mut tax_free_by_blocker: HashMap<ObjectId, bool> = HashMap::new();
     let tax_free: Vec<(ObjectId, ObjectId)> = pairs
         .iter()
         .copied()
-        .filter(|pair| compute_block_tax(state, &[*pair]).is_none())
+        .filter(|pair| {
+            *tax_free_by_blocker
+                .entry(pair.0)
+                .or_insert_with(|| compute_block_tax(state, &[*pair]).is_none())
+        })
         .collect();
     requirements
         .iter()
@@ -5661,6 +5673,17 @@ pub fn validate_blockers_for_player(
     let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
     validate_blockers_core(state, player, assignments)?;
     if requirements.is_empty() {
+        enforce_team_maximum_preservation(state, player, assignments)?;
+        return Ok(());
+    }
+    // F1: bounded max-zero proof shared with the decline helper, so direct
+    // submission and transaction replay inherit it. True implies the tax-free
+    // maximum score is zero (same score the empty declaration holds), and any
+    // declaration scores >= 0, so the `score < required` deferral below is
+    // unreachable — skip the subset table and run only the team-maximum gate.
+    // False falls through to the exact path unchanged, preserving
+    // stranded-split rollback.
+    if no_requirement_tax_free_satisfiable(state, &requirements, &pairs) {
         enforce_team_maximum_preservation(state, player, assignments)?;
         return Ok(());
     }

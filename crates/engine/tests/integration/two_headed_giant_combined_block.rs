@@ -6281,6 +6281,13 @@ fn wide_tax_decline_advances_without_building_subsets() {
         0,
         "no bound trips: the empty declaration is legal"
     );
+    // F2: with no requirements on the board the decline helper returns
+    // before quoting any candidate pair, so no battlefield sweep runs.
+    assert_eq!(
+        after.static_full_scans - before.static_full_scans,
+        0,
+        "requirement-free decline performs no candidate tax quotes"
+    );
     match &runner.state().waiting_for {
         WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
             *player,
@@ -6292,7 +6299,26 @@ fn wide_tax_decline_advances_without_building_subsets() {
     }
     // Finish: P3's explicit empty completes the combined block and combat
     // runs clean with nothing blocking.
+    // F1: the final empty submission inherits the shared bounded check, so
+    // it validates without materializing P3's 2^14 universe either.
+    perf_counters::reset();
+    let before_empty = perf_counters::snapshot();
     declare_blockers_as(&mut runner, P3, &[]).expect("P3's empty completes the block");
+    let after_empty = perf_counters::snapshot();
+    assert!(
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+            < 1000,
+        "the final empty builds no subset table, built {}",
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after_empty.block_completion_search_exhaustions
+            - before_empty.block_completion_search_exhaustions,
+        0,
+        "no bound trips on the final empty submission"
+    );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "blockers finish at a priority window, got {:?}",
@@ -6426,6 +6452,14 @@ fn wide_lure_tax_decline_preserves_teammate_block() {
         0,
         "no bound trips: empty is the tax-free optimum"
     );
+    // F2: P3's 14 eligible pairs share one blocker, so the requirement
+    // check quotes the Rays tax once no matter how many attackers there
+    // are, instead of rescanning per pair.
+    assert_eq!(
+        after.static_full_scans - before.static_full_scans,
+        1,
+        "the requirement-bearing decline quotes tax once for the shared blocker"
+    );
     // Advance, not reopen: P3 is re-prompted, P2's block stands, and the
     // backup is intact for a later genuine strand.
     match &runner.state().waiting_for {
@@ -6469,7 +6503,26 @@ fn wide_lure_tax_decline_preserves_teammate_block() {
     );
     // Finish: P3's explicit empty completes the combined block with only
     // P2's block standing.
+    // F1: the final empty submission inherits the shared bounded check, so
+    // it validates without materializing P3's 2^14 universe either.
+    perf_counters::reset();
+    let before_empty = perf_counters::snapshot();
     declare_blockers_as(&mut runner, P3, &[]).expect("P3's empty completes the block");
+    let after_empty = perf_counters::snapshot();
+    assert!(
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+            < 1000,
+        "the final empty builds no subset table, built {}",
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after_empty.block_completion_search_exhaustions
+            - before_empty.block_completion_search_exhaustions,
+        0,
+        "no bound trips on the final empty submission"
+    );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "blockers finish at a priority window, got {:?}",
@@ -6561,20 +6614,34 @@ fn staged_wide_requirements_decline_advances_without_void() {
         WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
         other => panic!("expected P3's tax prompt, got {other:?}"),
     }
+    perf_counters::reset();
+    let before = perf_counters::snapshot();
     let decline_p3 = game_engine::apply(
         runner.state_mut(),
         P3,
         GameAction::PayCombatTax { accept: false },
     )
     .expect("P3 declines the tax");
-    // No allocation leg (S1): this test is behavioral-only. The staged
-    // decline apply runs `replay()` twice (the peek `project()` plus the
-    // post-push replay), and each replay re-validates P3's own taxed
-    // declaration, rebuilding P3's 2^14 universe — the measured
-    // built-delta is 32768 = 2 x 16384. That is pre-existing
-    // payment_transaction replay cost, and replay reduction is out of
-    // scope; the decline DECISION itself is allocation-clean, pinned by
-    // R1's `<1000` + 0-exhaustion legs on the replay-free path.
+    let after = perf_counters::snapshot();
+    // F1: the staged-split decline intercept inherits the bounded max-zero
+    // proof through the shared helper, and every replay re-validation of
+    // the taxed declarations re-enters the same shared validator — so the
+    // peek `project()` plus the post-push replay no longer materialize
+    // P3's 2^14 universe (at base the measured built-delta was
+    // 32768 = 2 x 16384).
+    assert!(
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+            < 1000,
+        "the staged decline builds no subset table, built {}",
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions,
+        0,
+        "no bound trips: the staged decline advances"
+    );
     // No void: the staged split survives and P3 is re-prompted.
     assert!(
         runner.state().payment_transaction.is_some(),
@@ -6598,7 +6665,26 @@ fn staged_wide_requirements_decline_advances_without_void() {
         decline_p3.events
     );
     // P3 finishes empty; the split settles with P2's block intact.
+    // F1: the final empty submission settles through the same shared
+    // validator, so it builds no subset table either.
+    perf_counters::reset();
+    let before_empty = perf_counters::snapshot();
     let finish = declare_blockers_as(&mut runner, P3, &[]).expect("P3 finishes empty");
+    let after_empty = perf_counters::snapshot();
+    assert!(
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+            < 1000,
+        "the final empty builds no subset table, built {}",
+        after_empty.block_declaration_subset_choices_built
+            - before_empty.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after_empty.block_completion_search_exhaustions
+            - before_empty.block_completion_search_exhaustions,
+        0,
+        "no bound trips on the final empty submission"
+    );
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert!(
         combat
