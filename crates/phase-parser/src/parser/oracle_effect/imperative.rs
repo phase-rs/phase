@@ -30354,6 +30354,39 @@ mod tests {
         }
     }
 
+    /// CR 115.1d + CR 603.2: "choose another target player" excludes the
+    /// triggering player only in a trigger whose event names a player (The
+    /// Lord of Pain); without that subject "another" keeps its ordinary reading.
+    #[test]
+    fn another_target_player_excludes_the_triggering_player_only_in_a_player_trigger() {
+        let text = "choose another target player";
+        let mut ctx = ParseContext {
+            subject: Some(TargetFilter::Player),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            parse_choose_ast(text, text, &mut ctx),
+            Some(ChooseImperativeAst::TargetOnly {
+                target: TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::TriggeringPlayer),
+                        relation: PlayerRelation::All,
+                    }),
+                },
+            })
+        );
+
+        // No player subject: no spell, and no trigger whose event names an
+        // object, reads "another" as the triggering player.
+        for subject in [None, Some(TargetFilter::SelfRef)] {
+            let mut ctx = ParseContext {
+                subject: subject.clone(),
+                ..ParseContext::default()
+            };
+            assert_eq!(parse_choose_ast(text, text, &mut ctx), None, "{subject:?}");
+        }
+    }
+
     fn has_stack_leg(filter: &TargetFilter, ability: bool) -> bool {
         filter_grammar_any(filter, &|node| match node {
             FilterGrammarNode::Filter(TargetFilter::StackSpell) => !ability,

@@ -67,6 +67,21 @@ impl<'a> StackTriggerContext<'a> {
     }
 }
 
+/// CR 603.2 + CR 115.7d: the trigger event a trigger-relative read answers
+/// from. A bound stack entry answers with its own event (none when it has
+/// none), so changing its targets judges them against the event that put it
+/// on the stack; with no bound entry, the resolving trigger's
+/// `current_trigger_event`.
+pub(crate) fn bound_or_current_trigger_event<'x>(
+    state: &'x GameState,
+    stack_trigger_context: Option<StackTriggerContext<'x>>,
+) -> Option<&'x GameEvent> {
+    match stack_trigger_context {
+        Some(context) => context.event,
+        None => state.current_trigger_event.as_ref(),
+    }
+}
+
 /// CR 115.1d + CR 400.7: bind the event object while enumerating targets for a
 /// triggered ability. Target filters use the existing
 /// `FilterProp::OtherThanTriggerObject` marker for trigger-relative "another";
@@ -533,12 +548,15 @@ fn find_legal_targets_with_context(
             {
                 continue;
             }
-            if super::filter::player_matches_target_filter_in_state(
+            // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
+            // bound stack entry's own event while its targets are changed.
+            if super::filter::player_matches_target_filter_in_trigger_context(
                 state,
                 filter,
                 player.id,
                 Some(source_controller),
                 Some(source_id),
+                target_ctx.stack_trigger_context,
             ) {
                 targets.push(TargetRef::Player(player.id));
             }
@@ -2684,12 +2702,11 @@ fn target_ref_matches_resolved_filter_with_context(
             ),
             None => false,
         },
-        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_state(
+        TargetRef::Player(player) => super::filter::player_matches_target_filter_in_context(
             state,
             target_filter,
             *player,
-            ctx.source_controller,
-            Some(ctx.source_id),
+            ctx,
         ),
     }
 }

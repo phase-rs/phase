@@ -7,9 +7,14 @@
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
-use engine::types::ability::{Effect, PlayerFilter, TargetFilter, TargetRef};
+use engine::types::ability::{
+    filter_contains_filter_prop, filter_grammar_any, Effect, FilterGrammarNode, FilterProp,
+    PlayerFilter, TargetFilter, TargetRef,
+};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -25,6 +30,12 @@ const CRUEL_ENTERTAINMENT: &str = "Choose target player and another target playe
 
 /// Saskia the Unyielding (Oracle text verified against MTGJSON).
 const SASKIA_THE_UNYIELDING: &str = "Vigilance, haste\nAs Saskia enters, choose a player.\nWhenever a creature you control deals combat damage to a player, it deals that much damage to the chosen player.";
+
+/// Dark Ritual (Oracle text verified against MTGJSON).
+const DARK_RITUAL: &str = "Add {B}{B}{B}.";
+
+/// Deflecting Swat (Oracle text verified against MTGJSON).
+const DEFLECTING_SWAT: &str = "If you control a commander, you may cast this spell without paying its mana cost.\nYou may choose new targets for target spell or ability.";
 
 /// Stuffy Doll (Oracle text verified against MTGJSON).
 const STUFFY_DOLL: &str = "Indestructible\nAs this creature enters, choose a player.\nWhenever this creature is dealt damage, it deals that much damage to the chosen player.\n{T}: This creature deals 1 damage to itself.";
@@ -112,19 +123,21 @@ fn cast_first_spell(players: u8, caster: PlayerId) -> Board {
 
 /// The trigger's target prompt: who announces it and the legal targets.
 fn trigger_target_prompt(runner: &GameRunner) -> (PlayerId, Vec<TargetRef>) {
-    match &runner.state().waiting_for {
-        WaitingFor::TriggerTargetSelection {
-            player,
-            target_slots,
-            selection,
-            ..
-        } => {
-            let mut targets = target_slots[selection.current_slot].legal_targets.clone();
-            targets.sort_by_key(|t| format!("{t:?}"));
-            (*player, targets)
-        }
-        other => panic!("expected the trigger's target choice, got {other:?}"),
-    }
+    let WaitingFor::TriggerTargetSelection {
+        player,
+        target_slots,
+        selection,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected the trigger's target choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    let mut targets = target_slots[selection.current_slot].legal_targets.clone();
+    targets.sort_by_key(|t| format!("{t:?}"));
+    (*player, targets)
 }
 
 /// With exactly one legal target the engine announces it without a prompt
@@ -135,15 +148,24 @@ fn auto_chosen_trigger_targets(board: &Board) -> Vec<TargetRef> {
 }
 
 fn lord_trigger_targets(runner: &GameRunner, lord: ObjectId) -> Vec<TargetRef> {
+    lord_trigger(runner, lord).1
+}
+
+/// The Lord of Pain's trigger on the stack: its stack entry id and targets.
+fn lord_trigger(runner: &GameRunner, lord: ObjectId) -> (ObjectId, Vec<TargetRef>) {
     runner
         .state()
         .stack
         .iter()
+        .filter(|entry| entry.source_id == lord)
         .find_map(|entry| match &entry.kind {
-            StackEntryKind::TriggeredAbility { ability, .. } if entry.source_id == lord => {
-                Some(ability.targets.clone())
+            StackEntryKind::TriggeredAbility { ability, .. } => {
+                Some((entry.id, ability.targets.clone()))
             }
-            _ => None,
+            StackEntryKind::Spell { .. }
+            | StackEntryKind::ActivatedAbility { .. }
+            | StackEntryKind::KeywordAction { .. }
+            | StackEntryKind::CombatDamage { .. } => None,
         })
         .expect("The Lord of Pain's trigger is on the stack")
 }
@@ -312,6 +334,170 @@ fn each_stacked_trigger_excludes_its_own_caster_and_reads_its_own_spell() {
     }
 }
 
+/// Three players, P1 active: P1 casts Dark Ritual as its first spell of the
+/// turn, P0 points The Lord of Pain's trigger at P2, and P1 casts Deflecting
+/// Swat on that trigger. Returns at Swat's new-target choice, with The Lord
+/// of Pain's id.
+fn swat_the_lords_trigger() -> (GameRunner, ObjectId) {
+    let (mut scenario, creatures) = board(3);
+    let ritual = scenario
+        .add_spell_to_hand_from_oracle(P1, "Dark Ritual", true, DARK_RITUAL)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black],
+            generic: 0,
+        })
+        .id();
+    let swat = scenario
+        .add_spell_to_hand_from_oracle(P1, "Deflecting Swat", true, DEFLECTING_SWAT)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Red],
+            generic: 2,
+        })
+        .id();
+    let mut runner = scenario.build();
+    make_active(&mut runner, P1);
+    add_mana(&mut runner, P1, ManaType::Black, 1);
+    add_mana(&mut runner, P1, ManaType::Red, 1);
+    add_mana(&mut runner, P1, ManaType::Colorless, 2);
+
+    cast(&mut runner, ritual, None);
+    assert_eq!(
+        trigger_target_prompt(&runner),
+        (P0, vec![TargetRef::Player(P0), TargetRef::Player(P2)])
+    );
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P2)),
+        })
+        .expect("a legal target");
+    let (trigger, targets) = lord_trigger(&runner, creatures[0]);
+    assert_eq!(targets, vec![TargetRef::Player(P2)]);
+    assert_eq!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P1 }
+    );
+    runner.cast(swat).target_objects(&[trigger]).commit();
+    while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let WaitingFor::OptionalEffectChoice { player, .. } = &runner.state().waiting_for else {
+        panic!(
+            "expected Swat's \"you may choose new targets\", got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("choose new targets");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RetargetChoice { .. }
+        ),
+        "expected Swat's new-target choice, got {:?}",
+        runner.state().waiting_for
+    );
+    (runner, creatures[0])
+}
+
+fn retarget_to(runner: &mut GameRunner, player: PlayerId) -> Result<(), String> {
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Player(player))],
+        })
+        .map(|_| ())
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[test]
+fn changing_the_triggers_target_still_excludes_the_caster() {
+    // CR 115.7d: Deflecting Swat's new target must be legal, and
+    // the trigger's restriction reads its own event — Dark Ritual's caster,
+    // P1 — not Swat's resolution.
+    let (mut runner, _) = swat_the_lords_trigger();
+    let WaitingFor::RetargetChoice {
+        player,
+        current_targets,
+        slot_pools,
+        legal_new_targets,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        unreachable!("swat_the_lords_trigger returns at the retarget choice");
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(current_targets, &vec![TargetRef::Player(P2)]);
+    for pool in std::iter::once(legal_new_targets).chain(slot_pools) {
+        assert!(pool.contains(&TargetRef::Player(P0)), "{pool:?}");
+        assert!(pool.contains(&TargetRef::Player(P2)), "{pool:?}");
+        assert!(!pool.contains(&TargetRef::Player(P1)), "{pool:?}");
+    }
+
+    assert!(
+        retarget_to(&mut runner, P1).is_err(),
+        "the caster is refused"
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::RetargetChoice { .. }
+    ));
+
+    retarget_to(&mut runner, P0).expect("P0 is a legal new target");
+    resolve_all(&mut runner);
+    assert_eq!(lives(&runner), vec![19, 20, 20], "Dark Ritual's mana value");
+}
+
+#[test]
+fn a_trigger_without_its_event_keeps_its_target() {
+    // CR 603.2 + CR 115.7d: a trigger restored without its event cannot say
+    // who cast the spell, so no new player can be shown legal — but CR 115.7d
+    // still lets Swat's controller keep the trigger's target.
+    let (mut runner, lord) = swat_the_lords_trigger();
+    let (trigger, _) = lord_trigger(&runner, lord);
+    let state = runner.state_mut();
+    state.stack_trigger_event_batches.remove(&trigger);
+    let entry = state
+        .stack
+        .iter_mut()
+        .find(|entry| entry.id == trigger)
+        .expect("the trigger is on the stack");
+    let StackEntryKind::TriggeredAbility { trigger_event, .. } = &mut entry.kind else {
+        panic!("The Lord of Pain's stack entry is a triggered ability");
+    };
+    *trigger_event = None;
+    let saved =
+        serde_json::to_value(PersistedGameState::capture(runner.state().clone())).expect("save");
+    let restored = serde_json::from_value::<PersistedGameState>(saved)
+        .expect("decode")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("admit")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restore");
+    let mut runner = GameRunner::from_state(restored);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::RetargetChoice { .. }
+    ));
+
+    let error = retarget_to(&mut runner, P0).expect_err("no change without the event");
+    assert!(error.contains("provenance"), "{error}");
+
+    runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![None],
+        })
+        .expect("keeping the target needs no event");
+    assert_eq!(
+        lord_trigger_targets(&runner, lord),
+        vec![TargetRef::Player(P2)]
+    );
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+}
+
 fn excludes_triggering_player() -> TargetFilter {
     TargetFilter::PlayerMatching {
         player: Box::new(PlayerFilter::AllExcept {
@@ -334,14 +520,49 @@ fn another_target_player_in_a_spell_is_not_the_triggering_player() {
         &["Sorcery".to_string()],
         &[],
     );
-    // Reach guard: the spell ability exists and its "choose" head was parsed.
+    // CR 601.2c: both declared targets survive — "target player", then
+    // "another target player" as a second slot.
     let spell = parsed
         .abilities
         .first()
         .unwrap_or_else(|| panic!("the spell ability parses: {parsed:?}"));
-    assert!(
-        !matches!(&*spell.effect, Effect::Unimplemented { .. }),
+    assert_eq!(
+        *spell.effect,
+        Effect::TargetOnly {
+            target: TargetFilter::Player
+        },
         "{spell:?}"
+    );
+    let second = spell
+        .sub_ability
+        .as_ref()
+        .unwrap_or_else(|| panic!("the second target is declared: {spell:?}"));
+    let Effect::TargetOnly {
+        target: second_target,
+    } = &*second.effect
+    else {
+        panic!("the second target is declared: {second:?}");
+    };
+    // The second slot keeps "another"; it names no object type and no
+    // triggering player. (`main` parses it with `type_filters: []` rather than
+    // a player filter — a pre-existing two-target gap this test does not pin.)
+    assert!(
+        filter_contains_filter_prop(second_target, &|prop| matches!(prop, FilterProp::Another)),
+        "{second_target:?}"
+    );
+    assert!(
+        !filter_grammar_any(second_target, &|node| matches!(
+            node,
+            FilterGrammarNode::Filter(TargetFilter::Typed(typed)) if !typed.type_filters.is_empty()
+        )),
+        "the second target names no object type: {second_target:?}"
+    );
+    assert!(
+        !filter_grammar_any(second_target, &|node| matches!(
+            node,
+            FilterGrammarNode::Player(PlayerFilter::TriggeringPlayer)
+        )),
+        "{second_target:?}"
     );
     let json = serde_json::to_string(spell).unwrap();
     let excluded = serde_json::to_string(&excludes_triggering_player()).unwrap();
@@ -368,9 +589,11 @@ fn the_chosen_player_of_a_separate_ability_stays_the_linked_choice() {
             .triggers
             .iter()
             .filter_map(|trigger| trigger.execute.as_ref())
-            .find_map(|execute| match &*execute.effect {
-                Effect::DealDamage { target, .. } => Some(target.clone()),
-                _ => None,
+            .find_map(|execute| {
+                let Effect::DealDamage { target, .. } = &*execute.effect else {
+                    return None;
+                };
+                Some(target.clone())
             })
             .unwrap_or_else(|| panic!("{name}'s damage trigger deals damage"));
         assert_eq!(damage, TargetFilter::SourceChosenPlayer, "{name}");

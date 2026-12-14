@@ -475,7 +475,9 @@ pub(crate) fn target_filter_controller_scope(filter: &TargetFilter) -> Option<Co
 /// scope ("each player", "each opponent", ...) for an effect controlled by
 /// `controller` from `source_id`. Single authority for effect-recipient player
 /// scopes; `phase-ai` reads it to price non-targeted damage without
-/// re-deriving the scope rules.
+/// re-deriving the scope rules. Trigger-relative scopes read the resolving
+/// trigger's event (`state.current_trigger_event`); see
+/// [`matches_player_scope_in_trigger_context`].
 pub fn matches_player_scope(
     state: &GameState,
     player: PlayerId,
@@ -483,6 +485,105 @@ pub fn matches_player_scope(
     controller: PlayerId,
     source_id: ObjectId,
 ) -> bool {
+    matches_player_scope_in_trigger_context(state, player, scope, controller, source_id, None)
+}
+
+/// CR 603.2: whether `scope` names a player through the trigger event — the
+/// scopes whose [`matches_player_scope_in_trigger_context`] arm reads the
+/// trigger event, directly, through an `AllExcept` / `AnyOf` member, or through
+/// the object filter or quantity a `ControlsCount` / `PlayerAttribute`
+/// comparison nests (Oath of Druids: "more creatures than they do").
+/// Exhaustive so a new trigger-relative scope has to be classified here.
+pub(crate) fn player_scope_reads_trigger_event(scope: &PlayerFilter) -> bool {
+    let nested = &filter_grammar_node_reads_trigger_event;
+    match scope {
+        PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::DefendingPlayer => true,
+        PlayerFilter::AllExcept { exclude, .. } => player_scope_reads_trigger_event(exclude),
+        PlayerFilter::AnyOf { filters } => filters.iter().any(player_scope_reads_trigger_event),
+        PlayerFilter::ControlsCount { filter, count, .. } => {
+            crate::types::ability::filter_grammar_any(filter, nested)
+                || crate::types::ability::quantity_expr_grammar_any(count, nested)
+        }
+        PlayerFilter::PlayerAttribute { attr, value, .. } => {
+            crate::types::ability::quantity_ref_grammar_any(attr, nested)
+                || crate::types::ability::quantity_expr_grammar_any(value, nested)
+        }
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentDealtDamage { .. }
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::GrantingObjectCaster
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::TrackedSetPossessor { .. } => false,
+    }
+}
+
+/// CR 603.2: whether one filter-grammar node reads the trigger event — a
+/// player scope that reads it ([`player_scope_reads_trigger_event`], which
+/// answers for everything that scope nests), or an object quality anchored on
+/// the triggering player (`ControllerRef::TriggeringPlayer` as the controller,
+/// owner or attachment controller). Paired with the shared grammar walkers,
+/// which reach every nested node.
+pub(crate) fn filter_grammar_node_reads_trigger_event(
+    node: crate::types::ability::FilterGrammarNode<'_>,
+) -> bool {
+    use crate::types::ability::FilterGrammarNode;
+    match node {
+        FilterGrammarNode::Player(scope) => player_scope_reads_trigger_event(scope),
+        FilterGrammarNode::Filter(filter) => matches!(
+            filter,
+            TargetFilter::Typed(typed) if typed.controller == Some(ControllerRef::TriggeringPlayer)
+        ),
+        FilterGrammarNode::Prop(prop) => matches!(
+            prop,
+            FilterProp::Owned {
+                controller: ControllerRef::TriggeringPlayer
+            } | FilterProp::HasAttachment {
+                controller: Some(ControllerRef::TriggeringPlayer),
+                ..
+            } | FilterProp::HasAnyAttachmentOf {
+                controller: Some(ControllerRef::TriggeringPlayer),
+                ..
+            }
+        ),
+    }
+}
+
+/// CR 603.2 + CR 115.7d: [`matches_player_scope`] evaluated for one bound
+/// stack entry (`None`: the resolving trigger). Every trigger-relative read —
+/// the scope's own anchor and the `ControlsCount` / `PlayerAttribute`
+/// thresholds alike ([`player_scope_reads_trigger_event`]) — answers from that
+/// entry's event, so changing its targets judges them against the event that
+/// put it on the stack rather than the resolving spell's.
+pub(crate) fn matches_player_scope_in_trigger_context(
+    state: &GameState,
+    player: PlayerId,
+    scope: &PlayerFilter,
+    controller: PlayerId,
+    source_id: ObjectId,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
+    let trigger_event =
+        crate::game::targeting::bound_or_current_trigger_event(state, stack_trigger_context);
     state
         .players
         .iter()
@@ -504,13 +605,27 @@ pub fn matches_player_scope(
                     // authoritative for `AllExcept` effect-iteration.
                     PlayerFilter::AllExcept { exclude, relation } => {
                         crate::game::players::matches_relation(state, p.id, controller, *relation)
-                            && !matches_player_scope(state, p.id, exclude, controller, source_id)
+                            && !matches_player_scope_in_trigger_context(
+                                state,
+                                p.id,
+                                exclude,
+                                controller,
+                                source_id,
+                                stack_trigger_context,
+                            )
                     }
                     // CR 102.1 + CR 608.2c: predicate form of the union — a
                     // player matches when any member names it.
-                    PlayerFilter::AnyOf { filters } => filters
-                        .iter()
-                        .any(|f| matches_player_scope(state, p.id, f, controller, source_id)),
+                    PlayerFilter::AnyOf { filters } => filters.iter().any(|f| {
+                        matches_player_scope_in_trigger_context(
+                            state,
+                            p.id,
+                            f,
+                            controller,
+                            source_id,
+                            stack_trigger_context,
+                        )
+                    }),
                     // CR 102.2 / CR 102.3: "opponent" is a game-topology
                     // relation, not raw player-ID inequality. In team
                     // multiplayer a teammate is neither the controller nor an
@@ -526,7 +641,7 @@ pub fn matches_player_scope(
                                 reading: AttackRelationReading::Current,
                             },
                             source_id,
-                            state.current_trigger_event.as_ref(),
+                            trigger_event,
                         )
                         .is_some_and(
                             |target| matches!(target, TargetRef::Player(pid) if pid == p.id),
@@ -612,18 +727,13 @@ pub fn matches_player_scope(
                     PlayerFilter::OwnersOfCardsExiledBySource => {
                         crate::game::players::owns_card_exiled_by_source(state, p.id, source_id)
                     }
-                    // CR 603.7c: Match only the triggering player extracted from
-                    // `state.current_trigger_event`.
-                    PlayerFilter::TriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
+                    // CR 603.2: Match only the player named by the trigger event.
+                    PlayerFilter::TriggeringPlayer => trigger_event
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|pid| pid == p.id),
                     // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's
                     // controller, live or last-known; names nobody outside a trigger.
-                    PlayerFilter::TriggeringSourceController => state
-                        .current_trigger_event
-                        .as_ref()
+                    PlayerFilter::TriggeringSourceController => trigger_event
                         .and_then(|e| crate::game::targeting::event_referent_controller(state, e))
                         .is_some_and(|pid| pid == p.id),
                     // CR 120.3 + CR 603.2c: Each opponent other than the triggering opponent.
@@ -632,7 +742,7 @@ pub fn matches_player_scope(
                         if !crate::game::players::is_opponent(state, controller, p.id) {
                             return false;
                         }
-                        let triggering = state.current_trigger_event.as_ref().and_then(|e| {
+                        let triggering = trigger_event.and_then(|e| {
                             crate::game::targeting::extract_player_from_event(e, state)
                         });
                         triggering.is_none_or(|pid| pid != p.id)
@@ -644,9 +754,7 @@ pub fn matches_player_scope(
                     // CR 102.3-aware (teammates in 2HG are not opponents) via
                     // `players::is_opponent`. Fail closed when no trigger event
                     // is in scope (caster anchor undefined).
-                    PlayerFilter::OpponentOfTriggeringPlayer => state
-                        .current_trigger_event
-                        .as_ref()
+                    PlayerFilter::OpponentOfTriggeringPlayer => trigger_event
                         .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
                         .is_some_and(|caster| {
                             crate::game::players::is_opponent(state, caster, p.id)
@@ -680,24 +788,31 @@ pub fn matches_player_scope(
                     // CR 109.4 + CR 109.5: "each [player class] who controls
                     // [comparator] [count] [filter]" — the candidate must
                     // satisfy both the `relation` predicate and the
-                    // controlled-permanent count comparison.
+                    // controlled-permanent count comparison. CR 603.2: a
+                    // threshold anchored on the triggering player ("more
+                    // creatures than they do") reads the bound entry's event.
                     PlayerFilter::ControlsCount {
                         relation,
                         filter,
                         comparator,
                         count,
                     } => {
-                        let threshold = crate::game::quantity::resolve_quantity(
-                            state, count, controller, source_id,
+                        let threshold = crate::game::quantity::resolve_quantity_with_ctx(
+                            state,
+                            count,
+                            controller,
+                            crate::game::quantity::QuantityContext::new(source_id)
+                                .with_stack_trigger_context(stack_trigger_context),
                         );
                         crate::game::players::matches_relation(state, p.id, controller, *relation)
-                            && player_control_count_compares(
+                            && player_control_count_compares_in_trigger_context(
                                 state,
                                 p.id,
                                 filter,
                                 *comparator,
                                 threshold,
                                 source_id,
+                                stack_trigger_context,
                             )
                     }
                     // CR 402.1 / 119.1 / 119.3 / 122.1f / 404.1: "each [player class]
@@ -721,6 +836,7 @@ pub fn matches_player_scope(
                                     crate::game::quantity::QuantityContext {
                                         scoped_player: Some(p.id),
                                         ..crate::game::quantity::QuantityContext::new(source_id)
+                                            .with_stack_trigger_context(stack_trigger_context)
                                     },
                                 );
                                 candidate_player_scalar_with_state(state, p, controller, attr)
@@ -795,7 +911,30 @@ pub(crate) fn player_control_count_compares(
     threshold: i32,
     source_id: ObjectId,
 ) -> bool {
-    let ctx = filter::FilterContext::from_source_with_controller(source_id, candidate_player);
+    player_control_count_compares_in_trigger_context(
+        state,
+        candidate_player,
+        filter,
+        comparator,
+        threshold,
+        source_id,
+        None,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_control_count_compares`] with `filter`
+/// evaluated for one bound stack entry (`None`: the resolving trigger).
+fn player_control_count_compares_in_trigger_context(
+    state: &GameState,
+    candidate_player: PlayerId,
+    filter: &TargetFilter,
+    comparator: crate::types::ability::Comparator,
+    threshold: i32,
+    source_id: ObjectId,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
+    let mut ctx = filter::FilterContext::from_source_with_controller(source_id, candidate_player);
+    ctx.stack_trigger_context = stack_trigger_context;
     let count = state
         .battlefield
         .iter()
