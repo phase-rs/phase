@@ -196,19 +196,11 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
 export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  // Opponent names are drawn at random and decide how the target buttons wrap. One seed fixes them: with it they are
-  // short enough for Cancel to join their row on a phone on its side.
+  // The game's id seeds the opponent names, and they decide how the target buttons wrap. With this one they are
+  // short (Ajani, Karn, Jace), so on a phone on its side Cancel joins their row.
   await page.addInitScript(() => {
-    let state = 2654435761;
-    Math.random = () => {
-      state = (state * 1664525 + 1013904223) % 4294967296;
-      return state / 4294967296;
-    };
+    crypto.randomUUID = () => "00000000-0000-4000-8000-000000000008";
   });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
-  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
-  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
   await page.addInitScript((multiplayerBoardLayout) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
