@@ -135,6 +135,22 @@ pub enum PositionRead {
     Unread,
 }
 
+/// Member types the strict `CombatState` comparison actually reads, in first-use
+/// order: every compared field's leaf types except the transient pre-payment
+/// board, which both `PartialEq` and `Debug` skip. Shared by both censuses so
+/// the two classifications cannot disagree about the comparison surface.
+const COMBAT_STATE_THROUGH: &[&str] = &[
+    "AttackerInfo",
+    "ObjectId",
+    "ObjectIncarnationRef",
+    "AttackedPermanentKinds",
+    "PlayerId",
+    "GameEvent",
+    "BlockHistoryPair",
+    "RemovedAttackerDefender",
+    "DamageAssignment",
+];
+
 /// Every hand-written `Debug` impl in `crates/engine/src` and `crates/phase-ast/src`: its class,
 /// and what its rendering omits with what the comparator does about each.
 pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
@@ -195,6 +211,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Unread,
         "renders a constant; a pre-cast Shorten verdict memo, derived from its position",
     ),
+    (
+        "CombatState",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "renders the compared member types; skips pre_payment_board like PartialEq",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
@@ -213,8 +234,8 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     (
         "CombatState",
-        PositionRead::Fieldwise,
-        "skips the damage-step working state",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "skips the damage-step working state and the transient pre_payment_board",
     ),
     (
         "LifeTotalReading",
@@ -550,6 +571,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         rng_seed,
         rng,
         combat,
+        // Rewind history, not board position (likewise omitted from `PartialEq for GameState`).
+        block_declaration_backup: _,
         waiting_for,
         game_end,
         next_resolve_all_consent_epoch,

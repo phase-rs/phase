@@ -15053,6 +15053,14 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
             )
         });
         let event_controller = filter_needs_trigger_source_for_retarget(&filter);
+        // CR 603.2: a predicate anchored on the trigger event (The Lord of
+        // Pain's "another target player" — not the caster; Oath of Druids'
+        // "more creatures than they do") names nobody without it, so its
+        // legality cannot be judged.
+        let event_player = crate::types::ability::filter_grammar_any(
+            &filter,
+            &crate::game::effects::filter_grammar_node_reads_trigger_event,
+        );
         let event_quantity =
             crate::types::ability::filter_contains_filter_prop(&filter, &|prop| match prop {
                 FilterProp::Counters { count, .. }
@@ -15070,7 +15078,7 @@ pub(crate) fn retarget_requires_trigger_event_provenance(ability: &ResolvedAbili
                 }
                 _ => false,
             }) || (!cost_or_effect_snapshot_present && filter.references_cost_paid_object());
-        event_subject || event_controller || event_quantity
+        event_subject || event_controller || event_player || event_quantity
     })
 }
 
