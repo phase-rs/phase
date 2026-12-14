@@ -1838,10 +1838,13 @@ test("1920x1080: a card appearing in front mid wind-up holds the running lunge, 
 // attacker strikes after that. The card that appears above holds a running lunge to new room with no slide in the way.
 test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and strikes inside its new room", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
-  // 120 px of clearance for the full strike a 9-power attacker asks for, and lines set 70 px apart once it wraps, so that
-  // behind a card of the front line it still has room well past its resting step.
-  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "yargle" }, "last", async () => {
-    await page.addStyleTag({ content: '[data-testid="player-area-0"] [data-battlefield-row="creatures"] { row-gap: 70px !important; }' });
+  // 120 px of clearance until the wrap, for the full strike a 9-power attacker asks for. After it the clearance goes (the phone's
+  // row would have no height left for its second line) and the front line's cards stand 40 px further ahead, so that behind them
+  // the attacker has room well past its resting step.
+  const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "yargle" }, "last", async (id) => {
+    await page.addStyleTag({ content: `[data-testid="player-area-0"] { padding-top: 0px !important; }
+      [data-testid="player-area-0"] [data-battlefield-row="creatures"] { overflow: visible !important; }
+      [data-testid="player-area-0"] [data-battlefield-row="creatures"] [data-permanent-card]:not([data-permanent-card="${id}"]) { translate: 0 -40px; }` });
     await page.setViewportSize({ width: 375, height: 812 });
     // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
@@ -1856,6 +1859,10 @@ test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and stri
   // A restarted lunge is still pulled back when the strike is due.
   expect(Math.max(...reach(500, 560)), "it comes forward on schedule").toBeGreaterThan(rest - 1);
   // A lunge that only returns from its wind-up to rest has not struck: with this much room ahead the strike shows past rest.
+  expect(await page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Yargle" }).evaluate((card) => {
+    const box = card.getBoundingClientRect();
+    return card.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), "the wrapped attacker can be seen").toBe(true);
   expect(rest - frames.at(-1)!.obstacle, "there is room ahead well past the resting step").toBeGreaterThan(rest + 10);
   expect(Math.max(...reach(500, 660)), "it strikes past its resting step on schedule").toBeGreaterThan(rest + 5);
   expect(Math.min(...frames.slice(index(560)).map((frame) => frame.reach)), "it does not wind up a second time").toBeGreaterThan(rest - 3);
