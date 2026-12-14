@@ -56,7 +56,6 @@ function faceBox(container: HTMLElement) {
   return { face: face!, width: Number.parseFloat(holder.style.width) - 2 };
 }
 
-/** The `-Npx)` box-model offset Framer rests the preview at. */
 afterEach(() => {
   cleanup();
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
@@ -135,6 +134,19 @@ describe("CardPreview touch hold", () => {
     expect(preview).not.toBeNull();
     expect(Number.parseFloat(preview!.style.left)).toBeCloseTo((820 - 354 * 0.85 - 2) / 2, 5);
     expect(faceBox(container).width).toBeCloseTo(354 * 0.85, 5);
+  });
+
+  it("keeps a hold clear of a side notch", () => {
+    setViewport(844, 390);
+    document.documentElement.style.setProperty("--safe-left", "300px");
+    const object = cardIn("Exile");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} />);
+
+    expect(Number.parseFloat(container.querySelector<HTMLElement>("[data-card-preview]")!.style.left)).toBe(300);
+    document.documentElement.style.removeProperty("--safe-left");
   });
 
   it("keeps a held wing off the docked log", () => {

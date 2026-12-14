@@ -184,6 +184,12 @@ function dockedLogWidth(source: HTMLElement): number {
     : length;
 }
 
+/** A side safe-area inset in pixels, read as a number so one coordinate can
+ *  place the held card and animate it. */
+function sideInset(side: "left" | "right"): number {
+  return Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--safe-${side}`)) || 0;
+}
+
 function measureHandOrigin(
   objectId: number,
   source: HTMLElement,
@@ -929,9 +935,9 @@ function CardPreviewInner({
     : null;
   const holdBoardRight = handOrigin?.boardRight ?? viewportWidth - (handRow ? dockedLogWidth(handRow) : 0);
   const touchHoldRestLeft = touchHoldCard
-    ? Math.max(margin, Math.min(
+    ? Math.max(margin, sideInset("left"), Math.min(
         (handOrigin?.centerX ?? viewportWidth / 2) - previewWidth / 2,
-        holdBoardRight - previewWidth - margin,
+        Math.min(holdBoardRight - margin, viewportWidth - Math.max(margin, sideInset("right"))) - previewWidth,
       ))
     : 0;
   const touchHoldX = touchHoldCard && handOrigin
@@ -961,9 +967,8 @@ function CardPreviewInner({
     ? {
         left: touchHoldRestLeft,
         // Flush with the screen's edge, like the hand zoom, so the grow and
-        // return offsets are exact. A side notch still pushes it inward.
+        // return offsets are exact.
         bottom: 0,
-        marginLeft: `calc(max(0px, env(safe-area-inset-left) - ${touchHoldRestLeft}px) - max(0px, env(safe-area-inset-right) - ${viewportWidth - touchHoldRestLeft - previewWidth}px))`,
       }
     : handPreview
     ? {

@@ -343,6 +343,9 @@
 
 /* Background tokens. Tabular numerals use Tailwind's built-in `tabular-nums`. */
 :root {
+  /* Readable from script, which cannot read env() itself. */
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
   --surface-card: linear-gradient(180deg, rgba(13, 18, 29, 0.88), rgba(9, 13, 24, 0.92));
   --bg-app: radial-gradient(circle at top, rgba(251, 146, 60, 0.12), transparent 30%),
     linear-gradient(180deg, #040816 0%, #050b1d 36%, #02050f 100%);
