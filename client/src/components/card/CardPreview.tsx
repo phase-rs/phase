@@ -281,7 +281,9 @@ export function CardPreview({
     const isActiveHandSource =
       source?.matches(":hover")
       || source?.closest("[data-hand-peek]")?.matches(":hover")
-      || source?.dataset.handTouchActive === "true";
+      || source?.dataset.handTouchActive === "true"
+      // A long press leaves no hover behind, and the hold is placed over its card.
+      || useUiStore.getState().touchHoldObjectId === handSourceObjectId;
     if (!source || !isActiveHandSource) {
       setMeasuredHandOrigin({ objectId: handSourceObjectId, origin: null, artSrc });
       return;
