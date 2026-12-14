@@ -148,6 +148,7 @@ fn is_library_search_prohibited(
 /// `RestrictLibrarySearchToTop` source under its controller-relative `who`).
 /// None = unrestricted. Multiple sources stack as the minimum (Aven Mindcensor
 /// pairs all converge on the tightest cap).
+#[expect(clippy::disallowed_methods, reason = "printed search cap")]
 fn library_search_top_limit(state: &GameState, searcher_id: PlayerId) -> Option<u32> {
     crate::game::functioning_abilities::battlefield_active_statics(state)
         .filter_map(|(bf_obj, def)| match def.mode {
@@ -863,6 +864,8 @@ pub fn resolve(
         return Err(EffectError::SearchAlreadyActive);
     }
     let Some(prepared) = prepare_effective_search(state, ability)? else {
+        // CR 101.2 + CR 608.2b + CR 608.2c: a search that can't happen supplies no card either.
+        state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::SearchLibrary);
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::SearchLibrary,
             source_id: ability.source_id,
@@ -910,7 +913,7 @@ pub fn resolve(
         state.active_library_searches.remove(&prepared.searcher);
         return Ok(());
     }
-    state.waiting_for = WaitingFor::SearchChoice {
+    state.set_waiting_for(WaitingFor::SearchChoice {
         player: prepared.searcher,
         library_owner: prepared.effective_library_owner,
         cards: prepared
@@ -925,7 +928,7 @@ pub fn resolve(
         constraint: prepared.constraint,
         ordering_hint: prepared.ordering_hint,
         split: prepared.split,
-    };
+    });
     state
         .active_search_decision_controls
         .insert(prepared.decision);
@@ -3881,6 +3884,38 @@ mod tests {
         assert!(
             !matches!(state.waiting_for, WaitingFor::SearchChoice { .. }),
             "Muzzled search must NOT transition to SearchChoice"
+        );
+    }
+
+    /// CR 101.2 + CR 608.2c: Mindlock Orb ("Players can't search libraries.") leaves a
+    /// library-only search no card, so it publishes the same missing referent as an empty one.
+    #[test]
+    fn missing_referent_muzzled_search_stamps_the_transient_relay() {
+        let mut state = GameState::new_two_player(42);
+        add_cant_search_library_permanent(
+            &mut state,
+            PlayerId(1),
+            ProhibitionScope::AllPlayers,
+            SearchProhibitionSubject::Searcher,
+        );
+        let bear = add_library_creature(&mut state, 1, PlayerId(0), "Bear");
+        let ability = make_search_ability(TargetFilter::Typed(TypedFilter::creature()), 1);
+        let mut events = Vec::new();
+        resolve(&mut state, &ability, &mut events).unwrap();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::EffectResolved {
+                kind: EffectKind::SearchLibrary,
+                ..
+            }
+        )));
+        assert!(!state
+            .players_who_searched_library_this_turn
+            .contains(&PlayerId(0)));
+        assert_eq!(state.objects[&bear].zone, Zone::Library);
+        assert_eq!(
+            state.last_parent_target_missing_reason,
+            Some(ParentTargetMissingReason::SearchLibrary)
         );
     }
 

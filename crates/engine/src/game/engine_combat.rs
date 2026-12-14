@@ -587,7 +587,7 @@ pub(crate) fn void_shared_block_split(
         return Ok(state.waiting_for.clone());
     }
     let waiting_for = next_blocker_or_finish_declaration(state, events)?;
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     Ok(waiting_for)
 }
 

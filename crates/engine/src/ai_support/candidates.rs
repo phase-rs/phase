@@ -24,8 +24,8 @@ use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
     CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, GameState,
-    MulliganDecisionPhase, PayCostKind, PayableResource, PendingMulliganAction, RetargetScope,
-    RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
+    MulliganDecisionPhase, PayCostKind, PendingMulliganAction, RetargetScope, RetargetSlotAddress,
+    TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -3876,36 +3876,6 @@ pub fn candidate_actions_broad_with_probe(
                 )
             })
             .collect(),
-        // CR 732.2a: an accepted object-growth loop collapses into a finite count the
-        // controller names. Offer only N=1 rather than the whole `min..=max` range: the AI
-        // never wants a huge pile, and one candidate bounds search regardless of how wide
-        // the prompt is. Must precede the general arm below.
-        //
-        // CR 732.2c: `max` is NOT a fixed 1000 — it is the count the table accepted
-        // (`pending_materialization_count`), and a 0 in it reaches this prompt. No live path
-        // writes one: a shortcut answered at a count of zero performs nothing and stashes
-        // nothing, so it mints no prompt at all. A save written before that swallow decodes
-        // its 0 through the production restore and arrives here. Clamp, or the generator's
-        // sole candidate is rejected by the reducer's `amount > max` guard and the AI has no
-        // legal action at this prompt.
-        //
-        // AI-reachable: the `WaitingFor::LoopShortcut` arm below proposes a capacity-valued
-        // `Fixed` against a bounded offer that publishes no pins, and only a `Fixed` count routes
-        // through `materialize_fixed_shortcut` — the single path that registers the stash
-        // `turns.rs` turns into this prompt. A human-declared shortcut in a mixed game reaches
-        // this prompt too.
-        WaitingFor::PayAmountChoice {
-            player,
-            resource: PayableResource::LoopCollapse { .. },
-            max,
-            ..
-        } => vec![candidate(
-            GameAction::SubmitPayAmount {
-                amount: (*max).min(1),
-            },
-            TacticalClass::Selection,
-            Some(*player),
-        )],
         // CR 107.1c + CR 107.14: Enumerate every legal amount in [min, max].
         // AI search layer picks among these; for a damage-scaling effect like
         // Galvanic Discharge the evaluator prefers the maximum (most damage).
@@ -4220,8 +4190,9 @@ pub fn candidate_actions_broad_with_probe(
                 Some(*proposer),
             ),
         ],
-        // CR 732.2b: the pre-cast route is accepted, or shortened at a breakpoint issued to this
-        // responder.
+        // CR 732.2b: the pre-cast route is accepted or shortened at an issued breakpoint.
+        // Every issued breakpoint is a candidate here. The filter asks the live
+        // admission gate whether the responder has a different game choice.
         WaitingFor::RespondToPrecastCopyShortcut {
             player,
             epoch,
@@ -4366,7 +4337,12 @@ fn semantic_candidate_actions_with_probe(
     // here would be redundant; keyword-activation announcements (CR 602.2b)
     // allow cancel without a pending cast, and this generic push is their
     // single offer site.
-    if allows_cancel_cast && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. }) {
+    // An X turn-up can always be completed for zero. Withdrawal is only
+    // offered to humans (legal_actions_full), never as a search alternative.
+    if allows_cancel_cast
+        && !state.waiting_for.is_turn_face_up_announcement()
+        && !matches!(state.waiting_for, WaitingFor::TargetSelection { .. })
+    {
         if let Some(player) = state.waiting_for.acting_player() {
             actions.push(candidate(
                 GameAction::CancelCast,
@@ -5184,22 +5160,17 @@ pub(crate) fn priority_actions_with_probe(
         if !object.face_down || object.controller != player {
             continue;
         }
-        match crate::game::morph::turn_face_up_offer(state, player, object_id) {
-            Some(crate::game::morph::TurnFaceUpOffer::Ready) => {
-                actions.push(candidate(
-                    GameAction::TurnFaceUp { object_id, x: 0 },
-                    TacticalClass::Ability,
-                    Some(player),
-                ));
-            }
-            // CR 107.3d: the player chooses X immediately before paying, so a
-            // flat action list has no value to offer. Announcing one here would
-            // be the engine choosing for them. Stated rather than silently
-            // dropped: Warbreak Trumpeter, Bane of the Living and Aurelia's
-            // Vindicator stay unofferable until the client can announce an X for
-            // a special action.
-            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX) | None => {}
-        }
+        let x = match crate::game::morph::turn_face_up_offer(state, player, object_id) {
+            Some(crate::game::morph::TurnFaceUpOffer::Ready) => Some(0),
+            // CR 107.3d: offer the announcement, not a value chosen for the player.
+            Some(crate::game::morph::TurnFaceUpOffer::RequiresChosenX(_)) => None,
+            None => continue,
+        };
+        actions.push(candidate(
+            GameAction::TurnFaceUp { object_id, x },
+            TacticalClass::Ability,
+            Some(player),
+        ));
     }
 
     // CR 702.106c / CR 116.2j / CR 905.4a: turning a face-down hidden agenda conspiracy in
@@ -5210,7 +5181,10 @@ pub(crate) fn priority_actions_with_probe(
             crate::game::morph::turn_face_up_offer(state, player, object_id)
         {
             actions.push(candidate(
-                GameAction::TurnFaceUp { object_id, x: 0 },
+                GameAction::TurnFaceUp {
+                    object_id,
+                    x: Some(0),
+                },
                 TacticalClass::Ability,
                 Some(player),
             ));
@@ -7716,7 +7690,6 @@ mod tests {
         StaticDefinition, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::format::FormatConfig;
-    use crate::types::game_state::LoopCollapseAxis;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -9218,43 +9191,6 @@ mod tests {
         assert!(
             actions.is_empty(),
             "an empty current prompt must not fall back to historical slot targets"
-        );
-    }
-
-    /// CR 732.2a: at a `PayableResource::LoopCollapse` prompt the AI enumerates ONLY
-    /// the default N=1 — never the 1000-wide `min..=max` range (which would explode
-    /// search). Drives the real `candidate_actions` production entry point.
-    ///
-    /// REVERT-PROBE: delete the `LoopCollapse` arm in
-    /// `candidate_actions_broad_with_probe` → the general PayAmountChoice arm
-    /// enumerates `0..=1000` → this single-candidate assertion FLIPS.
-    #[test]
-    fn pay_amount_loop_collapse_offers_only_default_one() {
-        let state = GameState {
-            waiting_for: WaitingFor::PayAmountChoice {
-                player: PlayerId(0),
-                resource: PayableResource::LoopCollapse {
-                    axis: LoopCollapseAxis::Tokens,
-                },
-                min: 0,
-                max: 1000,
-                accumulated: 0,
-                source_id: crate::types::identifiers::ObjectId(0),
-                pending_mana_ability: None,
-            },
-            ..GameState::new_two_player(42)
-        };
-        let pay_amounts: Vec<u32> = candidate_actions(&state)
-            .iter()
-            .filter_map(|a| match a.action {
-                GameAction::SubmitPayAmount { amount } => Some(amount),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            pay_amounts,
-            vec![1],
-            "LoopCollapse offers only the default N=1, not the 1000-wide range"
         );
     }
 

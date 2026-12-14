@@ -154,7 +154,6 @@ fn force_next_roll(runner: &mut GameRunner, sides: u8, face: u8) {
     let seed = seed_for_face(sides, face);
     let state = runner.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
 }
 
