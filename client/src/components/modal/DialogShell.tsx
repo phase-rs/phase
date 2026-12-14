@@ -156,14 +156,17 @@ export function DialogShell({
   // dismissable (consumers like ChoiceOverlay that omit `onClose` have a
   // different dismissal model and shouldn't intercept Escape).
   useEffect(() => {
-    if (!onClose) return;
+    // Also gated on isPresent: once the exit starts, this shell is retired
+    // (aria-hidden/inert/pointer-events-none below) and must not keep
+    // answering Escape for a prompt the player can no longer see or reach.
+    if (!onClose || !isPresent) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [onClose, isPresent]);
 
   // While peeked the focus scope is off, so when the chooser goes away with the
   // Restore tab focused, nothing returns focus and it falls to the page. Every
@@ -232,9 +235,14 @@ export function DialogShell({
         // tell it from any other dialog (Preferences) on the page.
         data-trapped-dialog={trapFocus ? "" : undefined}
         aria-labelledby={titleId}
-        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, y: 10 } : false}
-        animate={{ scale: 1, opacity: 1, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
-        exit={{ scale: 0.95, opacity: 0, y: 10 }}
+        // x is pinned to 0 here on every entrance (including a same-key
+        // reopen before the prior exit finished) for the same reason y is:
+        // the header drag can leave a nonzero x on the shared motion value,
+        // and only a state this component animates to on every "animate"
+        // phase — not just the first mount's `initial` — resets it.
+        initial={motionDuration > 0 ? { scale: 0.95, opacity: 0, x: 0, y: 10 } : false}
+        animate={{ scale: 1, opacity: 1, x: 0, y: 0, transition: { duration: motionDuration, ease: "easeOut" } }}
+        exit={{ scale: 0.95, opacity: 0, x: 0, y: 10 }}
         transition={{ duration: motionDuration, ease: "easeOut" }}
         drag
         dragListener={false}

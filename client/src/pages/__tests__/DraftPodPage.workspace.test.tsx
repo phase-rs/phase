@@ -665,6 +665,35 @@ describe("DraftPodPage workspace", () => {
     await waitForElementToBeRemoved(dialog);
   });
 
+  it("stops answering Escape the instant the pod-status dialog's exit starts", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 430 });
+    Object.defineProperty(window, "innerHeight", { configurable: true, writable: true, value: 932 });
+
+    render(<MemoryRouter><DraftPodPage /></MemoryRouter>);
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    act(() => captured.phoneAction?.onClick());
+    const dialog = screen.getByRole("dialog", { name: "Pod Draft in Progress" });
+    expect(dialog).toBeInTheDocument();
+
+    const addSpy = vi.spyOn(window, "addEventListener");
+    const removeSpy = vi.spyOn(window, "removeEventListener");
+
+    const closeButton = within(dialog).getByRole("button", { name: "Close" });
+    fireEvent.click(closeButton);
+
+    // Still in the DOM while it fades, but the shell must stop listening for
+    // Escape the instant its exit starts: closing detaches the keydown
+    // listener and does not re-attach one for the departing shell (which
+    // would otherwise invoke onClose a second time mid-fade).
+    expect(dialog).toBeInTheDocument();
+    const keydownAdds = addSpy.mock.calls.filter(([type]) => type === "keydown").length;
+    const keydownRemoves = removeSpy.mock.calls.filter(([type]) => type === "keydown").length;
+    expect(keydownRemoves).toBeGreaterThanOrEqual(1);
+    expect(keydownAdds).toBe(0);
+
+    await waitForElementToBeRemoved(dialog);
+  });
+
   it.each([
     ["phone-portrait", 430, 932, "h-[calc(100dvh_-_11rem)]"],
     ["phone-landscape", 924, 412, "h-[calc(100dvh_-_4rem)]"],
