@@ -3812,7 +3812,7 @@ fn parse_subject_application_for(
                 player_anaphor: None,
             });
         }
-        // CR 115.1d (#8057/F2, mirroring the #8581 multi-arm guard below):
+        // CR 115.1 (#8057/F2, mirroring the #8581 multi-arm guard below):
         // "target player/opponent other than ..." (Crown of Doom: "Target
         // player other than this artifact's owner") cannot be expressed — no
         // player-scoped counterpart to `FilterProp::Another` exists — so fail

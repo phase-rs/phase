@@ -15167,7 +15167,7 @@ fn resolver_performed_outcome(
             &ability.effect,
             effect_events,
         )),
-        // CR 118.12 + CR 613.1b: a handoff that installed nothing was not done.
+        // CR 603.12 + CR 613.1b: a handoff that installed nothing was not done.
         // Delegates to the single event-keyed authority rather than
         // re-deriving — `mandatory_parent_effect_performed`'s
         // `Effect::GiveControl` arm is the one place that mapping lives (an

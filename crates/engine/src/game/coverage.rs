@@ -31579,7 +31579,7 @@ mod unpublished_event_source_tests {
             card_face_gaps(&kain)
         );
 
-        // CR 115.1d + #8057/F2: Crown of Doom's "Target player other than
+        // CR 115.1c + #8057/F2: Crown of Doom's "Target player other than
         // this artifact's owner" subject fails closed to `Unimplemented`
         // (honest) — no `GiveControl` node exists to retire, and the card
         // stays unsupported.

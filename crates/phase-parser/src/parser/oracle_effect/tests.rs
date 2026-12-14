@@ -52136,7 +52136,7 @@ fn give_control_declared_recipients_keep_verbatim_shape() {
     }
 }
 
-/// CR 115.1d + #8057/F2, SHAPE: Crown of Doom's "Target player other than
+/// CR 115.1c + #8057/F2, SHAPE: Crown of Doom's "Target player other than
 /// this artifact's owner" subject fails closed to `Effect::Unimplemented`
 /// (no player-scoped counterpart to `FilterProp::Another` exists, so the
 /// exclusion is inexpressible — the parser must not report a bare `Player`
