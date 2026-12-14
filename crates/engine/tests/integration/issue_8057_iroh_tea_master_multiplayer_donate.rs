@@ -12,7 +12,7 @@
 //! "when/if you do" riders only fire on a real handoff.
 //!
 //! Every card below is driven from its verbatim MTGJSON Oracle text. Rows are
-//! labeled VM R1–R19 per the implementation plan's verification matrix.
+//! labeled VM R1–R20 per the implementation plan's verification matrix.
 
 use engine::game::ability_utils::{
     build_resolved_from_def, build_target_slots, chain_retarget_slots,
@@ -51,6 +51,7 @@ const BLIM: &str = "Flying\nWhenever Blim deals combat damage to a player, that 
 const BLOSSOMING_CALM: &str = "You gain hexproof until your next turn. You gain 2 life.\nRebound (If you cast this spell from your hand, exile it as it resolves. At the beginning of your next upkeep, you may cast this card from exile without paying its mana cost.)";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const DONATE: &str = "Target player gains control of target permanent you control.";
+const HARMLESS_OFFERING: &str = "Target opponent gains control of target permanent you control.";
 
 fn tokens_named(runner: &GameRunner, name: &str) -> Vec<ObjectId> {
     runner
@@ -1010,11 +1011,12 @@ fn assault_suit_upkeep_handoff_untaps() {
 }
 
 /// VM R19: Donate in 1v1 with the announced recipient turned illegal in
-/// response (Blossoming Calm). THE guard pin: the chain still runs (the bear
-/// survives, so no fizzle) but the guard refuses the unique 1v1 fallback —
-/// no handoff to the hexproofed P1. Red at base (1 slot: the recipient intent
-/// never binds, so the fallback hands off despite hexproof) and on a
-/// guard-only revert (unique fallback hands the bear to P1).
+/// response (Blossoming Calm). The chain still runs (the bear survives, so
+/// no fizzle) but no handoff reaches the hexproofed P1: `TargetFilter::Player`
+/// matches every player (P0+P1), so the fallback errors ambiguous — the
+/// identical outcome to the guard. Red at base (1 slot: the recipient intent
+/// never binds); GREEN on a guard-only revert (ambiguity refuses instead).
+/// THE guard pin is R20 (Harmless Offering's 1v1-unique `Typed{Opponent}`).
 #[test]
 fn donate_illegal_recipient_guard_refuses_fallback() {
     let mut scenario = GameScenario::new();
@@ -1063,6 +1065,75 @@ fn donate_illegal_recipient_guard_refuses_fallback() {
     );
     runner.advance_until_stack_empty();
 
+    // The chain ran (bear survives, so no fizzle) but no handoff: the Player
+    // fallback is ambiguous in 1v1 (P0+P1 both match), so it errors exactly
+    // like the guard — R19 pins the ambiguous shape, R20 pins the guard.
+    assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
+    assert_eq!(
+        runner.state().objects[&bear].controller,
+        P0,
+        "guard refusal: no handoff to the illegal recipient"
+    );
+    assert_priority_and_empty_stack(&runner, "R19");
+}
+
+/// VM R20: Harmless Offering in 1v1 with the announced recipient turned
+/// illegal in response (Blossoming Calm). THE guard pin: the chain still runs
+/// (the bear survives, so no fizzle) but the guard refuses the UNIQUE 1v1
+/// fallback — no handoff to the hexproofed P1. `Typed{Opponent}` matches only
+/// P1 in 1v1, so without the guard the fallback would hand the bear to P1
+/// despite hexproof (the fallback never consults hexproof per
+/// `filter.rs:15706-15721`); deleting the guard is the ONLY revert that
+/// reddens this row. Red at base (1 slot: the recipient intent never binds)
+/// and on a guard-only revert (unique fallback hands the bear to P1).
+#[test]
+fn harmless_offering_illegal_recipient_guard_refuses_unique_fallback() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let offering = scenario
+        .add_spell_to_hand_from_oracle(P0, "Harmless Offering", false, HARMLESS_OFFERING)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let calm = scenario
+        .add_spell_to_hand_from_oracle(P1, "Blossoming Calm", true, BLOSSOMING_CALM)
+        .from_oracle_text_with_keywords(&["Rebound"], BLOSSOMING_CALM)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+    let p1_life_before = runner.life(P1);
+
+    runner
+        .cast(offering)
+        .target_player(P1)
+        .target_objects(&[bear])
+        .commit();
+    // Both intents bind: recipient first, then the object.
+    let declared = runner
+        .state()
+        .stack
+        .last()
+        .expect("Harmless Offering is on the stack")
+        .ability()
+        .expect("the stack entry carries an ability")
+        .targets
+        .clone();
+    assert_eq!(
+        declared,
+        vec![TargetRef::Player(P1), TargetRef::Object(bear)],
+        "recipient + object both announced"
+    );
+
+    pass_until_priority(&mut runner, P1);
+    runner.cast(calm).commit();
+    runner.resolve_top();
+    assert_eq!(
+        runner.life(P1),
+        p1_life_before + 2,
+        "Blossoming Calm resolved (P1 gained 2 life and hexproof)"
+    );
+    runner.advance_until_stack_empty();
+
     // The chain ran (bear survives, so no fizzle) but the guard refused the
     // unique fallback: no handoff to the hexproofed recipient.
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
@@ -1071,5 +1142,5 @@ fn donate_illegal_recipient_guard_refuses_fallback() {
         P0,
         "guard refusal: no handoff to the illegal recipient"
     );
-    assert_priority_and_empty_stack(&runner, "R19");
+    assert_priority_and_empty_stack(&runner, "R20");
 }

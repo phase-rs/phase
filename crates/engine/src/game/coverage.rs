@@ -31578,6 +31578,38 @@ mod unpublished_event_source_tests {
             "{:?}",
             card_face_gaps(&kain)
         );
+
+        // CR 115.1d + #8057/F2: Crown of Doom's "Target player other than
+        // this artifact's owner" subject fails closed to `Unimplemented`
+        // (honest) — no `GiveControl` node exists to retire, and the card
+        // stays unsupported.
+        let crown = parsed_face(
+            "Crown of Doom",
+            "Artifact",
+            &["Artifact"],
+            "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        );
+        let mut crown_give_control = false;
+        for def in crown
+            .abilities
+            .iter()
+            .chain(crown.triggers.iter().filter_map(|t| t.execute.as_deref()))
+        {
+            for_each_ability_tree_node(def, TokenStaticTraversal::Include, &mut |node, _| {
+                crown_give_control |= matches!(&*node.effect, Effect::GiveControl { .. });
+            });
+        }
+        assert!(
+            !crown_give_control,
+            "Crown's exclusion subject fails closed: no GiveControl node: {:#?}",
+            crown.abilities
+        );
+        let trigger_registry = build_trigger_registry();
+        let static_registry = build_static_registry();
+        assert!(
+            !is_card_supported(&crown, &trigger_registry, &static_registry),
+            "Crown stays honestly unsupported"
+        );
     }
 }
 

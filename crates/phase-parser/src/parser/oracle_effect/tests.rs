@@ -52136,6 +52136,68 @@ fn give_control_declared_recipients_keep_verbatim_shape() {
     }
 }
 
+/// CR 115.1d + #8057/F2, SHAPE: Crown of Doom's "Target player other than
+/// this artifact's owner" subject fails closed to `Effect::Unimplemented`
+/// (no player-scoped counterpart to `FilterProp::Another` exists, so the
+/// exclusion is inexpressible — the parser must not report a bare `Player`
+/// recipient as fully supported). Full verbatim MTGJSON Oracle text; the
+/// {2} activated ability is `abilities[0]`, the attack trigger stays a
+/// `Pump` (intact). Reach-guard: Donate's bare "Target player" still lowers
+/// to `GiveControl` (the guard fires on the exclusion, not the player shape).
+#[test]
+fn give_control_player_exclusion_subject_fails_closed_shape() {
+    let none: Vec<String> = vec![];
+    let artifact = vec!["Artifact".to_string()];
+    let sorcery = vec!["Sorcery".to_string()];
+
+    // Crown of Doom: full verbatim Oracle (trigger + {2} activated ability).
+    let crown = parse_oracle_text(
+        "Whenever a creature attacks you or a planeswalker you control, it gets +2/+0 until end of turn.\n{2}: Target player other than this artifact's owner gains control of it. Activate only during your turn.",
+        "Crown of Doom",
+        &none,
+        &artifact,
+        &none,
+    );
+    assert!(
+        matches!(&*crown.abilities[0].effect, Effect::Unimplemented { .. }),
+        "Crown's exclusion subject fails closed, got {:?}",
+        crown.abilities[0].effect
+    );
+    // The attack trigger is untouched by the subject guard.
+    assert_eq!(crown.triggers.len(), 1, "Crown keeps its attack trigger");
+    assert!(
+        matches!(
+            &*crown.triggers[0]
+                .execute
+                .as_deref()
+                .expect("the attack trigger has a body")
+                .effect,
+            Effect::Pump { .. }
+        ),
+        "Crown's trigger still pumps the attacker"
+    );
+
+    // Reach-guard: Donate's bare "Target player" (no exclusion) still lowers.
+    let donate = parse_oracle_text(
+        "Target player gains control of target permanent you control.",
+        "Donate",
+        &none,
+        &sorcery,
+        &none,
+    );
+    assert!(
+        matches!(
+            &*donate.abilities[0].effect,
+            Effect::GiveControl {
+                recipient: TargetFilter::Player,
+                ..
+            }
+        ),
+        "Donate still parses GiveControl{{Player}}, got {:?}",
+        donate.abilities[0].effect
+    );
+}
+
 #[test]
 fn effect_for_each_opponent_gain_control_uses_per_opponent_target_fanout() {
     let def = parse_effect_chain(

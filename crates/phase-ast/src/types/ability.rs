@@ -30340,6 +30340,26 @@ pub fn become_copy_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilte
     }
 }
 
+/// CR 115.1: the declared-opponent recipient SHAPE shared by the
+/// announcement gate (`give_control_recipient_slot_filter` below) and the
+/// untargeted-recipient normalization (c1 in
+/// `phase-parser/.../oracle_effect/mod.rs::inject_subject_target`): the
+/// typeless-propertyless `Typed{controller: Some(Opponent)}` filter printed
+/// by "target opponent" — and, pre-normalization, by untargeted "an
+/// opponent" (the Vislor trap). Bare `TargetFilter::Opponent` is NOT this
+/// shape. Filter-level so both consumers delegate instead of re-deriving
+/// the `matches!`; a future gate widening without a lockstep c1 edit can't
+/// silently reopen the trap.
+pub fn is_declared_opponent_recipient_shape(filter: &TargetFilter) -> bool {
+    matches!(
+        filter,
+        TargetFilter::Typed(tf)
+            if tf.type_filters.is_empty()
+                && tf.properties.is_empty()
+                && matches!(tf.controller, Some(ControllerRef::Opponent))
+    )
+}
+
 /// CR 115.1 + CR 601.2c: the `Effect::GiveControl` RECIPIENT filter that must be
 /// announced as its own target slot, or `None` when the recipient needs no
 /// announcement (an untargeted CR 115.10a population, a resolution-time choice,
@@ -30352,12 +30372,15 @@ pub fn become_copy_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilte
 /// `minimum_targets_in_chain`, `node_slot_filters` (Arm 9),
 /// `validate_targets_in_chain_inner`, `give_control_recipient` (the resolver
 /// guard), `give_control_recipient_is_unbound` (the coverage gap predicate),
-/// and `effect_stack_target_declaration_matching` below.
+/// `effect_stack_target_declaration_matching` below, and `inject_subject_target`'s
+/// GiveControl arm (c1 — via `is_declared_opponent_recipient_shape`, which this
+/// gate also uses for its opponent arm, so the shape is derived once).
 ///
-/// The recipient is declared FIRST (before the object) because it is printed
-/// first in all 30 gate-reached wordings ("Target opponent gains control of
-/// target permanent you control"), and CR 601.2c declares targets in the order
-/// written.
+/// The recipient is declared FIRST (before the object) as an internal
+/// convention matching printed order in all 29 gate-reached wordings ("Target
+/// opponent gains control of target permanent you control"); no rule orders
+/// target announcement, so positional parity across the slot, assign,
+/// validate, and retarget arms is what keeps targets[0] the recipient.
 ///
 /// Fires only for `Player` ("target player", the Donate class) and the
 /// typeless+propertyless `Typed{controller: Some(Opponent)}` ("target
@@ -30383,14 +30406,9 @@ pub fn give_control_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilt
             ..
         } => Some(recipient),
         Effect::GiveControl {
-            recipient: recipient @ TargetFilter::Typed(tf),
+            recipient: recipient @ TargetFilter::Typed(_),
             ..
-        } if tf.type_filters.is_empty()
-            && tf.properties.is_empty()
-            && matches!(tf.controller, Some(ControllerRef::Opponent)) =>
-        {
-            Some(recipient)
-        }
+        } if is_declared_opponent_recipient_shape(recipient) => Some(recipient),
         _ => None,
     }
 }

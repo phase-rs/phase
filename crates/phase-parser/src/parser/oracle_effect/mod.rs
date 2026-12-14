@@ -40490,13 +40490,8 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
             ) =>
         {
             let recipient = if subject.target.is_none()
-                && matches!(
-                    &subject_filter,
-                    TargetFilter::Typed(tf)
-                        if tf.type_filters.is_empty()
-                            && tf.properties.is_empty()
-                            && matches!(tf.controller, Some(ControllerRef::Opponent))
-                ) {
+                && crate::types::ability::is_declared_opponent_recipient_shape(&subject_filter)
+            {
                 TargetFilter::Opponent
             } else {
                 subject_filter
