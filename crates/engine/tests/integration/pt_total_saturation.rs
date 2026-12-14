@@ -15,6 +15,7 @@ use engine::game::interaction::{
 };
 use engine::game::keywords::has_keyword;
 use engine::game::layers::{flush_layers, mark_layers_full};
+use engine::game::mana_sources::activatable_mana_options;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
@@ -26,7 +27,8 @@ use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionPreviewRequest, InteractionPreviewStatus,
-    InteractionResponse, InteractionResponseSpec, InteractionSessionId, PreviewRequestId,
+    InteractionReasonCode, InteractionResponse, InteractionResponseSpec, InteractionSessionId,
+    PreviewRequestId,
 };
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -550,11 +552,11 @@ fn slaughter_the_strong_rejects_a_kept_total_past_i32() {
             .any(|action| matches!(action, GameAction::ChooseKeptCreatures { .. })),
         "the enumerator offers a kept subset"
     );
-    assert!(
-        matches!(
-            preview_selecting_everything(&runner, "keep"),
-            InteractionPreviewStatus::Rejected { .. }
-        ),
+    assert_eq!(
+        preview_selecting_everything(&runner, "keep"),
+        InteractionPreviewStatus::Rejected {
+            reason: InteractionReasonCode::ConstraintUnsatisfied
+        },
         "keeping everything is not 4 or less"
     );
 
@@ -574,21 +576,66 @@ fn slaughter_the_strong_rejects_a_kept_total_past_i32() {
     assert_ne!(zone(&runner, second), Zone::Battlefield);
 }
 
-/// Ghalta, Primal Hunger: "This spell costs {X} less to cast, where X is the
-/// total power of creatures you control. …"
+/// Circle of Elders: "Vigilance\nFormidable — {T}: Add {C}{C}{C}. Activate
+/// only if creatures you control have total power 8 or greater." Ghalta,
+/// Primal Hunger ("This spell costs {X} less to cast, where X is the total
+/// power of creatures you control.") reads its total through the same site
+/// but is not driven by a test here.
 #[test]
-fn ghalta_reads_a_total_past_i32() {
+fn formidable_reads_a_total_past_i32() {
+    // CR 602.1b + CR 602.5: alone, the Circle's power of 2 is below 8, so its
+    // ability can't be activated.
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let lone = scenario.add_real_card(P0, "Circle of Elders", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    assert!(
+        activatable_mana_options(runner.state(), lone, P0).is_empty(),
+        "total power 2 is not 8 or greater"
+    );
+    assert!(runner
+        .act(GameAction::ActivateAbility {
+            source_id: lone,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .is_err());
+    assert!(!runner.state().objects[&lone].tapped);
+
     let (mut scenario, beacons) = scenario_with_beacons(20, 26);
-    scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
-    scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
-    let ghalta = scenario.add_real_card(P0, "Ghalta, Primal Hunger", Zone::Hand, db());
+    let first = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let second = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let circle = scenario.add_real_card(P0, "Circle of Elders", Zone::Battlefield, db());
     let mut runner = scenario.build();
     double_life(&mut runner, &beacons, HUGE_LIFE);
-    add_mana(&mut runner, ManaType::Green, 2);
+    assert_pt(&runner, first, HUGE_LIFE);
+    assert_pt(&runner, second, HUGE_LIFE);
+    assert!(
+        !runner.state().objects[&circle].tapped,
+        "reach guard: the Beacons were paid from the pool"
+    );
 
-    // CR 601.2f: the reduction is at least 10, so {G}{G} pays for Ghalta.
-    runner.cast(ghalta).resolve();
-    assert_eq!(zone(&runner, ghalta), Zone::Battlefield);
+    // CR 107.1: 1,342,177,280 + 1,342,177,280 + 2 clamps at i32::MAX, which
+    // is 8 or greater.
+    assert!(
+        !activatable_mana_options(runner.state(), circle, P0).is_empty(),
+        "the Formidable ability is offered"
+    );
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: circle,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("CR 602.5: the activation condition holds");
+    // CR 605.3b: the mana ability resolves immediately.
+    assert_eq!(
+        runner.state().players[P0.0 as usize]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3
+    );
+    assert!(runner.state().objects[&circle].tapped);
 }
 
 /// Reunion of the House: "Return any number of target creature cards with
