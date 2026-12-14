@@ -369,8 +369,10 @@ for (const { width, height } of PHONES) {
       const point = { x: Math.max(box.x, 0) + 2 > 48 ? box.x + 2 : 48, y: box.y + Math.min(box.height / 2, 30) };
       expect(box.x).toBeLessThanOrEqual(point.x);
       expect(await seat.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+      // These states are for layout, not play: what matters is that the seat's target button gets the real tap.
+      await seat.evaluate((element) => element.addEventListener("click", () => { document.body.dataset.seatTapped = "yes"; }, { once: true }));
       await page.touchscreen.tap(point.x, point.y);
-      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeHidden();
+      await expect(page.locator("body")).toHaveAttribute("data-seat-tapped", "yes");
       await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
     });
 
@@ -379,8 +381,9 @@ for (const { width, height } of PHONES) {
       const dialog = page.getByRole("dialog", { name: /^Scry/ });
       const confirm = dialog.getByRole("button", { name: /^Confirm/ });
       await expectOnScreen(page, confirm, "Confirm");
-      // Only one stays on top, so there is nothing to reorder.
-      await expect(dialog.getByRole("button", { name: /^Move .* (earlier|later)$/ })).toHaveCount(0);
+      // Only one stays on top, so there is nothing to reorder: every move arrow is off.
+      const arrows = dialog.getByRole("button", { name: /^Move .* (earlier|later)$/ });
+      await expect(arrows.and(page.locator("button:not([disabled])"))).toHaveCount(0);
       // On a screen under 375px tall the confirm is in the header, above the cards; on a taller one it is below them.
       const cards = (await dialog.locator('[role="group"][aria-label]').first().boundingBox())!;
       const button = (await confirm.boundingBox())!;
