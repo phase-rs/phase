@@ -328,6 +328,16 @@ test.describe("coarse 568x320 choice footer", () => {
   });
 });
 
+test.describe("a wide choice footer", () => {
+  test.use({ viewport: { width: 1920, height: 1080 } });
+
+  test("keeps its top padding", async ({ page }) => {
+    const panics = await load(page, named40);
+    await expect(page.getByTestId("choice-footer")).toHaveCSS("padding-top", "8px");
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
 /** Which button a touch at the point reaches, by its text. With `act` false the click stops there. */
 async function touched(page: Page, x: number, y: number, act = false) {
   await page.evaluate((go) => document.addEventListener("click", (event) => {

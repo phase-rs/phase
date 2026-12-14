@@ -197,8 +197,8 @@ export function ChoiceOverlay({
             // needs: a centred footer on a wide screen does not move.
             <div
               data-testid="choice-footer"
-              className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2${
-                peek ? " max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(2.75rem_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
+              className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2 ${
+                peek ? "max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(2.75rem_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
               }`}
             >
               {footer}
