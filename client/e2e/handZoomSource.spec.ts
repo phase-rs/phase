@@ -67,21 +67,21 @@ function handState(seats: number) {
   };
 }
 
-async function loadHand(page: Page, seats: number, motion: "normal" | "reduced", speed = 1) {
+async function loadHand(page: Page, seats: number, motion: "normal" | "reduced", speed = 1, cardPreviewMode: "follow" | "shift" = "follow") {
   await page.emulateMedia({ reducedMotion: motion === "reduced" ? "reduce" : "no-preference" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript((animationSpeedMultiplier) => {
+  await page.addInitScript(({ animationSpeedMultiplier, cardPreviewMode }) => {
     if (localStorage.getItem("phase-preferences") !== null) return;
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, animationSpeedMultiplier,
-        masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode: "follow", boardBackground: "none", nativeEngineEnabled: false,
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0, cardPreviewMode, boardBackground: "none", nativeEngineEnabled: false,
       },
     }));
-  }, speed);
+  }, { animationSpeedMultiplier: speed, cardPreviewMode });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(handState(seats)));
@@ -135,6 +135,66 @@ function handPoint(page: Page) {
 }
 
 const allVisible = (faces: number[]) => faces.every((f) => f === 1);
+
+test("desktop drag takeover dismisses the open hand zoom without travelling across the lifted card", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await loadHand(page, 2, "normal");
+  const at = (await handPoint(page))!;
+  await page.mouse.move(at.x, at.y);
+  const zoom = page.locator("[data-card-preview]");
+  await expect.poll(async () => (await measure(page)).faces[at.idx]).toBe(0);
+  // At its resting pose the zoom has no transform. Measure only its exit.
+  await expect(zoom).toHaveCSS("transform", "none");
+  const travel = await zoom.evaluateHandle((el) => {
+    const start = el.getBoundingClientRect();
+    const seen = { distance: 0 };
+    const sample = () => {
+      if (!el.isConnected) return;
+      if (Number(getComputedStyle(el).opacity) > 0.1) {
+        const box = el.getBoundingClientRect();
+        seen.distance = Math.max(seen.distance, Math.hypot(box.x - start.x, box.y - start.y, box.width - start.width));
+      }
+      requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    return seen;
+  });
+
+  const card = page.locator("[data-hand-card]").nth(at.idx);
+  const home = (await card.boundingBox())!;
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 180, { steps: 8 });
+  await expect.poll(async () => home.y - (await card.boundingBox())!.y).toBeGreaterThan(120);
+  await expect(zoom).toHaveCount(0);
+  await expect.poll(async () => (await measure(page)).faces[at.idx]).toBe(1);
+  expect(await travel.jsonValue()).toEqual({ distance: 0 });
+  await page.mouse.up();
+});
+
+test("desktop drag interrupts a hand zoom already shrinking toward its source", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Shift can dismiss the zoom without moving the pointer away from the card;
+  // stretch the exit so a real drag can begin while it is travelling.
+  await loadHand(page, 2, "normal", 8, "shift");
+  const at = (await handPoint(page))!;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(at.x, at.y);
+  const zoom = page.locator("[data-card-preview]");
+  await expect.poll(async () => (await measure(page)).faces[at.idx]).toBe(0);
+  await expect(zoom).toHaveCSS("transform", "none");
+  const exiting = (await zoom.elementHandle())!;
+  await page.keyboard.up("Shift");
+  await expect(zoom).not.toHaveCSS("transform", "none");
+  expect(await exiting.isVisible()).toBe(true);
+
+  const card = page.locator("[data-hand-card]").nth(at.idx);
+  const y = (await card.boundingBox())!.y;
+  await page.mouse.down();
+  await page.mouse.move(at.x, at.y - 120, { steps: 4 });
+  await expect.poll(async () => y - (await card.boundingBox())!.y, { timeout: 600 }).toBeGreaterThan(75);
+  expect(await exiting.isVisible()).toBe(false);
+  await page.mouse.up();
+});
 
 for (const seats of [2, 4]) {
   for (const motion of ["normal", "reduced"] as const) {

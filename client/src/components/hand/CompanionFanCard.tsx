@@ -8,6 +8,9 @@ import type { CompanionInfo } from "../../adapter/types.ts";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
+import { useCardCarry } from "../../animation/cardCarry.ts";
+import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
+import { useFanCardLayer } from "./handFanPresentation.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -19,6 +22,8 @@ import { HandFanCardLayer } from "./HandFanCardLayer.tsx";
 import {
   handHoldPatchGeometry,
   slimHandCardRotation,
+  useFanCardLayer,
+  useHeldTilt,
   slimHandCardTransition,
 } from "./handFanPresentation.ts";
 import { useRestingHover } from "../../hooks/useRestingHover.ts";
@@ -35,7 +40,8 @@ interface CompanionFanCardProps {
   hoverY: number;
   marginLeft: string | number;
   zIndex: number;
-  slimBar?: boolean;
+  slimBar: boolean;
+  expanded: boolean;
   fanRaise?: number;
 }
 
@@ -60,7 +66,8 @@ const CompanionFanCard = memo(function CompanionFanCard({
   hoverY,
   marginLeft,
   zIndex,
-  slimBar = false,
+  slimBar,
+  expanded,
   fanRaise = 0,
 }: CompanionFanCardProps) {
   const { t } = useTranslation("game");
@@ -89,8 +96,6 @@ const CompanionFanCard = memo(function CompanionFanCard({
     ? slimHandCardTransition(upright, hover.visited.current, reduceMotion)
     : { duration: 0.25, layout: { duration: 0.15, delay: 0 } };
   const radiusClass = slimBar ? "hand-fan-radius" : "rounded-lg";
-  const layerZ = dragging ? GAME_Z.handDrag : hovered ? GAME_Z.handActive
-    : Math.min((fanRaise < 0 ? GAME_Z.handLifted : 0) + zIndex, GAME_Z.slimBar - 1);
 
   // Both the click and the flick dispatch the GLOBAL `CompanionToHand`; one
   // gesture now covers both, so a successful drag cannot activate twice (the
@@ -99,10 +104,15 @@ const CompanionFanCard = memo(function CompanionFanCard({
     void dispatchAction({ type: "CompanionToHand" });
   };
   const interactionDisabled = useUiStore((s) => s.boardChoiceLayerActive);
-  const { rose: refusalRose, nudge } = useUnplayableNudge();
+  const { rose: refusalRose, nudge, roseShadow } = useUnplayableNudge();
   const nudgeRef = useRef<HTMLDivElement>(null);
+  const restTilt = useHeldTilt(slimHandCardRotation(rotation, slimBar && hovered), dragging);
+  const carry = useCardCarry(
+    restTilt, 0, slimBar && hover.visited.current ? slimHandCardTransition(restTilt === 0, true, false).duration : undefined,
+  );
   const gesture = useCardGesture<HTMLDivElement>({
     source: "companion",
+    carry,
     // An unactivatable companion still drags, so the refusal can answer it.
     draggable: !interactionDisabled,
     playable: canActivate,
@@ -127,24 +137,26 @@ const CompanionFanCard = memo(function CompanionFanCard({
   useLayoutEffect(() => {
     setHoldLayer(slimBar ? gesture.scope.current?.parentElement ?? null : null);
   }, [slimBar, gesture.scope]);
+  const layer = useFanCardLayer(gesture, { position: zIndex, slimBar, expanded, active: hovered, instantHover: !slimBar });
 
   return (
     <HandFanCardLayer
       slimBar={slimBar}
       active={hovered || dragging}
-      zIndex={layerZ}
+      zIndex={layer.zIndex}
       surfaceHandlers={slimBar ? hover.handlers : undefined}
     >
     <motion.div
       ref={gesture.scope}
       data-companion-fan-card
-      layout
-      initial={{ opacity: 0, y: restingY + 10 }}
-      animate={{ opacity: 1, y: fanRaise + (hovered ? liftedY : restingY + arcOffset), rotate: slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
+      layout={carry.enabled}
+      initial={carry.enabled ? { opacity: 0, y: restingY + 10 } : false}
+      animate={{ opacity: 1, y: fanRaise + (hovered ? liftedY : restingY + arcOffset), rotate: carry.enabled ? 0 : slimHandCardRotation(rotation, upright), ...(slimBar && { scale: hovered ? 1.08 : 1 }) }}
       exit={{ opacity: 0, scale: 0.8 }}
-      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08, zIndex: 30 }}
-      whileDrag={{ scale: 1.05, zIndex: 9999 }}
-      transition={cardTransition}
+      whileHover={slimBar ? undefined : { y: hoverY + arcOffset, scale: 1.08 }}
+      whileDrag={{ scale: 1 }}
+      {...layer.hoverHandlers}
+      transition={carry.enabled ? cardTransition : { duration: 0 }}
       {...gesture.surface}
       dragListener={slimBar ? false : undefined}
       onPointerDown={slimBar && gesture.surface.drag
@@ -159,16 +171,18 @@ const CompanionFanCard = memo(function CompanionFanCard({
       className={`relative cursor-pointer leading-[0] select-none ${
         canActivate ? "" : "cursor-default"
       }`}
-      style={{ marginLeft, zIndex: slimBar ? undefined : zIndex }}
+      style={{ marginLeft, zIndex: slimBar ? undefined : layer.zIndex }}
       title={
         canActivate
           ? t("zone.companionActivate", { name: cardName })
           : t("zone.companionTitle", { name: cardName })
       }
     >
-      <div
+      <CardCarrySurface carry={carry}>
+      <motion.div
         ref={nudgeRef}
         className={`relative overflow-hidden ${radiusClass} ${roseEdge ? UNPLAYABLE_ROSE_EDGE : ""}`}
+        style={{ boxShadow: roseEdge ? (gesture.refusing ? gesture.roseShadow : roseShadow) : "" }}
       >
         {src ? (
           <CardFoilImage
@@ -186,7 +200,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         {/* Translucent wash marking the companion affordance, with the border
             drawn over the face so the card keeps a hand card's width. */}
         <div className={`pointer-events-none absolute inset-0 ${radiusClass} border transition-colors ${theme.cardBorder} ${theme.overlayCard}`} />
-      </div>
+      </motion.div>
       {/* Identity badge — required so the purple companion card never reads as
           just another purple exile wing. */}
       <div className="game-scaled-chrome absolute -top-1 left-1/2 z-10 -translate-x-1/2 rounded-sm bg-purple-700 px-1.5 py-px text-[8px] font-bold text-purple-100 shadow">
@@ -200,6 +214,7 @@ const CompanionFanCard = memo(function CompanionFanCard({
         <span aria-hidden data-hand-hold-patch="" className="absolute" style={holdPatch} />,
         holdLayer,
       )}
+      </CardCarrySurface>
     </motion.div>
     </HandFanCardLayer>
   );

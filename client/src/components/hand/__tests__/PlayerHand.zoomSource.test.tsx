@@ -244,7 +244,13 @@ function startDrag(id: number) {
 }
 /** The drag ended: its hold on the board goes with it. */
 function endDragHolds() {
-  useUiStore.setState({ isDragging: false, cardGestureHoldOwners: new Set(), draggingGestureOwners: new Set() });
+  useUiStore.setState({
+    isDragging: false,
+    cardGestureHoldOwners: new Set(),
+    draggingGestureOwners: new Set(),
+    cardCarrySettleOwners: new Set(),
+    cardReturnPreviewOwners: new Set(),
+  });
 }
 
 describe("PlayerHand zoom source with the real preview", () => {
