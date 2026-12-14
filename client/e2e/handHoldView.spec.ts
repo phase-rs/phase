@@ -4,8 +4,8 @@
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 
-// A finger or pen held on a hand-fan card shows that card large in the CENTRE
-// of the screen and closes when it lifts — at every breakpoint and whatever the
+// A finger or pen held on a hand-fan card shows that card large at the BOTTOM
+// of the screen, over the card held, and closes when it lifts — at every breakpoint and whatever the
 // preview-mode preference says. The overlay takes no pointer events and a
 // release after the hold must not also tap or cast. Real WASM adapter, printed
 // card text only.
@@ -194,6 +194,15 @@ for (const screen of screens) {
       await expect.poll(() => handPoint(page)).not.toBeNull();
       const at = await handPoint(page);
       const cdp = await page.context().newCDPSession(page);
+      // Where the held card stands before the finger touches it.
+      const origin = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y)!.closest("[data-hand-card]")!, [at!.x, at!.y])
+        .then((card) => card.evaluate((card) => {
+          const rect = card.getBoundingClientRect();
+          const log = getComputedStyle(card).getPropertyValue("--game-log-width").trim();
+          const logPx = (Number.parseFloat(log) || 0)
+            * (log.endsWith("rem") ? Number.parseFloat(getComputedStyle(document.documentElement).fontSize) : 1);
+          return { centerX: rect.left + rect.width / 2, boardRight: innerWidth - logPx };
+        }));
 
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
       // Wait for the HOLD, not merely any preview: a hybrid touch surface can
@@ -211,7 +220,8 @@ for (const screen of screens) {
       expect(held).not.toBeNull();
       // Over the held card and on the screen's bottom edge (the safe-area insets
       // are zero in the test viewport).
-      expect(Math.abs(held!.cx - at!.x)).toBeLessThanOrEqual(held!.width / 2);
+      const left = Math.max(16, Math.min(origin.centerX - held!.width / 2, origin.boardRight - held!.width - 16));
+      expect(Math.abs(held!.cx - (left + held!.width / 2))).toBeLessThanOrEqual(2);
       expect(Math.abs(held!.bottom - held!.vh)).toBeLessThanOrEqual(2);
       // The long edge is 85% of the viewport fraction; the short edge keeps the 5:7 card ratio.
       const long = held!.vh * screen.fraction * 0.85;

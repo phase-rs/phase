@@ -293,6 +293,14 @@ test.describe("iPad landscape, touch hold", () => {
     await loadHand(page, 2, "normal");
     await expect.poll(() => handPoint(page)).not.toBeNull();
     const at = await handPoint(page);
+    // Where the held card stands before the finger touches it.
+    const origin = await page.locator("[data-hand-card]").nth(at!.idx).evaluate((card) => {
+      const rect = card.getBoundingClientRect();
+      const log = getComputedStyle(card).getPropertyValue("--game-log-width").trim();
+      const logPx = (Number.parseFloat(log) || 0)
+        * (log.endsWith("rem") ? Number.parseFloat(getComputedStyle(document.documentElement).fontSize) : 1);
+      return { centerX: rect.left + rect.width / 2, boardRight: innerWidth - logPx };
+    });
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
 
@@ -318,8 +326,8 @@ test.describe("iPad landscape, touch hold", () => {
     expect(box).not.toBeNull();
     // On the screen's bottom edge, over the held card; 85% of 70% of the 768px
     // height with the 5:7 card ratio.
-    expect(box!.left).toBeLessThanOrEqual(at!.x);
-    expect(box!.right).toBeGreaterThanOrEqual(at!.x);
+    const left = Math.max(16, Math.min(origin.centerX - box!.width / 2, origin.boardRight - box!.width - 16));
+    expect(Math.abs(box!.left - left)).toBeLessThanOrEqual(2);
     expect(Math.abs(box!.bottom - 768)).toBeLessThanOrEqual(2);
     expect(Math.abs(box!.height - 537.6 * 0.85)).toBeLessThanOrEqual(2);
     expect(Math.abs(box!.width - (537.6 * 0.85 * 5) / 7)).toBeLessThanOrEqual(2);
