@@ -19212,6 +19212,7 @@ mod tests {
                 occurrence_owner: Some(
                     engine::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
                 ),
+                min_count: 0,
             }
         });
         push("EffectZoneChoice", &|state| {

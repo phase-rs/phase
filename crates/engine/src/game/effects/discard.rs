@@ -364,12 +364,15 @@ pub fn resolve(
     // so "their hand" in the count names that player's hand.
     let (up_to, unless_filter, target_filter, random, card_filter) = match &ability.effect {
         Effect::DiscardCard { target, .. } => (false, None, target.clone(), false, None),
+        // `min_count` (the "one or more" floor) is read through
+        // `discard_floor` once the pool is known.
         Effect::Discard {
             count,
             unless_filter,
             target,
             selection,
             filter,
+            min_count: _,
         } => (
             count.peel_up_to().1,
             unless_filter.clone(),
@@ -629,11 +632,12 @@ pub fn resolve(
                     return Ok(());
                 }
                 // CR 701.9a + CR 609.3 + CR 118.12: a muzzled player is treated as
-                // unable to discard: a mandatory discard that requires cards fails (as
-                // below), a discard requiring zero cards is paid in full, and an "up to"
-                // discard simply discards zero.
+                // unable to discard: a discard that requires cards (a mandatory count,
+                // or the floor of "discard one or more") fails (as below), a discard
+                // requiring zero cards is paid in full, and an "up to" discard simply
+                // discards zero.
                 PlayerHandDiscardPool::Muzzled { player } => {
-                    if !up_to && discard_count(state, ability, player) > 0 {
+                    if required_discard_count(state, ability, player) > 0 {
                         state.cost_payment_failed_flag = true;
                     }
                     events.push(GameEvent::EffectResolved {
@@ -645,6 +649,9 @@ pub fn resolve(
                 }
             };
         let num_cards = discard_count(state, ability, discard_player);
+        // CR 701.9b + CR 107.1c: the fewest cards a chosen "up to" discard
+        // requires ("discard one or more" = 1); 0 for every other discard.
+        let floor = discard_floor(&ability.effect);
 
         // CR 701.9b: For "up to N" discards, present the full N to the player.
         // The available cards list naturally constrains actual selection.
@@ -662,6 +669,12 @@ pub fn resolve(
             if num_cards > 0 {
                 state.cost_payment_failed_flag = true;
             }
+        } else if floor > hand_cards.len() {
+            // CR 118.12 + CR 608.2d: "discard one or more [filter] cards" requires
+            // more eligible cards than the hand holds, so the discard can't be
+            // started; veto downstream IfYouDo / WhenYouDo exactly as a mandatory
+            // discard that requires cards does above.
+            state.cost_payment_failed_flag = true;
         } else if random {
             // CR 701.9a: this is a resolving effect, so Library-of-Leng-class
             // replacements DO apply — `DiscardCause::Effect`.
@@ -767,6 +780,8 @@ pub fn resolve(
                 source_id: ability.source_id,
                 effect_kind: EffectKind::from(&ability.effect),
                 up_to,
+                // The branch above guarantees `floor <= cards.len()`.
+                min_count: floor,
                 unless_filter,
                 discard_frame,
                 // CR 608.2f + CR 603.2c: the answer discards the selected
@@ -982,10 +997,12 @@ pub(super) fn player_hand_discard_pool(
 /// a cost the player can only choose to pay in full; with fewer eligible cards
 /// than N it is an impossible option, so neither its "If you do" rider nor a
 /// reflexive "When you do" (Ill-Timed Explosion, CR 603.12) can follow from it.
-/// "Up to N" is never impossible, and neither is "discard your hand" (it requires
-/// exactly the cards in that hand, so zero cards pays it in full) unless the player
-/// is muzzled against it while holding cards. Shapes this can't decide here
-/// (per-player fan-outs, repeats, specific-card discards, an unresolvable
+/// "Up to N" / "any number of" is never impossible, and neither is "discard your
+/// hand" (it requires exactly the cards in that hand, so zero cards pays it in
+/// full) unless the player is muzzled against it while holding cards. "Discard one
+/// or more [filter] cards" (CR 107.1c floor of 1) is impossible with no eligible
+/// card (Loamcrafter Faun with no land card in hand). Shapes this can't decide
+/// here (per-player fan-outs, repeats, specific-card discards, an unresolvable
 /// discarding player) answer `false`, so the prompt is offered.
 pub(crate) fn optional_discard_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
     let Effect::Discard {
@@ -997,7 +1014,7 @@ pub(crate) fn optional_discard_is_infeasible(state: &GameState, ability: &Resolv
     else {
         return false;
     };
-    if count.peel_up_to().1
+    if (count.peel_up_to().1 && discard_floor(&ability.effect) == 0)
         || ability.optional_for.is_some()
         || ability.repeat_for.is_some()
         || ability.player_scope.is_some()
@@ -1008,10 +1025,49 @@ pub(crate) fn optional_discard_is_infeasible(state: &GameState, ability: &Resolv
     }
     match player_hand_discard_pool(state, ability, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => {
-            cards.len() < discard_count(state, ability, player) as usize
+            cards.len() < required_discard_count(state, ability, player)
         }
-        Ok(PlayerHandDiscardPool::Muzzled { player }) => discard_count(state, ability, player) > 0,
+        Ok(PlayerHandDiscardPool::Muzzled { player }) => {
+            required_discard_count(state, ability, player) > 0
+        }
         Ok(PlayerHandDiscardPool::NoPlayer) | Err(_) => false,
+    }
+}
+
+/// CR 701.9b + CR 107.1c: the fewest cards a chosen "up to" discard lets the
+/// player select: `Effect::Discard::min_count` (1 for "discard one or more"),
+/// read only for a chosen discard whose count is `UpTo`. Every other discard
+/// (exact counts, random discards, non-discard effects) has floor 0 here; its
+/// required count is [`discard_count`].
+pub(crate) fn discard_floor(effect: &Effect) -> usize {
+    match effect {
+        Effect::Discard {
+            count,
+            selection,
+            min_count,
+            ..
+        } if count.peel_up_to().1 && !selection.is_random() => *min_count,
+        _ => 0,
+    }
+}
+
+/// CR 118.12 + CR 608.2d: the number of cards `discard_player` must discard for
+/// this discard to count as done: the floor ([`discard_floor`]) for an "up to"
+/// discard, the full [`discard_count`] otherwise. The single authority both the
+/// resolver's muzzled arm and [`optional_discard_is_infeasible`] read.
+fn required_discard_count(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    discard_player: PlayerId,
+) -> usize {
+    let up_to = match &ability.effect {
+        Effect::Discard { count, .. } => count.peel_up_to().1,
+        _ => false,
+    };
+    if up_to {
+        discard_floor(&ability.effect)
+    } else {
+        discard_count(state, ability, discard_player) as usize
     }
 }
 
@@ -2266,6 +2322,7 @@ mod tests {
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -2718,6 +2775,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -2760,6 +2818,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -2793,6 +2852,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3031,6 +3091,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3045,12 +3106,15 @@ mod tests {
                 up_to,
                 count,
                 cards,
+                min_count,
                 ..
             } => {
                 assert!(*up_to);
                 // CR 701.9b: up_to presents uncapped count (2), not min(2, hand=1)
                 assert_eq!(*count, 2);
                 assert_eq!(cards.len(), 1);
+                // "Up to N" has no floor: choosing zero stays legal.
+                assert_eq!(*min_count, 0);
             }
             other => panic!(
                 "Expected DiscardChoice with up_to, got {:?}",
@@ -3089,6 +3153,7 @@ mod tests {
             occurrence_owner: Some(
                 crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction,
             ),
+            min_count: 0,
         };
 
         // Select zero cards — should succeed with up_to=true
@@ -3097,6 +3162,189 @@ mod tests {
             result.is_ok(),
             "Zero selection should succeed for up_to discard"
         );
+    }
+
+    /// "You may discard one or more land cards" (Loamcrafter Faun) as a
+    /// resolved ability controlled by P0: a chosen up-to discard of land cards
+    /// whose floor is `min_count`.
+    fn land_discard_with_floor(min_count: usize) -> ResolvedAbility {
+        use crate::types::ability::{PlayerScope, QuantityRef};
+        ResolvedAbility::new(
+            Effect::Discard {
+                count: QuantityExpr::up_to(QuantityExpr::Ref {
+                    qty: QuantityRef::HandSize {
+                        player: PlayerScope::Controller,
+                    },
+                }),
+                target: TargetFilter::Controller,
+                selection: CardSelectionMode::Chosen,
+                unless_filter: None,
+                filter: Some(TargetFilter::Typed(TypedFilter::land())),
+                min_count,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        )
+    }
+
+    /// Put a card into P0's hand, stamped as a land when `land` is true.
+    fn hand_card(state: &mut GameState, id: u64, name: &str, land: bool) -> ObjectId {
+        let card = create_object(state, CardId(id), PlayerId(0), name.into(), Zone::Hand);
+        if land {
+            state
+                .objects
+                .get_mut(&card)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(crate::types::card_type::CoreType::Land);
+        }
+        card
+    }
+
+    /// CR 107.1c + CR 118.12 + CR 608.2d: "discard one or more land cards" with
+    /// no land card in hand is an impossible option, so the optional prompt is
+    /// suppressed; one land makes it possible. The same effect with floor 0
+    /// ("any number of land cards") is never impossible.
+    #[test]
+    fn floored_discard_infeasibility_tracks_the_floor() {
+        let mut state = GameState::new_two_player(42);
+        hand_card(&mut state, 1, "Bear", false);
+        assert!(
+            optional_discard_is_infeasible(&state, &land_discard_with_floor(1)),
+            "floor 1 with no land card in hand cannot be performed"
+        );
+        assert!(
+            !optional_discard_is_infeasible(&state, &land_discard_with_floor(0)),
+            "floor 0 is never impossible"
+        );
+        hand_card(&mut state, 2, "Forest", true);
+        assert!(
+            !optional_discard_is_infeasible(&state, &land_discard_with_floor(1)),
+            "one land card meets floor 1"
+        );
+    }
+
+    /// CR 701.9b + CR 107.1c: the floored discard raises a land-only prompt that
+    /// carries its floor, and the answer handler rejects fewer cards than the
+    /// floor (state untouched) and a non-eligible card, then accepts one land.
+    #[test]
+    fn floored_discard_prompt_carries_floor_and_rejects_short_answers() {
+        let mut state = GameState::new_two_player(42);
+        let forest = hand_card(&mut state, 1, "Forest", true);
+        let island = hand_card(&mut state, 2, "Island", true);
+        let bear = hand_card(&mut state, 3, "Bear", false);
+        let mut events = Vec::new();
+        resolve(&mut state, &land_discard_with_floor(1), &mut events).unwrap();
+        match &state.waiting_for {
+            WaitingFor::DiscardChoice {
+                up_to,
+                min_count,
+                cards,
+                ..
+            } => {
+                assert!(*up_to);
+                assert_eq!(*min_count, 1);
+                let mut offered = cards.clone();
+                offered.sort();
+                let mut lands = vec![forest, island];
+                lands.sort();
+                assert_eq!(offered, lands, "only land cards are eligible");
+            }
+            other => panic!("expected a floored DiscardChoice, got {other:?}"),
+        }
+        let prompt = state.waiting_for.clone();
+
+        let empty = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] });
+        assert!(empty.is_err(), "an empty answer is below the floor");
+        assert_eq!(
+            state.waiting_for, prompt,
+            "a rejected answer changes nothing"
+        );
+        assert_eq!(state.players[0].hand.len(), 3);
+
+        let nonland = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![bear] });
+        assert!(nonland.is_err(), "a nonland card is not eligible");
+        assert_eq!(state.waiting_for, prompt);
+
+        apply_as_current(
+            &mut state,
+            GameAction::SelectCards {
+                cards: vec![forest],
+            },
+        )
+        .expect("one land card meets the floor");
+        assert!(state.players[0].graveyard.contains(&forest));
+        assert!(state.players[0].hand.contains(&island));
+        assert!(state.players[0].hand.contains(&bear));
+    }
+
+    /// CR 118.12 + CR 608.2d: a floor the eligible pool can't meet means the
+    /// discard never started: no prompt and the If/When-you-do veto is set. The
+    /// floor-0 control on the same hand discards zero without a veto.
+    #[test]
+    fn floored_discard_beyond_the_eligible_pool_vetoes() {
+        let floored = {
+            let mut state = GameState::new_two_player(42);
+            hand_card(&mut state, 1, "Bear", false);
+            let mut events = Vec::new();
+            resolve(&mut state, &land_discard_with_floor(1), &mut events).unwrap();
+            state
+        };
+        assert!(
+            !matches!(floored.waiting_for, WaitingFor::DiscardChoice { .. }),
+            "no prompt when the floor exceeds the eligible cards"
+        );
+        assert!(floored.cost_payment_failed_flag);
+        assert_eq!(floored.players[0].hand.len(), 1);
+
+        let any_number = {
+            let mut state = GameState::new_two_player(42);
+            hand_card(&mut state, 1, "Bear", false);
+            let mut events = Vec::new();
+            resolve(&mut state, &land_discard_with_floor(0), &mut events).unwrap();
+            state
+        };
+        assert!(!matches!(
+            any_number.waiting_for,
+            WaitingFor::DiscardChoice { .. }
+        ));
+        assert!(
+            !any_number.cost_payment_failed_flag,
+            "an \"any number\" discard of zero cards is performed"
+        );
+    }
+
+    /// CR 701.9b + CR 107.1c: a recovered `DiscardChoice` is answerable only
+    /// when its named cards can meet the floor the handler enforces.
+    #[test]
+    fn recovered_floored_discard_prompt_requires_the_floor() {
+        use crate::types::game_state::recovered_prompt_names_live_objects;
+        let mut state = GameState::new_two_player(42);
+        let forest = hand_card(&mut state, 1, "Forest", true);
+        let prompt = |cards: Vec<ObjectId>, min_count: usize| WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards,
+            source_id: ObjectId(100),
+            effect_kind: EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::Instruction),
+        };
+        state.waiting_for = prompt(vec![forest], 2);
+        assert!(
+            !recovered_prompt_names_live_objects(&state),
+            "one card cannot meet floor 2"
+        );
+        state.waiting_for = prompt(vec![forest], 0);
+        assert!(recovered_prompt_names_live_objects(&state));
+        let island = hand_card(&mut state, 2, "Island", true);
+        state.waiting_for = prompt(vec![forest, island], 2);
+        assert!(recovered_prompt_names_live_objects(&state));
     }
 
     #[test]
@@ -3113,6 +3361,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3146,6 +3395,7 @@ mod tests {
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
                 vec![],
                 ObjectId(100),
@@ -3228,6 +3478,7 @@ mod tests {
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: None,
+                    min_count: 0,
                 },
                 vec![TargetRef::Player(PlayerId(0))],
                 ObjectId(100),
@@ -3434,6 +3685,7 @@ mod tests {
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3488,6 +3740,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(damage_target)],
             ObjectId(100),
@@ -3538,6 +3791,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Player(PlayerId(1))], // inherited parent target
             ObjectId(100),
@@ -3576,6 +3830,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3636,6 +3891,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![],
             ObjectId(100),
@@ -3932,6 +4188,7 @@ mod tests {
                 selection: CardSelectionMode::Chosen,
                 filter: Some(TargetFilter::HasChosenName),
                 unless_filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(p1_opt)],
             source,
@@ -3954,6 +4211,7 @@ mod tests {
                 selection: CardSelectionMode::Chosen,
                 filter: Some(TargetFilter::HasChosenName),
                 unless_filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(p1_shock)],
             source,
@@ -3996,6 +4254,7 @@ mod tests {
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
                     filter: Some(nonland.clone()),
+                    min_count: 0,
                 },
                 vec![TargetRef::Player(PlayerId(1))],
                 ObjectId(100),

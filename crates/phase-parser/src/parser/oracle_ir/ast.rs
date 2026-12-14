@@ -1507,12 +1507,14 @@ impl TargetedImperativeAst {
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             } => Self::Discard {
                 count: replace_fixed_quantity(count, quantity),
                 random,
                 up_to,
                 unless_filter,
                 filter,
+                min_count,
             },
             other => other,
         }
@@ -1631,6 +1633,9 @@ pub(crate) enum TargetedImperativeAst {
         /// (e.g., "discard a creature card" — Dokuchi Silencer). `None` means
         /// any card in the discarding player's hand is legal.
         filter: Option<TargetFilter>,
+        /// CR 701.9b + CR 107.1c: Fewest cards the player may choose for an
+        /// `up_to` discard: 0 for "any number of", 1 for "one or more".
+        min_count: usize,
     },
     /// CR 701.9a: Back-reference discard — "discard that card" / "discard those
     /// cards" — discards a specific card identified by the parent effect's

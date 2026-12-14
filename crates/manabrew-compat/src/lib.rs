@@ -1680,19 +1680,21 @@ fn build_prompt_input(
         WaitingFor::DigChoice { .. } => unsupported_prompt(waiting_for, "local.dig-unsupported"),
         // CR 701.9a: Discard N cards from hand — a bounded selection over a
         // known card set, which is exactly `ChooseCardsInput`. `up_to` (CR
-        // 701.9b "discard up to N") lowers the floor to zero rather than
+        // 701.9b "discard up to N") lowers the floor to the prompt's
+        // `min_count` (0, or 1 for "one or more", CR 107.1c) rather than
         // needing a distinct prompt family.
         WaitingFor::DiscardChoice {
             count,
             cards,
             up_to,
+            min_count,
             ..
         } => {
             let ctx = CardBuildContext { card_lookup };
             Ok(PromptInput::ChooseCards(ChooseCardsInput {
                 presentation: presentation("Discard"),
                 cards: object_vec_from_slice(&prepared.state, cards, &ctx)?,
-                min: if *up_to { 0 } else { *count },
+                min: if *up_to { *min_count } else { *count },
                 max: *count,
             }))
         }
@@ -6935,6 +6937,52 @@ mod tests {
     /// The family is `ChooseCards`, not `ChooseFromSelection`: an unordered
     /// subset over a list of objects is a card selection, and the client is owed
     /// the cards rather than three opaque labels.
+    /// CR 701.9b + CR 107.1c: an up-to discard keeps its floor ("discard one or
+    /// more" = 1) as the prompt's minimum; floor 0 keeps the empty answer.
+    #[test]
+    fn an_up_to_discard_prompt_carries_its_floor() {
+        for (min_count, expected_min) in [(1, 1), (0, 0)] {
+            let mut state = GameState::new_two_player(7);
+            let cards = ["Land A", "Land B"]
+                .into_iter()
+                .map(|name| {
+                    create_object(
+                        &mut state,
+                        CardId(1),
+                        PlayerId(0),
+                        name.to_string(),
+                        Zone::Hand,
+                    )
+                })
+                .collect::<Vec<_>>();
+            state.waiting_for = WaitingFor::DiscardChoice {
+                player: PlayerId(0),
+                count: 2,
+                cards,
+                source_id: ObjectId(100),
+                effect_kind: engine::types::ability::EffectKind::Discard,
+                up_to: true,
+                min_count,
+                unless_filter: None,
+                discard_frame: None,
+                occurrence_owner: None,
+            };
+            bind_interaction_authority(&mut state, InteractionSessionId("floor".to_string()))
+                .expect("valid interaction authority binding");
+            let prepared =
+                prepare_snapshot_with_prompt_id(&state, PlayerId(0), "game-a", 42).unwrap();
+            let prompt = build_prompt_input(&prepared, &lookup).expect("discard prompt");
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("a discard is a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.min, input.max),
+                (expected_min, 2),
+                "min_count={min_count}"
+            );
+        }
+    }
+
     #[test]
     fn a_select_schema_carries_its_count_bounds_and_answers_as_a_subset() {
         let mut state = GameState::new_two_player(7);

@@ -5570,11 +5570,13 @@ fn selection_projection(
             count,
             source_id,
             up_to: true,
+            min_count,
             unless_filter: None,
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            constraint: count_constraint(0, *count),
+            // CR 107.1c: "one or more" floors the range at `min_count`.
+            constraint: count_constraint(*min_count, *count),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
@@ -14462,5 +14464,33 @@ mod counter_removal_projection_tests {
                 .get(&right.counter_type),
             None
         );
+    }
+
+    /// CR 701.9b + CR 107.1c: an up-to `DiscardChoice` projects its floor as
+    /// the count minimum ("discard one or more" = 1); floor 0 keeps the
+    /// "any number" range.
+    #[test]
+    fn up_to_discard_choice_projects_its_floor() {
+        let mut state = GameState::new_two_player(42);
+        let prompt = |min_count: usize| WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards: vec![ObjectId(1), ObjectId(2)],
+            source_id: ObjectId(100),
+            effect_kind: crate::types::ability::EffectKind::Discard,
+            up_to: true,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+        };
+        for (min_count, min) in [(1, 1), (0, 0)] {
+            state.waiting_for = prompt(min_count);
+            let constraint = selection_projection(&state.waiting_for, &state, PlayerId(0))
+                .unwrap()
+                .expect("the discard prompt projects a selection")
+                .constraint;
+            assert_eq!(constraint, SelectionConstraint::Count { min, max: 2 });
+        }
     }
 }

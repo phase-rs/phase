@@ -1240,8 +1240,12 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
             ..
         } => optional_if(*up_to || *allows_partial_find),
         WaitingFor::OutsideGameChoice { up_to, .. }
-        | WaitingFor::ChooseFromZoneChoice { up_to, .. }
-        | WaitingFor::DiscardChoice { up_to, .. } => optional_if(*up_to),
+        | WaitingFor::ChooseFromZoneChoice { up_to, .. } => optional_if(*up_to),
+        // CR 107.1c: a floored "discard one or more" prompt cannot be
+        // declined to zero, so it is mandatory like an exact prompt.
+        WaitingFor::DiscardChoice {
+            up_to, min_count, ..
+        } => optional_if(*up_to && *min_count == 0),
         // A floored hero-event prompt (Krang's minimum) cannot be declined
         // to zero, so it is mandatory like an exact prompt.
         WaitingFor::HeroEventChoice { up_to, min, .. } => {
@@ -2557,6 +2561,23 @@ mod tests {
         ))
     }
 
+    /// CR 701.9b + CR 107.1c: a two-card `DiscardChoice`, "up to" with floor
+    /// `min_count` or exact.
+    fn discard_choice(up_to: bool, min_count: usize) -> WaitingFor {
+        WaitingFor::DiscardChoice {
+            player: PlayerId(0),
+            count: 2,
+            cards: vec![ObjectId(1), ObjectId(2)],
+            source_id: ObjectId(1),
+            effect_kind: crate::types::ability::EffectKind::Discard,
+            up_to,
+            min_count,
+            unless_filter: None,
+            discard_frame: None,
+            occurrence_owner: None,
+        }
+    }
+
     fn retarget(scope: RetargetScope) -> WaitingFor {
         WaitingFor::RetargetChoice {
             player: PlayerId(0),
@@ -2721,6 +2742,17 @@ mod tests {
                 },
                 Optional,
             ),
+            (
+                "discard any number of cards",
+                discard_choice(true, 0),
+                Optional,
+            ),
+            (
+                "discard one or more cards",
+                discard_choice(true, 1),
+                Mandatory,
+            ),
+            ("discard two cards", discard_choice(false, 0), Mandatory),
         ];
         let select = GameAction::SelectCards { cards: vec![] };
         let priority = WaitingFor::Priority { player };

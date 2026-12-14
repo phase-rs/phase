@@ -1613,6 +1613,7 @@ fn exact_pending_node_impact(
             filter,
             selection,
             unless_filter,
+            min_count: _,
         } => (
             count,
             -1.5,
@@ -5122,6 +5123,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5246,6 +5248,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5287,6 +5290,7 @@ mod live_quantity_targeting_tests {
                     filter: None,
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5451,6 +5455,7 @@ mod live_quantity_targeting_tests {
                 filter: None,
                 selection: CardSelectionMode::Chosen,
                 unless_filter: None,
+                min_count: 0,
             },
             Vec::new(),
             source,
@@ -5498,6 +5503,7 @@ mod live_quantity_targeting_tests {
                     filter: None,
                     selection: CardSelectionMode::Chosen,
                     unless_filter: None,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5733,6 +5739,7 @@ mod live_quantity_targeting_tests {
                     filter,
                     selection,
                     unless_filter,
+                    min_count: 0,
                 },
                 Vec::new(),
                 source,
@@ -5950,6 +5957,7 @@ mod live_quantity_targeting_tests {
             filter: None,
             selection: engine::types::ability::CardSelectionMode::Chosen,
             unless_filter: None,
+            min_count: 0,
         };
         assert_eq!(
             targeted_player_impact_in(

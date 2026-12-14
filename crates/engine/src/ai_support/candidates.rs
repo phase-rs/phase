@@ -2323,13 +2323,15 @@ pub fn candidate_actions_broad_with_probe(
             count,
             cards,
             up_to,
+            min_count,
             unless_filter,
             source_id,
             ..
         } => {
-            // CR 701.9b: When up_to, generate combinations for all valid sizes 0..=count.
+            // CR 701.9b + CR 107.1c: When up_to, generate combinations for all
+            // valid sizes min_count..=count ("one or more" excludes zero).
             let sizes = if *up_to {
-                (0..=*count).collect()
+                (*min_count..=*count).collect()
             } else {
                 vec![*count]
             };

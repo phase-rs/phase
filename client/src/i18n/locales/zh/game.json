@@ -613,6 +613,8 @@
       "subtitleExact_other": "选择{{count}}张牌弃掉",
       "subtitleKeep_one": "选择1张牌保留 —— 其余的弃掉",
       "subtitleKeep_other": "选择{{count}}张牌保留 —— 其余的弃掉",
+      "subtitleMin_one": "至少选择{{count}}张牌弃掉",
+      "subtitleMin_other": "至少选择{{count}}张牌弃掉",
       "subtitleUnless": "选择{{count}}张牌或1张符合条件的牌弃掉",
       "subtitleUpTo_one": "至多选择{{count}}张牌弃掉",
       "subtitleUpTo_other": "至多选择{{count}}张牌弃掉",
@@ -623,6 +625,8 @@
       "titleExact_one": "弃一张牌",
       "titleExact_other": "弃{{count}}张牌",
       "titleManaAbility": "为法术力异能弃牌",
+      "titleMin_one": "至少弃{{count}}张牌",
+      "titleMin_other": "至少弃{{count}}张牌",
       "titleUpTo": "至多弃{{count}}张牌",
       "titleWard": "守护 —— 弃一张牌"
     },

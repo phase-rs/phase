@@ -27007,6 +27007,13 @@ pub enum Effect {
         /// discarding player's hand is legal (the default).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         filter: Option<TargetFilter>,
+        /// CR 701.9b + CR 107.1c: The fewest cards the chooser may select for a
+        /// chosen "up to" discard: 0 for "up to N" / "any number of", 1 for
+        /// "one or more". Meaningful only when `count` is `QuantityExpr::UpTo`
+        /// and `selection` is `Chosen`; ignored otherwise (see
+        /// `discard_floor` in the engine's discard resolver).
+        #[serde(default, skip_serializing_if = "is_zero_usize")]
+        min_count: usize,
     },
     Shuffle {
         #[serde(default = "default_target_filter_controller")]

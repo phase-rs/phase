@@ -15740,6 +15740,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         def.sub_ability = Some(Box::new(AbilityDefinition::new(

@@ -87,6 +87,33 @@ describe("Discard bulk-select grid", () => {
     expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [] } });
   });
 
+  it("DiscardChoice up_to with min_count (\"discard one or more\"): confirm waits for the floor", () => {
+    setWaitingFor(
+      { type: "DiscardChoice", data: { player: 0, count: 3, cards: handIds, source_id: 9, effect_kind: "x", up_to: true, min_count: 1 } },
+      hand,
+    );
+    render(<CardChoiceModal />);
+    expect(screen.getAllByText("Discard at least 1 card").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Choose at least 1 card to discard").length).toBeGreaterThan(0);
+    const confirm = screen.getByRole("button", { name: /Discard \(/ });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: /Bravo/i }));
+    const ready = screen.getByRole("button", { name: /Discard \(/ });
+    expect(ready).toBeEnabled();
+    fireEvent.click(ready);
+    expect(dispatchMock).toHaveBeenCalledWith({ type: "SelectCards", data: { cards: [2] } });
+  });
+
+  it("DiscardChoice up_to without min_count keeps the up-to title and an enabled empty confirm", () => {
+    setWaitingFor({ type: "DiscardChoice", data: { player: 0, count: 3, cards: handIds, source_id: 9, effect_kind: "x", up_to: true } }, hand);
+    render(<CardChoiceModal />);
+    expect(screen.getAllByText("Discard up to 3 cards").length).toBeGreaterThan(0);
+    expect(screen.queryByText(/at least/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Discard \(/ })).toBeEnabled();
+  });
+
   it("resets selection + keep-mode when a new prompt with a different card set arrives", () => {
     // Prompt 1: enable keep-mode and select a card.
     setWaitingFor({ type: "DiscardToHandSize", data: { player: 0, count: 2, cards: handIds } }, hand);

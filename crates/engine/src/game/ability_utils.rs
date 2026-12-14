@@ -21338,6 +21338,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
             vec![TargetRef::Object(token)],
             ObjectId(99),
@@ -21546,6 +21547,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         mode2.sub_ability = Some(Box::new(AbilityDefinition::new(
@@ -21830,6 +21832,7 @@ mod tests {
                 selection: crate::types::ability::CardSelectionMode::Chosen,
                 unless_filter: None,
                 filter: None,
+                min_count: 0,
             },
         );
         let abilities = vec![mode_destroy, mode_draw, mode_discard];

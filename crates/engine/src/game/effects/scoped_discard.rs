@@ -23,7 +23,9 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-use super::discard::{discard_count, player_hand_discard_pool, PlayerHandDiscardPool};
+use super::discard::{
+    discard_count, discard_floor, player_hand_discard_pool, PlayerHandDiscardPool,
+};
 
 /// CR 101.4: whether this player fan-out is a bare, chosen hand discard
 /// whose per-player choices must all be made before any card is discarded.
@@ -69,6 +71,8 @@ enum ScopedDiscardStep {
         player: PlayerId,
         count: usize,
         up_to: bool,
+        /// CR 107.1c: the fewest cards the seat must choose when `up_to`.
+        min_count: usize,
         cards: Vec<ObjectId>,
     },
 }
@@ -113,6 +117,15 @@ fn scoped_discard_step(
     };
     // CR 701.9b + CR 608.2d: `UpTo` is the may-pick-fewer flag, not a count.
     let up_to = template.optional || count.peel_up_to().1;
+    // CR 118.12 + CR 608.2d: on this path a "may" is collected in the card
+    // prompt itself, so declining exists only as the empty selection and the
+    // floor of "one or more" (CR 107.1c) must not bind an optional discard.
+    // A non-optional "each player discards one or more ..." keeps its floor.
+    let floor = if template.optional {
+        0
+    } else {
+        discard_floor(&scoped.effect)
+    };
     let (player, pool) = match player_hand_discard_pool(state, &scoped, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => (player, cards),
         // CR 608.2b + CR 701.9a + CR 609.3: no player, or a player no spell or
@@ -129,7 +142,9 @@ fn scoped_discard_step(
     } else {
         wanted.min(pool.len())
     };
-    if pool.is_empty() || (count == 0 && !up_to) {
+    // CR 118.12 + CR 608.2d: a floor the pool can't meet means this seat's
+    // discard can't be performed, so it discards nothing.
+    if pool.is_empty() || (count == 0 && !up_to) || pool.len() < floor {
         ScopedDiscardStep::Noop
     } else if !up_to && pool.len() <= count {
         ScopedDiscardStep::Forced(pool)
@@ -138,6 +153,7 @@ fn scoped_discard_step(
             player,
             count,
             up_to,
+            min_count: floor,
             cards: pool,
         }
     }
@@ -149,6 +165,7 @@ fn set_scoped_discard_waiting_for(
     player: PlayerId,
     count: usize,
     up_to: bool,
+    min_count: usize,
     cards: Vec<ObjectId>,
 ) {
     state.set_waiting_for(WaitingFor::DiscardChoice {
@@ -158,6 +175,7 @@ fn set_scoped_discard_waiting_for(
         source_id: template.source_id,
         effect_kind: EffectKind::from(&template.effect),
         up_to,
+        min_count,
         unless_filter: None,
         discard_frame: None,
         // CR 101.4: a seat's pick belongs to the scoped clause, whose carrier
@@ -277,6 +295,7 @@ fn collect_scoped_discard_choices(
                 player,
                 count,
                 up_to,
+                min_count,
                 cards,
             } => {
                 let order = if crate::game::topology::side_takes_shared_turn(state, seat) {
@@ -298,7 +317,9 @@ fn collect_scoped_discard_choices(
                     state.set_waiting_for(prompt);
                 } else {
                     remaining.remove(0);
-                    set_scoped_discard_waiting_for(state, template, player, count, up_to, cards);
+                    set_scoped_discard_waiting_for(
+                        state, template, player, count, up_to, min_count, cards,
+                    );
                 }
                 state.pending_player_scope_choice = Some(PendingPlayerScopeChoice {
                     ability: Box::new(template.clone()),
@@ -331,6 +352,7 @@ pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result
         player,
         count,
         up_to,
+        min_count,
         cards,
     } = scoped_discard_step(state, template, template.controller, seat)
     else {
@@ -350,7 +372,7 @@ pub(crate) fn choose_team_order(state: &mut GameState, seat: PlayerId) -> Result
         .expect("carrier stays installed")
         .remaining_players
         .retain(|&player| player != seat);
-    set_scoped_discard_waiting_for(state, &template, player, count, up_to, cards);
+    set_scoped_discard_waiting_for(state, &template, player, count, up_to, min_count, cards);
     Ok(())
 }
 
@@ -499,7 +521,7 @@ pub(crate) fn reconcile_player_scope_discard(
     // CR 800.4a + CR 805.6: replay a team order after pruning the roster.
     // An empty internal answer records no discard and reuses the same drain.
     if let Some(chooser) = order_chooser {
-        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, Vec::new());
+        set_scoped_discard_waiting_for(state, &pending.ability, chooser, 0, false, 0, Vec::new());
         state.pending_player_scope_choice = Some(pending);
         return PlayerScopeDiscardReconciliation::Settle;
     }
@@ -520,6 +542,130 @@ pub(crate) fn reconcile_player_scope_discard(
         return PlayerScopeDiscardReconciliation::Unchanged;
     }
     // CR 800.4a: a player who has left the game makes no choice.
-    set_scoped_discard_waiting_for(state, &template, chooser, 0, false, Vec::new());
+    set_scoped_discard_waiting_for(state, &template, chooser, 0, false, 0, Vec::new());
     PlayerScopeDiscardReconciliation::Settle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::engine::apply_as_current;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{CardSelectionMode, QuantityExpr, TypedFilter};
+    use crate::types::actions::GameAction;
+    use crate::types::card_type::CoreType;
+    use crate::types::identifiers::CardId;
+
+    /// SYNTHETIC: no printed card says "each player [may] discard one or more
+    /// land cards"; the nearest printed card is Flux ("Each player discards any
+    /// number of cards, then draws that many cards.", floor 0, not optional).
+    /// The parser emits `min_count` from the shared quantifier arm under any
+    /// player scope, so this per-seat path must honor or drop it on purpose.
+    fn scoped_land_discard(optional: bool) -> ResolvedAbility {
+        let mut ability = ResolvedAbility::new(
+            Effect::Discard {
+                // A fixed ceiling keeps the seat's prompt independent of the
+                // controller's (empty) hand.
+                count: QuantityExpr::up_to(QuantityExpr::Fixed { value: 2 }),
+                target: TargetFilter::Controller,
+                selection: CardSelectionMode::Chosen,
+                unless_filter: None,
+                filter: Some(TargetFilter::Typed(TypedFilter::land())),
+                min_count: 1,
+            },
+            vec![],
+            ObjectId(100),
+            PlayerId(0),
+        );
+        ability.optional = optional;
+        ability
+    }
+
+    fn land_in_hand(state: &mut GameState, id: u64, owner: PlayerId) -> ObjectId {
+        let card = create_object(state, CardId(id), owner, "Forest".into(), Zone::Hand);
+        state
+            .objects
+            .get_mut(&card)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Land);
+        card
+    }
+
+    /// CR 118.12 + CR 608.2d: on the per-seat path a "may" exists only as the
+    /// empty selection, so an optional floored discard prompts with floor 0
+    /// and accepts zero cards, while the same discard without the "may" keeps
+    /// floor 1 (CR 107.1c) and rejects zero cards.
+    #[test]
+    fn scoped_floor_binds_only_without_a_may() {
+        for (optional, expected_floor) in [(true, 0), (false, 1)] {
+            let mut state = GameState::new_two_player(42);
+            let land = land_in_hand(&mut state, 1, PlayerId(1));
+            land_in_hand(&mut state, 2, PlayerId(1));
+            let template = scoped_land_discard(optional);
+            let ScopedDiscardStep::Prompt {
+                player,
+                count,
+                up_to,
+                min_count,
+                cards,
+            } = scoped_discard_step(&state, &template, PlayerId(0), PlayerId(1))
+            else {
+                panic!("optional={optional}: both arms must prompt (not Noop/Forced)");
+            };
+            // Reach guard: the seat's own hand was bound.
+            assert_eq!(player, PlayerId(1));
+            assert!(up_to);
+            assert_eq!(min_count, expected_floor, "optional={optional}");
+            set_scoped_discard_waiting_for(
+                &mut state, &template, player, count, up_to, min_count, cards,
+            );
+            let empty = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] });
+            assert_eq!(
+                empty.is_ok(),
+                optional,
+                "optional={optional}: zero cards is legal only with the may"
+            );
+            if !optional {
+                // Paired positive: one land meets the floor.
+                apply_as_current(&mut state, GameAction::SelectCards { cards: vec![land] })
+                    .expect("one land meets floor 1");
+            }
+        }
+    }
+
+    /// CR 118.12 + CR 608.2d: a non-optional floored discard whose seat holds
+    /// fewer eligible cards than the floor discards nothing (no prompt).
+    #[test]
+    fn scoped_floor_beyond_the_pool_is_a_noop() {
+        let mut state = GameState::new_two_player(42);
+        create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(1),
+            "Bear".into(),
+            Zone::Hand,
+        );
+        assert!(matches!(
+            scoped_discard_step(
+                &state,
+                &scoped_land_discard(false),
+                PlayerId(0),
+                PlayerId(1)
+            ),
+            ScopedDiscardStep::Noop
+        ));
+        // Control: with a land the same seat prompts.
+        land_in_hand(&mut state, 2, PlayerId(1));
+        assert!(matches!(
+            scoped_discard_step(
+                &state,
+                &scoped_land_discard(false),
+                PlayerId(0),
+                PlayerId(1)
+            ),
+            ScopedDiscardStep::Prompt { min_count: 1, .. }
+        ));
+    }
 }
