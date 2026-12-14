@@ -535,7 +535,7 @@ fn hamza_endures_for_the_face_up_creatures_toughness() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: mystic,
-            x: 0,
+            x: Some(0),
         })
         .unwrap();
     assert!(!runner.state().objects[&mystic].face_down);

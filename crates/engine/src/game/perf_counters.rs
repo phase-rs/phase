@@ -24,6 +24,36 @@ pub fn reset_pt_publication_scans() {
     PT_PUBLICATION_SCANS.with(|count| count.set(0));
 }
 
+// CR 702.14c + CR 805.10e: attacker-vector resolutions of the landwalk defending
+// player (`combat::defending_player_for_landwalk`). Kept a standalone thread-local
+// rather than a `PerfCounterSnapshot` field: that struct is destructured
+// one-for-one into the AI performance baseline (`phase-ai::duel_suite::perf`), and
+// a combat-legality guard has no business perturbing it.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static LANDWALK_DEFENDER_RESOLUTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Recorded once per landwalk defending-player resolution. The landwalk gate must
+/// reach that resolution only for an attacker that still holds a Landwalk
+/// qualifier, so for an ordinary block pair the landwalk gate itself does no
+/// attacker-vector lookup. (Other checks, such as the submitted-block team
+/// eligibility scan, are outside this count.)
+#[cfg(feature = "test-support")]
+pub(crate) fn record_landwalk_defender_resolution() {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(count.get() + 1));
+}
+
+#[cfg(feature = "test-support")]
+pub fn landwalk_defender_resolutions() -> u64 {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_landwalk_defender_resolutions() {
+    LANDWALK_DEFENDER_RESOLUTIONS.with(|count| count.set(0));
+}
+
 #[cfg(feature = "test-support")]
 thread_local! {
     static BLOCKER_REQUIREMENT_SEARCH_NODES: Cell<u64> = const { Cell::new(0) };
@@ -160,6 +190,29 @@ pub(crate) fn record_copy_entrant_membership_probe() {
         value.membership_probes += 1;
         cell.set(value);
     });
+}
+
+// Test-only count of pre-cast Shorten admission computations (each one a boundary rebuild by prefix
+// replay plus a probe), as opposed to a verdict served from a breakpoint's memo. Kept out of
+// `PerfCounterSnapshot` for the same reason as `CopyEntryWorkCounters`.
+#[cfg(feature = "test-support")]
+thread_local! {
+    static PRECAST_ADMISSION_COMPUTATIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+#[cfg(feature = "test-support")]
+pub fn precast_admission_computations() -> u64 {
+    PRECAST_ADMISSION_COMPUTATIONS.with(Cell::get)
+}
+
+#[cfg(feature = "test-support")]
+pub fn reset_precast_admission_computations() {
+    PRECAST_ADMISSION_COMPUTATIONS.with(|count| count.set(0));
+}
+
+#[cfg(feature = "test-support")]
+pub(crate) fn record_precast_admission_computation() {
+    PRECAST_ADMISSION_COMPUTATIONS.with(|count| count.set(count.get() + 1));
 }
 
 /// Test-only cache-use counters for the homogeneous target-selection walk.

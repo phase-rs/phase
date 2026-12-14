@@ -66,6 +66,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "chancellor of the tangle",
     "colfenor's urn",
     "dawnhand dissident",
+    "kaheera, the orphanguard",
     "lion umbra",
     "momentary blink",
     "prowl, stoic strategist",

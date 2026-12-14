@@ -2849,8 +2849,9 @@
     "subtitle": "{{source}}には{{count}}個あります。残り：{{remaining}}"
   },
   "counterRemoval": {
-    "title": "{{counter}}カウンターを取り除く",
-    "subtitle": "{{source}}には{{count}}個あります。残り：{{remaining}}",
+    "title": "カウンターを取り除く",
+    "remaining": "残り：{{remaining}}",
+    "decline": "辞退する",
     "removeLabel": "取り除く"
   },
   "coinFlip": {

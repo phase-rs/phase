@@ -2869,8 +2869,9 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
+    "title": "Remove counters",
+    "remaining": "Remaining: {{remaining}}",
+    "decline": "Decline",
     "removeLabel": "Remove"
   },
   "coinFlip": {

@@ -228,12 +228,14 @@ for (const [width, height] of SIZES) {
     await expect.poll(() => page.evaluate(({ strip, menuRight }) => {
       const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
       const box = document.querySelector(strip)!.getBoundingClientRect();
+      const screenScale = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1;
       return {
         clearOfMenu: box.left >= menuRight,
         insideBoard: box.left >= board.left && box.right <= board.right + 0.5,
         centred: Math.abs(box.left + box.width / 2 - (board.left + board.width / 2)) <= 1,
-        // The cap is what holds the strip: it is exactly the board's width less 7rem (112px), not the window's.
-        capped: Math.abs(box.width - (board.width - 112)) <= 1,
+        // The cap is what holds the strip: it is exactly the board's width less 7rem (112px) at the
+        // viewport's screen scale (the menu trigger it clears zooms with it), not the window's.
+        capped: Math.abs(box.width - (board.width - 112 * screenScale)) <= 1,
       };
     }, { strip, menuRight: menu.x + menu.width })).toEqual({ clearOfMenu: true, insideBoard: true, centred: true, capped: true });
   });

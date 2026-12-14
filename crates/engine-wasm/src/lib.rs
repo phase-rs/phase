@@ -1757,6 +1757,19 @@ fn best_of_three_ceiling_or_bo1(format: Option<GameFormat>) -> MatchType {
     format.map_or(MatchType::Bo1, GameFormat::best_of_three_ceiling)
 }
 
+/// Project controls from a counter removal prompt's public bounds and draft amounts.
+#[wasm_bindgen(js_name = amountAssignmentControls)]
+pub fn amount_assignment_controls(
+    rows: JsValue,
+    max_total: Option<u32>,
+) -> Result<JsValue, JsValue> {
+    let rows: Vec<(u32, u32)> = serde_wasm_bindgen::from_value(rows)
+        .map_err(|error| JsValue::from_str(&error.to_string()))?;
+    Ok(to_js(
+        &engine::game::interaction::project_amount_assignment_controls(&rows, max_total),
+    ))
+}
+
 /// Who supplies `format`'s deck; the lobby offers a pile choice only for `HostPile`.
 #[wasm_bindgen(js_name = deckSupplyForFormat)]
 pub fn deck_supply_for_format(format: JsValue) -> JsValue {

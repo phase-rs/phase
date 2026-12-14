@@ -5164,6 +5164,22 @@ pub(super) fn handle_resolution_choice(
                     amount, min, max
                 )));
             }
+            // CR 107.3d + CR 400.7: the answer commits the special action,
+            // not an effect payment. Recheck the permanent and pay exactly once.
+            if let PayableResource::Mana {
+                turn_face_up: Some(source),
+                ..
+            } = &resource
+            {
+                if source.object_id != source_id || !source.is_current(state) {
+                    return Err(EngineError::InvalidAction(
+                        "The face-down permanent has changed".to_string(),
+                    ));
+                }
+                let waiting_for =
+                    super::morph::handle_turn_face_up(state, player, source_id, amount, events)?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+            }
             if let Some(pending_mana_ability) = pending_mana_ability {
                 let mut pending = pending_mana_ability.as_ref().clone();
                 // CR 107.1c / CR 107.3a: bind the announced amount to the
@@ -5586,6 +5602,7 @@ pub(super) fn handle_resolution_choice(
                 PayableResource::Mana {
                     base_cost,
                     composition,
+                    ..
                 } => {
                     let cost = match composition {
                         // CR 107.3f + CR 118.1 + CR 118.12: concretize the chosen
@@ -9244,7 +9261,29 @@ pub(super) fn handle_resolution_choice(
                     // staged batch and on the member loop alike.
                     let enter_attached_to =
                         effects::change_zone::take_paused_pick_attach_host(state, source_id);
-                    let chosen_ids: Vec<_> = chosen.to_vec();
+                    // CR 608.2c + CR 603.2c: "you may exile this spell and four
+                    // cards named …" is ONE simultaneous action (CR 608.2f). The
+                    // counted pick owns the instruction; its committed
+                    // source-exile continuation joins this replacement-aware
+                    // batch so both halves settle as one logical zone-change
+                    // event (one batched trigger occurrence, not two), and the
+                    // consumed continuation is skipped on resume.
+                    let mut chosen_ids: Vec<_> = chosen.to_vec();
+                    let absorbed_source = state.active_ability_continuation().and_then(|pending| {
+                        effects::change_zone::absorbed_self_move_member(&pending.chain)
+                    });
+                    if let Some(source) = absorbed_source {
+                        if !chosen_ids.contains(&source) {
+                            chosen_ids.push(source);
+                        }
+                        // The source-exile instruction is consumed into this
+                        // batch; resume the chain at the instruction after it.
+                        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                            if let Some(next) = frame.pending.chain.sub_ability.clone() {
+                                frame.pending.chain = next;
+                            }
+                        }
+                    }
                     if dest_zone == Zone::Battlefield {
                         let selected = chosen_ids
                             .iter()

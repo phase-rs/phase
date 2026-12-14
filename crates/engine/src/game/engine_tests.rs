@@ -3295,7 +3295,7 @@ fn turn_face_up_restricted_mana_funds_special_action() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     )
     .expect("turn-face-up-restricted mana must fund the morph turn-up special action");
@@ -3341,7 +3341,7 @@ fn turn_face_up_empty_pool_cannot_pay_and_stays_face_down() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     );
     assert!(
@@ -3380,7 +3380,7 @@ fn turn_face_up_rejects_unlock_door_restricted_mana() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     );
     assert!(
