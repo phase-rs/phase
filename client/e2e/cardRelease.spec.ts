@@ -672,8 +672,7 @@ test.describe("desktop with the game log docked beside the board", () => {
 
   test("a carried card passes behind the log, which keeps its own pointer hits", async ({ page }) => {
     await loadHand(page, 2);
-    await page.getByRole("button", { name: "Game menu", exact: true }).click();
-    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    // A desktop table this wide docks the log by itself.
     const panel = page.getByRole("region", { name: "Game log panel", exact: true });
     await expect(panel).toBeVisible();
     const card = (await shownHand(page))[2];
