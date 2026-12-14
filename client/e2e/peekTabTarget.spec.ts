@@ -223,6 +223,9 @@ type Probe = {
   viewportH: number;
   /** The span of the centre row that lands on the tab (drawn box plus the invisible area). */
   reach: { left: number; right: number; w: number };
+  /** The touch area's edges from layout (drawn box plus `ext`). Compare a neighbour's edge with these:
+   * `reach` is sampled in whole columns and can read a pixel wide. */
+  area: { left: number; right: number };
   pseudo: string;
   /** The box's width from layout, not from sampling: the tab's own border box minus its borders,
    * plus what the `::before` box adds on each side (its `left` and `right` are negative). */
@@ -277,18 +280,20 @@ async function probe(page: Page, label: string): Promise<Probe> {
       if (under && under !== tab) stolen.add(`${under.getAttribute("aria-label") ?? under.getAttribute("data-object-id") ?? under.textContent?.trim().slice(0, 24) ?? under.tagName} @${Math.round(x)}`);
     }
     tab.style.pointerEvents = "";
+    const ext = (() => {
+      const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
+      if (area.content === "none") return { left: 0, right: 0 };
+      const px = (value: string) => parseFloat(value) || 0;
+      return { left: -px(area.left) - px(own.borderLeftWidth), right: -px(area.right) - px(own.borderRightWidth) };
+    })();
     return {
       drawn: { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, w: rect.width, h: rect.height },
       panel: panelRect && { left: panelRect.left, right: panelRect.right, w: panelRect.width },
       viewportW: innerWidth, viewportH: innerHeight,
       reach: { left, right, w: right - left },
       pseudo: getComputedStyle(tab, "::before").content,
-      ext: (() => {
-        const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
-        if (area.content === "none") return { left: 0, right: 0 };
-        const px = (value: string) => parseFloat(value) || 0;
-        return { left: -px(area.left) - px(own.borderLeftWidth), right: -px(area.right) - px(own.borderRightWidth) };
-      })(),
+      ext,
+      area: { left: rect.left - ext.left, right: rect.right + ext.right },
       exactReach: (() => {
         const own = getComputedStyle(tab), area = getComputedStyle(tab, "::before");
         if (area.content === "none") return rect.width;
@@ -511,7 +516,7 @@ for (const { width, height, rootFont, log } of [
       await page.waitForTimeout(700);
       const box = (await launcherOf(page).boundingBox())!;
       const tab = await probe(page, RESTORE);
-      expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.reach.right);
+      expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.area.right);
       // Its upper left, the part the tab used to take.
       await page.touchscreen.tap(box.x + 14, box.y + 6);
       await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the menu opens").toBeVisible();
@@ -825,7 +830,7 @@ for (const seats of [2, 4]) {
           expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
           if (leftTab) {
             const stackTab = (await page.getByTestId("stack-collapsed-tab").boundingBox())!;
-            expect(tab.reach.left, "it stands past the stack's tab, so neither covers the other").toBeGreaterThanOrEqual(stackTab.x + stackTab.width);
+            expect(tab.area.left, "it stands past the stack's tab, so neither covers the other").toBeGreaterThanOrEqual(stackTab.x + stackTab.width);
           }
           const under = await beneath(page);
           expect(under.controls, "no control lies under it").toEqual([]);
@@ -883,7 +888,7 @@ test.describe("coarse 812x375 with a right safe-area inset", () => {
       .sort((a, b) => b.r.right - a.r.right)
       .map(({ text, r }) => ({ text, right: r.right, y: r.top + r.height / 2 }))[0], { top: tab.drawn.top, bottom: tab.drawn.bottom });
     expect(nearest, "a choice is level with the tab").toBeTruthy();
-    expect(nearest.right, "it ends short of the tab's reach").toBeLessThanOrEqual(tab.reach.left);
+    expect(nearest.right, "it ends short of the tab's reach").toBeLessThanOrEqual(tab.area.left);
     await page.touchscreen.tap(nearest.right - 2, nearest.y);
     await expect(page.getByRole("button", { name: "Confirm", exact: true }), "the touch chose it").toBeEnabled();
     await expect(page.getByLabel(RESTORE), "and did not move the dialog").toHaveCount(0);
@@ -1019,7 +1024,7 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 390, height: 844 }
             .map(({ node, r }) => ({ right: r.right, text: (node.textContent ?? "").trim().slice(0, 40) }));
         }, PEEK);
         expect(beside.length, "rows drawn beside the tab").toBeGreaterThan(0);
-        expect(beside.filter((row) => tab.reach.left - row.right < 4), `rows within 4px of the reach, which starts at x ${tab.reach.left}`).toEqual([]);
+        expect(beside.filter((row) => tab.area.left - row.right < 4), `rows within 4px of the reach, which starts at x ${tab.area.left}`).toEqual([]);
         // Real touches: the open tab moves the picker out of the way and the restore tab brings it back.
         await page.touchscreen.tap(tab.reach.left + 1, tab.drawn.top + tab.drawn.h / 2);
         await expect(page.getByLabel(RESTORE), "a touch on the open tab peeks the picker").toBeVisible();
