@@ -632,9 +632,7 @@ test.describe("short landscape with the game log stacked under the board", () =>
     const seen = await page.evaluateHandle(() => {
       const result = { overhanging: 0, stolen: 0 };
       document.addEventListener("touchend", () => {
-        const deadline = performance.now() + 2000;
         const sample = () => {
-          if (performance.now() > deadline) return;
           if (document.querySelector("[data-card-carried]")) {
             // Where a resting card overhangs the board's lower edge, the log owns the hit.
             const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
