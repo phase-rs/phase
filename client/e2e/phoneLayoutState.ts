@@ -196,11 +196,6 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
 export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  // The game's id seeds the opponent names, and they decide how the target buttons wrap. With this one they are
-  // short (Ajani, Karn, Jace), so on a phone on its side Cancel joins their row.
-  await page.addInitScript(() => {
-    crypto.randomUUID = () => "00000000-0000-4000-8000-000000000008";
-  });
   await page.addInitScript((multiplayerBoardLayout) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
@@ -214,6 +209,16 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(sceneState(scene, seats)));
+  // The loaded game's id seeds the opponent names, and they decide how the target buttons wrap. With this one they
+  // are short (Ajani, Karn, Jace), so on a phone on its side Cancel joins their row. Only the load's own id is fixed:
+  // the app needs its other ids to differ.
+  await page.evaluate(() => {
+    const random = crypto.randomUUID.bind(crypto);
+    crypto.randomUUID = () => {
+      crypto.randomUUID = random;
+      return "00000000-0000-4000-8000-000000000008";
+    };
+  });
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator("[data-testid=player-area-0]")).toBeVisible({ timeout: 90_000 });
   await page.getByRole("button", { name: "Dismiss", exact: true }).click({ timeout: 1500 }).catch(() => undefined);
