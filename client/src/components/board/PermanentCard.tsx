@@ -1,6 +1,6 @@
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { AbilityChoiceRing, useAbilityChoiceRing } from "../card/AbilityChoiceRing.tsx";
-import { animate as animateMotion, motion, useReducedMotion, visualElementStore, type Easing, type Transition } from "framer-motion";
+import { animate as animateMotion, motion, useReducedMotion, visualElementStore, type Transition } from "framer-motion";
 import type React from "react";
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -26,8 +26,8 @@ import { useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
-import { attackLungeBand, sampleLunge } from "../../animation/attackLunge.ts";
-import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackSlidePx, attackStepPx, attackThrustPx, fitLunge, freeAttackRoom, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
+import { attackLungeBand } from "../../animation/attackLunge.ts";
+import { attackSlidePx, attackStepPx, freeAttackRoom, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -176,13 +176,6 @@ function declaredNow(id: ObjectId): boolean {
     .getState()
     .events.some((event) => event.type === "AttackersDeclared" && event.data.attacker_ids.includes(id));
 }
-
-/** Fraction of the lunge at which the wind-up position is reached. */
-const LUNGE_ARRIVAL = 0.18;
-/** Hold-to-thrust gap for the hanging bands; short next to the hold. */
-const LUNGE_SNAP = 0.12;
-/** Per-segment easing for a hanging lunge: pull out, hold, snap in, settle. */
-const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
 
 /** The y translation currently painted on a card (its own transform, if any). */
 function currentTranslateY(element: HTMLElement | null): number {
@@ -803,42 +796,9 @@ export const PermanentCard = memo(function PermanentCard({
       const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
       const room = freeAttackRoom(cardRef.current, direction, turn);
       const half = turnedHalfHeight(cardRef.current, turn);
-      // The room goes to travel first: the scale takes at most half of it.
-      const peak = attackPeakScale(band.peakScale, room / 2, half);
-      const magnitude = Math.min(attackSlidePx(isCompactHeight), room / ATTACK_SPRING_OVERSHOOT);
-      const from = currentTranslateY(cardRef.current);
-      // Wind-up pulls back from wherever the card sits; the thrust is measured
-      // from the card's slot.
-      // The pull back is away from the line, so it keeps its full length: a card with little room still reads as striking forward.
-      const windUp = from - direction * attackSlidePx(isCompactHeight) * band.windUp;
-      const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
-      // The run ends on the very step the card rests at afterwards.
-      const rest = direction * attackStepPx(room, attackSlidePx(isCompactHeight));
-      const hanging = band.hang > 0;
-      const next: CardLunge = {
-        ...(hanging
-          ? {
-              // A hanging band repeats the wind-up frame with explicit times,
-              // then snaps to the thrust over a short, accelerating segment.
-              yKeyframes: [from, windUp, windUp, thrust, rest],
-              scaleKeyframes: [1, band.windUpScale, band.windUpScale, peak, 1],
-              times: [
-                0,
-                LUNGE_ARRIVAL,
-                LUNGE_ARRIVAL + band.hang,
-                LUNGE_ARRIVAL + band.hang + LUNGE_SNAP,
-                1,
-              ],
-              ease: LUNGE_HANG_EASE,
-            }
-          : {
-              ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, peak, 1]),
-              ease: "linear" as const,
-            }),
-        durationMs: band.durationMs * Math.min(multiplier, 1),
-        elapsedMs: 0,
-      };
-      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next });
+      const intent = { band, direction, from: currentTranslateY(cardRef.current), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
+      const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));
+      recordLunge(objectId, { generation: sessionGeneration, startedAt: performance.now(), lunge: next, intent });
       setLunge(next);
     };
     advance();
@@ -954,20 +914,20 @@ export const PermanentCard = memo(function PermanentCard({
     attackTurn,
   );
   const attackStep = attackStepPx(attackRoom, attackSlidePx(isCompactHeight));
-  // A lunge is recorded in pixels when it starts, and that record is never rewritten: what plays is the record held inside the room
-  // there is now. So a room that shrinks while it runs (a row wraps, the screen turns) or before a redrawn card picks it up holds the
-  // rest of the run, and room that comes back before the strike is due gives the strike back: same timing, nothing replayed.
+  // A lunge is recorded as what it means to do and when it began. What plays is shaped from that in the geometry there is now, so room
+  // that shrinks or comes back and a card that changes size while it runs (a row wraps, the screen turns), or before a redrawn card
+  // picks it up, shape the rest of the run: same timing, nothing replayed.
   useLayoutEffect(() => {
     if (!lunge || !Number.isFinite(attackRoom)) return;
     const record = lungeRecord(objectId, sessionGeneration);
     const left = record && remainingLunge(record, performance.now());
-    if (!left) return;
-    const fitted = fitLunge(left, attackDirection, attackRoom, attackHalf, attackStep);
-    // Compared by value: a fit is a new object every time, and setting an equal one again would never settle.
-    const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
-    if (same(fitted.yKeyframes, lunge.yKeyframes) && same(fitted.scaleKeyframes, lunge.scaleKeyframes)) return;
-    setLunge(fitted);
-  }, [lunge, attackRoom, attackHalf, attackStep, attackDirection, objectId, sessionGeneration]);
+    if (!record?.intent || !left) return;
+    const shaped = shapeLunge(record.intent, attackRoom, attackHalf, attackSlidePx(isCompactHeight));
+    // Compared by value, to the grain the room is measured in: an equal shape set again would never settle.
+    const same = (a: number[], b: number[], grain: number) => a.every((value, index) => Math.abs(value - b[index]) < grain);
+    if (same(shaped.yKeyframes, lunge.yKeyframes, 0.5) && same(shaped.scaleKeyframes, lunge.scaleKeyframes, 0.005)) return;
+    setLunge({ ...shaped, elapsedMs: left.elapsedMs });
+  }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, sessionGeneration]);
 
   if (!obj) return null;
 
@@ -1855,9 +1815,8 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   );
 });
 
-/** Two sharp chevrons inside the attacking card's leading edge, pointing the way it attacks. Nothing of them reaches past the card:
- * a front-row card sits against the line between the seats. They are drawn inside the face's own layer, so the card's power and
- * toughness, loyalty and counters stay on top of them. */
+/** Two sharp chevrons inside the attacking card's leading edge, pointing the way it attacks. Nothing of them reaches past the card: a front-row card sits against the line between the
+ * seats. They are drawn inside the face's own layer, so the card's power and toughness, loyalty and counters stay on top of them. */
 function AttackArrow({ upward }: { upward: boolean }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();

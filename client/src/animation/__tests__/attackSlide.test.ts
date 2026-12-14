@@ -1,8 +1,9 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ATTACK_LUNGE_BANDS } from "../attackLunge.ts";
 import { PERMANENT_SPRING, springPeakMultiplier } from "../../components/board/permanentSpring.ts";
-import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackStepPx, attackThrustPx, fitLunge, freeAttackRoom, useAttackRoom } from "../attackSlide.ts";
+import { ATTACK_SPRING_OVERSHOOT, attackPeakScale, attackStepPx, attackThrustPx, freeAttackRoom, shapeLunge, useAttackRoom } from "../attackSlide.ts";
 
 /** The painted box of a seat's area. */
 function area(seat: number, box: { left: number; top: number; right: number; bottom: number }, zoom = 1) {
@@ -96,33 +97,34 @@ describe("attack step", () => {
   });
 });
 
-describe("a running lunge is held inside the room there is now", () => {
-  const lunge = { yKeyframes: [0, 10, -20, -3], scaleKeyframes: [1, 0.97, 1.09, 1], times: [0, 0.3, 0.7, 1], ease: "linear" as const, durationMs: 520, elapsedMs: 0 };
+describe("a lunge shaped for the room there is", () => {
+  // The 2-3 power band: a 520 ms run with no hang, peak scale 1.09.
+  const intent = { band: ATTACK_LUNGE_BANDS[1], direction: -1 as const, from: 0, durationMs: 520 };
+  const reach = (lunge: ReturnType<typeof shapeLunge>, half: number) => Math.max(...lunge.yKeyframes.map((y, index) => -y + Math.max(0, lunge.scaleKeyframes[index] - 1) * half));
 
-  it("shrinks forward travel and peak scale, and leaves the pull back and the timing alone", () => {
-    // Stepping up (-1), 40 px half height: 8 px of room leaves 4 for the scale (1.09 needs 3.6) and the rest for travel.
-    const fitted = fitLunge(lunge, -1, 8, 40, 7);
-    expect(fitted.yKeyframes[1]).toBe(10);
-    expect(fitted.yKeyframes[2]).toBeCloseTo(-(8 - 0.09 * 40), 5);
-    expect(fitted.scaleKeyframes[2]).toBe(1.09);
-    expect(fitted.times).toBe(lunge.times);
-    expect(fitted.durationMs).toBe(520);
-    // No frame reaches past the room, and the run ends on the resting step.
-    fitted.yKeyframes.forEach((y, index) => expect(-y + Math.max(0, fitted.scaleKeyframes[index] - 1) * 40).toBeLessThanOrEqual(8 + 1e-9));
-    expect(fitted.yKeyframes[3]).toBe(-7);
-    // A run that ends anywhere but the resting step is refitted, however much room there is.
-    expect(fitLunge(lunge, -1, 40, 40, 6).yKeyframes[3]).toBe(-6);
-    // A room one pixel short of the reach is refitted, not waved through.
-    const reach = 20 + 0.09 * 40;
-    expect(fitLunge(lunge, -1, reach - 1, 40, 3)).not.toBe(lunge);
-    const none = fitLunge(lunge, -1, 0, 40, 0);
-    expect(none.yKeyframes).toEqual([0, 10, -0, -0]);
+  it("takes the whole strike its band asks for when there is room", () => {
+    const lunge = shapeLunge(intent, 200, 40, 30);
+    expect(Math.min(...lunge.yKeyframes)).toBeCloseTo(-30 * ATTACK_LUNGE_BANDS[1].thrust, 5);
+    expect(Math.max(...lunge.scaleKeyframes)).toBe(1.09);
+    expect(lunge.yKeyframes.at(-1)).toBe(-30);
+  });
+
+  it("never reaches past the room, ends on the resting step and keeps the pull back and the timing", () => {
+    const free = shapeLunge(intent, 200, 40, 30);
+    const held = shapeLunge(intent, 8, 40, 30);
+    expect(reach(held, 40)).toBeLessThanOrEqual(8 + 1e-9);
+    expect(held.yKeyframes.at(-1)).toBe(-attackStepPx(8, 30));
+    expect(Math.max(...held.yKeyframes)).toBe(Math.max(...free.yKeyframes));
+    expect(held.times).toEqual(free.times);
+    expect(held.durationMs).toBe(520);
+    const none = shapeLunge(intent, 0, 40, 30);
+    expect(reach(none, 40)).toBeLessThanOrEqual(0);
     expect(Math.max(...none.scaleKeyframes)).toBe(1);
   });
 
-  it("is the same lunge when it already fits", () => {
-    expect(fitLunge(lunge, -1, 40, 40, 3)).toBe(lunge);
-    expect(fitLunge(lunge, -1, Infinity, 40, 3)).toBe(lunge);
+  it("owes nothing to the shape before it: a smaller card in the same room strikes to the room again", () => {
+    expect(reach(shapeLunge(intent, 35, 75, 30), 75)).toBeCloseTo(35, 5);
+    expect(reach(shapeLunge(intent, 35, 22, 30), 22)).toBeCloseTo(35, 5);
   });
 });
 

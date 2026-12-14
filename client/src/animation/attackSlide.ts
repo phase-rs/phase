@@ -1,7 +1,9 @@
+import type { Easing } from "framer-motion";
 import { useCallback, useEffect, useLayoutEffect, useState, type RefObject } from "react";
 
 import { PERMANENT_SPRING, springPeakMultiplier } from "../components/board/permanentSpring.ts";
-import type { CardLunge } from "./attackLungeLedger.ts";
+import { sampleLunge } from "./attackLunge.ts";
+import type { CardLunge, LungeIntent } from "./attackLungeLedger.ts";
 
 /** How far an attacking creature steps toward the middle of the table. Compact
  * height uses a shorter step so it stays inside its small creature row. */
@@ -36,26 +38,41 @@ export function attackThrustPx(step: number, thrust: number, room: number, peakS
   return Math.max(0, Math.min(step * thrust, room - (peakScale - 1) * halfHeight));
 }
 
+/** Fraction of the lunge at which the wind-up position is reached. */
+const LUNGE_ARRIVAL = 0.18;
+/** Hold-to-thrust gap for the hanging bands; short next to the hold. */
+const LUNGE_SNAP = 0.12;
+/** Per-segment easing for a hanging lunge: pull out, hold, snap in, settle. */
+const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
+
 /**
- * A running lunge held inside the room there is now: its timing does not change and the pull back (away from the line) is untouched.
- * At every frame the card's leading edge, its travel toward the line plus what its scale grows it by, stays within `room`; the scale
- * takes at most half of the room, and the run ends exactly on `rest`, the resting step the card is handed to. The same object when
- * it already ends there and everything fits (to within half a pixel, the grain the room is measured in).
+ * The run of an attack in the geometry there is now: `room` toward the line, the card's `half` height as turned and the `full`
+ * resting step. Nothing of an earlier shape is carried over, so room that comes back, or a card that changes size, is used in full.
+ * At every frame the leading edge, the card's travel plus what its scale grows it by, stays within `room`; the pull back (away from
+ * the line) keeps its full length, so a card with little room still reads as striking forward.
  */
-export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, halfHeight: number, rest: number): CardLunge {
-  const peak = attackPeakScale(Math.max(...lunge.scaleKeyframes), room / 2, halfHeight);
-  const last = lunge.yKeyframes.length - 1;
-  const grown = (scale: number) => Math.max(0, scale - 1) * halfHeight;
-  const end = direction * rest;
-  const fits = lunge.yKeyframes.every((y, index) => y * direction + grown(lunge.scaleKeyframes[index]) <= room + 0.5);
-  if (fits && Math.abs(lunge.yKeyframes[last] - end) < 0.01) return lunge;
-  const scaleKeyframes = lunge.scaleKeyframes.map((scale) => Math.min(scale, peak));
-  const yKeyframes = lunge.yKeyframes.map((y, index) => {
-    if (index === last) return end;
-    const limit = room - grown(scaleKeyframes[index]);
-    return y * direction <= limit ? y : direction * Math.max(0, limit);
-  });
-  return { ...lunge, yKeyframes, scaleKeyframes };
+export function shapeLunge(intent: LungeIntent, room: number, half: number, full: number): CardLunge {
+  const { band, direction, from, durationMs } = intent;
+  // The room goes to travel first: the scale takes at most half of it.
+  const peak = attackPeakScale(band.peakScale, room / 2, half);
+  const magnitude = Math.min(full, room / ATTACK_SPRING_OVERSHOOT);
+  const windUp = from - direction * full * band.windUp;
+  const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
+  // The run ends on the very step the card rests at afterwards.
+  const rest = direction * attackStepPx(room, full);
+  return {
+    ...(band.hang > 0
+      ? {
+        // A hanging band repeats the wind-up frame with explicit times, then snaps to the thrust over a short, accelerating segment.
+        yKeyframes: [from, windUp, windUp, thrust, rest],
+        scaleKeyframes: [1, band.windUpScale, band.windUpScale, peak, 1],
+        times: [0, LUNGE_ARRIVAL, LUNGE_ARRIVAL + band.hang, LUNGE_ARRIVAL + band.hang + LUNGE_SNAP, 1],
+        ease: LUNGE_HANG_EASE,
+      }
+      : { ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, peak, 1]), ease: "linear" as const }),
+    durationMs,
+    elapsedMs: 0,
+  };
 }
 
 /** A card of a seat as laid out: its painted box, and what its own transform moves and grows it by. */
