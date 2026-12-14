@@ -424,7 +424,7 @@ for (const size of [{ width: 812, height: 375 }, { width: 568, height: 320 }]) {
       await expect(restore).toHaveCount(1);
       // Scroll a row level with the spot: the first one that can be brought up to it.
       const row = await page.evaluate(({ y }) => {
-        const menu = document.querySelector<HTMLElement>("[data-peek-yields]")!;
+        const menu = document.querySelector<HTMLElement>(".game-menu-scroll")!;
         const middle = (el: Element) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
         const next = Array.from(menu.querySelectorAll("button")).find((button) => middle(button) >= y)!;
         menu.scrollTop += middle(next) - y;
@@ -432,14 +432,36 @@ for (const size of [{ width: 812, height: 375 }, { width: 568, height: 320 }]) {
       }, spot);
       await page.waitForTimeout(300);
       expect(await touched(page, spot.x, spot.y, true), "the row takes the touch where the tab was").toBe(row);
-      // Every row closes the menu when it runs.
-      await expect(page.locator("[data-peek-yields]"), "and runs").toHaveCount(0);
+      // Every row closes the menu when it runs. One that opens a panel keeps the tab away until it is closed.
+      await expect(page.locator(".game-menu-scroll"), "and runs").toHaveCount(0);
+      await page.waitForTimeout(400);
+      if (await page.locator("[data-peek-yields]").count()) await page.keyboard.press("Escape");
       await expect(restore, "with the dialog still out of the way").toBeVisible();
       await restore.tap();
       await expect(restore).toHaveCount(0);
     });
   });
 }
+
+// Settings fills a phone held sideways, with its tabs down the left side.
+test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+  test("the restore tab yields to the panel and comes back", async ({ page }) => {
+    await load(page, named4);
+    await page.getByLabel(PEEK).tap();
+    const restore = page.getByLabel(RESTORE);
+    await expect(restore).toBeVisible();
+    await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+    await page.getByRole("button", { name: "Settings", exact: true }).tap();
+    await expect(page.getByRole("dialog", { name: "Settings" })).toBeVisible();
+    await expect(restore, "it yields to the panel").toBeHidden();
+    await page.keyboard.press("Escape");
+    await expect(restore).toBeVisible();
+    await restore.tap();
+    await expect(restore).toHaveCount(0);
+  });
+});
 
 // Below `lg` the game log takes the bottom half of the screen, and its controls span it.
 for (const height of [375, 498]) {

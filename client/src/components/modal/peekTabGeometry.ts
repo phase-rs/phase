@@ -120,8 +120,9 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * action bar can squeeze it anywhere up the edge). So there the restore tab
  * stands past it, 48px further in: the two cannot meet at any height.
  *
- * The game menu drops down that edge and the Un-actions menu opens up it, both beneath the tab's
- * layer, so the tab is hidden while either is open (`data-peek-yields`).
+ * The game menu drops down that edge, the Un-actions menu opens up it, and panels (Settings, help,
+ * zone viewers) open over the board, all beneath the tab's layer, so the tab is hidden while any
+ * of them is open (`data-peek-yields`).
  *
  * Below `lg` the open game log takes the bottom half of the screen, so there the tab stands just
  * above the board's middle instead (`data-log-open`), clear of the log's controls.
