@@ -190,6 +190,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Fieldwise,
         "omits its held stages and resume mark only while neither is set",
     ),
+    (
+        "ShortenAdmissionMemo",
+        PositionRead::Unread,
+        "renders a constant; a pre-cast Shorten verdict memo, derived from its position",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`

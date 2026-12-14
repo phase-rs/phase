@@ -41,6 +41,7 @@ use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -548,6 +549,28 @@ fn turn_up_prompt(
     }
 }
 
+/// The `(expected_old, resulting)` prompt transitions journaled since `start`.
+fn prompt_transitions_since(
+    state: &engine::types::game_state::GameState,
+    start: usize,
+) -> Vec<(WaitingFor, WaitingFor)> {
+    state
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Prompt {
+                    expected_old,
+                    resulting,
+                } => Some((expected_old.clone(), resulting.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 /// CR 800.4a + CR 118.3: the stolen Swamp leaves with its owner while another
 /// player is choosing X. The turn-up is still payable, so the prompt stays with
 /// the maximum the surviving mana allows.
@@ -575,6 +598,8 @@ fn turn_face_up_x_prompt_lowers_its_maximum_when_a_departure_takes_a_land() {
         })
         .expect("open the morph X prompt");
     assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 1)));
+    let x_prompt = runner.state().waiting_for.clone();
+    let start = runner.state().resolved_rules_journal.entries().len();
 
     apply(
         runner.state_mut(),
@@ -584,10 +609,16 @@ fn turn_face_up_x_prompt_lowers_its_maximum_when_a_departure_takes_a_land() {
     .expect("the Swamp's owner concedes");
 
     assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 0)));
+    let rederived = runner.state().waiting_for.clone();
+    let transitions = prompt_transitions_since(runner.state(), start);
     runner
         .act(GameAction::SubmitPayAmount { amount: 0 })
         .expect("the offered amount is payable");
     assert!(!runner.state().objects[&bane].face_down);
+    assert!(
+        transitions.contains(&(x_prompt, rederived)),
+        "the concession journals the X prompt's re-derivation"
+    );
 }
 
 /// CR 800.4a + CR 118.3: Urborg leaves with its owner, so the Islands stop making
@@ -615,6 +646,8 @@ fn turn_face_up_x_prompt_is_withdrawn_when_a_departure_takes_the_black_mana() {
         })
         .expect("open the morph X prompt");
     assert_eq!(turn_up_prompt(runner.state(), bane), Some((P0, 0)));
+    let x_prompt = runner.state().waiting_for.clone();
+    let start = runner.state().resolved_rules_journal.entries().len();
 
     apply(
         runner.state_mut(),
@@ -623,11 +656,13 @@ fn turn_face_up_x_prompt_is_withdrawn_when_a_departure_takes_the_black_mana() {
     )
     .expect("Urborg's owner concedes");
 
-    assert_eq!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { player: P0 }
-    );
+    let priority = WaitingFor::Priority { player: P0 };
+    assert_eq!(runner.state().waiting_for, priority);
     assert!(runner.state().objects[&bane].face_down);
+    assert!(
+        prompt_transitions_since(runner.state(), start).contains(&(x_prompt, priority)),
+        "the concession journals the X prompt's withdrawal"
+    );
 }
 
 /// CR 107.3d: opening the prompt tries the turn-up once, at X = 0; publishing the
