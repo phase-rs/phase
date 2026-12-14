@@ -164,7 +164,8 @@ export function ModeChoiceModal() {
       footer={footer}
       previewObjectId={sourceObjectId}
     >
-      <div className="px-3 py-3 lg:px-5 lg:py-5">
+      {/* The peek tab beside a touch screen's dialog reaches 28px into its card: the mode rows end short of it. */}
+      <div className="px-3 py-3 lg:px-5 lg:py-5 [@media(min-width:640px)]:pointer-coarse:pr-7">
         <div className="flex flex-col gap-2">
           {modal.mode_descriptions.map((desc, index) => {
             const count = selected.filter((value) => value === index).length;

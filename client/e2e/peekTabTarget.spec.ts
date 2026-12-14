@@ -568,7 +568,7 @@ for (const height of [375, 498]) {
 // the screen and which clips what hangs below it.
 // On the shorter screen the column cannot hold the tab under the Game Menu button: it stands beside it.
 for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, { height: 160, rootFont: 20, top: 0 },
-  { height: 240, rootFont: 20, top: 32 }]) {
+  { height: 240, rootFont: 20, top: 32 }, { height: 375, rootFont: 16, top: 32 }]) {
   test.describe(`coarse 812x${height} attack picker moved aside with the game log open, top inset ${top}`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 

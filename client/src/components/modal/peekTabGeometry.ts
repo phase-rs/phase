@@ -111,12 +111,6 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
-/** What a `DialogShell` body adds on its right while the open tab is beside it (not the narrow
- * screen's square tab above it), on a touch screen, so a row there ends before the tab's touch area:
- * the tab reaches up to 36px into a card that fills the overlay (28px otherwise, and from `lg`), and
- * the bodies already pad 12px (20px from `lg`). */
-export const PEEK_BODY_CLEARANCE = "pointer-coarse:pr-6 lg:pointer-coarse:pr-2";
-
 /** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
  * 36x96. At 499px of height or less (a phone on its side, `useIsCompactHeight`'s
  * threshold) the right edge is crowded at that height: the status row wraps the
@@ -145,15 +139,15 @@ export const PEEK_BODY_CLEARANCE = "pointer-coarse:pr-6 lg:pointer-coarse:pr-2";
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
-  `[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
+  `[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px),calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
   `[body:has([data-peek-yields])_&]:[@media(max-height:499px)]:invisible`,
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
-  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
+  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px),calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
   // Important, to outrank the stack tab's rule above.
-  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(50%_-_3.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]!`,
+  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,3rem_+_env(safe-area-inset-top,0px),calc(50%_-_3.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]!`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,
