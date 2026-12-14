@@ -574,8 +574,8 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(from.x, from.y - 420, { steps: 12 });
-  // Held or settling, the board stays below DialogHost (z 40).
-  await expect(page.locator("[data-game-board-column]")).toHaveCSS("z-index", "39");
+  // Held or settling, the board is not raised: DialogHost and the game log stay above it.
+  await expect(page.locator("[data-game-board-column]")).toHaveCSS("z-index", "auto");
 
   const hits = await page.evaluateHandle(() => {
     const seen = { sampledWhileCarried: false, blocked: false };
