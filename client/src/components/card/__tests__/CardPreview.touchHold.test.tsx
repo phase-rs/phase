@@ -58,6 +58,7 @@ function faceBox(container: HTMLElement) {
 
 afterEach(() => {
   cleanup();
+  document.documentElement.style.removeProperty("--safe-left");
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
   previewArt.rotated = false;
@@ -138,15 +139,14 @@ describe("CardPreview touch hold", () => {
 
   it("keeps a hold clear of a side notch", () => {
     setViewport(844, 390);
-    document.documentElement.style.setProperty("--safe-left", "300px");
+    document.documentElement.style.setProperty("--safe-left", "400px");
     const object = cardIn("Exile");
     loadCard(object);
     useUiStore.getState().beginTouchHold(object.id);
 
     const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} />);
 
-    expect(Number.parseFloat(container.querySelector<HTMLElement>("[data-card-preview]")!.style.left)).toBe(300);
-    document.documentElement.style.removeProperty("--safe-left");
+    expect(Number.parseFloat(container.querySelector<HTMLElement>("[data-card-preview]")!.style.left)).toBe(400);
   });
 
   it("keeps a held wing off the docked log", () => {
