@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   CustomFormatRules,
@@ -130,6 +130,122 @@ describe("game persistence", () => {
       [GAME_CHECKPOINTS_PREFIX + "game", []],
     ], expect.anything());
     expect(idbSet).not.toHaveBeenCalled();
+  });
+
+  describe("ordinary checkpoint worker", () => {
+    const gameId = "ordinary";
+    const key = GAME_KEY_PREFIX + gameId;
+    const envelope = { state: fixtureState(), precast_shortcut_runtime: { private: true } };
+    const json = JSON.stringify(envelope);
+    let save: typeof saveOwnedLocalGame;
+    const worker = {
+      onmessage: null as ((event: MessageEvent) => void) | null,
+      onerror: null as (() => void) | null,
+      postMessage: vi.fn<(request: { id: number; key: string; json: string }) => void>(),
+      terminate: vi.fn(),
+      reply(data: unknown) {
+        this.onmessage?.(new MessageEvent("message", { data }));
+      },
+    };
+
+    beforeEach(async () => {
+      // Each case needs a fresh document-lifetime worker, not the static import's singleton.
+      vi.resetModules();
+      worker.onmessage = null;
+      worker.onerror = null;
+      vi.stubGlobal("Worker", function () { return worker; });
+      ({ saveOwnedLocalGame: save } = await import("../gamePersistence"));
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    async function warmUp() {
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(idbSet).toHaveBeenCalledExactlyOnceWith(key, envelope, expect.anything());
+      vi.mocked(idbSet).mockClear();
+      vi.mocked(idbGet).mockClear();
+      worker.reply({ type: "ready" });
+    }
+
+    it("writes every authorized position in order without main-thread puts", async () => {
+      await warmUp();
+      const payloads = [1, 2, 3].map((turn_number) => JSON.stringify({ state: { ...envelope.state, turn_number } }));
+      const writes = payloads.map((payload) => save(gameId, payload, () => true));
+      for (const [index, payload] of payloads.entries()) {
+        await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(index + 1));
+        const [request] = worker.postMessage.mock.calls[index];
+        expect(request).toMatchObject({ key, json: payload });
+        worker.reply({ type: "result", id: request.id, saved: true });
+      }
+      expect(await Promise.all(writes)).toEqual([true, true, true]);
+      expect(idbSet).not.toHaveBeenCalled();
+      expect(idbSetMany).not.toHaveBeenCalled();
+    });
+
+    it("refuses a lost owner or a cleanup tombstone before posting", async () => {
+      await warmUp();
+      let owns = true;
+      vi.mocked(idbGet).mockImplementationOnce(async () => {
+        owns = false;
+        return undefined;
+      });
+      await expect(save(gameId, json, () => owns)).resolves.toBe(false);
+      vi.mocked(idbGet).mockResolvedValueOnce({ gameId });
+      await expect(save(gameId, json, () => true)).resolves.toBe(false);
+      expect(worker.postMessage).not.toHaveBeenCalled();
+      expect(idbSet).not.toHaveBeenCalled();
+    });
+
+    it("holds the same-game lock until acknowledgement and releases it on failure", async () => {
+      await warmUp();
+      const first = save(gameId, json, () => true);
+      const second = save(gameId, json, () => true);
+      const ring = save(gameId, envelope, () => true, []);
+      await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledOnce());
+      expect(idbGet).toHaveBeenCalledOnce();
+      worker.reply({ type: "result", id: worker.postMessage.mock.calls[0][0].id, saved: true });
+      await expect(first).resolves.toBe(true);
+      await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(2));
+      expect(idbSetMany).not.toHaveBeenCalled();
+      worker.reply({ type: "error", id: worker.postMessage.mock.calls[1][0].id, message: "quota exceeded" });
+      await expect(second).rejects.toThrow("quota exceeded");
+      await expect(ring).resolves.toBe(true);
+      expect(idbSetMany).toHaveBeenCalledExactlyOnceWith([
+        [key, envelope], [GAME_CHECKPOINTS_PREFIX + gameId, []],
+      ], expect.anything());
+      expect(idbSet).not.toHaveBeenCalled();
+    });
+
+    it("writes on main when worker construction fails", async () => {
+      vi.stubGlobal("Worker", function () { throw new Error("Worker blocked"); });
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(idbSet).toHaveBeenCalledExactlyOnceWith(key, envelope, expect.anything());
+    });
+
+    it("writes on main during startup and after the worker cannot open storage", async () => {
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      worker.reply({ type: "unavailable" });
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(worker.postMessage).not.toHaveBeenCalled();
+      expect(idbSet).toHaveBeenCalledTimes(2);
+      expect(idbSet).toHaveBeenLastCalledWith(key, envelope, expect.anything());
+    });
+
+    it("falls back on a synchronous post failure but never replays a posted write", async () => {
+      await warmUp();
+      worker.postMessage.mockImplementationOnce(() => { throw new Error("Not posted"); });
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(idbSet).toHaveBeenCalledExactlyOnceWith(key, envelope, expect.anything());
+      vi.mocked(idbSet).mockClear();
+      const pending = save(gameId, json, () => true);
+      await vi.waitFor(() => expect(worker.postMessage).toHaveBeenCalledTimes(2));
+      worker.onerror?.();
+      await expect(pending).rejects.toThrow("Game save worker failed");
+      expect(idbSet).not.toHaveBeenCalled();
+      await expect(save(gameId, json, () => true)).resolves.toBe(true);
+      expect(idbSet).toHaveBeenCalledExactlyOnceWith(key, envelope, expect.anything());
+      expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("deletes the three exact game records in order before clearing matching active metadata", async () => {
