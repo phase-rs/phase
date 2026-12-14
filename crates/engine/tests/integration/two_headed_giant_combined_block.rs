@@ -6477,6 +6477,127 @@ fn wide_requirements_decline_trips_cap_and_reopens() {
     );
 }
 
+/// CR 509.1c + CR 805.10d (round-9 F1 behavior pin): a requirement-free
+/// illegal empty with a tax-free nonempty completion still advances through
+/// the gated exact search — the empty-first short-circuit must not turn it
+/// into a reopen. A menace Trailblazer plus one Storm Crow attack P2 with
+/// Oppressive Rays on P3's Avatar (so only Avatar blocks are taxed); P2
+/// blocks the Trailblazer untaxed, committing a partial with the reopen
+/// backup; P3 proposes the taxed Avatar block alongside the completing
+/// Bear and declines the {3}. P3's empty leaves the menace partial at one,
+/// but P3's Bear completes it tax-free, so the decline advances with P2's
+/// block standing.
+#[test]
+fn menace_partial_decline_advances_on_tax_free_completion() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let crow = sc
+        .add_creature_from_oracle(P0, "Storm Crow", 2, 2, STORM_CROW)
+        .id();
+    let attacks = vec![
+        (trailblazer, AttackTarget::Player(P2)),
+        (crow, AttackTarget::Player(P2)),
+    ];
+    let rays = sc
+        .add_enchantment_from_oracle(P0, "Oppressive Rays", OPPRESSIVE_RAYS)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_bear = sc.add_creature(P2, "P2 Bear", 2, 2).id();
+    let p3_bear = sc.add_creature(P3, "P3 Bear", 2, 2).id();
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let mut runner = sc.build();
+    assert!(
+        attach_to_with_events(runner.state_mut(), rays, avatar, &mut Vec::new()),
+        "reach: Oppressive Rays enchants the Avatar"
+    );
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    // Untaxed partial: commits directly with the reopen backup, deferring
+    // the menace floor to P3's Bear.
+    declare_blockers_as(&mut runner, P2, &[(p2_bear, trailblazer)])
+        .expect("P2 starts the menace partial");
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer), (avatar, crow)])
+        .expect("P3 proposes the completing block with the taxed Avatar");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    perf_counters::reset();
+    let before = perf_counters::snapshot();
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    let after = perf_counters::snapshot();
+    assert!(
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+            < 100,
+        "the narrow search builds a tiny universe, built {}",
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions,
+        0,
+        "no bound trips on the narrow board"
+    );
+    // Advance, not reopen: P3 is re-prompted, P2's partial stands, and the
+    // backup is intact for a later genuine strand.
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P3,
+            "the decline advances with P3 re-prompted, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P3 re-prompted, got {other:?}"),
+    }
+    assert_eq!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by,
+        vec![P2],
+        "nothing is rewound by the advance"
+    );
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "the backup survives the advance"
+    );
+    // Recovery: P3's Bear completes the menace pair untaxed.
+    declare_blockers_as(&mut runner, P3, &[(p3_bear, trailblazer)])
+        .expect("P3 completes the menace block");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    let blockers = runner
+        .state()
+        .combat
+        .as_ref()
+        .expect("combat state")
+        .blocker_assignments
+        .get(&trailblazer)
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(blockers.len(), 2, "both Bears block the Trailblazer");
+    assert!(blockers.contains(&p2_bear) && blockers.contains(&p3_bear));
+}
+
 /// F2 boundary pin (hostile row iii): a seat at EXACTLY the cap still
 /// builds — the trip predicate is strictly-greater. Four menace attackers
 /// plus 8 filler (12 total), P2 starting one Bear on each menace, P3

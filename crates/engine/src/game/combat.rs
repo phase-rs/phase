@@ -4285,20 +4285,25 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
     }
     // F1 (round 9): the empty declaration checks before any subset table
     // exists — but only when no requirements need scoring, since scoring
-    // them is what builds the table. A requirement-free decline on a wide
-    // board therefore costs O(attackers): a lone Avatar facing N attackers
+    // them is what builds the table. A requirement-free legal decline on a
+    // wide board therefore costs O(attackers): a lone Avatar facing N attackers
     // no longer materializes 2^N subsets to learn that declining is allowed.
+    // Any other shape falls through to the gated exact search below, so a
+    // requirement-free illegal empty with a tax-free nonempty completion
+    // still advances exactly as before.
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
-    if collect_block_declaration_requirements(state, player, &valid, &pairs).is_empty() {
-        return validate_blockers_for_player(state, player, &[]).is_ok();
+    if collect_block_declaration_requirements(state, player, &valid, &pairs).is_empty()
+        && validate_blockers_for_player(state, player, &[]).is_ok()
+    {
+        return true;
     }
-    // Requirements exist, so even empty legality needs the scored universe:
-    // gate the materialization with the same strictly-greater sum bound as
-    // the find path (F2) — past the cap there is no exhibited witness, so
-    // report strand and let the caller reopen/void (rollback preserved)
-    // instead of building the universe. A seat at exactly the cap still
-    // builds, and every pinned sum sits 40x+ below it.
+    // A witness search is needed: gate the materialization with the same
+    // strictly-greater sum bound as the find path (F2) — past the cap there
+    // is no exhibited witness, so report strand and let the caller
+    // reopen/void (rollback preserved) instead of building the universe. A
+    // seat at exactly the cap still builds, and every pinned sum sits 40x+
+    // below it.
     if total_subset_entries(state, player).is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES)
     {
         #[cfg(feature = "test-support")]
