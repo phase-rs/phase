@@ -77,10 +77,10 @@ afterEach(() => {
 
 describe("CardPreview touch hold", () => {
   it.each([
-    { name: "portrait phone", width: 390, height: 844, drawn: 337.6 },
-    { name: "portrait tablet", width: 820, height: 1180, drawn: 354 },
-    { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286 },
-    { name: "landscape tablet", width: 1180, height: 820, drawn: 410 },
+    { name: "portrait phone", width: 390, height: 844, drawn: 337.6 * 0.85 },
+    { name: "portrait tablet", width: 820, height: 1180, drawn: 354 * 0.85 },
+    { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286 * 0.85 },
+    { name: "landscape tablet", width: 1180, height: 820, drawn: 410 * 0.85 },
   ])("bottom-anchors and sizes a $name hold from the viewport", ({ width, height, drawn }) => {
     setViewport(width, height);
     const object = cardIn("Hand");
@@ -114,7 +114,7 @@ describe("CardPreview touch hold", () => {
     const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
     // 56% of 844 is the LONG side (472.64), but 90vw of 390 (351) caps the width.
     const { face, width: drawnWidth } = faceBox(container);
-    expect(drawnWidth).toBeCloseTo(351, 5);
+    expect(drawnWidth).toBeCloseTo(351 * 0.85, 5);
     expect(face.style.aspectRatio).toBe("7 / 5");
     expect(preview.style.bottom).toBe("env(safe-area-inset-bottom)");
   });
@@ -128,7 +128,7 @@ describe("CardPreview touch hold", () => {
     const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
 
     const { width: drawnWidth } = faceBox(container);
-    expect(drawnWidth).toBeCloseTo(288, 5);
+    expect(drawnWidth).toBeCloseTo(288 * 0.85, 5);
   });
 
   it("centres a held exile/graveyard wing, which has no hand-source measurement", () => {
@@ -142,7 +142,7 @@ describe("CardPreview touch hold", () => {
     const preview = container.querySelector<HTMLElement>("[data-card-preview]");
     expect(preview).not.toBeNull();
     expect(preview!.style.left).toContain("calc(50%");
-    expect(faceBox(container).width).toBeCloseTo(354, 5);
+    expect(faceBox(container).width).toBeCloseTo(354 * 0.85, 5);
   });
 
   it("centres the hold even when the preview-mode preference docks the mouse preview", () => {
@@ -160,8 +160,8 @@ describe("CardPreview touch hold", () => {
   });
 
   it.each([
-    { name: "centred over the held card", left: 400, expected: 450 - 412 / 2 },
-    { name: "kept left of the docked log", left: 800, expected: 1180 - 320 - 412 - 16 },
+    { name: "centred over the held card", left: 400, expected: 450 - (410 * 0.85 + 2) / 2 },
+    { name: "kept left of the docked log", left: 800, expected: 1180 - 320 - (410 * 0.85 + 2) - 16 },
   ])("places a hand card's hold $name", ({ left, expected }) => {
     setViewport(1180, 820);
     const object = cardIn("Hand");

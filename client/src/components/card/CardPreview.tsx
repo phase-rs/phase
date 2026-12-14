@@ -428,8 +428,11 @@ const PREVIEW_BORDER_PX = 2;
  * tablet, 56% on a portrait phone and 42% on a portrait tablet (a tablet's
  * shorter side is >= 600). A rotated (landscape-art)
  * face swaps which edge that long side is, so its width carries the percentage.
- * The short edge follows the card's 5:7 ratio and the width never exceeds 90vw.
+ * The short edge follows the card's 5:7 ratio, the width never exceeds 90vw, and
+ * the whole card is then drawn at TOUCH_HOLD_SCALE of that.
  */
+const TOUCH_HOLD_SCALE = 0.85;
+
 function touchHoldCardSize(viewportWidth: number, viewportHeight: number, rotated: boolean) {
   const shortSide = Math.min(viewportWidth, viewportHeight);
   const tablet = shortSide >= 600;
@@ -438,7 +441,7 @@ function touchHoldCardSize(viewportWidth: number, viewportHeight: number, rotate
   // narrow viewport: a 190px-wide fan card (266px tall, 5:7), or 80vh when that
   // is shorter still.
   const longSide = Math.max(viewportHeight * fraction, Math.min(viewportHeight * 0.8, 266));
-  const width = Math.min(rotated ? longSide : (longSide * 5) / 7, viewportWidth * 0.9);
+  const width = TOUCH_HOLD_SCALE * Math.min(rotated ? longSide : (longSide * 5) / 7, viewportWidth * 0.9);
   return { width, height: rotated ? (width * 5) / 7 : (width * 7) / 5 };
 }
 
