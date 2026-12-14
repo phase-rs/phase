@@ -1827,7 +1827,7 @@ function AttackArrow({ upward }: { upward: boolean }) {
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-[max(23%,12px)] bottom-[57%]" : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-[max(23%,12px)] h-[20%]" : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}
