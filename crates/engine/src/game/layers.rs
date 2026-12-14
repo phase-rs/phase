@@ -36353,6 +36353,7 @@ mod tests {
             group_by: None,
             damage_kind: DamageKindFilter::Any,
             channel: DamageChannel::Total,
+            window: crate::types::ability::TurnWindow::ThisTurn,
         }));
         // CR 601.2h: the cast-mana metric's source filter routes.
         assert!(quantity_ref_reads_life(&QuantityRef::ManaSpentToCast {

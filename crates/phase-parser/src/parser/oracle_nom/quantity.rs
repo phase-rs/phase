@@ -5423,6 +5423,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("total amount of noncombat damage dealt to your opponents this turn"),
         ),
@@ -5442,6 +5443,7 @@ fn parse_damage_dealt_this_turn_ref(input: &str) -> OracleResult<'_, QuantityRef
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             },
             tag("damage dealt to target opponent this turn"),
         ),
@@ -17388,6 +17390,7 @@ mod tests {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
 
@@ -17425,6 +17428,7 @@ mod tests {
                 damage_kind: DamageKindFilter::NoncombatOnly,
 
                 channel: DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
             }
         );
     }

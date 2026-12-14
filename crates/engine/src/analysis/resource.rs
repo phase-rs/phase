@@ -9637,6 +9637,11 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    // CR 732.2a: Pure turn-history ledger; erase before identity ranking so
+    // `canonicalize_loop_identities` neither pollutes canonical incarnation
+    // ranks with erased last-turn records nor increments
+    // `LOOP_DAMAGE_JOURNAL_VISITS` on projected frames.
+    s.damage_dealt_last_turn.clear();
     let stale_witnesses = project_damage_recipient_relations_for_loop(&mut s);
     // Rank the bounded witnesses before the axes/objects they may name are
     // projected away. `canonicalize_loop_identities` is the strict rank pass;
@@ -10692,6 +10697,58 @@ mod tests {
             whole_path_visits <= journal_rows + 8 * projected.damage_dealt_this_turn.len(),
             "{whole_path_visits} whole-priority journal visits for {journal_rows} rows and {} retained keys; strict ranking must follow reduction",
             projected.damage_dealt_this_turn.len()
+        );
+    }
+
+    /// CR 732.2a: `project_out_resources` clears `damage_dealt_last_turn` BEFORE
+    /// `canonicalize_projected_recipient_relations` so erased last-turn records
+    /// neither pollute canonical incarnation ranks nor add to
+    /// `LOOP_DAMAGE_JOURNAL_VISITS`.
+    #[test]
+    fn project_out_resources_clears_damage_dealt_last_turn_before_ranking() {
+        use crate::types::game_state::LOOP_DAMAGE_JOURNAL_VISITS;
+
+        let mut base = GameState::new_two_player(42);
+        base.waiting_for = crate::types::WaitingFor::Priority {
+            player: base.active_player,
+        };
+        let mut with_last_turn = base.clone();
+        for i in 1..=50_u64 {
+            with_last_turn
+                .damage_dealt_last_turn
+                .push_back(DamageRecord {
+                    source_id: ObjectId(500 + i),
+                    source_controller: PlayerId(0),
+                    source_incarnation: Some(i),
+                    target: TargetRef::Object(ObjectId(900 + i)),
+                    target_controller: PlayerId(1),
+                    target_incarnation: Some(100 + i),
+                    amount: 2,
+                    is_combat: false,
+                    ..Default::default()
+                });
+        }
+        assert_eq!(with_last_turn.damage_dealt_last_turn.len(), 50);
+
+        LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(0));
+        let projected_base = project_out_resources(&base.normalize_for_loop_sample());
+        let base_visits = LOOP_DAMAGE_JOURNAL_VISITS.with(std::cell::Cell::get);
+
+        LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(0));
+        let projected_with = project_out_resources(&with_last_turn.normalize_for_loop_sample());
+        let with_visits = LOOP_DAMAGE_JOURNAL_VISITS.with(std::cell::Cell::get);
+
+        assert!(
+            projected_with.0.damage_dealt_last_turn.is_empty(),
+            "projected frame must clear damage_dealt_last_turn"
+        );
+        assert_eq!(
+            with_visits, base_visits,
+            "cleared damage_dealt_last_turn rows must add 0 LOOP_DAMAGE_JOURNAL_VISITS"
+        );
+        assert_eq!(
+            projected_with.0, projected_base.0,
+            "erased damage_dealt_last_turn must not perturb canonical projection"
         );
     }
 

@@ -2312,6 +2312,7 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             group_by,
             damage_kind,
             channel,
+            window,
         } => {
             let group = match group_by {
                 None => "ungrouped".to_string(),
@@ -2328,10 +2329,11 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
                 crate::types::ability::DamageChannel::Total => "",
             };
             format!(
-                "{}{}{} damage dealt this turn ({} -> {}) [{group}]",
+                "{}{}{} damage dealt {} ({} -> {}) [{group}]",
                 fmt_aggregate_function(*aggregate),
                 kind,
                 excess_tag,
+                fmt_turn_window(*window),
                 fmt_target(source),
                 fmt_target(target)
             )
@@ -12589,6 +12591,15 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::LifeLost {
             player: _,
             window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+        }
+        | QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
         } => Handled,
         // Every other ref is `Handled` here (their classification is unchanged),
         // enumerated so a new `QuantityRef` variant must be classified at this
@@ -12665,7 +12676,6 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         | QuantityRef::TurnsTaken
         | QuantityRef::ZoneChangeCountThisTurn { .. }
         | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-        | QuantityRef::DamageDealtThisTurn { .. }
         | QuantityRef::NotedNumber
         | QuantityRef::ChosenNumber
         | QuantityRef::PlayerChosenNumber { .. }
@@ -13260,7 +13270,14 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::LandsPlayedThisTurn { .. } => ("LandsPlayedThisTurn", Handled),
         QuantityRef::ZoneChangeCountThisTurn { .. } => ("ZoneChangeCountThisTurn", Handled),
         QuantityRef::ZoneChangeAggregateThisTurn { .. } => ("ZoneChangeAggregateThisTurn", Handled),
-        QuantityRef::DamageDealtThisTurn { .. } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::ThisTurn,
+            ..
+        } => ("DamageDealtThisTurn", Handled),
+        QuantityRef::DamageDealtThisTurn {
+            window: TurnWindow::LastTurn,
+            ..
+        } => ("DamageDealtLastTurn", Handled),
         // CR 500: per-player turn count. Resolver (game/quantity.rs, player.turns_taken)
         // has always worked; Control Win Condition's CDA now consumes it live. Not a
         // strict-failure marker anywhere, so it is genuinely handled.
@@ -32283,6 +32300,41 @@ mod swallow_provenance_tests {
         assert!(
             label.contains("card types ge 2"),
             "unexpected filter label: {label}"
+        );
+    }
+
+    #[test]
+    fn damage_dealt_turn_window_coverage_and_formatting() {
+        let make = |window: TurnWindow| QuantityRef::DamageDealtThisTurn {
+            source: Box::new(TargetFilter::Any),
+            target: Box::new(TargetFilter::Player),
+            aggregate: AggregateFunction::Sum,
+            group_by: None,
+            damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+            channel: crate::types::ability::DamageChannel::Total,
+            window,
+        };
+
+        let this_turn = make(TurnWindow::ThisTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&this_turn),
+            ("DamageDealtThisTurn", FeatureSupport::Handled)
+        );
+        let this_label = super::fmt_quantity_ref(&this_turn);
+        assert!(
+            this_label.contains("damage dealt this turn"),
+            "unexpected this-turn label: {this_label}"
+        );
+
+        let last_turn = make(TurnWindow::LastTurn);
+        assert_eq!(
+            super::quantity_ref_feature(&last_turn),
+            ("DamageDealtLastTurn", FeatureSupport::Handled)
+        );
+        let last_label = super::fmt_quantity_ref(&last_turn);
+        assert!(
+            last_label.contains("damage dealt last turn"),
+            "unexpected last-turn label: {last_label}"
         );
     }
 }

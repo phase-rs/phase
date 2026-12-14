@@ -35874,6 +35874,15 @@ declare_game_state! {
     /// of deep-copying them on the AI-search hot path.
     #[serde(default)]
     pub damage_dealt_this_turn: im::Vector<DamageRecord>,
+    /// CR 120.1 + CR 500.1 + CR 500.7 + CR 603.4 + CR 614.10 + CR 800.4i:
+    /// Damage records from the immediately preceding completed turn, latched
+    /// from `damage_dealt_this_turn` in `turns::begin_next_turn` after all
+    /// turn-skip early returns. Backed by `im::Vector` for structural sharing
+    /// on AI-search clones and boxed to keep `GameState` within its stack
+    /// budget (`game_state_size.rs`, mirroring `replacement_continuations`);
+    /// elided when empty for compact serialization.
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    pub damage_dealt_last_turn: Box<im::Vector<DamageRecord>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub creatures_exploited_this_turn: im::Vector<ExploitRecord>,
@@ -47105,6 +47114,7 @@ impl GameState {
             batched_zone_change_trigger_fired: im::HashSet::new(),
             battlefield_entries_this_turn: im::Vector::new(),
             damage_dealt_this_turn: im::Vector::new(),
+            damage_dealt_last_turn: Box::default(),
             creatures_exploited_this_turn: im::Vector::new(),
             assassin_or_commander_dealt_combat_damage_this_turn: HashSet::new(),
             creature_types_dealt_combat_damage_this_turn: im::HashSet::new(),
@@ -50468,7 +50478,11 @@ impl GameState {
         }
         // Full journal identity participates in the same pool as its event.
         // Do not prune or reorder damage-time look-back payload (CR 608.2i).
-        for record in &self.damage_dealt_this_turn {
+        for record in self
+            .damage_dealt_this_turn
+            .iter()
+            .chain(self.damage_dealt_last_turn.iter())
+        {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation {
@@ -50934,7 +50948,11 @@ impl GameState {
                 *stamp = canonical(record.object_id, *stamp);
             }
         }
-        for record in self.damage_dealt_this_turn.iter_mut() {
+        for record in self
+            .damage_dealt_this_turn
+            .iter_mut()
+            .chain(self.damage_dealt_last_turn.iter_mut())
+        {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation.as_mut() {
@@ -51162,6 +51180,7 @@ impl GameState {
             lki_by_incarnation: _,
             lki_copiable_values_by_incarnation: _,
             damage_dealt_this_turn: _,
+            damage_dealt_last_turn: _,
             creature_blocked_attackers_this_turn: _,
             combat: _,
             crew_activated_this_turn: _,
@@ -52559,6 +52578,7 @@ pub(crate) fn loop_states_equal(a: &GameState, b: &GameState) -> bool {
         || a.active_player != b.active_player
         || a.stack.len() != b.stack.len()
         || a.damage_dealt_this_turn.len() != b.damage_dealt_this_turn.len()
+        || a.damage_dealt_last_turn.len() != b.damage_dealt_last_turn.len()
     {
         return false;
     }
@@ -53153,6 +53173,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         batched_zone_change_trigger_fired: _,
         battlefield_entries_this_turn: _,
         damage_dealt_this_turn: _,
+        damage_dealt_last_turn: _,
         creatures_exploited_this_turn: _,
         assassin_or_commander_dealt_combat_damage_this_turn: _,
         creature_types_dealt_combat_damage_this_turn: _,
@@ -53901,6 +53922,7 @@ impl PartialEq for GameState {
             && self.batched_zone_change_trigger_fired == other.batched_zone_change_trigger_fired
             && self.battlefield_entries_this_turn == other.battlefield_entries_this_turn
             && self.damage_dealt_this_turn == other.damage_dealt_this_turn
+            && self.damage_dealt_last_turn == other.damage_dealt_last_turn
             && self.creatures_exploited_this_turn == other.creatures_exploited_this_turn
             && self.assassin_or_commander_dealt_combat_damage_this_turn
                 == other.assassin_or_commander_dealt_combat_damage_this_turn
@@ -68166,6 +68188,40 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         );
         let once = zero.normalize_for_loop();
         assert!(loop_states_equal(&once, &once.normalize_for_loop()));
+    }
+
+    /// CR 104.4b + CR 400.7 + CR 608.2i: `damage_dealt_last_turn` participates
+    /// in strict loop equality and incarnation ranking identically to
+    /// `damage_dealt_this_turn`.
+    #[test]
+    fn loop_states_equal_ranks_and_compares_damage_dealt_last_turn() {
+        let mut a = relational_damage_frame(5, 10);
+        *a.damage_dealt_last_turn = std::mem::take(&mut a.damage_dealt_this_turn);
+        let mut b = relational_damage_frame(5, 25);
+        *b.damage_dealt_last_turn = std::mem::take(&mut b.damage_dealt_this_turn);
+
+        assert!(
+            !a.damage_dealt_last_turn.is_empty() && a.damage_dealt_this_turn.is_empty(),
+            "REACH: damage records live in damage_dealt_last_turn"
+        );
+        assert!(
+            normalized_equal(&a, &b),
+            "shifted incarnation epochs in damage_dealt_last_turn must canonicalize equal"
+        );
+
+        let mut diff_amount = b.clone();
+        diff_amount.damage_dealt_last_turn[0].amount += 1;
+        assert!(
+            !normalized_equal(&a, &diff_amount),
+            "strict loop equality must distinguish differing damage_dealt_last_turn amounts"
+        );
+
+        let mut empty_last = a.clone();
+        empty_last.damage_dealt_last_turn.clear();
+        assert!(
+            !normalized_equal(&a, &empty_last),
+            "strict loop equality must distinguish non-empty vs empty damage_dealt_last_turn"
+        );
     }
 
     /// CR 701.20a + CR 104.4b: disclosure history is not position.

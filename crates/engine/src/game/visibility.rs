@@ -6306,7 +6306,13 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             redact_public_zone_change_record(record, hidden_ids);
         }
     }
-    for record in state.damage_dealt_this_turn.iter_mut() {
+    // CR 400.2 + CR 400.7: Redact hidden source identities across both current-
+    // and last-turn damage ledgers so a hidden card cannot leak across a turn boundary.
+    for record in state
+        .damage_dealt_this_turn
+        .iter_mut()
+        .chain(state.damage_dealt_last_turn.iter_mut())
+    {
         if hidden_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }
@@ -7317,6 +7323,17 @@ mod tests {
             source_mana_value: 4,
             ..Default::default()
         });
+        state.damage_dealt_last_turn.push_back(DamageRecord {
+            source_id: secret,
+            source_controller: owner,
+            target: crate::types::ability::TargetRef::Player(opponent_id),
+            target_controller: opponent_id,
+            amount: 2,
+            source_name: "Ledger Sentinel".to_string(),
+            source_core_types: vec![CoreType::Creature],
+            source_mana_value: 4,
+            ..Default::default()
+        });
         let attack_record = state.objects[&secret].snapshot_for_attack_declaration(secret);
         state.attacker_declarations_this_turn.push(attack_record);
         let counter_record = |object_id: ObjectId, name: &str| CounterAddedRecord {
@@ -7352,6 +7369,10 @@ mod tests {
         );
         assert_eq!(
             state.damage_dealt_this_turn[0].source_name,
+            "Ledger Sentinel"
+        );
+        assert_eq!(
+            state.damage_dealt_last_turn[0].source_name,
             "Ledger Sentinel"
         );
         assert_eq!(
@@ -7439,6 +7460,34 @@ mod tests {
         assert_eq!(damage.source_mana_value, 0);
         assert_eq!(damage.amount, 2, "the damage amount is not identity");
 
+        assert_eq!(opponent.damage_dealt_last_turn.len(), 1);
+        let last_damage = &opponent.damage_dealt_last_turn[0];
+        assert_eq!(last_damage.source_name, HIDDEN_CARD_NAME);
+        assert!(last_damage.source_core_types.is_empty());
+        assert_eq!(last_damage.source_mana_value, 0);
+        assert_eq!(
+            last_damage.amount, 2,
+            "last-turn damage amount is not identity"
+        );
+
+        let unseated = filter_state_for_unseated_viewer(&state);
+        let unseated_json =
+            serde_json::to_string(&unseated).expect("unseated projection serializes");
+        assert!(
+            !unseated_json.contains("Ledger Sentinel"),
+            "unseated projection must not leak hidden last-turn damage source"
+        );
+        assert_eq!(unseated.damage_dealt_last_turn.len(), 1);
+        assert_eq!(
+            unseated.damage_dealt_last_turn[0].source_name,
+            HIDDEN_CARD_NAME
+        );
+        assert!(unseated.damage_dealt_last_turn[0]
+            .source_core_types
+            .is_empty());
+        assert_eq!(unseated.damage_dealt_last_turn[0].source_mana_value, 0);
+        assert_eq!(unseated.damage_dealt_last_turn[0].amount, 2);
+
         assert_eq!(opponent.attacker_declarations_this_turn.len(), 1);
         let attack = &opponent.attacker_declarations_this_turn[0];
         assert_eq!(attack.object_id, secret);
@@ -7484,6 +7533,10 @@ mod tests {
         );
         assert_eq!(
             owner_view.damage_dealt_this_turn[0].source_name,
+            "Ledger Sentinel"
+        );
+        assert_eq!(
+            owner_view.damage_dealt_last_turn[0].source_name,
             "Ledger Sentinel"
         );
     }

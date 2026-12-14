@@ -4121,6 +4121,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             group_by: _,
             damage_kind: _,
             channel: _,
+            // `window` is bound and ignored on purpose: both `ThisTurn` and
+            // `LastTurn` read projected damage history (`projected: true`).
+            window: _,
         } => {
             let mut acc = Axes {
                 event: false,
@@ -14080,7 +14083,7 @@ mod tests {
                 window: TurnWindow::ThisTurn,
             }
         )));
-        // Damage journal (damage dealt this turn).
+        // Damage journal (damage dealt this turn / last turn).
         assert!(ability_reads_projected_resource(&ability_with_amount(
             QuantityRef::DamageDealtThisTurn {
                 source: Box::new(TargetFilter::Any),
@@ -14089,6 +14092,18 @@ mod tests {
                 group_by: None,
                 damage_kind: crate::types::ability::DamageKindFilter::Any,
                 channel: crate::types::ability::DamageChannel::Total,
+                window: TurnWindow::ThisTurn,
+            }
+        )));
+        assert!(ability_reads_projected_resource(&ability_with_amount(
+            QuantityRef::DamageDealtThisTurn {
+                source: Box::new(TargetFilter::Any),
+                target: Box::new(TargetFilter::Any),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind: crate::types::ability::DamageKindFilter::NoncombatOnly,
+                channel: crate::types::ability::DamageChannel::Total,
+                window: TurnWindow::LastTurn,
             }
         )));
         // Trigger fire-time intervening-if readers.

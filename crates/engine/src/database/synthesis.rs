@@ -9275,6 +9275,7 @@ fn bloodthirst_counter_quantity(value: &BloodthirstValue) -> QuantityExpr {
                 damage_kind: DamageKindFilter::Any,
 
                 channel: DamageChannel::Total,
+                window: crate::types::ability::TurnWindow::ThisTurn,
             },
         },
     }

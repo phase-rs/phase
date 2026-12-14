@@ -19953,7 +19953,9 @@ mod where_x_tests {
 
     #[test]
     fn where_x_damage_dealt_preserves_suffix_meaning() {
-        use crate::types::ability::{AggregateFunction, DamageChannel, DamageKindFilter};
+        use crate::types::ability::{
+            AggregateFunction, DamageChannel, DamageKindFilter, TurnWindow,
+        };
 
         assert_eq!(
             parse_where_x_quantity_expression("the damage dealt to target opponent this turn"),
@@ -19972,6 +19974,7 @@ mod where_x_tests {
                     group_by: None,
                     damage_kind: DamageKindFilter::Any,
                     channel: DamageChannel::Total,
+                    window: TurnWindow::ThisTurn,
                 },
             })
         );

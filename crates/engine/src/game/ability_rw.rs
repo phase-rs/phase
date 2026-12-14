@@ -7630,8 +7630,19 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
             player: _,
             window: _,
         }
-        | QuantityRef::LifeGainedThisTurn { player: _ }
-        | QuantityRef::DamageDealtThisTurn { .. } => reads_player_of(StateKind::JournalLife),
+        | QuantityRef::LifeGainedThisTurn { player: _ } => reads_player_of(StateKind::JournalLife),
+        // CR 603.3b + CR 608.2i: Both `ThisTurn` and `LastTurn` read the
+        // look-back damage ledger (`reads_member_bound: false`,
+        // `reads_event_live: false`, `writes_event_object: false`).
+        QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: _,
+        } => reads_player_of(StateKind::JournalLife),
         QuantityRef::CardsDrawnThisTurn { player: _ }
         | QuantityRef::CardsDrawnLastTurn { player: _ }
         | QuantityRef::CardsDiscardedThisTurn { .. } => reads_player_of(StateKind::JournalCards),

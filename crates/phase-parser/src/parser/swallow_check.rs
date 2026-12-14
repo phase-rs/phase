@@ -6531,7 +6531,10 @@ fn detect_duration_this_turn(
                 | QuantityRef::LandsPlayedThisTurn { .. }
                 | QuantityRef::ZoneChangeCountThisTurn { .. }
                 | QuantityRef::ZoneChangeAggregateThisTurn { .. }
-                | QuantityRef::DamageDealtThisTurn { .. }
+                | QuantityRef::DamageDealtThisTurn {
+                    window: TurnWindow::ThisTurn,
+                    ..
+                }
                 | QuantityRef::AttackedThisTurn { .. }
                 | QuantityRef::DescendedThisTurn
                 | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
@@ -11668,6 +11671,118 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
         );
 
         assert!(has_swallowed_detector(&parsed, "Duration_ThisTurn"));
+    }
+
+    /// CR 500.1 + CR 514.2: `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`
+    /// must NOT discharge a `Duration_ThisTurn` swallow warning; only
+    /// `window: TurnWindow::ThisTurn` is evidence of a this-turn duration.
+    ///
+    /// Synthetic-card justification (Check 7a): no printed card carries both a
+    /// `"last turn"` damage-history condition and a separate dropped `"this turn"`
+    /// clause — the nearest printed card is **Command the Stage** (`fra #77`,
+    /// verbatim Oracle text: `"Create a 2/2 colorless Wizard Soldier creature token
+    /// named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n
+    /// At the beginning of each upkeep, if an opponent was dealt noncombat damage
+    /// last turn, return this card from your graveyard to your hand."`), the sole
+    /// printed card in Class B's `"last turn"` damage subset, which has no `"this
+    /// turn"` clause. The `window: TurnWindow::ThisTurn` guard mirrors
+    /// `QuantityRef::LifeLost` and `QuantityRef::SpellsCast` as a fail-closed
+    /// detector soundness invariant.
+    #[test]
+    fn duration_this_turn_not_discharged_by_damage_dealt_last_turn() {
+        use crate::types::ability::TurnWindow;
+
+        // Parse verbatim Command the Stage (`window: TurnWindow::LastTurn`).
+        let last_turn_card = parse_named(
+            "Create a 2/2 colorless Wizard Soldier creature token named Cadet, then put a +1/+1 counter on each other Wizard token you control.\n\
+             At the beginning of each upkeep, if an opponent was dealt noncombat damage last turn, \
+             return this card from your graveyard to your hand.",
+            "Command the Stage",
+            &["Sorcery"],
+        );
+        // Reach-guard: the trigger parsed cleanly with `window: TurnWindow::LastTurn`
+        // (so it did not short-circuit on `Effect::Unimplemented`).
+        assert!(
+            last_turn_card.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::LastTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: trigger must carry DamageDealtThisTurn(LastTurn)"
+        );
+        let probe_text = "creatures you control can't block this turn.";
+        let mut last_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&last_turn_card),
+            &last_turn_card,
+            &mut last_turn_warnings,
+        );
+        assert!(
+            last_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(LastTurn) must not suppress Duration_ThisTurn, got {last_turn_warnings:?}"
+        );
+
+        // Paired positive reach-guard: changing `"last turn"` to `"this turn"`
+        // produces `window: TurnWindow::ThisTurn`, which discharges `Duration_ThisTurn`.
+        let this_turn_card = parse_named(
+            "At the beginning of each upkeep, if an opponent was dealt noncombat damage this turn, \
+             return this card from your graveyard to your hand.",
+            "Test This Turn Damage Discharge Guard",
+            &["Creature"],
+        );
+        assert!(
+            this_turn_card.triggers.iter().any(|t| matches!(
+                t.condition,
+                Some(
+                    crate::types::ability::TriggerCondition::QuantityComparison {
+                        lhs: crate::types::ability::QuantityExpr::Ref {
+                            qty: QuantityRef::DamageDealtThisTurn {
+                                window: TurnWindow::ThisTurn,
+                                ..
+                            },
+                        },
+                        ..
+                    }
+                )
+            )),
+            "REACH: positive twin must carry DamageDealtThisTurn(ThisTurn), got {:?}",
+            this_turn_card.triggers
+        );
+        let mut this_turn_warnings = Vec::new();
+        super::detect_duration_this_turn(
+            probe_text,
+            probe_text,
+            &UnitEvidence::of(&this_turn_card),
+            &this_turn_card,
+            &mut this_turn_warnings,
+        );
+        assert!(
+            !this_turn_warnings.iter().any(|w| matches!(
+                w,
+                crate::types::oracle_diagnostic::OracleDiagnostic::SwallowedClause {
+                    detector,
+                    ..
+                } if detector == "Duration_ThisTurn"
+            )),
+            "DamageDealtThisTurn(ThisTurn) must discharge Duration_ThisTurn, got {this_turn_warnings:?}"
+        );
     }
 
     #[test]

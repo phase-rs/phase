@@ -2059,6 +2059,7 @@ fn damage_dealt(comparator: Comparator, n: i32) -> AbilityCondition {
             group_by: None,
             damage_kind: engine::types::ability::DamageKindFilter::Any,
             channel: engine::types::ability::DamageChannel::Total,
+            window: engine::types::ability::TurnWindow::ThisTurn,
         },
         comparator,
         n,
