@@ -954,17 +954,19 @@ export const PermanentCard = memo(function PermanentCard({
     attackTurn,
   );
   const attackStep = attackStepPx(attackRoom, attackSlidePx(isCompactHeight));
-  // A lunge is recorded in pixels when it starts. If its room shrinks while it runs (a row wraps, the screen turns) or before a redrawn
-  // card picks it up, the rest of the run is held inside the room there is now: same timing, nothing replayed.
+  // A lunge is recorded in pixels when it starts, and that record is never rewritten: what plays is the record held inside the room
+  // there is now. So a room that shrinks while it runs (a row wraps, the screen turns) or before a redrawn card picks it up holds the
+  // rest of the run, and room that comes back before the strike is due gives the strike back: same timing, nothing replayed.
   useLayoutEffect(() => {
     if (!lunge || !Number.isFinite(attackRoom)) return;
     const record = lungeRecord(objectId, sessionGeneration);
-    if (!record?.lunge) return;
-    const fitted = fitLunge(record.lunge, attackDirection, attackRoom, attackHalf, attackStep);
-    if (fitted === record.lunge) return;
-    const next = { ...record, lunge: fitted };
-    recordLunge(objectId, next);
-    setLunge(remainingLunge(next, performance.now()));
+    const left = record && remainingLunge(record, performance.now());
+    if (!left) return;
+    const fitted = fitLunge(left, attackDirection, attackRoom, attackHalf, attackStep);
+    // Compared by value: a fit is a new object every time, and setting an equal one again would never settle.
+    const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
+    if (same(fitted.yKeyframes, lunge.yKeyframes) && same(fitted.scaleKeyframes, lunge.scaleKeyframes)) return;
+    setLunge(fitted);
   }, [lunge, attackRoom, attackHalf, attackStep, attackDirection, objectId, sessionGeneration]);
 
   if (!obj) return null;

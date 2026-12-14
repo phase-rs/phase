@@ -569,6 +569,58 @@ describe("PermanentCard committed-attacker lunge", () => {
     }
   });
 
+  it("gives a squeezed lunge its strike back when room returns before the strike is due", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [left, top, width, height] = JSON.parse(this.dataset.box ?? (this.dataset.permanentCard !== undefined ? "[350,300,100,80]" : "[0,0,800,600]"));
+      return new DOMRect(left, top, width, height);
+    });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(80);
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    // A card ahead of the attacker whose near edge leaves `room` px: the attacker's front is at 300.
+    const ahead = document.createElement("div");
+    ahead.dataset.permanentCard = "";
+    const leave = async (room: number) => {
+      await act(async () => {
+        ahead.dataset.box = JSON.stringify([350, 260 - room, 100, 40]);
+        ahead.className = `room-${room}`;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+    };
+    /** How far the run's furthest frame takes the leading edge: its travel plus what its scale grows it by. */
+    const strike = () => {
+      const scale = frames(lastCard().animate?.scale);
+      return Math.max(...frames(lastCard().animate?.y).map((y, index) => -y + Math.max(0, scale[index] - 1) * 40));
+    };
+    const seat = (committed: number[]) => <div data-testid="player-area-0">{view(committed)}</div>;
+    try {
+      setPower(9);
+      const { rerender, container } = render(seat([]));
+      container.querySelector('[data-testid="player-area-0"]')!.append(ahead);
+      await leave(50);
+      rerender(seat([OBJECT]));
+      const played = frames(lastCard().animate?.y);
+      expect(strike(), "a strike as long as the room").toBeCloseTo(50, 0);
+
+      // Two measurements during a reflow, both while it winds up.
+      now = 1150;
+      await leave(3);
+      expect(strike(), "held while squeezed").toBeLessThanOrEqual(3.01);
+      now = 1250;
+      await leave(20);
+
+      expect(strike(), "the strike uses the room there is again").toBeCloseTo(20, 0);
+      expect(frames(lastCard().animate?.y), "the same run").toHaveLength(played.length);
+      expect(yTransition(lastCard()).delay, "on its original schedule").toBeCloseTo(-0.25);
+    } finally {
+      rect.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("does not replay a finished lunge after a redraw", () => {
     const clock = vi.spyOn(performance, "now").mockReturnValue(1000);
     const first = render(view([]));
