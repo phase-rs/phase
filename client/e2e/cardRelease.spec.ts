@@ -606,35 +606,66 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
   expect(await hits.jsonValue()).toEqual({ sampledWhileCarried: true, blocked: false });
 });
 
-test("narrow: a stacked game log stays above the board while a card returns", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 900 });
-  await loadHand(page, 2, ["forest", "forest", "forest", "forest", "forest"]);
-  await page.getByRole("button", { name: "Game menu", exact: true }).click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  const log = page.getByRole("region", { name: "Game log panel", exact: true });
-  await expect(log).toBeVisible();
-  const [, card] = await shownHand(page);
-  await restingBox(page, card);
-  const from = await pointOn(page, card);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  await page.mouse.move(from.x, from.y - 120, { steps: 6 });
-  await expect(page.locator("[data-card-carried]")).toHaveCount(1);
-  // Where the fan overhangs the board's lower edge, the log owns the hit.
-  const covered = await page.evaluate(() => {
-    const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
-    const top = panel.getBoundingClientRect().top;
-    const overhang = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"))
-      .map((node) => node.getBoundingClientRect())
-      .filter((box) => box.bottom > top + 8);
-    return {
-      overhanging: overhang.length,
-      stolen: overhang.filter((box) => !panel.contains(document.elementFromPoint(box.x + box.width / 2, top + 6))).length,
-    };
+test.describe("iPad portrait with the game log stacked under the board", () => {
+  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+
+  test("the log stays above the board while a touched card returns", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+    // Counterspell has no offer here, so lifting it past the hand sends it home.
+    const [spell] = await shownHand(page);
+    await restingBox(page, spell);
+    const at = () => page.evaluate((objectId) => {
+      const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      for (let y = r.top + 4; y < Math.min(r.bottom, innerHeight - 1); y += 4) {
+        if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+      }
+      return null;
+    }, spell);
+    await expect.poll(at).not.toBeNull();
+    const from = (await at())!;
+
+    const seen = await page.evaluateHandle(() => {
+      const result = { overhanging: 0, stolen: 0 };
+      document.addEventListener("touchend", () => {
+        const deadline = performance.now() + 2000;
+        const sample = () => {
+          if (performance.now() > deadline) return;
+          if (document.querySelector("[data-card-carried]")) {
+            // Where a resting card overhangs the board's lower edge, the log owns the hit.
+            const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
+            const top = panel.getBoundingClientRect().top;
+            for (const card of Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"))) {
+              const box = card.getBoundingClientRect();
+              if (box.bottom <= top + 8) continue;
+              result.overhanging++;
+              if (!panel.contains(document.elementFromPoint(box.x + box.width / 2, top + 6))) result.stolen++;
+            }
+          }
+          requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+      }, { capture: true, once: true });
+      return result;
+    });
+
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
+    await expect(page.locator("[data-card-preview]")).toBeVisible();
+    for (let step = 1; step <= 10; step++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 40 }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.locator('[data-mobile-held-card-state="refused"]')).toBeVisible();
+    await expect(page.locator("[data-mobile-held-card]")).toHaveCount(0);
+    await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+    const result = await seen.jsonValue();
+    expect(result.overhanging).toBeGreaterThan(0);
+    expect(result.stolen).toBe(0);
   });
-  expect(covered.overhanging).toBeGreaterThan(0);
-  expect(covered.stolen).toBe(0);
-  await page.mouse.up();
 });
 
 test("desktop: a zoom remounted in reduced motion leaves the fan card painted until it is opaque", async ({ page }) => {
