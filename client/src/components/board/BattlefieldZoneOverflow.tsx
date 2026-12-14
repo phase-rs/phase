@@ -298,7 +298,12 @@ function CreatureOverview({ groups, objectIds, onOpen, opponentCards, constraine
   }, [updateEdges, sortedGroups]);
 
   return (
-    <div className="flex h-full w-full flex-col gap-1" data-opponent-cards={opponentCards ? "" : undefined}>
+    // data-creature-overview scopes the collapsed row's own "Open creatures
+    // drawer" launcher to the one visible creature card it overlays, so a
+    // layout test can tell that intentional overlap apart from the launcher
+    // reaching an unrelated card elsewhere in the same seat (Astra round 5
+    // R5-F6, 2026-12-14).
+    <div className="flex h-full w-full flex-col gap-1" data-creature-overview="" data-opponent-cards={opponentCards ? "" : undefined}>
       <div className="flex shrink-0 flex-wrap items-center justify-center gap-2 px-2 pt-0.5">
         {!constrained && <>
         <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-slate-200" data-board-surface="">

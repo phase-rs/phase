@@ -134,6 +134,17 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     if (!surfaces.has(surface)) surfaces.set(surface, surfaces.size);
     return surfaces.get(surface)!;
   };
+  // Which collapsed creature row a card or its launcher belongs to, so the
+  // launcher exemption below can be scoped to the one card it actually
+  // overlays, not every other card in the same seat (Astra round 5 R5-F6,
+  // 2026-12-14).
+  const overviews = new Map<Element, number>();
+  const overviewOf = (element: Element) => {
+    const overview = element.closest("[data-creature-overview]");
+    if (!overview) return null;
+    if (!overviews.has(overview)) overviews.set(overview, overviews.size);
+    return overviews.get(overview)!;
+  };
   // A seat-fitter trial clones the seat behind a still copy (useFitSeatZoom's
   // `hold()`): the clone strips every data- attribute not in its own paint
   // allowlist, so [data-permanent-card] already never matches inside one -
@@ -143,22 +154,40 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   // overflowing half) can read as colliding when neither is visibly over
   // the other (Astra R4-F1, 2026-12-14; GameBoard.tsx's crowded split grid
   // scrolls, index.css:2031-2037).
+  // "scroll"/"auto" aren't the only ways an ancestor cuts off painted
+  // geometry without a scrollbar to show for it - overflow-clip and
+  // overflow-hidden do too (GameBoard.tsx's battlefield uses overflow-clip,
+  // GamePage.tsx's outer column uses overflow-hidden), and the clip box
+  // itself must be the CONTENT box (inside the border, via clientLeft/
+  // clientTop/clientWidth/clientHeight), not the border box
+  // getBoundingClientRect returns on its own - a border or a non-overlay
+  // scrollbar is never part of what's actually visible (Astra round 5
+  // R5-F3, 2026-12-14).
+  const CLIPS = new Set(["auto", "scroll", "hidden", "clip"]);
   const clipToScrollport = (rect: { x: number; y: number; width: number; height: number }, element: Element) => {
     let box = { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height };
     for (let node = element.parentElement; node; node = node.parentElement) {
       const style = getComputedStyle(node);
-      if (!(style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowX === "auto" || style.overflowX === "scroll")) continue;
+      if (!(CLIPS.has(style.overflowY) || CLIPS.has(style.overflowX))) continue;
       if (node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1) continue;
       const frame = node.getBoundingClientRect();
+      const left = frame.left + node.clientLeft, top = frame.top + node.clientTop;
       box = {
-        left: Math.max(box.left, frame.left), top: Math.max(box.top, frame.top),
-        right: Math.min(box.right, frame.right), bottom: Math.min(box.bottom, frame.bottom),
+        left: Math.max(box.left, left), top: Math.max(box.top, top),
+        right: Math.min(box.right, left + node.clientWidth), bottom: Math.min(box.bottom, top + node.clientHeight),
       };
     }
     return { x: box.left, y: box.top, width: Math.max(0, box.right - box.left), height: Math.max(0, box.bottom - box.top) };
   };
   const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
-    if (element.closest("[data-seat-held]")) return [];
+    // [data-seat-held] is the live content hidden for a trial's duration;
+    // [data-seat-hold] is the still-copy cover itself. Both are excluded,
+    // not just the former: the clone keeps aria-label (so a launcher
+    // selector can still match inside it) even though it strips
+    // [data-permanent-card] and other data-* attributes, and a measurement
+    // mid-trial should never count as collision-free either way (Astra
+    // round 5 R5-F4, 2026-12-14; useFitSeatZoom.ts:240,276).
+    if (element.closest("[data-seat-held], [data-seat-hold]")) return [];
     const rect = element.getBoundingClientRect();
     const { x, y, width, height } = clipToScrollport(rect, element);
     const right = x + width, bottom = y + height;
@@ -173,6 +202,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       // per-board-build id, never a card name - Astra R3-F4, 2026-12-14).
       flexZone: element.closest<HTMLElement>("[data-flex-zone]")?.dataset.flexZone ?? null,
       seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
+      overview: overviewOf(element),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -215,14 +245,19 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   // allowed, docked or detached (railOverlapGuard.spec.ts). Identity-only
   // exemption: containment is never exempted on its own (Astra R3-F3).
   // A collapsed creature row's own "Open creatures drawer" launcher is
-  // painted as a badge over the one still-visible card in that row, by
-  // design - not a second card arriving on top of the first. Same exemption
-  // the viewer's own `cards`/`localCards` already carries for it above.
+  // painted as a badge over the one still-visible card in THAT row, by
+  // design - not a second card arriving on top of the first. Scoped to the
+  // same overview container (data-creature-overview), not merely the same
+  // seat: the old same-seat check also exempted the launcher against
+  // unrelated lands, support or commander cards in the same seat, which
+  // isn't the intentional relationship it was meant to cover (Astra round 5
+  // R5-F6, 2026-12-14). Same exemption the viewer's own `cards`/`localCards`
+  // already carries for it above.
   const isLauncher = (card: { name: string | null | undefined }) => card.name?.startsWith("Open creatures drawer");
   const cardOverlaps = allCards.flatMap((a, i) => allCards.slice(i + 1).flatMap((b) => {
     if (a.group && a.group === b.group) return [];
     if (a.surface !== null && a.surface === b.surface) return [];
-    if (a.seat === b.seat && (isLauncher(a) || isLauncher(b))) return [];
+    if (a.overview !== null && a.overview === b.overview && (isLauncher(a) || isLauncher(b))) return [];
     const area = overlap(a, b);
     return area > 0.5 ? [{
       a: { name: a.name, flexZone: a.flexZone, seat: a.seat },
