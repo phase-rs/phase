@@ -187,9 +187,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       plate.style.setProperty("--rail-shift", `${shift}px`);
       // Rects are screen pixels; a zoomed seat (split view) lays the plate's margins out in its own.
       const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;
+      // The move must not carry it onto a hand card: those are obstacles to the gap search too.
+      const hand = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
+      const onHand = drawn().some((part) => hand.some((card) =>
+        card.left < part.right && card.right > part.left && card.top < part.bottom && card.bottom > part.top));
+      if (under().length === 0 && !onHand) return;
+      if (fitBetween(plate, shift, zoom, drawn(), [...cards, ...hand])) return;
       if (under().length === 0 || fitBetween(plate, shift, zoom, drawn(), cards)) return;
       // Never off the screen, nor down over the hand.
-      const floor = Math.min(window.innerHeight, ...Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect().top));
+      const floor = Math.min(window.innerHeight, ...hand.map((card) => card.top));
       const drop = Math.min(Math.max(0, ...under()), floor - Math.max(0, ...drawn().map((rect) => rect.bottom)));
       if (drop > 0) plate.style.setProperty("--rail-drop", `${drop / zoom}px`);
     };

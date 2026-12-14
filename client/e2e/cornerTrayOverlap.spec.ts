@@ -426,7 +426,7 @@ test("the commander and a collapsed support tile are cleared like any card", asy
 });
 
 // A split seat fitted to a small screen is zoomed (useFitSeatZoom): what the plate is moved by is in its pixels.
-for (const [width, height] of [[568, 320], [640, 360]] as const) {
+for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
   test(`the moved plate clears the cards in a fitted split seat at ${width}x${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
@@ -436,7 +436,7 @@ for (const [width, height] of [[568, 320], [640, 360]] as const) {
     await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
     await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
     // Nothing the plate draws leaves the screen, and it was not pushed down over the hand.
-    expect(await page.evaluate(() => {
+    await expect.poll(() => page.evaluate(() => {
       const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
       const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
       const cards = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
