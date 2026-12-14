@@ -120,11 +120,15 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * action bar can squeeze it anywhere up the edge). So there the restore tab
  * stands past it, 48px further in: the two cannot meet at any height.
  *
+ * The open game menu drops down that edge beneath the tab's layer, so the tab is hidden while it
+ * is open.
+ *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
   `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
+  `[body:has([data-game-menu-list])_&]:[@media(max-height:499px)]:invisible`,
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem))]`,

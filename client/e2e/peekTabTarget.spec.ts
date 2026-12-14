@@ -317,6 +317,63 @@ test.describe("coarse 568x320 choice footer", () => {
   });
 });
 
+// A footer capped at 576px reaches the open tab up to 663px of width: Learn stacks two full-width
+// buttons there, level with the tab on a short screen.
+const learn: Scene = {
+  ...named40,
+  save: JSON.stringify({
+    ...envelope.data.state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [] }, 1)
+      .waitingFor({ type: "LearnChoice", data: { player: 0, hand_cards: [] } })
+      .build(),
+  }),
+  open: async (page) => {
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Skip", exact: true })).toBeVisible();
+  },
+};
+for (const size of [{ width: 640, height: 224 }, { width: 640, height: 300 }, { width: 663, height: 300 }]) {
+  test.describe(`coarse ${size.width}x${size.height} wide choice footer`, () => {
+    test.use({ viewport: size, hasTouch: true });
+
+    test("keeps the footer's button and the open tab apart", async ({ page }) => {
+      const panics = await load(page, learn);
+      const tab = await probe(page, PEEK);
+      const skip = page.getByRole("dialog").getByRole("button", { name: "Skip", exact: true });
+      const box = (await skip.boundingBox())!;
+      expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
+      expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
+      await page.touchscreen.tap(tab.drawn.left + tab.drawn.width / 2, tab.drawn.y + tab.drawn.height / 2);
+      await expect(page.getByLabel(RESTORE), "the tab moves the dialog aside").toHaveCount(1);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
+// The restore tab is on the left edge, where the game menu drops down.
+test.describe("coarse 812x375 game menu over the restore tab", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the menu's rows take touches where the tab was, and the tab comes back", async ({ page }) => {
+    await load(page, named4);
+    await page.getByLabel(PEEK).tap();
+    const restore = page.getByLabel(RESTORE);
+    await expect(restore).toBeVisible();
+    await page.waitForTimeout(700);
+    const at = (await restore.boundingBox())!;
+    const spot = { x: at.x + 20, y: at.y + at.height / 2 };
+    const menuButton = page.getByRole("button", { name: "Game menu", exact: true });
+    await menuButton.tap();
+    await expect(restore, "it yields to the open menu").toBeHidden();
+    await expect(restore).toHaveCount(1);
+    const onMenu = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("[data-game-menu-list]"), spot);
+    expect(onMenu, "the menu takes the touch where the tab was").toBe(true);
+    await menuButton.tap();
+    await expect(restore).toBeVisible();
+    await restore.tap();
+    await expect(restore).toHaveCount(0);
+  });
+});
+
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.
