@@ -1,0 +1,143 @@
+/// <reference lib="dom" />
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { DraftPlayerView } from "../src/adapter/draft-adapter.ts";
+import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
+
+const POD_STATUS = "Pod Draft in Progress";
+const endpoint = "wss://native-draft.example/ws";
+const draftCode = "NAT001";
+const playerToken = "native-draft-test-seat";
+const seatIndex = 1;
+const view: DraftPlayerView = {
+  status: "Drafting", kind: "Premier", launch_capability: "None", distribution: "PickAndPass",
+  commanders_required: 0, current_pack_number: 1, pick_number: 1, pass_direction: "Left",
+  current_pack: null, required_pick_count: 0, pick_selection_mode: "Direct", pool: [], draft_effects: [],
+  pool_groups: {
+    color_groups: [], type_groups: [], cmc_groups: [], rarity_groups: [],
+    type_filter_options: [], color_filter_options: [],
+    color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+    workspace_capabilities: { rarity_group_order: null },
+    workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+  },
+  seats: Array.from({ length: 8 }, (_, index) => ({
+    seat_index: index, display_name: `Drafter ${index + 1}`, is_bot: false, connected: true,
+    has_submitted_deck: false, pick_status: index === seatIndex ? "Picked" : "Pending",
+    active_pack_count: index === seatIndex ? 0 : 1, drafted_card_count: index === seatIndex ? 1 : 0,
+    face_up_draft_cards: [],
+  })),
+  cards_per_pack: 14, pick_steps_per_pack: 14, pack_count: 3, min_deck_size: 40,
+  addable_cards: [], timer_remaining_ms: null, standings: [], current_round: 0, next_pairing_round: 1,
+  tournament_format: "Swiss", pod_policy: "Competitive", post_draft_play: "TournamentPairings",
+  pairings: [], match_config: { match_type: "Bo1" },
+};
+
+async function openDraft(page: Page) {
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", animationSpeedMultiplier: 1, pacingMultipliers: { effects: 5, combat: 1, banners: 1 },
+        masterVolume: 0, sfxVolume: 0, musicVolume: 0,
+      },
+    }));
+  });
+  // Like nativeDraftFoil, start from an already joined seat and let the real
+  // native route recover it; only the server's reconnect reply is stubbed.
+  await page.route("**/native-draft-bootstrap", (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Draft bootstrap</title>" }));
+  await page.goto("/native-draft-bootstrap");
+  await page.evaluate(async ({ endpoint, draftCode, playerToken, seatIndex }) => {
+    const capabilityId = "native-draft-test-capability";
+    const record = { capabilityId, endpoint, draftCode, seatIndex, participant: "guest", timestamp: Date.now() };
+    const store = "phase-draft-session";
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const open = indexedDB.open(store, 1);
+    open.onupgradeneeded = () => open.result.createObjectStore(store);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const txn = db.transaction(store, "readwrite");
+      txn.objectStore(store).put({ ...record, playerToken }, `phase-native-draft-capability:${capabilityId}`);
+      txn.onerror = () => reject(txn.error);
+      txn.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+    };
+    await promise;
+    localStorage.setItem("phase-active-draft-guest", JSON.stringify({ ...record, transport: "native" }));
+  }, { endpoint, draftCode, playerToken, seatIndex });
+  await page.routeWebSocket(endpoint, (socket) => {
+    socket.onMessage((raw) => {
+      const message = JSON.parse(String(raw));
+      if (message.type !== "ReconnectDraft") return;
+      expect(message.data).toMatchObject({ draft_code: draftCode, player_token: playerToken });
+      socket.send(JSON.stringify({
+        type: "DraftCommandAccepted",
+        data: { request_id: message.data.request_id, result: { type: "Reconnected", data: { view } } },
+      }));
+    });
+    socket.send(JSON.stringify({
+      type: "ServerHello",
+      data: {
+        server_version: "0.0.0-test", build_commit: "test", protocol_version: PROTOCOL_VERSION,
+        mode: "Full", command_correlation: "CommandIdV1",
+      },
+    }));
+  });
+  await page.goto("/draft-pod?entry=native");
+}
+
+async function settledX(page: Page, dialog: Locator) {
+  let x = 0;
+  await expect.poll(async () => {
+    const before = await dialog.boundingBox();
+    await page.waitForTimeout(100);
+    const after = await dialog.boundingBox();
+    if (!before || !after || before.x !== after.x || before.y !== after.y || before.width !== after.width) return false;
+    x = after.x;
+    return true;
+  }).toBe(true);
+  return x;
+}
+
+// PR #12123 review F1: reopening DraftPodPage's same-key pod-status dialog
+// during exit reuses the dragged panel, so a fresh mount alone misses stale x.
+test("rapidly reopening pod status resets a horizontal drag", async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 932 });
+  await openDraft(page);
+  const opener = page.getByRole("button", { name: POD_STATUS, exact: true });
+  const dialog = page.getByRole("dialog", { name: POD_STATUS, exact: true });
+  await opener.click();
+  await expect(dialog.locator("[data-seat-badge]")).toHaveCount(8);
+  const originalX = await settledX(page, dialog);
+
+  const heading = await dialog.getByRole("heading", { name: POD_STATUS, exact: true }).boundingBox();
+  expect(heading).not.toBeNull();
+  const x = heading!.x + heading!.width / 2;
+  const y = heading!.y + heading!.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 60, y, { steps: 12 });
+  await page.mouse.up();
+  expect(await settledX(page, dialog) - originalX).toBeGreaterThan(10);
+
+  const departing = await dialog.elementHandle();
+  const close = dialog.getByRole("button", { name: "Close", exact: true });
+  await close.click();
+  await expect.poll(() => departing.evaluate((panel) => {
+    if (!panel.parentElement) return false;
+    const opacity = Number(getComputedStyle(panel.parentElement).opacity);
+    return opacity > 0 && opacity < 1;
+  }), { intervals: [20] }).toBe(true);
+  await opener.click();
+  const reopenedX = await settledX(page, dialog);
+  expect(await dialog.evaluate((panel, oldPanel) => panel === oldPanel, departing)).toBe(true);
+
+  await close.click();
+  await expect.poll(() => departing.evaluate((panel) => panel.isConnected)).toBe(false);
+  await opener.click();
+  const freshX = await settledX(page, dialog);
+  expect(Math.abs(reopenedX - freshX)).toBeLessThan(1);
+});
