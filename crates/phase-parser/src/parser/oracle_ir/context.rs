@@ -655,12 +655,14 @@ pub enum ResolvedChainRoot {
     Unproven,
     /// Set by a top-level entry point whose chain is its ability's resolved
     /// root with its printed targets (a triggered ability's body, an activated
-    /// ability's effect on a card without a gift keyword, the spell line of a
-    /// card whose only non-keyword line it is and whose spell is not rewritten
-    /// at cast). A gift card is excluded for activated abilities on permanents:
-    /// the engine creates an ETB trigger for the gift (CR 702.174b) rather than
-    /// wrapping the first ability. For instants/sorceries, the engine still wraps
-    /// the first spell ability under a `GiftDelivery` root (`synthesize_gift`).
+    /// ability's effect on any card other than an instant or sorcery card with a
+    /// gift keyword, the spell line of a card whose only non-keyword line it is
+    /// and whose spell is not rewritten at cast). A card with a permanent card
+    /// type and a gift keyword gives its gift through a separate entry trigger
+    /// (CR 702.174b), so its activated abilities stay proven. An instant or
+    /// sorcery card with a gift keyword has its first ability wrapped under a
+    /// `GiftDelivery` root (`synthesize_gift`, an engine implementation choice),
+    /// so its activated abilities are not proven.
     Proven,
 }
 

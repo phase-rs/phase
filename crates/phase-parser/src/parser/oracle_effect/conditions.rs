@@ -14963,7 +14963,8 @@ mod tests {
             );
 
             // An instant or sorcery's first ability is wrapped under `GiftDelivery`
-            // (CR 702.174j), so the activated ability is no resolved root.
+            // (`synthesize_gift`, an engine implementation choice), so the activated
+            // ability is no resolved root.
             let spell =
                 parse_oracle_text(&text, "Synthetic", &keywords, &["Instant".to_owned()], &[]);
             assert!(

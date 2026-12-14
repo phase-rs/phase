@@ -1604,8 +1604,10 @@ pub(crate) fn gift_additional_cost() -> AdditionalCost {
 /// when the player promises the gift. Conditional branches ("if the gift was promised" /
 /// "wasn't promised") are handled by the parser via `strip_additional_cost_conditional`.
 ///
-/// Gift delivery (opponent receives the gift) is injected as a `GiftDelivery` effect
-/// wrapping the first spell ability. The delivery checks `additional_cost_paid` at
+/// On an instant or sorcery card, gift delivery (opponent receives the gift) is injected
+/// as a `GiftDelivery` effect wrapping the first spell ability. A card with a permanent
+/// card type instead gets a separate entry trigger, "When this permanent enters, if its
+/// gift cost was paid, [effect]" (CR 702.174b). The delivery checks `additional_cost_paid` at
 /// resolution time — if the gift wasn't promised, it's a no-op and the spell resolves
 /// normally. If promised, the opponent receives the gift before the spell's other effects.
 pub fn synthesize_gift(face: &mut CardFace) {
@@ -1627,8 +1629,9 @@ pub fn synthesize_gift(face: &mut CardFace) {
     face.additional_cost = Some(gift_additional_cost());
 
     // CR 702.174b: Distinguish permanents from instants/sorceries.
-    // A card is a permanent if it has any permanent core type (artifact, creature, enchantment,
-    // land, planeswalker, battle). Instants and sorceries are not permanents.
+    // A card with any permanent card type (artifact, creature, enchantment, land, planeswalker,
+    // battle) becomes a permanent when it enters the battlefield (CR 110.1: a permanent is a card
+    // or token on the battlefield); instant and sorcery cards never do.
     let is_permanent = face
         .card_type
         .core_types

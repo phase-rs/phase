@@ -6940,10 +6940,12 @@ fn parse_normalized_oracle_ir(
     // the card's spell is not rewritten at cast:
     // - fuse (CR 702.102d): the right half follows the left half;
     // - splice (CR 702.47a): the card's text is added to another spell;
-    // - gift (CR 702.174j for a spell: the gift effect happens first): the
-    //   engine wraps the card's first ability, a spell or an activated ability
-    //   (triggers are kept apart in `face.triggers`), under a `GiftDelivery`
-    //   root (`synthesize_gift`, an engine behaviour rather than a rule). It keys on the MTGJSON gift keyword, and the keyword router
+    // - gift on an instant or sorcery card (CR 702.174j: the gift effect happens
+    //   first): the engine wraps the card's first ability, a spell or an
+    //   activated ability (triggers are kept apart in `face.triggers`), under a
+    //   `GiftDelivery` root (`synthesize_gift`, an engine behaviour rather than
+    //   a rule). A card with a permanent card type gets a separate entry trigger
+    //   instead (CR 702.174b), so its spell line is not rewritten by the gift. It keys on the MTGJSON gift keyword, and the keyword router
     //   cannot type every printed gift line ("Gift an Octopus", "Gift a Rhystic
     //   Study"), so a gift card is read from either source;
     // - overload (CR 702.96b): the overloaded spell requires no targets;
