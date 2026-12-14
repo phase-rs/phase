@@ -2150,6 +2150,16 @@ select.select-dark option {
   transform: none !important;
 }
 
+/* The combat swing and the struck card's knockback (CardSlamAnimation) move the card itself with the separate translate, scale
+   and rotate properties, which `transform` does not cover: a card mid-swing would read as outside its seat. A rule of their own
+   (the card's other name, data-object-id, is on the same element): in the block above, the build's CSS minifier folds them
+   into `transform` and drops them. */
+[data-seat-fit-probe] [data-object-id] {
+  translate: none !important;
+  scale: none !important;
+  rotate: none !important;
+}
+
 /* Life bar (mock-up overview/life-bar.html). A 5px bar under the name: the
    current fill, a pale slice of what was just lost that drains after a delay,
    and one colour layer per further multiple of the starting total. Display
