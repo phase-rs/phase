@@ -4396,18 +4396,21 @@ pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId)
     if let Some(judged) = block_judgement_state(state) {
         return block_tax_decline_can_advance(&judged, player);
     }
-    // F1 (round 9): the empty declaration checks before any subset table
-    // exists — but only when no requirements need scoring, since scoring
-    // them is what builds the table. A requirement-free legal decline on a
-    // wide board therefore costs O(attackers): a lone Avatar facing N attackers
-    // no longer materializes 2^N subsets to learn that declining is allowed.
-    // Any other shape falls through to the gated exact search below, so a
-    // requirement-free illegal empty with a tax-free nonempty completion
-    // still advances exactly as before.
+    // F1 (round 9, extended round 10): the empty declaration checks before
+    // any subset table exists — now recognized even with requirements
+    // present, when the bounded max-zero proof shows no requirement is
+    // satisfiable tax-free. A legal decline on a wide board therefore costs
+    // O(pairs x quote + reqs x pairs): a lone Rays-taxed Avatar facing N
+    // attackers no longer materializes 2^N subsets to learn that declining
+    // is allowed. Any other shape falls through to the gated exact search
+    // below, so nonempty tax-free witnesses still advance exactly as before
+    // and genuine strands still roll back.
     let valid = get_valid_block_targets_for_player(state, player);
     let pairs = legal_block_pairs(&valid);
-    if collect_block_declaration_requirements(state, player, &valid, &pairs).is_empty()
-        && validate_blockers_for_player(state, player, &[]).is_ok()
+    let requirements = collect_block_declaration_requirements(state, player, &valid, &pairs);
+    if validate_blockers_core(state, player, &[]).is_ok()
+        && no_requirement_tax_free_satisfiable(state, &requirements, &pairs)
+        && enforce_team_maximum_preservation(state, player, &[]).is_ok()
     {
         return true;
     }
@@ -5070,6 +5073,34 @@ fn total_subset_entries(state: &GameState, seat: PlayerId) -> Option<usize> {
         total = total.checked_add(sum)?;
     }
     Some(total)
+}
+
+/// CR 509.1c: max-zero proof for the decline fast path — true when no
+/// collected requirement is satisfiable by any single tax-free pair. Every
+/// requirement variant is existentially witnessed by one pair (the shared
+/// `requirement_is_satisfied` predicate scores the candidate itself, so the
+/// proof agrees with the scorer by construction), and any pair of a tax-free
+/// declaration is itself tax-free (block taxes quote per blocker, so subsets
+/// never gain tax). Hence true implies the tax-free maximum score is zero —
+/// the same score the empty declaration holds — and the validator's
+/// `score < required` deferral is skipped, so the same core + team calls
+/// decide identically. The converse need not hold: a false here falls
+/// through to the gated exact search, which decides narrow boards exactly
+/// and strands conservatively past the cap. O(pairs x quote + reqs x pairs);
+/// builds zero subset entries and records no exhaustion.
+fn no_requirement_tax_free_satisfiable(
+    state: &GameState,
+    requirements: &[BlockDeclarationRequirement],
+    pairs: &[(ObjectId, ObjectId)],
+) -> bool {
+    let tax_free: Vec<(ObjectId, ObjectId)> = pairs
+        .iter()
+        .copied()
+        .filter(|pair| compute_block_tax(state, &[*pair]).is_none())
+        .collect();
+    requirements
+        .iter()
+        .all(|requirement| !requirement_is_satisfied(state, requirement, &tax_free))
 }
 
 /// CR 509.1c + CR 805.10d (R2-F3): cost-free team maximum over `seats`

@@ -6231,7 +6231,7 @@ fn wide_tax_decline_advances_without_building_subsets() {
     let mut attacks = vec![(archangel, AttackTarget::Player(P2))];
     for index in 0..13 {
         let crow = sc
-            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 2, 2, STORM_CROW)
+            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 1, 2, STORM_CROW)
             .id();
         attacks.push((crow, AttackTarget::Player(P2)));
     }
@@ -6239,7 +6239,7 @@ fn wide_tax_decline_advances_without_building_subsets() {
     // with is skipped outright) and declines to, recording the first
     // defender and taking the reopen backup.
     let _p2_crow = sc
-        .add_creature_from_oracle(P2, "Storm Crow", 2, 2, STORM_CROW)
+        .add_creature_from_oracle(P2, "Storm Crow", 1, 2, STORM_CROW)
         .id();
     let avatar = sc
         .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
@@ -6308,29 +6308,28 @@ fn wide_tax_decline_advances_without_building_subsets() {
             .is_empty(),
         "no block is recorded after the declined tax"
     );
-    // CR 510.2: 13 Crows (2 each) plus Archangel (3) deal 29 to the team.
-    drive_damage_and_assert_life_delta(&mut runner, P2, 29);
+    // CR 510.1a (power) + CR 510.2 (simultaneity): 13 printed 1/2 Crows
+    // (1 each) plus Archangel (3) deal 13x1 + 3 = 16 to the team.
+    drive_damage_and_assert_life_delta(&mut runner, P2, 16);
 }
 
-/// CR 509.1c + CR 805.10d (round-9 F1 trip pin): when requirements force
-/// the decline helper past the empty check on a wide board, the subset cap
-/// trips and the decline reopens instead of building the universe. 14 Storm
-/// Crows attack P2 with a Lure on the first Crow and Oppressive Rays on
-/// P3's lone Avatar (so only P3's blocks are taxed); P2 blocks the Lured
-/// Crow untaxed, committing directly with the reopen backup; P3 proposes
-/// the Avatar block and declines the {3}. Scoring P3's requirements would
-/// build the Avatar's 2^14 universe, so the cap trips, the trip is counted,
-/// and P2 is re-prompted with nothing committed — rollback preserved with
-/// O(attackers) work. (A staged menace partial cannot set this up: the
-/// deferral check itself trips the cap on P3's wide universe and denies
-/// the partial.)
+/// CR 509.1c + CR 805.10d (round-10 F1 witness): declining a block tax on a
+/// wide board advances even with requirements present when empty is the
+/// tax-free optimum. 14 printed 1/2 Storm Crows attack P2 with a Lure on
+/// the first Crow and Oppressive Rays on P3's lone Avatar of Hope (so only
+/// P3's blocks are taxed); P2 blocks the Lured Crow untaxed, committing
+/// directly with the reopen backup; P3 proposes the Avatar block and
+/// declines the {3}. No requirement is satisfiable tax-free, so the bounded
+/// max-zero proof grants the advance with O(pairs) work: P3 is re-prompted,
+/// P2's block stands, and P3's empty completes the block. At base the
+/// helper tripped the subset cap and rewound P2.
 #[test]
-fn wide_requirements_decline_trips_cap_and_reopens() {
+fn wide_lure_tax_decline_preserves_teammate_block() {
     let mut sc = team_board();
     let mut attacks = Vec::new();
     for index in 0..14 {
         let crow = sc
-            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 2, 2, STORM_CROW)
+            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 1, 2, STORM_CROW)
             .id();
         attacks.push((crow, AttackTarget::Player(P2)));
     }
@@ -6343,7 +6342,7 @@ fn wide_requirements_decline_trips_cap_and_reopens() {
         .with_subtypes(vec!["Aura"])
         .id();
     let p2_crow = sc
-        .add_creature_from_oracle(P2, "Storm Crow", 2, 2, STORM_CROW)
+        .add_creature_from_oracle(P2, "Storm Crow", 1, 2, STORM_CROW)
         .id();
     let avatar = sc
         .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
@@ -6367,6 +6366,335 @@ fn wide_requirements_decline_trips_cap_and_reopens() {
     // Untaxed: commits directly and takes the reopen backup, staging nothing.
     declare_blockers_as(&mut runner, P2, &[(p2_crow, attacks[0].0)])
         .expect("P2 blocks the Lured Crow");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the untaxed declaration stages no split"
+    );
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "the first declaration takes the reopen backup"
+    );
+    // Paired positive, pre-decline: P2's committed block is on the table.
+    assert_eq!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by,
+        vec![P2],
+        "P2's block commits before the decline"
+    );
+    assert_eq!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blocker_assignments
+            .get(&attacks[0].0),
+        Some(&vec![p2_crow]),
+        "the Lured Crow is blocked by P2's Crow before the decline"
+    );
+    declare_blockers_as(&mut runner, P3, &[(avatar, attacks[0].0)])
+        .expect("P3 proposes the Avatar block");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    perf_counters::reset();
+    let before = perf_counters::snapshot();
+    let decline_p3 = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    let after = perf_counters::snapshot();
+    // Counters first: at base the decline trips the cap and reopens, so the
+    // allocation asserts plus the advance asserts below are the red.
+    assert!(
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+            < 1000,
+        "the decline builds no subset table, built {}",
+        after.block_declaration_subset_choices_built
+            - before.block_declaration_subset_choices_built
+    );
+    assert_eq!(
+        after.block_completion_search_exhaustions - before.block_completion_search_exhaustions,
+        0,
+        "no bound trips: empty is the tax-free optimum"
+    );
+    // Advance, not reopen: P3 is re-prompted, P2's block stands, and the
+    // backup is intact for a later genuine strand.
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P3,
+            "the decline advances with P3 re-prompted, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P3 re-prompted, got {other:?}"),
+    }
+    assert_eq!(
+        runner
+            .state()
+            .combat
+            .as_ref()
+            .expect("combat state")
+            .blockers_declared_by,
+        vec![P2],
+        "nothing is rewound by the advance"
+    );
+    assert!(
+        runner.state().block_declaration_backup.is_some(),
+        "the backup survives the advance"
+    );
+    let declines = decline_p3
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CombatTaxDeclined { player, dropped }
+                    if *player == P3 && dropped == &vec![avatar]
+            )
+        })
+        .count();
+    assert_eq!(
+        declines, 1,
+        "the advance publishes one decline: {:?}",
+        decline_p3.events
+    );
+    // Finish: P3's explicit empty completes the combined block with only
+    // P2's block standing.
+    declare_blockers_as(&mut runner, P3, &[]).expect("P3's empty completes the block");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "blockers finish at a priority window, got {:?}",
+        runner.state().waiting_for
+    );
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert_eq!(
+        combat.blocker_assignments.get(&attacks[0].0),
+        Some(&vec![p2_crow]),
+        "only P2's block stands"
+    );
+}
+
+/// CR 509.1c + CR 805.10d (round-10 F1 staged witness): the staged-split
+/// decline intercept inherits the bounded max-zero proof through the shared
+/// helper. Attacking Archangel of Tithes (block tax {1}) plus 13 printed
+/// 1/2 Storm Crows attack P2 with a Lure on the first Crow and Oppressive
+/// Rays on P3's lone Avatar of Hope (so P3's blocks cost {4}); P2 blocks
+/// the Lured Crow and pays the {1}, staging the split; P3 proposes the
+/// Avatar block and declines the {4}. No requirement is satisfiable
+/// tax-free in the projected shadow, so the intercept advances without
+/// voiding: the split stays live, P3 is re-prompted, and P3's empty settles
+/// with P2's block intact. At base the intercept tripped the cap and voided
+/// the split.
+#[test]
+fn staged_wide_requirements_decline_advances_without_void() {
+    let mut sc = team_board();
+    let archangel = sc
+        .add_creature_from_oracle(P0, "Archangel of Tithes", 3, 5, ARCHANGEL_OF_TITHES)
+        .id();
+    let mut attacks = vec![(archangel, AttackTarget::Player(P2))];
+    for index in 0..13 {
+        let crow = sc
+            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 1, 2, STORM_CROW)
+            .id();
+        attacks.push((crow, AttackTarget::Player(P2)));
+    }
+    let lure = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let rays = sc
+        .add_enchantment_from_oracle(P0, "Oppressive Rays", OPPRESSIVE_RAYS)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_crow = sc
+        .add_creature_from_oracle(P2, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let p2_land = sc.add_basic_land(P2, ManaColor::Red);
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let p3_land = sc.add_basic_land(P3, ManaColor::Red);
+    let mut runner = sc.build();
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure, attacks[1].0, &mut Vec::new()),
+        "reach: Lure enchants the first Crow"
+    );
+    assert!(
+        attach_to_with_events(runner.state_mut(), rays, avatar, &mut Vec::new()),
+        "reach: Oppressive Rays enchants the Avatar"
+    );
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    // Taxed: P2's accept stages the split instead of committing.
+    declare_blockers_as(&mut runner, P2, &[(p2_crow, attacks[1].0)])
+        .expect("P2 blocks the Lured Crow");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P2),
+        other => panic!("expected P2's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P2,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P2 pays the {1}");
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "P2's accept stages the split"
+    );
+    declare_blockers_as(&mut runner, P3, &[(avatar, attacks[1].0)])
+        .expect("P3 proposes the Avatar block");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    let decline_p3 = game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: false },
+    )
+    .expect("P3 declines the tax");
+    // No allocation leg (S1): this test is behavioral-only. The staged
+    // decline apply runs `replay()` twice (the peek `project()` plus the
+    // post-push replay), and each replay re-validates P3's own taxed
+    // declaration, rebuilding P3's 2^14 universe — the measured
+    // built-delta is 32768 = 2 x 16384. That is pre-existing
+    // payment_transaction replay cost, and replay reduction is out of
+    // scope; the decline DECISION itself is allocation-clean, pinned by
+    // R1's `<1000` + 0-exhaustion legs on the replay-free path.
+    // No void: the staged split survives and P3 is re-prompted.
+    assert!(
+        runner.state().payment_transaction.is_some(),
+        "the advance keeps the staged split live"
+    );
+    match &runner.state().waiting_for {
+        WaitingFor::DeclareBlockers { player, .. } => assert_eq!(
+            *player,
+            P3,
+            "the decliner is re-prompted, got {:?}",
+            runner.state().waiting_for
+        ),
+        other => panic!("expected P3 re-prompted, got {other:?}"),
+    }
+    assert!(
+        !decline_p3
+            .events
+            .iter()
+            .any(|event| matches!(event, GameEvent::CombatTaxDeclined { .. })),
+        "the recorded decline stays staged until settle: {:?}",
+        decline_p3.events
+    );
+    // P3 finishes empty; the split settles with P2's block intact.
+    let finish = declare_blockers_as(&mut runner, P3, &[]).expect("P3 finishes empty");
+    let combat = runner.state().combat.as_ref().expect("combat state");
+    assert!(
+        combat
+            .blocker_assignments
+            .get(&attacks[1].0)
+            .is_some_and(|blockers| blockers == &vec![p2_crow]),
+        "P2's staged block lands at settle"
+    );
+    assert!(runner.state().objects[&p2_land].tapped, "P2 paid for real");
+    assert!(!runner.state().objects[&p3_land].tapped, "P3 never paid");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the finished split settles its descriptor"
+    );
+    let declines = finish
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GameEvent::CombatTaxDeclined { player, dropped }
+                    if *player == P3 && dropped == &vec![avatar]
+            )
+        })
+        .count();
+    assert_eq!(
+        declines, 1,
+        "the recorded decline publishes exactly once at settle: {:?}",
+        finish.events
+    );
+}
+
+/// CR 509.1c + CR 805.10d (round-9 F1 trip pin, round-10 rewrite): when the
+/// decliner is genuinely stranded on a wide board, the subset cap trips and
+/// the decline reopens instead of building the universe. 13 printed 1/2
+/// Storm Crows plus a Lured 2/1 Goblin Trailblazer (menace) attack P2, with
+/// Oppressive Rays on P3's lone Avatar of Hope (so only P3's blocks are
+/// taxed); P2 starts a menace partial on the Trailblazer untaxed,
+/// committing with the reopen backup (P3's 3 lands make the singleton
+/// (Avatar, Trailblazer) completion probe hit before the cap gate, granting
+/// the menace-floor deferral); P3 proposes the Avatar block and declines
+/// the {3}. Empty leaves the menace partial below its floor, so the fast
+/// path fails, the cap trips on the Avatar's 2^14 universe, the trip is
+/// counted, and P2 is re-prompted with nothing committed — rollback
+/// preserved with O(attackers) work.
+#[test]
+fn wide_requirements_decline_trips_cap_and_reopens() {
+    let mut sc = team_board();
+    let trailblazer = sc
+        .add_creature_from_oracle(P0, "Goblin Trailblazer", 2, 1, GOBLIN_TRAILBLAZER)
+        .id();
+    let mut attacks = vec![(trailblazer, AttackTarget::Player(P2))];
+    for index in 0..13 {
+        let crow = sc
+            .add_creature_from_oracle(P0, &format!("Storm Crow {index}"), 1, 2, STORM_CROW)
+            .id();
+        attacks.push((crow, AttackTarget::Player(P2)));
+    }
+    let lure = sc
+        .add_enchantment_from_oracle(P0, "Lure", LURE)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let rays = sc
+        .add_enchantment_from_oracle(P0, "Oppressive Rays", OPPRESSIVE_RAYS)
+        .with_subtypes(vec!["Aura"])
+        .id();
+    let p2_crow = sc
+        .add_creature_from_oracle(P2, "Storm Crow", 1, 2, STORM_CROW)
+        .id();
+    let avatar = sc
+        .add_creature_from_oracle(P3, "Avatar of Hope", 4, 9, AVATAR_OF_HOPE)
+        .id();
+    let mut p3_lands = Vec::new();
+    for _ in 0..3 {
+        p3_lands.push(sc.add_basic_land(P3, ManaColor::Red));
+    }
+    let mut runner = sc.build();
+    let mut setup_events = Vec::new();
+    assert!(
+        attach_to_with_events(runner.state_mut(), lure, attacks[0].0, &mut setup_events),
+        "reach: Lure enchants the Trailblazer"
+    );
+    assert!(
+        attach_to_with_events(runner.state_mut(), rays, avatar, &mut setup_events),
+        "reach: Oppressive Rays enchants the Avatar"
+    );
+    evaluate_layers(runner.state_mut());
+
+    drive_to_declare_attackers(&mut runner);
+    declare_attackers_as(&mut runner, P0, &attacks);
+    drive_to_declare_blockers(&mut runner);
+
+    // Untaxed menace partial: commits directly with the reopen backup,
+    // staging nothing — the menace floor defers to P3's Avatar (doc comment).
+    declare_blockers_as(&mut runner, P2, &[(p2_crow, attacks[0].0)])
+        .expect("P2 starts the menace partial");
     assert!(
         runner.state().payment_transaction.is_none(),
         "the untaxed declaration stages no split"
@@ -6459,21 +6787,43 @@ fn wide_requirements_decline_trips_cap_and_reopens() {
         "the reopen publishes one decline: {:?}",
         decline_p3.events
     );
-    // Recovery: P2 re-blocks the Lured Crow and P3's empty (nothing
-    // satisfiable tax-free) completes the combined block at priority.
+    // Recovery: P2 re-starts the menace partial and P3 pays the {3} through
+    // a staged split to settle — the taxed accept proves no tax-free
+    // completion existed, so the strand above was genuine.
     declare_blockers_as(&mut runner, P2, &[(p2_crow, attacks[0].0)])
-        .expect("P2 re-blocks after the reopen");
-    declare_blockers_as(&mut runner, P3, &[]).expect("P3's empty completes the block");
+        .expect("P2 re-starts the menace partial after the reopen");
+    declare_blockers_as(&mut runner, P3, &[(avatar, attacks[0].0)])
+        .expect("P3 proposes the completing Avatar block");
+    match &runner.state().waiting_for {
+        WaitingFor::CombatTaxPayment { player, .. } => assert_eq!(*player, P3),
+        other => panic!("expected P3's tax prompt, got {other:?}"),
+    }
+    game_engine::apply(
+        runner.state_mut(),
+        P3,
+        GameAction::PayCombatTax { accept: true },
+    )
+    .expect("P3 pays the {3}");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "blockers finish at a priority window, got {:?}",
         runner.state().waiting_for
     );
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "the staged split settles its descriptor"
+    );
+    assert!(
+        p3_lands
+            .iter()
+            .all(|land| runner.state().objects[land].tapped),
+        "P3 paid the {{3}} for real"
+    );
     let combat = runner.state().combat.as_ref().expect("combat state");
     assert_eq!(
         combat.blocker_assignments.get(&attacks[0].0),
-        Some(&vec![p2_crow]),
-        "only P2's re-declared block stands"
+        Some(&vec![p2_crow, avatar]),
+        "the Trailblazer settles blocked by both"
     );
 }
 
