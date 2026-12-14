@@ -943,6 +943,9 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
   );
 }
 
+/** How far a hover skirt reaches up under its face: the drop of a 12 degree tilt's bottom corner. */
+const HOVER_SKIRT_TUCK = "var(--hand-card-w) * 0.12";
+
 interface HandCardProps {
   objectId: number;
   cardName: string;
@@ -1260,7 +1263,7 @@ const HandCard = memo(function HandCard({
       })}
     >
       {lifted && skirt > 0 && (
-        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0" style={{ top: `calc(100% - ${HOVER_SKIRT_TUCK})`, height: `calc(${skirt}px + ${HOVER_SKIRT_TUCK})` }} />
       )}
       <CardCarrySurface carry={carry}>
       <motion.div
@@ -1508,7 +1511,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       }}
     >
       {lifted && skirt > 0 && (
-        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0 top-full" style={{ height: skirt }} />
+        <span aria-hidden data-hover-skirt="" className="absolute inset-x-0" style={{ top: `calc(100% - ${HOVER_SKIRT_TUCK})`, height: `calc(${skirt}px + ${HOVER_SKIRT_TUCK})` }} />
       )}
       <CardCarrySurface carry={carry}>
       <motion.div

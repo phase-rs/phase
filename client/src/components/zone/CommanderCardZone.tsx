@@ -279,7 +279,8 @@ function CommanderCard({
   return (
     <div
       ref={frameRef}
-      className={`relative ${gesture.phase !== "Idle" ? "z-10" : ""}`}
+      // A leader in hand stays above one still on its way home.
+      className={`relative ${castActive ? "z-20" : gesture.phase !== "Idle" ? "z-10" : ""}`}
       style={{ width: "var(--card-w)", height: "var(--card-h)" }}
       data-commander-cast-frame={commander.id}
       data-command-card-carried={gesture.phase !== "Idle" || undefined}

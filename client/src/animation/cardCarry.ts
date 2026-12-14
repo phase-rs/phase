@@ -31,10 +31,14 @@ interface CarrySession {
 
 export interface CardCarry {
   enabled: boolean;
+  /** The animation speed setting, as a multiple of each duration. */
+  speed: number;
   begin: (target: Element | Anchor | null) => void;
   sample: (offset: Point, pointer?: Point) => void;
   holdForReturn: () => void;
   release: () => void;
+  /** Drops the carry at once, for a carried face that is no longer drawn. */
+  reset: () => void;
   transform: MotionValue<string>;
   shadowX: MotionValue<number>;
   shadowY: MotionValue<number>;
@@ -227,7 +231,6 @@ export function useCardCarry(
     });
   }, [holdForReturn, lift, roll, settle, straightening, tiltX, tiltY]);
 
-  /** Drops the carry at once, for a carried face that is no longer drawn. */
   const reset = useCallback(() => {
     session.current = null;
     cancelFrame(updatePointer);
