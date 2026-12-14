@@ -122083,7 +122083,7 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
 /// CR 608.2c + CR 111.1 + CR 701.7a: "each other Wizard token you control"
 /// immediately after token creation must rewrite `FilterProp::Another` into
 /// `FilterProp::DistinctFrom { reference: TargetFilter::LastCreated }`.
-/// Sentence 2 ("last turn" noncombat damage upkeep trigger) is deferred to Phase 2.
+/// Sentence 2 ("last turn" noncombat damage upkeep trigger) is asserted in `oracle_trigger_tests.rs` (`command_the_stage_full_card_shape_and_graveyard_upkeep_trigger`).
 #[test]
 fn command_the_stage_sentence_1_shape() {
     let parsed = parse_oracle_text(
