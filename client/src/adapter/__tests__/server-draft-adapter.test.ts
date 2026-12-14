@@ -2,7 +2,7 @@ import "fake-indexeddb/auto";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { clear as idbClear, get as idbGet, set as idbSet } from "idb-keyval";
+import { clear as idbClear, createStore, get as idbGet, set as idbSet } from "idb-keyval";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { SETUP_CONFIRMATION_TIMEOUT_MS } from "../../services/setupConfirmation";
@@ -44,7 +44,6 @@ import type * as Scryfall from "../../services/scryfall";
 import { getDraftStore, type PendingNativeDraftCommand } from "../../services/draftPersistence";
 import type * as DraftPersistence from "../../services/draftPersistence";
 import {
-  clearFullTerminalDelivery,
   commitFullTerminalDelivery,
   isValidFinalView,
   loadFullTerminalDelivery,
@@ -11573,17 +11572,17 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
 describe("ServerDraftAdapter — a native match's terminal delivery and concession", () => {
   const MATCH_TOKEN = "full-seat-token";
   const NEXT_KEY = { game_code: "GAME02", generation: 1 };
-  /** The adapter's endpoint, and the records it retains its two matches' deliveries under there. */
+  /** The adapter's endpoint, and the records it retains its two matches' deliveries under there for this seat. */
   const ENDPOINT = "ws://localhost:9374/ws";
-  const TERMINAL_RECORD_KEY = 'phase-full-terminal-endpoint:["ws://localhost:9374/ws","GAME01",7]';
-  const NEXT_RECORD_KEY = 'phase-full-terminal-endpoint:["ws://localhost:9374/ws","GAME02",1]';
+  const SEAT = { endpoint: ENDPOINT, playerToken: MATCH_TOKEN };
+  const TERMINAL_RECORD_KEY = 'phase-full-terminal-recipient:["ws://localhost:9374/ws","full-seat-token","GAME01",7]';
+  const NEXT_RECORD_KEY = 'phase-full-terminal-recipient:["ws://localhost:9374/ws","full-seat-token","GAME02",1]';
   let adapter: ServerDraftAdapter;
   let ws: MockWebSocket;
   let events: ServerDraftAdapterEvent[];
 
   beforeEach(async () => {
-    await clearFullTerminalDelivery(ENDPOINT, FULL_KEY);
-    await clearFullTerminalDelivery(ENDPOINT, NEXT_KEY);
+    await idbClear(createStore("phase-full-terminal", "phase-full-terminal"));
     MockWebSocket.last = null;
     adapter = new ServerDraftAdapter(ENDPOINT, { stateCodecSessionProvider: null });
     const creating = adapter.createDraft({
@@ -11743,9 +11742,10 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
     receive(ws, "TerminalResult", { delivery: delivery() });
     await vi.waitFor(() => expect(MockWebSocket.last).not.toBe(ws));
     // The acknowledgement's socket opens only once the delivery is retained.
-    await expect(loadFullTerminalDelivery(ENDPOINT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
-    // It is retained for this endpoint only.
-    await expect(loadFullTerminalDelivery("ws://other.example/ws", FULL_KEY)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery(SEAT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
+    // It is retained for this seat's Full token at this endpoint only.
+    await expect(loadFullTerminalDelivery({ endpoint: ENDPOINT, playerToken: "another-seat-token" }, FULL_KEY)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery({ endpoint: "ws://other.example/ws", playerToken: MATCH_TOKEN }, FULL_KEY)).resolves.toBeNull();
     const { socket, request } = await terminalRequest(ws, "AckTerminalDelivery");
     expect(request.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
 
@@ -11755,7 +11755,7 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
   });
 
   it("acknowledges nothing it could not retain", async () => {
-    await commitFullTerminalDelivery(ENDPOINT, {
+    await commitFullTerminalDelivery(SEAT, {
       key: FULL_KEY, terminalRevision: 2, deliveryId: "del-other", credential: "cred-other",
       display: { winner: 0, reason: "earlier" },
     });
@@ -11775,6 +11775,28 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
     await drainArt();
     expect(MockWebSocket.last).toBe(ws);
     expect(acknowledged()).toEqual([]);
+  });
+
+  it("retains and acknowledges its own delivery beside another seat's under the same key", async () => {
+    const anotherSeat = { endpoint: ENDPOINT, playerToken: "another-seat-token" };
+    const theirs = {
+      key: FULL_KEY, terminalRevision: 3, deliveryId: "del-other", credential: "cred-other",
+      display: { winner: 1, reason: "Match conceded" },
+    };
+    expect(await commitFullTerminalDelivery(anotherSeat, theirs)).toBe(true);
+    announce();
+    start();
+    receive(ws, "TerminalResult", { delivery: delivery() });
+    expect(ended()).toHaveLength(1);
+
+    const { socket, request } = await terminalRequest(ws, "AckTerminalDelivery");
+    expect(request.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
+    expect(acknowledged()).toEqual([]);
+    await answerAcknowledgement(socket, "del-1");
+    expect(acknowledged()).toEqual([{ type: "terminalAcknowledged", fullKey: FULL_KEY }]);
+    // The other seat's record stays, for that seat only.
+    await expect(loadFullTerminalDelivery(anotherSeat, FULL_KEY)).resolves.toEqual(theirs);
+    await expect(loadFullTerminalDelivery(SEAT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1" });
   });
 
   it("holds the attached match's Full credential only for that match", () => {

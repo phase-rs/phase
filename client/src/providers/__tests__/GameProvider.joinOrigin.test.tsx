@@ -1,7 +1,7 @@
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getSharedAdapter } from "../../adapter/wasm-adapter";
-import type { FullTerminalDelivery } from "../../services/fullTerminalResult";
+import type { FullTerminalDelivery, FullTerminalRecipient } from "../../services/fullTerminalResult";
 import { gameStateFactory } from "../../test/factories/gameStateFactory";
 
 /**
@@ -94,7 +94,7 @@ const {
     loadFullTerminalDelivery: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
     multiplayerState,
     readFullTerminalResult: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
-    replaceFullTerminalDelivery: vi.fn(async (_endpoint: string, _delivery: FullTerminalDelivery) => true),
+    replaceFullTerminalDelivery: vi.fn(async (_recipient: FullTerminalRecipient, _delivery: FullTerminalDelivery) => true),
     tryReconnect,
     useGameStore,
     WebSocketAdapter,
@@ -409,7 +409,10 @@ describe("GameProvider join origin", () => {
         expect.objectContaining({ type: "terminalDelivery" }),
       );
     });
-    expect(commitFullTerminalDelivery).toHaveBeenCalledWith("wss://session.example/ws", expect.objectContaining({ finalView }));
+    expect(commitFullTerminalDelivery).toHaveBeenCalledWith(
+      { endpoint: "wss://session.example/ws", playerToken: "tok" },
+      expect.objectContaining({ finalView }),
+    );
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledOnce();
     expect(commitFullTerminalDelivery.mock.invocationCallOrder[0])
       .toBeLessThan(acknowledgeFullTerminalDelivery.mock.invocationCallOrder[0]);
@@ -443,7 +446,7 @@ describe("GameProvider join origin", () => {
     });
     loadFullTerminalDelivery.mockResolvedValue(localDelivery);
     readFullTerminalResult.mockResolvedValue(refreshed);
-    replaceFullTerminalDelivery.mockImplementation(async (_endpoint, replacement) => {
+    replaceFullTerminalDelivery.mockImplementation(async (_recipient, replacement) => {
       // Model the real persistence helper: a matching terminal authority keeps
       // its already durable view when an acknowledged server read omits it.
       locallyStored = replacement.finalView === undefined
@@ -471,7 +474,7 @@ describe("GameProvider join origin", () => {
     expect(locallyStored.finalView).toEqual(localFinalView);
     expect(locallyStored.terminalRevision).toBe(9);
     expect(replaceFullTerminalDelivery).toHaveBeenCalledWith(
-      "wss://session.example/ws",
+      { endpoint: "wss://session.example/ws", playerToken: "tok" },
       expect.objectContaining({ deliveryId: "d1", credential: "c1" }),
     );
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledWith(

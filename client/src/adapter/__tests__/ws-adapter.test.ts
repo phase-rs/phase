@@ -1444,7 +1444,10 @@ describe("WebSocketAdapter", () => {
         type: "TerminalResult",
         data: { delivery: nativeDelivery },
       }));
-      expect(terminalStore.commit).toHaveBeenCalledWith("native-engine", nativeDelivery);
+      expect(terminalStore.commit).toHaveBeenCalledWith(
+        { endpoint: "native-engine", playerToken: "native-token" },
+        nativeDelivery,
+      );
 
       // The bridge fails while the delivery is still being persisted.
       nativeSocket.dispatchSynthetic("error");
@@ -1545,7 +1548,10 @@ describe("WebSocketAdapter", () => {
       }));
 
       await vi.waitFor(() => {
-        expect(terminalStore.commit).toHaveBeenCalledWith("native-engine", delivery);
+        expect(terminalStore.commit).toHaveBeenCalledWith(
+          { endpoint: "native-engine", playerToken: "native-token" },
+          delivery,
+        );
         expect(events).toContainEqual({ type: "terminalDelivery", delivery });
       });
       expect(events.map((event) => event.type)).not.toContain("terminalUnavailable");
@@ -1594,7 +1600,10 @@ describe("WebSocketAdapter", () => {
       }));
 
       await vi.waitFor(() => {
-        expect(terminalStore.commit).toHaveBeenCalledWith("native-engine", delivery);
+        expect(terminalStore.commit).toHaveBeenCalledWith(
+          { endpoint: "native-engine", playerToken: "native-token" },
+          delivery,
+        );
         expect(events).toContainEqual({ type: "terminalDelivery", delivery });
       });
       expect(events.map((event) => event.type)).not.toContain("terminalUnavailable");

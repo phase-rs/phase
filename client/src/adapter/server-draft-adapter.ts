@@ -49,7 +49,11 @@ import {
   type NativeDraftCommandSeat,
   type NativeDraftMatchCredential,
 } from "../services/draftPersistence";
-import { commitFullTerminalDelivery, isValidFullTerminalDelivery } from "../services/fullTerminalResult";
+import {
+  commitFullTerminalDelivery,
+  isValidFullTerminalDelivery,
+  type FullTerminalRecipient,
+} from "../services/fullTerminalResult";
 import { sameFullSessionKey } from "../services/fullSessionKey";
 import type {
   DraftDeckCopySelection,
@@ -3267,12 +3271,15 @@ export class ServerDraftAdapter implements EngineAdapter {
         // so the live game keeps its submissions and its connection-loss path.
         if (!isValidFullTerminalDelivery(delivery) || this.acceptedFullKey === null
           || !sameFullSessionKey(this.acceptedFullKey, delivery.key)) break;
+        // The recipient is read before the ending clears the accepted match's token.
+        const recipient: FullTerminalRecipient = { endpoint: this.serverUrl, playerToken: this.acceptedMatchToken ?? "" };
         // The ending is claimed at admission, before any await.
         this.endMatchGame(delivery.display.winner, delivery.display.reason, delivery.finalView, sourceSocket);
-        // The delivery is retained before it is acknowledged: the server keeps
-        // it until then, and the seat's match credential can retrieve it again.
+        // The delivery is retained for this seat's Full token before it is
+        // acknowledged: the server keeps it until then, and the seat's match
+        // credential can retrieve it again.
         void (async () => {
-          if (!(await commitFullTerminalDelivery(this.serverUrl, delivery))) return;
+          if (!(await commitFullTerminalDelivery(recipient, delivery))) return;
           if (await acknowledgeFullTerminalDelivery(this.serverUrl, delivery.deliveryId, delivery.credential)) {
             this.emit({ type: "terminalAcknowledged", fullKey: delivery.key });
           }

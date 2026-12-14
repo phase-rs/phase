@@ -20,8 +20,9 @@ import {
   commitFullTerminalDelivery,
   loadFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "../../services/fullTerminalResult";
-import { recoverFullTerminal } from "../../services/fullTerminalRecovery";
+import { recoverFullTerminal, type FullTerminalRecoveryOwner } from "../../services/fullTerminalRecovery";
 import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 
 // Real Provider, ordinary WebSocketAdapter over the native-engine factory,
@@ -181,6 +182,35 @@ async function reopen() {
   return { ...mounted, after };
 }
 
+/** This session's recipient at the local engine: its own player token. */
+const ownRecipient = (): FullTerminalRecipient => ({ endpoint: ENGINE, playerToken: session.playerToken });
+
+const noOwner: FullTerminalRecoveryOwner = {
+  isCancelled: () => false,
+  emit: () => {},
+  unreadableMessage: "",
+  retainTerminalRoute: () => {},
+  releaseTerminalRoute: () => {},
+};
+const UNREADABLE = { type: "terminalUnavailable", message: "Retained terminal delivery could not be read" };
+
+/** Whether any of `list` carries `credential`. */
+const carrying = (list: Request[], credential: string) => list.some((request) => JSON.stringify(request).includes(credential));
+
+/** The terminal bootstrap this session's own pointer sends: its key and its player token. */
+const ownBootstrap = () => ({
+  type: "BootstrapTerminalDelivery",
+  data: { request: { key: session.fullKey, playerToken: "pre-terminal-token", requestId: expect.any(String) } },
+});
+
+/** Whichever comes first once reopened: its first request other than the handshake, or a published unreadable result. */
+async function firstRequestOrUnreadable(reopened: Awaited<ReturnType<typeof reopen>>): Promise<void> {
+  await waitFor(() => expect(
+    reopened.after().length > 0
+      || reopened.events.mock.calls.some(([event]) => event.type === "terminalUnavailable"),
+  ).toBe(true));
+}
+
 describe("native solo terminal recovery across real persistence and reopen", () => {
   it("recovers the server's result on reopen after the local commit failed", async () => {
     const { live, events, unmount } = await resumeLiveGame();
@@ -207,7 +237,7 @@ describe("native solo terminal recovery across real persistence and reopen", () 
       type: "BootstrapTerminalDelivery",
       data: { request: { key: session.fullKey, playerToken: session.playerToken, requestId: expect.any(String) } },
     });
-    expect(await loadFullTerminalDelivery(ENGINE, delivery.key)).toEqual(delivery);
+    expect(await loadFullTerminalDelivery(ownRecipient(), delivery.key)).toEqual(delivery);
     expect(controller.mock.calls.length).toBe(controllers);
   });
 
@@ -334,14 +364,16 @@ describe("native solo terminal recovery across real persistence and reopen", () 
 
     const { live, unmount } = await resumeLiveGame();
     await act(async () => { live.receive({ type: "TerminalResult", data: { delivery } }); });
-    expect(vi.mocked(idb.set)).toHaveBeenCalledWith(expect.anything(), { endpoint: ENGINE, delivery }, expect.anything());
+    expect(vi.mocked(idb.set)).toHaveBeenCalledWith(
+      expect.anything(), { endpoint: ENGINE, recipient: session.playerToken, delivery }, expect.anything(),
+    );
     unmount();
     expect(pointer()?.nativeSession).toEqual(session);
     expect(menuConsumer.result.current.resumables.match?.id).toBe(GAME_ID);
 
     await act(async () => { releaseRetention(); });
     await waitFor(() => expect(requests.map(({ type }) => type)).toContain("AckTerminalDelivery"));
-    expect(await loadFullTerminalDelivery(ENGINE, delivery.key)).toEqual(delivery);
+    expect(await loadFullTerminalDelivery(ownRecipient(), delivery.key)).toEqual(delivery);
     expect(pointer()?.nativeSession).toEqual({ ...session, terminalOnly: true });
 
     await waitFor(() => expect(menuConsumer.result.current.resumables.retainedResult?.id).toBe(GAME_ID));
@@ -416,8 +448,8 @@ describe("native solo terminal recovery across real persistence and reopen", () 
       }));
       expect(reopened.after()).toEqual(["BootstrapTerminalDelivery"]);
       expect(reopened.events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "terminalDelivery" }));
-      expect(await loadFullTerminalDelivery(ENGINE, bootstrap.key)).toBeNull();
-      expect(await loadFullTerminalDelivery(ENGINE, delivery.key)).toBeNull();
+      expect(await loadFullTerminalDelivery(ownRecipient(), bootstrap.key)).toBeNull();
+      expect(await loadFullTerminalDelivery(ownRecipient(), delivery.key)).toBeNull();
       expect(pointer()).toEqual({ id: GAME_ID, mode: "ai", difficulty: "Medium", nativeSession: session });
       expect(controller.mock.calls.length).toBe(controllers);
     });
@@ -427,7 +459,7 @@ describe("native solo terminal recovery across real persistence and reopen", () 
       ["another delivery", { deliveryId: "foreign-delivery" }],
     ])("keeps the retained result and pointer when the read returns %s", async (_case, changed) => {
       const retained = delivery;
-      await commitFullTerminalDelivery(ENGINE, retained);
+      await commitFullTerminalDelivery(ownRecipient(), retained);
       saveActiveGame(terminalPointer());
       delivery = { ...retained, ...changed, display: { winner: 1, reason: "Another game's result" } };
       const reopened = await reopen();
@@ -442,13 +474,13 @@ describe("native solo terminal recovery across real persistence and reopen", () 
         .map(([event]) => event)
         .filter((event) => event.type === "terminalDelivery");
       expect(published).toEqual([{ type: "terminalDelivery", delivery: { ...retained, finalView: undefined } }]);
-      expect(await loadFullTerminalDelivery(ENGINE, session.fullKey)).toEqual(retained);
+      expect(await loadFullTerminalDelivery(ownRecipient(), session.fullKey)).toEqual(retained);
       expect(pointer()).toEqual(terminalPointer());
     });
 
     it("keeps the recovery pointer when the server acknowledges a different delivery", async () => {
       ackOutcome = "pending";
-      await commitFullTerminalDelivery(ENGINE, delivery);
+      await commitFullTerminalDelivery(ownRecipient(), delivery);
       saveActiveGame(terminalPointer());
 
       const reopened = await reopen();
@@ -499,6 +531,91 @@ describe("native solo terminal recovery across real persistence and reopen", () 
       data: { request: { key: session.fullKey, playerToken: session.playerToken, requestId: expect.any(String) } },
     });
     expect(carrying(requests.slice(snapshot))).toBe(false);
-    expect(await loadFullTerminalDelivery(online, session.fullKey)).toEqual(foreign);
+    expect(await loadFullTerminalDelivery({ endpoint: online, playerToken: "online-token" }, session.fullKey)).toEqual(foreign);
+  });
+
+  it("a result another seat retained under the local engine and key is never sent", async () => {
+    // In the past: another recipient's recovery retained its delivery under the local engine and this session's key.
+    const foreign: FullTerminalDelivery = { ...delivery, deliveryId: "foreign-delivery", credential: "foreign-credential" };
+    bootstrap = foreign;
+    await recoverFullTerminal({
+      serverUrl: ENGINE, fullKey: session.fullKey, playerToken: "other-token", terminalOnly: false,
+      socketFactory: () => new BridgeSocket() as unknown as PhaseSocketTransport,
+    }, noOwner);
+    await waitFor(() => expect(requests.map(({ type }) => type)).toContain("AckTerminalDelivery"));
+    // Reach: the other recipient was sent its own credential.
+    expect(carrying(requests, "foreign-credential")).toBe(true);
+    const snapshot = requests.length;
+    bootstrap = delivery;
+
+    const reopened = await reopen();
+    await firstRequestOrUnreadable(reopened);
+    expect(carrying(requests.slice(snapshot), "foreign-credential")).toBe(false);
+
+    // Reach: this seat asks with its own token, then shows and acknowledges its own result.
+    expect(reopened.after()[0]).toBe("BootstrapTerminalDelivery");
+    expect(requests.slice(snapshot)).toContainEqual(ownBootstrap());
+    await waitFor(() => expect(reopened.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
+    await waitFor(() => expect(pointer()).toBeNull());
+    expect(requests.slice(snapshot)).toContainEqual({
+      type: "AckTerminalDelivery", data: { delivery_id: delivery.deliveryId, credential: delivery.credential },
+    });
+    expect(carrying(requests.slice(snapshot), "foreign-credential")).toBe(false);
+    expect(await loadFullTerminalDelivery({ endpoint: ENGINE, playerToken: "other-token" }, session.fullKey)).toEqual(foreign);
+  });
+
+  describe("a terminal-only save this browser holds no result for", () => {
+    const terminalPointer = (): ActiveGameMeta => ({
+      id: GAME_ID, mode: "ai", difficulty: "Medium", nativeSession: { ...session, terminalOnly: true },
+    });
+
+    it.each(["none", "one saved without its server", "one saved without its recipient"] as const)(
+      "asks the local engine with its own token and shows the result it holds (older record: %s)",
+      async (older) => {
+        // In the past: an earlier build retained this seat's result under a name this build never reads.
+        const actualIdb = await vi.importActual<typeof import("idb-keyval")>("idb-keyval");
+        const store = actualIdb.createStore("phase-full-terminal", "phase-full-terminal");
+        const { game_code: code, generation } = session.fullKey;
+        const oldDelivery: FullTerminalDelivery = { ...delivery, deliveryId: "old-delivery", credential: "old-credential" };
+        const record: [string, unknown] | null = older === "one saved without its server"
+          ? [`phase-full-terminal:${code}:${generation}`, oldDelivery]
+          : older === "one saved without its recipient"
+            ? [`phase-full-terminal-endpoint:${JSON.stringify([ENGINE, code, generation])}`, { endpoint: ENGINE, delivery: oldDelivery }]
+            : null;
+        if (record) await actualIdb.set(record[0], record[1], store);
+        bootstrap = delivery;
+        saveActiveGame(terminalPointer());
+        const controllers = controller.mock.calls.length;
+
+        const reopened = await reopen();
+        await firstRequestOrUnreadable(reopened);
+        expect(carrying(requests, "old-credential")).toBe(false);
+        expect(reopened.after()[0]).toBe("BootstrapTerminalDelivery");
+
+        // Reach: the engine's result is shown and acknowledged, and the save released after it.
+        expect(requests).toContainEqual(ownBootstrap());
+        await waitFor(() => expect(reopened.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
+        await waitFor(() => expect(pointer()).toBeNull());
+        expect(reopened.after()).toEqual(["BootstrapTerminalDelivery", "AckTerminalDelivery"]);
+        expect(requests[requests.length - 1]).toEqual({
+          type: "AckTerminalDelivery", data: { delivery_id: delivery.deliveryId, credential: delivery.credential },
+        });
+        expect(carrying(requests, "old-credential")).toBe(false);
+        expect(controller.mock.calls.length).toBe(controllers);
+        if (record) expect(await actualIdb.get(record[0], store)).toEqual(record[1]);
+      },
+    );
+
+    it("an empty answer opens no gameplay connection and shows that the result can't be read", async () => {
+      saveActiveGame(terminalPointer());
+      const controllers = controller.mock.calls.length;
+
+      const reopened = await reopen();
+      await waitFor(() => expect(reopened.events).toHaveBeenCalledWith(UNREADABLE));
+      expect(reopened.after()).toEqual(["BootstrapTerminalDelivery"]);
+      expect(requests).toContainEqual(ownBootstrap());
+      expect(controller.mock.calls.length).toBe(controllers);
+      expect(pointer()).toEqual(terminalPointer());
+    });
   });
 });

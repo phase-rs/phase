@@ -20,13 +20,21 @@ export interface FullTerminalDelivery {
   finalView?: GameState;
 }
 
+/** Who a retained delivery is for: the endpoint that issued it and the seat's Full player token, as given. */
+export interface FullTerminalRecipient {
+  readonly endpoint: string;
+  readonly playerToken: string;
+}
+
 /**
- * Every retained delivery is bound to the endpoint that issued it: its record
- * is named by that endpoint and the delivery's key, and its stored value names
- * the endpoint beside the delivery. A record stored without an endpoint lives
- * under another name, which no operation here reads, writes or deletes.
+ * Every retained delivery is bound to its recipient: the endpoint that issued
+ * it and the seat's Full player token. Its record is named by that endpoint's
+ * stored form, that token and the delivery's key, and its stored value names
+ * both beside the delivery. Records stored in either earlier form (without an
+ * endpoint, or with an endpoint but no recipient) live under other names,
+ * which no operation here reads, writes, migrates or deletes.
  */
-const FULL_TERMINAL_BOUND_PREFIX = "phase-full-terminal-endpoint:";
+const FULL_TERMINAL_RECIPIENT_PREFIX = "phase-full-terminal-recipient:";
 let terminalStore: ReturnType<typeof createStore> | undefined;
 
 function getTerminalStore(): ReturnType<typeof createStore> {
@@ -36,9 +44,10 @@ function getTerminalStore(): ReturnType<typeof createStore> {
   return terminalStore;
 }
 
-/** A retained delivery and the stored form of the endpoint that issued it. */
+/** A retained delivery, the stored form of the endpoint that issued it, and its recipient's token. */
 interface BoundTerminalRecord {
   endpoint: string;
+  recipient: string;
   delivery: FullTerminalDelivery;
 }
 
@@ -53,23 +62,35 @@ function issuerOf(address: string): string | null {
   return parseWebSocketUrl(address)?.href ?? address;
 }
 
-/** The record name of one endpoint's delivery for one key; distinct pairs never share a name. */
-function recordName(issuer: string, key: FullTerminalDelivery["key"]): string {
-  return FULL_TERMINAL_BOUND_PREFIX + JSON.stringify([issuer, key.game_code, key.generation]);
+/** The stored forms a recipient binds under; null when its endpoint or its token is empty, which binds nothing. */
+function boundRecipientOf(recipient: FullTerminalRecipient): { issuer: string; token: string } | null {
+  const issuer = issuerOf(recipient.endpoint);
+  if (issuer === null || recipient.playerToken === "") return null;
+  return { issuer, token: recipient.playerToken };
+}
+
+/** The record name of one recipient's delivery for one key; distinct tuples never share a name. */
+function recordName(
+  bound: { issuer: string; token: string },
+  key: FullTerminalDelivery["key"],
+): string {
+  return FULL_TERMINAL_RECIPIENT_PREFIX
+    + JSON.stringify([bound.issuer, bound.token, key.game_code, key.generation]);
 }
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Whether a stored value is a valid delivery bound to `issuer` under `key`. */
+/** Whether a stored value is a valid delivery bound to `bound`'s endpoint and recipient under `key`. */
 function isBoundRecordOf(
   value: unknown,
-  issuer: string,
+  bound: { issuer: string; token: string },
   key: FullTerminalDelivery["key"],
 ): value is BoundTerminalRecord {
   return isObjectRecord(value)
-    && value.endpoint === issuer
+    && value.endpoint === bound.issuer
+    && value.recipient === bound.token
     && isValidFullTerminalDelivery(value.delivery)
     && value.delivery.key.game_code === key.game_code
     && value.delivery.key.generation === key.generation;
@@ -228,28 +249,28 @@ export function isValidFullTerminalDelivery(value: unknown): value is FullTermin
 }
 
 /**
- * Commits a delivery, bound to the endpoint it came over, before normal
- * websocket session state is cleared. Equal deliveries are idempotent; a
- * different terminal for the same endpoint and key must use the explicit
- * replacement operation below. Another endpoint's delivery under the same key
- * is a separate record, which this neither reads nor replaces. An empty
- * endpoint retains nothing.
+ * Commits a delivery, bound to the endpoint it came over and to its recipient,
+ * before normal websocket session state is cleared. Equal deliveries are
+ * idempotent; a different terminal for the same endpoint, recipient and key
+ * must use the explicit replacement operation below. Another endpoint's or
+ * another recipient's delivery under the same key is a separate record, which
+ * this neither reads nor replaces. An empty endpoint or token retains nothing.
  */
 export async function commitFullTerminalDelivery(
-  endpoint: string,
+  recipient: FullTerminalRecipient,
   delivery: FullTerminalDelivery,
 ): Promise<boolean> {
-  const issuer = issuerOf(endpoint);
-  if (issuer === null || !isValidFullTerminalDelivery(delivery)) return false;
-  const name = recordName(issuer, delivery.key);
+  const bound = boundRecipientOf(recipient);
+  if (bound === null || !isValidFullTerminalDelivery(delivery)) return false;
+  const name = recordName(bound, delivery.key);
   try {
     const existing = await get<unknown>(name, getTerminalStore());
     if (existing) {
-      return isBoundRecordOf(existing, issuer, delivery.key)
+      return isBoundRecordOf(existing, bound, delivery.key)
         && existing.delivery.deliveryId === delivery.deliveryId
         && existing.delivery.credential === delivery.credential;
     }
-    const record: BoundTerminalRecord = { endpoint: issuer, delivery };
+    const record: BoundTerminalRecord = { endpoint: bound.issuer, recipient: bound.token, delivery };
     await set(name, record, getTerminalStore());
     return true;
   } catch {
@@ -258,45 +279,46 @@ export async function commitFullTerminalDelivery(
 }
 
 /**
- * The delivery retained for `key` from `endpoint`, the endpoint the caller
- * will send its credential to. A delivery another endpoint issued, or one
- * stored without an endpoint, is never returned.
+ * The delivery retained for `key` from `recipient.endpoint`, the endpoint the
+ * caller will send its credential to, for `recipient.playerToken`, the seat
+ * the caller asks for. A delivery another endpoint issued or another
+ * recipient received, or one stored in an earlier form, is never returned.
  */
 export async function loadFullTerminalDelivery(
-  endpoint: string,
+  recipient: FullTerminalRecipient,
   key: FullTerminalDelivery["key"],
 ): Promise<FullTerminalDelivery | null> {
-  const issuer = issuerOf(endpoint);
-  if (issuer === null) return null;
+  const bound = boundRecipientOf(recipient);
+  if (bound === null) return null;
   try {
-    const stored = await get<unknown>(recordName(issuer, key), getTerminalStore());
-    return isBoundRecordOf(stored, issuer, key) ? stored.delivery : null;
+    const stored = await get<unknown>(recordName(bound, key), getTerminalStore());
+    return isBoundRecordOf(stored, bound, key) ? stored.delivery : null;
   } catch {
     return null;
   }
 }
 
 /**
- * Replaces a stale cached delivery from `endpoint` only after that endpoint
- * has issued a newer tuple.
+ * Replaces a stale cached delivery bound to `recipient` only after its
+ * endpoint has issued a newer tuple.
  */
 export async function replaceFullTerminalDelivery(
-  endpoint: string,
+  recipient: FullTerminalRecipient,
   delivery: FullTerminalDelivery,
 ): Promise<boolean> {
-  const issuer = issuerOf(endpoint);
-  if (issuer === null || !isValidFullTerminalDelivery(delivery)) return false;
+  const bound = boundRecipientOf(recipient);
+  if (bound === null || !isValidFullTerminalDelivery(delivery)) return false;
   try {
-    const name = recordName(issuer, delivery.key);
+    const name = recordName(bound, delivery.key);
     const stored = await get<unknown>(name, getTerminalStore());
-    const existing = isBoundRecordOf(stored, issuer, delivery.key) ? stored.delivery : undefined;
+    const existing = isBoundRecordOf(stored, bound, delivery.key) ? stored.delivery : undefined;
     const retainsSameAuthority = existing?.deliveryId === delivery.deliveryId
       && existing.credential === delivery.credential;
     const replacement = delivery.finalView === undefined && retainsSameAuthority
       && existing.finalView !== undefined
       ? { ...delivery, finalView: existing.finalView }
       : delivery;
-    const record: BoundTerminalRecord = { endpoint: issuer, delivery: replacement };
+    const record: BoundTerminalRecord = { endpoint: bound.issuer, recipient: bound.token, delivery: replacement };
     await set(name, record, getTerminalStore());
     return true;
   } catch {
@@ -304,15 +326,18 @@ export async function replaceFullTerminalDelivery(
   }
 }
 
-/** Removes `endpoint`'s delivery for `key`; no other endpoint's record, and none stored without one. */
+/**
+ * Removes the delivery for `key` bound to `recipient`; no other endpoint's or
+ * recipient's record, and none stored in an earlier form.
+ */
 export async function clearFullTerminalDelivery(
-  endpoint: string,
+  recipient: FullTerminalRecipient,
   key: FullTerminalDelivery["key"],
 ): Promise<void> {
-  const issuer = issuerOf(endpoint);
-  if (issuer === null) return;
+  const bound = boundRecipientOf(recipient);
+  if (bound === null) return;
   try {
-    await del(recordName(issuer, key), getTerminalStore());
+    await del(recordName(bound, key), getTerminalStore());
   } catch {
     // A terminal result is durable best-effort browser state. Server delivery
     // remains the authority and can be re-read with its credential.

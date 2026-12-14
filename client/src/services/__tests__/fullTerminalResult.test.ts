@@ -18,6 +18,7 @@ import {
   loadFullTerminalDelivery,
   replaceFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "../fullTerminalResult";
 import { p2pFinalStateCommitment } from "../p2pTerminalResult";
 import type { GameState, StackEntry } from "../../adapter/types";
@@ -45,10 +46,11 @@ const delivery: FullTerminalDelivery = {
   finalView,
 };
 
-/** The endpoint the rows below retain `delivery` from, and the record it is bound to there. */
+/** The endpoint and recipient the rows below retain `delivery` for, and the record it is bound to there. */
 const ENDPOINT = "wss://native.example/ws";
-const BOUND_NAME = 'phase-full-terminal-endpoint:["wss://native.example/ws","TERM01",3]';
-const bound = (value: FullTerminalDelivery) => ({ endpoint: ENDPOINT, delivery: value });
+const RECIPIENT: FullTerminalRecipient = { endpoint: ENDPOINT, playerToken: "token-a" };
+const BOUND_NAME = 'phase-full-terminal-recipient:["wss://native.example/ws","token-a","TERM01",3]';
+const bound = (value: FullTerminalDelivery) => ({ endpoint: ENDPOINT, recipient: "token-a", delivery: value });
 
 describe("full terminal result persistence", () => {
   beforeEach(() => {
@@ -56,7 +58,7 @@ describe("full terminal result persistence", () => {
   });
 
   it("commits a first delivery and loads it from the isolated namespace", async () => {
-    expect(await commitFullTerminalDelivery(ENDPOINT, delivery)).toBe(true);
+    expect(await commitFullTerminalDelivery(RECIPIENT, delivery)).toBe(true);
     expect(idbSet).toHaveBeenCalledWith(
       BOUND_NAME,
       bound(delivery),
@@ -64,22 +66,22 @@ describe("full terminal result persistence", () => {
     );
 
     vi.mocked(idbGet).mockResolvedValueOnce(bound(delivery));
-    await expect(loadFullTerminalDelivery(ENDPOINT, delivery.key)).resolves.toEqual(delivery);
+    await expect(loadFullTerminalDelivery(RECIPIENT, delivery.key)).resolves.toEqual(delivery);
   });
 
   it("requires an explicit replacement for a changed delivery tuple", async () => {
     vi.mocked(idbGet).mockResolvedValueOnce(bound(delivery));
     expect(
-      await commitFullTerminalDelivery(ENDPOINT, { ...delivery, deliveryId: "delivery-1" }),
+      await commitFullTerminalDelivery(RECIPIENT, { ...delivery, deliveryId: "delivery-1" }),
     ).toBe(false);
     expect(idbSet).not.toHaveBeenCalled();
 
     expect(
-      await replaceFullTerminalDelivery(ENDPOINT, { ...delivery, deliveryId: "delivery-1" }),
+      await replaceFullTerminalDelivery(RECIPIENT, { ...delivery, deliveryId: "delivery-1" }),
     ).toBe(true);
     expect(idbSet).toHaveBeenCalledWith(
       BOUND_NAME,
-      { endpoint: ENDPOINT, delivery: expect.objectContaining({ deliveryId: "delivery-1" }) },
+      { endpoint: ENDPOINT, recipient: "token-a", delivery: expect.objectContaining({ deliveryId: "delivery-1" }) },
       expect.anything(),
     );
   });
@@ -246,8 +248,8 @@ describe("full terminal result persistence", () => {
       ...delivery,
       finalView: { ...finalView, stack: [null] } as never,
     })).toBe(false);
-    await expect(loadFullTerminalDelivery(ENDPOINT, delivery.key)).resolves.toBeNull();
-    await expect(commitFullTerminalDelivery(ENDPOINT, legacySnapshot as never)).resolves.toBe(false);
+    await expect(loadFullTerminalDelivery(RECIPIENT, delivery.key)).resolves.toBeNull();
+    await expect(commitFullTerminalDelivery(RECIPIENT, legacySnapshot as never)).resolves.toBe(false);
   });
 
   it("retains the local final view when an acknowledged server read omits its payload", async () => {
@@ -255,10 +257,14 @@ describe("full terminal result persistence", () => {
     const afterAck: FullTerminalDelivery = { ...delivery };
     delete afterAck.finalView;
 
-    expect(await replaceFullTerminalDelivery(ENDPOINT, afterAck)).toBe(true);
+    expect(await replaceFullTerminalDelivery(RECIPIENT, afterAck)).toBe(true);
     expect(idbSet).toHaveBeenCalledWith(
       BOUND_NAME,
-      { endpoint: ENDPOINT, delivery: expect.objectContaining({ finalView, deliveryId: delivery.deliveryId }) },
+      {
+        endpoint: ENDPOINT,
+        recipient: "token-a",
+        delivery: expect.objectContaining({ finalView, deliveryId: delivery.deliveryId }),
+      },
       expect.anything(),
     );
   });
@@ -272,11 +278,13 @@ describe("full terminal result persistence", () => {
   });
 });
 
-describe("full terminal results bound to the endpoint that issued them", () => {
+describe("full terminal results bound to the endpoint and recipient that issued and received them", () => {
   /** The store's records, by name: the rows read and write through the real names. */
   const records = new Map<string, unknown>();
   const A = "wss://a.example/ws";
   const B = "wss://b.example/ws";
+  /** One seat's recipient at an endpoint. */
+  const at = (endpoint: string, playerToken = "token-a"): FullTerminalRecipient => ({ endpoint, playerToken });
   const fromA: FullTerminalDelivery = { ...delivery, deliveryId: "delivery-a", credential: "credential-a" };
   const fromB: FullTerminalDelivery = { ...delivery, deliveryId: "delivery-b", credential: "credential-b" };
 
@@ -299,86 +307,117 @@ describe("full terminal results bound to the endpoint that issued them", () => {
   });
 
   it("keeps two endpoints' deliveries under one key apart", async () => {
-    expect(await commitFullTerminalDelivery(A, fromA)).toBe(true);
-    expect(await commitFullTerminalDelivery(B, fromB)).toBe(true);
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toEqual(fromA);
-    await expect(loadFullTerminalDelivery(B, delivery.key)).resolves.toEqual(fromB);
+    expect(await commitFullTerminalDelivery(at(A), fromA)).toBe(true);
+    expect(await commitFullTerminalDelivery(at(B), fromB)).toBe(true);
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toEqual(fromA);
+    await expect(loadFullTerminalDelivery(at(B), delivery.key)).resolves.toEqual(fromB);
 
     const refreshedB: FullTerminalDelivery = { ...fromB, deliveryId: "delivery-b2", credential: "credential-b2" };
-    expect(await replaceFullTerminalDelivery(B, refreshedB)).toBe(true);
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toEqual(fromA);
-    await expect(loadFullTerminalDelivery(B, delivery.key)).resolves.toEqual(refreshedB);
+    expect(await replaceFullTerminalDelivery(at(B), refreshedB)).toBe(true);
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toEqual(fromA);
+    await expect(loadFullTerminalDelivery(at(B), delivery.key)).resolves.toEqual(refreshedB);
     // Equal deliveries stay idempotent per endpoint; a different one there needs the replacement.
-    expect(await commitFullTerminalDelivery(A, fromA)).toBe(true);
-    expect(await commitFullTerminalDelivery(A, fromB)).toBe(false);
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toEqual(fromA);
+    expect(await commitFullTerminalDelivery(at(A), fromA)).toBe(true);
+    expect(await commitFullTerminalDelivery(at(A), fromB)).toBe(false);
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toEqual(fromA);
   });
 
-  it("never returns a delivery saved without its endpoint, and leaves it stored", async () => {
-    const legacyName = "phase-full-terminal:TERM01:3";
-    records.set(legacyName, delivery);
+  it("keeps two recipients' deliveries under one endpoint and key apart", async () => {
+    const seatA = at(A, "token-a");
+    const seatB = at(A, "token-b");
+    expect(await commitFullTerminalDelivery(seatA, fromA)).toBe(true);
+    expect(await commitFullTerminalDelivery(seatB, fromB)).toBe(true);
+    await expect(loadFullTerminalDelivery(seatA, delivery.key)).resolves.toEqual(fromA);
+    await expect(loadFullTerminalDelivery(seatB, delivery.key)).resolves.toEqual(fromB);
 
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toBeNull();
+    const refreshedB: FullTerminalDelivery = { ...fromB, deliveryId: "delivery-b2", credential: "credential-b2" };
+    expect(await replaceFullTerminalDelivery(seatB, refreshedB)).toBe(true);
+    await expect(loadFullTerminalDelivery(seatA, delivery.key)).resolves.toEqual(fromA);
+    await expect(loadFullTerminalDelivery(seatB, delivery.key)).resolves.toEqual(refreshedB);
+    // Equal deliveries stay idempotent per recipient; a different one there needs the replacement.
+    expect(await commitFullTerminalDelivery(seatA, fromA)).toBe(true);
+    expect(await commitFullTerminalDelivery(seatA, fromB)).toBe(false);
+    await expect(loadFullTerminalDelivery(seatA, delivery.key)).resolves.toEqual(fromA);
+  });
 
-    // Reach: the endpoint's own record is written and read beside it.
-    expect(await commitFullTerminalDelivery(A, fromA)).toBe(true);
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toEqual(fromA);
-    expect(await replaceFullTerminalDelivery(A, fromA)).toBe(true);
-    await clearFullTerminalDelivery(A, delivery.key);
+  it("never returns a delivery saved in an earlier form, and leaves it stored", async () => {
+    const withoutEndpoint = "phase-full-terminal:TERM01:3";
+    const withoutRecipient = 'phase-full-terminal-endpoint:["wss://a.example/ws","TERM01",3]';
+    const endpointOnly = { endpoint: A, delivery };
+    records.set(withoutEndpoint, delivery);
+    records.set(withoutRecipient, endpointOnly);
+
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery(at(A, "token-b"), delivery.key)).resolves.toBeNull();
+
+    // Reach: the recipient's own record is written and read beside them.
+    expect(await commitFullTerminalDelivery(at(A), fromA)).toBe(true);
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toEqual(fromA);
+    expect(await replaceFullTerminalDelivery(at(A), fromA)).toBe(true);
+    await clearFullTerminalDelivery(at(A), delivery.key);
     expect(idbDel).toHaveBeenCalledOnce();
-    expect(idbDel).not.toHaveBeenCalledWith(legacyName, expect.anything());
-    expect(records.get(legacyName)).toBe(delivery);
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toBeNull();
+    expect(idbDel).not.toHaveBeenCalledWith(withoutEndpoint, expect.anything());
+    expect(idbDel).not.toHaveBeenCalledWith(withoutRecipient, expect.anything());
+    expect(records.get(withoutEndpoint)).toBe(delivery);
+    expect(records.get(withoutRecipient)).toBe(endpointOnly);
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toBeNull();
   });
 
-  it("names each endpoint and key with its own record", async () => {
+  it("names each endpoint, recipient and key with its own record", async () => {
     const pairs = [
-      [["wss://h.example/p:A", { game_code: "B", generation: 1 }], ["wss://h.example/p", { game_code: "A:B", generation: 1 }]],
-      [["native:A", { game_code: "B", generation: 1 }], ["native", { game_code: "A:B", generation: 1 }]],
+      [[at("wss://h.example/p:A"), { game_code: "B", generation: 1 }], [at("wss://h.example/p"), { game_code: "A:B", generation: 1 }]],
+      [[at("native:A"), { game_code: "B", generation: 1 }], [at("native"), { game_code: "A:B", generation: 1 }]],
+      [[at("native", "t:A"), { game_code: "B", generation: 1 }], [at("native", "t"), { game_code: "A:B", generation: 1 }]],
+      [[at("native:t", "A"), { game_code: "B", generation: 2 }], [at("native", "t:A"), { game_code: "B", generation: 2 }]],
     ] as const;
-    for (const [[firstEndpoint, firstKey], [secondEndpoint, secondKey]] of pairs) {
+    for (const [[firstRecipient, firstKey], [secondRecipient, secondKey]] of pairs) {
       const first: FullTerminalDelivery = { ...fromA, key: firstKey };
       const second: FullTerminalDelivery = { ...fromB, key: secondKey };
-      expect(await commitFullTerminalDelivery(firstEndpoint, first)).toBe(true);
-      expect(await commitFullTerminalDelivery(secondEndpoint, second)).toBe(true);
-      await expect(loadFullTerminalDelivery(firstEndpoint, firstKey)).resolves.toEqual(first);
-      await expect(loadFullTerminalDelivery(secondEndpoint, secondKey)).resolves.toEqual(second);
+      expect(await commitFullTerminalDelivery(firstRecipient, first)).toBe(true);
+      expect(await commitFullTerminalDelivery(secondRecipient, second)).toBe(true);
+      await expect(loadFullTerminalDelivery(firstRecipient, firstKey)).resolves.toEqual(first);
+      await expect(loadFullTerminalDelivery(secondRecipient, secondKey)).resolves.toEqual(second);
     }
-    // The record's name: the endpoint's stored form, the game code and the generation.
-    expect(await commitFullTerminalDelivery(ENDPOINT, delivery)).toBe(true);
+    // The record's name: the endpoint's stored form, the recipient's token, the game code and the generation.
+    expect(await commitFullTerminalDelivery(RECIPIENT, delivery)).toBe(true);
+    expect(idbSet).toHaveBeenLastCalledWith(BOUND_NAME, bound(delivery), expect.anything());
     expect(records.get(BOUND_NAME)).toEqual(bound(delivery));
   });
 
   it("stores a ws address in its parsed form and any other address as given", async () => {
-    expect(await commitFullTerminalDelivery("WSS://Native.Example:443/ws", delivery)).toBe(true);
-    await expect(loadFullTerminalDelivery("wss://native.example/ws", delivery.key)).resolves.toEqual(delivery);
-    await expect(loadFullTerminalDelivery("wss://native.example/other", delivery.key)).resolves.toBeNull();
-    await expect(loadFullTerminalDelivery("wss://native.example/ws?x=1", delivery.key)).resolves.toBeNull();
+    expect(await commitFullTerminalDelivery(at("WSS://Native.Example:443/ws"), delivery)).toBe(true);
+    await expect(loadFullTerminalDelivery(at("wss://native.example/ws"), delivery.key)).resolves.toEqual(delivery);
+    await expect(loadFullTerminalDelivery(at("wss://native.example/other"), delivery.key)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery(at("wss://native.example/ws?x=1"), delivery.key)).resolves.toBeNull();
 
     const localKey = { game_code: "LOCAL1", generation: 2 };
     const local: FullTerminalDelivery = { ...fromA, key: localKey };
-    expect(await commitFullTerminalDelivery("native-engine", local)).toBe(true);
-    await expect(loadFullTerminalDelivery("native-engine", localKey)).resolves.toEqual(local);
-    await expect(loadFullTerminalDelivery("Native-Engine", localKey)).resolves.toBeNull();
+    expect(await commitFullTerminalDelivery(at("native-engine"), local)).toBe(true);
+    await expect(loadFullTerminalDelivery(at("native-engine"), localKey)).resolves.toEqual(local);
+    await expect(loadFullTerminalDelivery(at("Native-Engine"), localKey)).resolves.toBeNull();
   });
 
-  it("binds nothing to an empty address", async () => {
-    expect(await commitFullTerminalDelivery("", delivery)).toBe(false);
+  it("binds nothing to an empty address or an empty token", async () => {
+    expect(await commitFullTerminalDelivery(at(""), delivery)).toBe(false);
+    expect(await commitFullTerminalDelivery(at(A, ""), delivery)).toBe(false);
     expect(idbSet).not.toHaveBeenCalled();
-    await expect(loadFullTerminalDelivery("", delivery.key)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery(at(""), delivery.key)).resolves.toBeNull();
+    await expect(loadFullTerminalDelivery(at(A, ""), delivery.key)).resolves.toBeNull();
 
-    // Reach: the same delivery is retained at an endpoint.
-    expect(await commitFullTerminalDelivery(A, delivery)).toBe(true);
+    // Reach: the same delivery is retained for a recipient at an endpoint.
+    expect(await commitFullTerminalDelivery(at(A), delivery)).toBe(true);
     expect(idbSet).toHaveBeenCalledOnce();
   });
 
-  it("never returns a record whose stored endpoint is another", async () => {
-    const nameAtA = 'phase-full-terminal-endpoint:["wss://a.example/ws","TERM01",3]';
-    records.set(nameAtA, { endpoint: B, delivery });
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toBeNull();
+  it("never returns a record whose stored endpoint or recipient is another", async () => {
+    const nameAtA = 'phase-full-terminal-recipient:["wss://a.example/ws","token-a","TERM01",3]';
+    records.set(nameAtA, { endpoint: B, recipient: "token-a", delivery });
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toBeNull();
+    records.set(nameAtA, { endpoint: A, recipient: "token-b", delivery });
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toBeNull();
 
-    // Reach: the same record names A once its stored endpoint is A.
-    records.set(nameAtA, { endpoint: A, delivery });
-    await expect(loadFullTerminalDelivery(A, delivery.key)).resolves.toEqual(delivery);
+    // Reach: the same record loads once its stored endpoint is A and its recipient "token-a".
+    records.set(nameAtA, { endpoint: A, recipient: "token-a", delivery });
+    await expect(loadFullTerminalDelivery(at(A), delivery.key)).resolves.toEqual(delivery);
   });
 });
