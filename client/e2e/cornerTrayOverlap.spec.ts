@@ -111,6 +111,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     if (!width || !height || style.visibility === "hidden" || Number(style.opacity) === 0) return [];
     return [{
       name: element.getAttribute("data-object-id") ?? element.getAttribute("data-probe-action") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
+      group: element.getAttribute("data-grouped-ids"),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -122,7 +123,14 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       })),
     }];
   });
-  const cards = visible("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]", [0.2, 0.5, 0.8]);
+  const own = "[data-testid='player-area-0']";
+  // A full track exposes a drawer instead of inline cards. Audit the painted
+  // launcher for clearance and open it below to verify the cards themselves.
+  const creatures = `${own} button[aria-label^='Open creatures drawer']`;
+  const cards = visible(`${own} [data-permanent-card], [data-command-dock='player'] [data-object-id], ${own} [data-zone-summary] button[data-grouped-ids], ${creatures}`, [0.2, 0.5, 0.8]);
+  const creatureLauncher = cards.find((card) => card.name?.startsWith("Open creatures drawer"));
+  const overviewIds = Array.from(document.querySelectorAll(`${own} [data-card-swing-clip] [data-permanent-card]`),
+    (card) => card.getAttribute("data-permanent-card"));
   const hand = visible("[data-flex-zone='playerHandRow'] [data-hand-card]");
   const trays = visible(tray);
   const phaseButtons = visible(`${tray} button`);
@@ -138,7 +146,12 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     boardWidth: board.width,
     boardHeight: board.height,
     trays, controls, cards, hand,
-    localCards: cards.filter((card) => card.inside && card.hit).map((card) => card.name).sort(),
+    localCards: cards.flatMap((card) => {
+      if (creatureLauncher && overviewIds.includes(card.name ?? null)) return [];
+      if (!card.inside || !card.hit) return [];
+      if (card === creatureLauncher) return overviewIds;
+      return card.group?.split(" ") ?? [card.name];
+    }).sort(),
     phaseStops: phaseButtons.filter((button) => button.inside && button.hit).length,
     phaseStopSizes: phaseButtons.map((button) => Math.min(button.width, button.height)),
     primaryActions: controls.filter((button) => button.name === "Begin Combat" || button.name === "Pass turn")
@@ -178,6 +191,21 @@ const expectedClearance = {
   trayHandOverlaps: [],
 };
 
+async function checkDrawers(page: Page) {
+  const area = page.getByTestId("player-area-0");
+  for (const [zone, ids] of [["creatures", [1]], ["support", [3, 4]]] as const) {
+    const open = area.getByRole("button", { name: new RegExp(`^Open ${zone} drawer`) });
+    if (!await open.isVisible()) continue;
+    await open.click();
+    const drawer = page.getByRole("dialog", { name: new RegExp(`^${zone}`, "i") });
+    for (const id of ids) {
+      await drawer.locator(`[data-permanent-card="${id}"]`).click({ trial: true });
+    }
+    await page.keyboard.press("Escape");
+    await expect(drawer).toBeHidden();
+  }
+}
+
 async function openLog(page: Page) {
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
@@ -195,7 +223,6 @@ for (const [width, height, display = "full_card"] of [
         await loadBoard(page, seats, display);
         const ownArea = page.getByTestId("player-area-0");
         await expect(ownArea.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
-        await expect(ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(2);
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
         // The combat steps live on the slim player bar (or the touch sheet below
@@ -227,6 +254,7 @@ for (const [width, height, display = "full_card"] of [
           const layout = await geometry(page);
           if (log === "closed") closed = layout;
           await testInfo.attach(`${log} geometry`, { body: JSON.stringify(layout), contentType: "application/json" });
+          await checkDrawers(page);
           const frames = process.env.CORNER_TRAY_FRAMES;
           if (frames) {
             const frame = `${width}x${height}-${seats}p-${log}${display === "art_crop" ? "-art" : ""}`;
@@ -240,15 +268,12 @@ for (const [width, height, display = "full_card"] of [
 
 test.use({ hasTouch: true });
 
-test("1024x768 with the log open: 2× rail fits, detaches and returns without shrinking cards", async ({ page }) => {
+test("1024x768 with the log open: the enlarged rail fits, detaches and returns to its reserved track", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
   await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
-  const before = await geometry(page);
   await page.keyboard.press("Control+Shift+L");
-  // The lands/support seam is not dragged here: at this size it does not follow the pointer on main either (probe: 2 of 2 runs),
-  // so that claim is not this PR's to make.
 
   const rail = page.locator("[data-flex-zone='actionRail']");
   const grip = rail.getByRole("slider", { name: "Resize", exact: true });
@@ -261,23 +286,25 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   // The drag saved an enlargement, so a small painted scale is the limit at work and not an idle grip.
   await expect.poll(() => page.evaluate(() =>
     JSON.parse(localStorage.getItem("phase-preferences") ?? "{}").state?.flexLayout?.scales?.actionRail ?? 1)).toBeGreaterThan(1.5);
-  // On the narrow rail the enlargement stops below the battlefield, and at this size the
-  // two-row panel leaves almost no room above it, so the grip's 2x barely grows the rail.
-  await expect.poll(() => rail.evaluate((element) => {
-    const { transform } = getComputedStyle(element);
-    const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
-    // Never shrunk, and held well under the 2x the grip asked for.
-    return [a >= 1 && a < 1.05, e, f];
-  })).toEqual([true, 0, 0]);
+  // A tall rail gets its own side track. Its width must still leave room
+  // for the piles and the minimum 265px bar, even with the log docked.
+  const checkScaledDock = async () => {
+    await expect.poll(() => rail.evaluate((element) => {
+      const { a, e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+      const field = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
+      const bar = document.querySelector("[data-player-bar-slot]")!;
+      const css = getComputedStyle(bar);
+      return {
+        enlarged: a > 1 && a < 2,
+        moved: [e, f],
+        clear: element.getBoundingClientRect().left >= field.right,
+        barFits: bar.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 265,
+      };
+    })).toEqual({ enlarged: true, moved: [0, 0], clear: true, barFits: true });
+    await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
+    await checkDrawers(page);
+  };
   await page.keyboard.press("Escape");
-  const checkScaledDock = () => expect.poll(async () => {
-    const layout = await geometry(page);
-    return {
-      ...layout,
-      notSmaller: before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
-        card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5)),
-    };
-  }).toMatchObject({ ...expectedClearance, phaseStops: 0, notSmaller: true });
   await checkScaledDock();
 
   await page.keyboard.press("Control+Shift+L");
@@ -302,15 +329,15 @@ test("1024x768 with the log open: 2× rail fits, detaches and returns without sh
   await page.keyboard.press("Escape");
   await checkScaledDock();
 
-  // Below the desktop layout the narrow rail's limit no longer applies: the saved enlargement comes back.
+  // Without the desktop bar the full saved enlargement comes back.
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("phase-preferences")!).state.flexLayout.scales.actionRail);
   await page.setViewportSize({ width: 900, height: 768 });
-  await expect.poll(() => rail.evaluate((element) => {
-    const { transform } = getComputedStyle(element);
-    return new DOMMatrixReadOnly(transform === "none" ? undefined : transform).a;
-  })).toBeGreaterThan(1.5);
+  await expect.poll(() => rail.evaluate((element) =>
+    new DOMMatrixReadOnly(getComputedStyle(element).transform).a,
+  )).toBeCloseTo(saved, 3);
 });
 
-test("1366x1024 with the log open: the enlarged rail follows a row the layout editor moves", async ({ page }) => {
+test("1366x1024 with the log open: moving support leaves the enlarged rail in its side track", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 1024 });
   await loadBoard(page, 2, "art_crop", { oneRow: true, railScale: 2 });
   await openLog(page);
@@ -323,47 +350,21 @@ test("1366x1024 with the log open: the enlarged rail follows a row the layout ed
     const { a, e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
     return { scale: a, moved: [e, f] };
   });
-  // The support cell comes last in the row. Only its alignment class changes: nothing resizes or mounts.
-  // A bare click event: the enlarged rail can sit over the cell's control, and no pointer
-  // movement should give the rail any other reason to look again.
-  const alignSupport = (side: "left" | "right") =>
-    ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().dispatchEvent("click");
-  for (const [side, low, high] of [["left", 1.3, 2], ["right", 1, 1.15], ["left", 1.3, 2]] as const) {
-    // Let the page's own delayed second look (500ms) pass, so only the alignment can cause one.
-    await page.waitForTimeout(1500);
-    await alignSupport(side);
-    await expect.poll(async () => {
-      const { scale, moved } = await painted();
-      return { follows: scale >= low && scale <= high, moved };
-    }, `support ${side}`).toEqual({ follows: true, moved: [0, 0] });
+  // The editor moves the support card *inside* the field. No card position
+  // should change the reserved track or the scale that fits beside it.
+  const support = ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]");
+  for (const side of ["left", "right", "left"]) {
+    await ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().click();
+    await expect.poll(() => support.evaluate((card, side) => {
+      const cell = card.closest("[data-flex-zone='support-col']")!.getBoundingClientRect();
+      const bounds = card.getBoundingClientRect();
+      const center = bounds.left + bounds.width / 2;
+      return side === "left" ? center < cell.left + cell.width / 2 : center > cell.left + cell.width / 2;
+    }, side)).toBe(true);
+    await expect.poll(painted, `support ${side}`).toEqual({ scale: 2, moved: [0, 0] });
     await expect.poll(async () => (await geometry(page)).controlOverlaps, `support ${side}`).toEqual([]);
   }
-
-  // Decoration that restyles itself every frame holds no card, so it costs no measurement. Each
-  // measurement writes the column width to the board, which is what is counted here.
   await page.keyboard.press("Escape");
-  await page.evaluate(() => {
-    const decoration = document.createElement("div");
-    decoration.id = "probe-decoration";
-    document.querySelector("[data-game-board-column]")!.append(decoration);
-  });
-  await page.waitForTimeout(1500);
-  expect(await page.evaluate(async () => {
-    const { style } = document.querySelector<HTMLElement>("[data-game-board-column]")!;
-    const write = style.setProperty.bind(style);
-    let measured = 0;
-    style.setProperty = (name, value, priority) => {
-      if (name === "--corner-column-width") measured += 1;
-      write(name, value, priority);
-    };
-    const decoration = document.getElementById("probe-decoration")!;
-    for (let step = 0; step < 30; step += 1) {
-      decoration.style.left = `${step}px`;
-      await new Promise(requestAnimationFrame);
-    }
-    style.setProperty = write;
-    return measured;
-  })).toBe(0);
 });
 
 test.describe("action rail tooltips", () => {
