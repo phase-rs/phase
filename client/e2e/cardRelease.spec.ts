@@ -606,16 +606,17 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
   expect(await hits.jsonValue()).toEqual({ sampledWhileCarried: true, blocked: false });
 });
 
-test.describe("iPad portrait with the game log stacked under the board", () => {
-  test.use({ viewport: { width: 768, height: 1024 }, hasTouch: true });
+test.describe("short landscape with the game log stacked under the board", () => {
+  // A large hand on a short screen overhangs the board's lower edge, where the log begins.
+  test.use({ viewport: { width: 1000, height: 500 }, hasTouch: true });
 
   test("the log stays above the board while a touched card returns", async ({ page }) => {
-    await loadHand(page, 2);
+    await loadHand(page, 2, Array<string>(12).fill("counterspell"));
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
     await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
     // Counterspell has no offer here, so lifting it past the hand sends it home.
-    const [spell] = await shownHand(page);
+    const spell = (await shownHand(page))[5];
     await restingBox(page, spell);
     const at = () => page.evaluate((objectId) => {
       const r = document.querySelector(`[data-hand-card][data-object-id="${objectId}"]`)!.getBoundingClientRect();
@@ -656,7 +657,7 @@ test.describe("iPad portrait with the game log stacked under the board", () => {
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: from.x, y: from.y }] });
     await expect(page.locator("[data-card-preview]")).toBeVisible();
     for (let step = 1; step <= 10; step++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 40 }] });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: Math.max(4, from.y - step * 30) }] });
     }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await expect(page.locator('[data-mobile-held-card-state="refused"]')).toBeVisible();
