@@ -2099,29 +2099,74 @@ fn torment_forecast_is_unknown_when_first_strike_counter_placement_pauses() {
     use engine::game::combat_damage::combat_damage_to_defender;
     let db = load_db().expect("card db");
     let mut scenario = torment_board();
-    scenario.add_real_card(P1, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
-    scenario.add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR_ORACLE);
-    let blocker = scenario.add_creature(P0, "Yoked Ox", 0, 4).id();
-    let attacker = scenario.add_real_card(P1, "Mirran Crusader", Zone::Battlefield, db);
+    let vorinclex =
+        scenario.add_real_card(P1, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
+    let constrictor = scenario
+        .add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR_ORACLE)
+        .id();
+    let blocker = scenario
+        .add_creature(P0, "Wall of Denial", 0, 8)
+        .from_oracle_text_with_keywords(
+            &["Defender", "Flying", "Shroud"],
+            "Defender, flying\nShroud (This creature can't be the target of spells or abilities.)",
+        )
+        .id();
+    let attacker = scenario
+        .add_creature(P1, "Zetalpa, Primal Dawn", 4, 8)
+        .from_oracle_text_with_keywords(
+            &[
+                "Flying",
+                "Double strike",
+                "Vigilance",
+                "Trample",
+                "Indestructible",
+            ],
+            "Flying, double strike, vigilance, trample, indestructible",
+        )
+        .id();
     let mut runner = scenario.build();
+    give_priority(&mut runner, P1);
     engine::game::layers::evaluate_layers(runner.state_mut());
 
     assert_eq!(
         combat_damage_to_defender(runner.state(), attacker, &[]),
-        Some(4)
+        Some(8)
     );
-    let forecast = combat_damage_to_defender(runner.state(), attacker, &[blocker]);
-    give_priority(&mut runner, P1);
+    assert_eq!(
+        combat_damage_to_defender(runner.state(), attacker, &[blocker]),
+        None
+    );
     run_combat_with_blocks(
         &mut runner,
         &[(attacker, AttackTarget::Player(P0))],
         &[(blocker, attacker)],
     );
-    assert_eq!(
-        prompt(&runner)
-            .expect("combat counter placement must pause")
-            .1,
-        ReplacementChoiceKind::Order
-    );
-    assert_eq!(forecast, None);
+    assert_eq!(life_of(&runner, P0), 20);
+    for (first, second, expected_counters) in
+        [(vorinclex, constrictor, 9), (constrictor, vorinclex, 10)]
+    {
+        let mut branch = GameRunner::from_state(runner.state().clone());
+        answer_counter_order(&mut branch, P0, first, second);
+        advance_past_combat_damage(&mut branch);
+        assert!(matches!(
+            branch.state().phase,
+            Phase::EndCombat | Phase::PostCombatMain
+        ));
+        assert_eq!(branch.state().objects[&blocker].zone, Zone::Graveyard);
+        let counters: u32 = branch
+            .state()
+            .counter_added_this_turn
+            .iter()
+            .filter(|record| {
+                record.object_id == blocker && record.counter_type == CounterType::Minus1Minus1
+            })
+            .map(|record| record.count)
+            .sum();
+        assert_eq!(counters, expected_counters);
+        assert_eq!(life_of(&branch, P0), 16);
+        assert_eq!(
+            record_count(&branch, attacker, &TargetRef::Player(P0), true),
+            1
+        );
+    }
 }

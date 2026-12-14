@@ -316,113 +316,150 @@ fn with_pending_and_source<R>(
 }
 
 #[test]
-fn torment_makes_shock_lethal_to_tajic() {
+fn torment_shock_and_arc_lightning_respect_solemnity_against_tajic() {
     use engine::game::scenario::GameScenario;
-    use engine::types::mana::{ManaType, ManaUnit};
+    use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
     use engine::types::phase::Phase;
 
-    for (torment, solemnity) in [(false, false), (true, false), (true, true)] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.with_mana_pool(
-            AI,
-            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
-        );
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(AI, "Shock", true, "Shock deals 2 damage to any target.")
-            .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{R}"))
-            .id();
-        let target = scenario
-            .add_creature_from_oracle(
-                OPP,
-                "Tajic, Blade of the Legion",
-                2,
-                2,
-                "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
-            )
-            .id();
-        if torment {
-            scenario.add_enchantment_from_oracle(
+    for divided in [false, true] {
+        let (name, oracle, cost, mana) = if divided {
+            ("Arc Lightning", "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3)
+        } else {
+            ("Shock", "Shock deals 2 damage to any target.", "{R}", 1)
+        };
+        for (torment, solemnity) in [(false, false), (true, false), (true, true)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
                 AI,
-                "Everlasting Torment",
-                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); mana],
             );
-        }
-        if solemnity {
-            scenario.add_enchantment_from_oracle(
-                OPP, "Solemnity",
-                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
-            );
-        }
-        let mut runner = scenario.build();
-        engine::game::layers::evaluate_layers(runner.state_mut());
-        runner
-            .act(GameAction::CastSpell {
-                object_id: spell,
-                card_id: runner.state().objects[&spell].card_id,
-                targets: Vec::new(),
-                payment_mode: Default::default(),
-            })
-            .expect("announce Shock");
-        let state = runner.state();
-        let decision = engine::ai_support::build_decision_context(state);
-        assert!(matches!(
-            decision.waiting_for,
-            WaitingFor::TargetSelection { .. }
-        ));
-        let candidate = decision
-            .candidates
-            .iter()
-            .find(|candidate| {
-                matches!(&candidate.action, GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(id)),
-            } if *id == target)
-            })
-            .expect("Tajic is a legal Shock target");
-        let config = AiConfig::default();
-        let context = AiContext::empty(&config.weights);
-        let ctx = PolicyContext {
-            state,
-            decision: &decision,
-            candidate,
-            ai_player: AI,
-            config: &config,
-            context: &context,
-            cast_facts: None,
-            search_depth: SearchDepth::Root,
-        };
-        let target_obj = &state.objects[&target];
-        assert!(target_obj.has_keyword(&Keyword::Indestructible));
-        let outcome = pending_damage_to_object(&ctx, target);
-        if solemnity {
-            let bonus = lethality_bonus(&ctx, target, target_obj);
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(AI, name, !divided, oracle)
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id();
+            let target = scenario.add_creature_from_oracle(
+                OPP, "Tajic, Blade of the Legion", 2, 2,
+                "Indestructible\nBattalion — Whenever Tajic and at least two other creatures attack, Tajic gets +5/+5 until end of turn.",
+            ).id();
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    AI, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            if solemnity {
+                scenario.add_enchantment_from_oracle(
+                    OPP, "Solemnity",
+                    "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+                );
+            }
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
             runner
-                .act(GameAction::ChooseTarget {
-                    target: Some(TargetRef::Object(target)),
+                .act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: runner.state().objects[&spell].card_id,
+                    targets: Vec::new(),
+                    payment_mode: Default::default(),
                 })
-                .expect("target Tajic");
-            assert!(
-                !runner.state().stack.is_empty(),
-                "Shock must be on the stack"
-            );
-            let stack_kill =
-                super::super::stack_awareness::will_target_die_from_stack(runner.state(), target);
+                .expect("announce the burn spell");
+            let state = runner.state();
+            let decision = engine::ai_support::build_decision_context(state);
+            assert!(matches!(
+                decision.waiting_for,
+                WaitingFor::TargetSelection { .. }
+            ));
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| {
+                    matches!(&candidate.action, GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } if *id == target)
+                })
+                .expect("Tajic is a legal target");
+            let config = AiConfig::default();
+            let context = AiContext::empty(&config.weights);
+            let ctx = PolicyContext {
+                state,
+                decision: &decision,
+                candidate,
+                ai_player: AI,
+                config: &config,
+                context: &context,
+                cast_facts: None,
+                search_depth: SearchDepth::Root,
+            };
+            let target_obj = &state.objects[&target];
+            assert!(target_obj.has_keyword(&Keyword::Indestructible));
+            let lethal = torment && !solemnity;
+            let bonus = lethality_bonus(&ctx, target, target_obj);
+            if divided {
+                if solemnity {
+                    assert_eq!(bonus, 0.0, "Solemnity prevents a lethality bonus");
+                }
+                let expected = if solemnity {
+                    None
+                } else if torment {
+                    Some(DividedDamage::Lethal)
+                } else {
+                    Some(DividedDamage::CannotKill)
+                };
+                assert_eq!(divided_damage_verdict(&ctx, target, target_obj), expected);
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(target), TargetRef::Player(OPP)],
+                    })
+                    .expect("choose Arc Lightning's two targets");
+                assert!(matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::DistributeAmong { .. }
+                ));
+                runner
+                    .act(GameAction::DistributeAmong {
+                        distribution: vec![
+                            (TargetRef::Object(target), 2),
+                            (TargetRef::Player(OPP), 1),
+                        ],
+                    })
+                    .expect("allocate two to Tajic and one to its controller");
+            } else {
+                let outcome = pending_damage_to_object(&ctx, target);
+                if solemnity {
+                    assert_eq!((outcome, bonus), (PendingDamage::Unresolved, 0.0));
+                } else {
+                    let PendingDamage::Dealt(damage) = outcome else {
+                        panic!("Shock should produce a two-point damage outcome");
+                    };
+                    assert_eq!(damage.marked + damage.minus_counters, 2);
+                    assert_eq!(outcome_is_lethal(target_obj, &damage), lethal);
+                    assert_eq!(bonus > 0.0, lethal);
+                }
+                runner.act(candidate.action.clone()).expect("target Tajic");
+            }
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().stack[0].source_id, spell);
             assert_eq!(
-                (outcome, bonus, stack_kill),
-                (PendingDamage::Unresolved, 0.0, false)
+                super::super::stack_awareness::will_target_die_from_stack(runner.state(), target),
+                lethal,
+                "{name}, Torment: {torment}, Solemnity: {solemnity}"
             );
-            continue;
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+            assert_eq!(
+                runner.state().objects[&target].zone,
+                if lethal {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            assert_eq!(
+                runner.state().players[1].life,
+                if divided { 19 } else { 20 }
+            );
         }
-        let PendingDamage::Dealt(damage) = outcome else {
-            panic!("Shock should produce a two-point damage outcome");
-        };
-        // CR 704.5f + CR 702.12b: two counters kill Tajic, while two marked damage leave it alive.
-        assert_eq!(damage.marked + damage.minus_counters, 2);
-        assert_eq!(
-            outcome_is_lethal(target_obj, &damage),
-            torment,
-            "Shock lethality with Torment = {torment}",
-        );
     }
 }
 

@@ -11778,6 +11778,35 @@ Whenever this creature attacks while you have the most life or are tied for most
     }
 
     #[test]
+    fn torment_first_strike_shrink_saves_the_blocker_when_counters_can_land() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        for torment in [false, true] {
+            let mut scenario = GameScenario::new();
+            let attacker = scenario.add_creature(P0, "Rumbling Baloth", 4, 4).id();
+            let blocker = scenario.add_creature(P1, "Rhox Pikemaster", 3, 3)
+                .from_oracle_text_with_keywords(
+                    &["First strike"],
+                    "First strike (This creature deals combat damage before creatures without first strike.)\nOther Soldier creatures you control have first strike.",
+                ).id();
+            if torment {
+                scenario.add_enchantment_from_oracle(
+                    P0, "Everlasting Torment",
+                    "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+                );
+            }
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let state = runner.state();
+            assert!(state.objects[&blocker].has_keyword(&Keyword::FirstStrike));
+            assert_eq!(
+                evaluate_block_outcome(state, &state.objects[&blocker], &state.objects[&attacker]),
+                Some((false, torment)),
+            );
+        }
+    }
+
+    #[test]
     fn torment_meliras_keepers_prohibition_leaves_block_exchange_unknown() {
         assert_torment_block_exchange_unknown(true);
     }

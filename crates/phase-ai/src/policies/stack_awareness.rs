@@ -1857,126 +1857,214 @@ mod tests {
 
     #[test]
     fn asmo_self_damage_uses_the_myrs_infect_and_protection() {
-        use engine::game::ability_utils::build_resolved_from_def_with_targets;
-        use engine::types::keywords::ProtectionTarget;
+        use engine::types::counter::CounterType;
+        use engine::types::game_state::{CastPaymentMode, PayCostKind};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
 
-        for (torment, infect, protection, expected_counters) in [
+        for (torment, infect, protected, expected_counters) in [
             (false, true, false, 6),
             (false, true, true, 0),
             (false, false, false, 0),
             (true, false, false, 6),
         ] {
             let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            scenario.with_mana_pool(
+                P0,
+                vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![])],
+            );
+            scenario.with_mana_pool(
+                P1,
+                vec![ManaUnit::new(
+                    ManaType::Colorless,
+                    ObjectId(0),
+                    false,
+                    vec![],
+                )],
+            );
             let myr = scenario
-                .add_creature_from_oracle(
-                    P0,
-                    "Darksteel Myr",
-                    0,
-                    1,
+                .add_creature(P1, "Darksteel Myr", 0, 1)
+                .as_artifact_creature()
+                .from_oracle_text_with_keywords(
+                    &["Indestructible"],
                     r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
                 )
-                .with_keyword(Keyword::Indestructible)
                 .id();
             let asmo = scenario
                 .add_creature_from_oracle(
-                    P1,
-                    "Asmoranomardicadaistinaculdacar",
-                    3,
-                    3,
+                    P0, "Asmoranomardicadaistinaculdacar", 3, 3,
                     "As long as you've discarded a card this turn, you may pay {B/R} to cast this spell.\nWhen Asmoranomardicadaistinaculdacar enters, you may search your library for a card named The Underworld Cookbook, reveal it, put it into your hand, then shuffle.\nSacrifice two Foods: Target creature deals 6 damage to itself.",
                 )
                 .id();
+            let foods = [0, 1].map(|_| {
+                scenario
+                    .add_artifact_from_oracle(P0, "Candy Trail", "When this artifact enters, scry 2.\n{2}, {T}, Sacrifice this artifact: You gain 3 life and draw a card.")
+                    .with_subtypes(vec!["Food", "Clue"])
+                    .id()
+            });
+            let strike = scenario
+                .add_spell_to_hand_from_oracle(P0, "Tainted Strike", true,
+                    "Target creature gets +1/+0 and gains infect until end of turn. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)")
+                .with_mana_cost(parse_mtgjson_mana_cost("{B}"))
+                .id();
+            let tower = scenario
+                .add_land_from_oracle(P1, "Tower of the Magistrate",
+                    "{T}: Add {C}.\n{1}, {T}: Target creature gains protection from artifacts until end of turn.")
+                .id();
             if torment {
                 scenario.add_enchantment_from_oracle(
-                    P1,
-                    "Everlasting Torment",
+                    P0, "Everlasting Torment",
                     "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
                 );
             }
             let mut runner = scenario.build();
-            let state = runner.state_mut();
-            let artifact = state.objects.get_mut(&myr).expect("Darksteel Myr");
-            artifact.base_card_types.core_types.push(CoreType::Artifact);
-            // Model the keyword granted by a resolved Tainted Strike.
+            engine::game::layers::evaluate_layers(runner.state_mut());
             if infect {
-                artifact.base_keywords.push(Keyword::Infect);
+                runner.cast(strike).target_object(myr).resolve();
             }
-            engine::game::layers::evaluate_layers(state);
-            let activation = state.objects[&asmo]
+            assert!(runner.state().objects[&myr].has_keyword(&Keyword::Indestructible));
+            assert_eq!(
+                runner.state().objects[&myr].has_keyword(&Keyword::Infect),
+                infect
+            );
+
+            let asmo_index = runner.state().objects[&asmo]
                 .abilities
                 .iter()
-                .find(|ability| ability.kind == engine::types::ability::AbilityKind::Activated)
-                .expect("Asmo has an activated ability");
-            let ability = build_resolved_from_def_with_targets(
-                activation,
-                asmo,
-                P1,
-                vec![TargetRef::Object(myr)],
-            );
-            let id = ObjectId(state.next_object_id);
-            state.next_object_id += 1;
-            state.stack.push_back(StackEntry {
-                id,
-                source_id: asmo,
-                controller: P1,
-                kind: StackEntryKind::ActivatedAbility {
+                .position(|ability| ability.kind == engine::types::ability::AbilityKind::Activated)
+                .expect("Asmo's activated ability");
+            runner
+                .act(GameAction::ActivateAbility {
                     source_id: asmo,
-                    ability: Box::new(ability),
-                },
-            });
-            let entry = state.stack.back().expect("Asmo's activation").clone();
-            let reach = stack_entry_node_reach(state, &entry);
-            let hit = reach
-                .iter()
-                .find(|step| {
-                    acts_on(step, myr)
-                        && matches!(
-                            step.node.effect,
-                            Effect::DealDamage {
-                                amount: QuantityExpr::Fixed { value: 6 },
-                                damage_source: Some(engine::types::ability::DamageSource::Target),
-                                ..
-                            }
-                        )
+                    ability_index: asmo_index,
+                    payment_mode: CastPaymentMode::Auto,
                 })
-                .unwrap_or_else(|| {
-                    panic!("Asmo's activation must bind self-damage before protection (Torment: {torment}, infect: {infect})")
-                });
-            assert_eq!(hit.damage_source, Some(myr));
+                .expect("announce Asmo's ability");
+            let mut paid_foods = false;
+            for _ in 0..4 {
+                let action = match &runner.state().waiting_for {
+                    WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(myr)),
+                    },
+                    WaitingFor::PayCost {
+                        player: P0,
+                        kind: PayCostKind::Sacrifice,
+                        count: 2,
+                        choices,
+                        ..
+                    } => {
+                        assert!(foods.iter().all(|food| choices.contains(food)));
+                        paid_foods = true;
+                        GameAction::SelectCards {
+                            cards: foods.to_vec(),
+                        }
+                    }
+                    WaitingFor::Priority { .. } => break,
+                    other => panic!("Asmo activation stopped at {other:?}"),
+                };
+                runner.act(action).expect("complete Asmo's activation");
+            }
+            assert_eq!(runner.state().stack.len(), 1);
+            assert_eq!(runner.state().stack[0].source_id, asmo);
+            assert!(paid_foods, "Asmo must reach the two-Food payment");
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
+            assert!(foods
+                .iter()
+                .all(|food| runner.state().objects[food].zone == Zone::Graveyard));
 
-            // Model Tower of the Magistrate resolving in response. Bind the dealer
-            // above because stack reach withholds events with applicable prevention.
-            if protection {
-                state
-                    .objects
-                    .get_mut(&myr)
-                    .expect("Darksteel Myr")
-                    .base_keywords
-                    .push(Keyword::Protection(ProtectionTarget::CardType(
-                        "artifacts".to_string(),
-                    )));
-                engine::game::layers::evaluate_layers(state);
+            if protected {
+                if matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ) {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass to the Tower's controller");
+                }
+                runner
+                    .act(GameAction::ActivateAbility {
+                        source_id: tower,
+                        ability_index: 1,
+                        payment_mode: CastPaymentMode::Auto,
+                    })
+                    .expect("announce Tower's protection ability");
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(myr)),
+                    })
+                    .expect("target the Myr with Tower");
+                if matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pay Tower's generic mana cost");
+                }
+                assert_eq!(runner.state().stack.len(), 2);
+                assert_eq!(runner.state().stack[1].source_id, tower);
+                runner.resolve_top();
+                assert!(
+                    runner.state().objects[&myr].has_keyword(&Keyword::Protection(
+                        engine::types::keywords::ProtectionTarget::CardType("artifacts".into())
+                    ))
+                );
             }
-            // CR 120.3d + CR 702.12b + CR 704.5f: marked damage cannot destroy
-            // the Myr, but the counters reduce its toughness to zero or less.
-            let outcome = node_damage(state, hit, &state.objects[&myr])
-                .expect("fixed self-damage prediction");
-            assert_eq!(
-                (
-                    outcome.minus_counters,
-                    will_target_die_from_stack(state, myr)
-                ),
-                (expected_counters, expected_counters > 0),
-                "Torment: {torment}, infect: {infect}, protection: {protection}"
-            );
-            if protection {
-                assert_eq!(outcome, DamageOutcome::default());
-            }
+
+            let state = runner.state();
+            assert_eq!(state.stack.len(), 1);
+            let reach = stack_entry_node_reach(state, &state.stack[0]);
+            let hit = reach.iter().find(|step| {
+                acts_on(step, myr) && matches!(step.node.effect, Effect::DealDamage { .. })
+            });
+            let predicted_counters = if protected {
+                assert!(
+                    hit.is_none(),
+                    "fresh reach must exclude prevented self-damage"
+                );
+                0
+            } else {
+                let hit = hit.expect("unprotected self-damage reaches the Myr");
+                assert_eq!(hit.damage_source, Some(myr));
+                node_damage(state, hit, &state.objects[&myr])
+                    .expect("fixed self-damage prediction")
+                    .minus_counters
+            };
+            let predicted_death = will_target_die_from_stack(state, myr);
             assert_eq!(
                 stack_damage_would_result_in_counters(state, None, &TargetRef::Object(myr)),
                 torment,
-                "recipient-wide classification with an unknown dealer"
             );
+
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            let counters: u32 = state
+                .counter_added_this_turn
+                .iter()
+                .filter(|record| {
+                    record.object_id == myr && record.counter_type == CounterType::Minus1Minus1
+                })
+                .map(|record| record.count)
+                .sum();
+            let expected_death = expected_counters > 0;
+            let died = state.objects[&myr].zone == Zone::Graveyard;
+            assert_eq!(
+                (counters, died),
+                (expected_counters, expected_death),
+                "Torment: {torment}, infect: {infect}, protection: {protected}",
+            );
+            assert_eq!(
+                state.objects[&myr].zone,
+                if expected_death {
+                    Zone::Graveyard
+                } else {
+                    Zone::Battlefield
+                }
+            );
+            assert_eq!((predicted_counters, predicted_death), (counters, died));
         }
     }
 
