@@ -1184,6 +1184,50 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
   });
 });
 
+// A shrink-to-fit mechanism driven by a ResizeObserver can oscillate: shrink,
+// fits, relax, overflow, shrink again - the lead's concern once the earlier
+// self-trigger bug (51f7914d67) was found and fixed. Wraps the real
+// ResizeObserver (not app code) to count callback invocations, and samples
+// the settled fit value every 500ms for 2s: a genuinely settled mechanism
+// should produce near-zero further callbacks and at most one more fit
+// change (settledGeometry's own 3x300ms-apart-match loop may still be
+// mid-stream on the very last sample it accepts).
+test.describe("middle row fit: stable after settle, no unbounded ResizeObserver churn", () => {
+  test.use({ viewport: { width: 1024, height: 768 } });
+  test("1024x768, 6 seats, log open", async ({ page }) => {
+    await page.addInitScript(() => {
+      const Native = window.ResizeObserver;
+      (window as unknown as { __roCallbacks: number }).__roCallbacks = 0;
+      window.ResizeObserver = class extends Native {
+        constructor(callback: ResizeObserverCallback) {
+          super((entries, observer) => {
+            (window as unknown as { __roCallbacks: number }).__roCallbacks++;
+            callback(entries, observer);
+          });
+        }
+      };
+    });
+    await loadBoard(page, 6, "art_crop");
+    await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+    await openLog(page);
+    await settledGeometry(page);
+    const readFit = () => page.evaluate(() => {
+      const el = document.querySelector<HTMLElement>("[data-middle-row-fit]");
+      return el ? Number(el.getAttribute("data-middle-row-fit")) : null;
+    });
+    await page.evaluate(() => { (window as unknown as { __roCallbacks: number }).__roCallbacks = 0; });
+    const samples: (number | null)[] = [await readFit()];
+    for (let i = 0; i < 4; i++) {
+      await page.waitForTimeout(500);
+      samples.push(await readFit());
+    }
+    const changes = samples.slice(1).filter((value, i) => value !== samples[i]).length;
+    expect(changes, `middleRowFit should be stable after settle; samples over 2s: ${JSON.stringify(samples)}`).toBeLessThanOrEqual(1);
+    const callbacks = await page.evaluate(() => (window as unknown as { __roCallbacks: number }).__roCallbacks);
+    expect(callbacks, "ResizeObserver callback count over the same 2s window should stay bounded, not churn unboundedly").toBeLessThan(20);
+  });
+});
+
 // Nothing shrinks where the row already fits (item 3 option 3, 2026-12-14):
 // middleRowFit must stay exactly 1 at seat counts/sizes with plenty of
 // column room, both before and after the fix (it is a no-op there either
