@@ -475,8 +475,12 @@ export function BattlefieldRow({
         // that small.
         let touchGap: number | null = null;
         if (railLine && bestH < MINI_CARD_H) {
-          const spaced = (cw - (n - 1) * TOUCH_PX - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx)
-            / (activeAr + 2 * tappedSlots * overhang.inline);
+          // Cards sit a target apart, or the row's gap apart where that is wider: the line must hold both.
+          const room = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx;
+          const spaced = Math.min(
+            (room - (n - 1) * TOUCH_PX) / (activeAr + 2 * tappedSlots * overhang.inline),
+            (room - (n - 1) * gap) / (n * activeAr + 2 * tappedSlots * overhang.inline),
+          );
           if (spaced >= RAIL_CARD_H) {
             bestH = Math.min(bestH, spaced);
             bestRows = 1;

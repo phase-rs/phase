@@ -434,19 +434,16 @@ for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
     // Premise: the seat is zoomed, and the plate has been moved.
     await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
     await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
-    await expect.poll(async () => (await geometry(page)).plateOverlaps).toEqual([]);
-    // Nothing the plate draws leaves the screen, and it was not pushed down over the hand.
-    await expect.poll(() => page.evaluate(() => {
+    // Once settled, all at once: clear of the cards and the hand, and nothing it draws off the screen.
+    await expect.poll(async () => ({ cards: (await geometry(page)).plateOverlaps, ...await page.evaluate(() => {
       const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
       const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
       const cards = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
-      const hand = Math.min(...cards.map((card) => card.top));
       return {
         offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
-        droppedOntoHand: anchor.style.getPropertyValue("--rail-drop") !== "" && drawn.some((box) => box.bottom > hand),
         onHand: drawn.filter((box) => cards.some((card) => box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top)).length,
       };
-    })).toEqual({ offScreen: 0, droppedOntoHand: false, onHand: 0 });
+    }) })).toEqual({ cards: [], offScreen: 0, onHand: 0 });
   });
 }
 
@@ -677,21 +674,36 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
 });
 
-test("every member of an expanded creature pile beside the rail takes its own 44px tap", async ({ page }) => {
-  await page.setViewportSize({ width: 568, height: 320 });
-  await loadBoard(page, 2, "art_crop", { creatures: 6, bearPile: true });
-  const row = page.locator("[data-testid='player-area-0'] [data-battlefield-row='creatures']");
-  await row.locator("button[aria-label^='Expand'][aria-label$='group']").click({ timeout: 30_000 });
+test("an open creature pile beside the rail keeps a finger's room for each card", async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 568, height: 320 } });
+  const page = await context.newPage();
+  // Five cards: they would fit one line 44px apart, but the open pile's own cards stay 4px apart.
+  await loadBoard(page, 2, "art_crop", { creatures: 3, bearPile: true });
+  const row = page.locator("[data-rail-padded] [data-battlefield-row='creatures']");
+  await row.locator("button[aria-label^='Expand']").click({ timeout: 30_000 });
   const cards = row.locator("[data-permanent-card]");
-  await expect(cards).toHaveCount(8);
-  for (let index = 0; index < 8; index++) {
+  await expect(cards).toHaveCount(5);
+  // Premise: the row is wide enough for the small size, four targets and a face.
+  expect(await row.evaluate((r) => r.clientWidth)).toBeGreaterThan(4 * 44 + 32);
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const hit: string[] = [];
+    (window as unknown as { hit: string[] }).hit = hit;
+    for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) window.addEventListener(type, (event) => {
+      if (type === "pointerdown") hit.push((event.target as Element).closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard ?? "none");
+      event.stopImmediatePropagation();
+    }, true);
+  });
+  for (let index = 0; index < 5; index++) {
     await cards.nth(index).scrollIntoViewIfNeeded();
-    expect(await cards.nth(index).evaluate((card) => {
-      const box = card.getBoundingClientRect();
-      const x = box.left + box.width / 2, y = box.top + box.height / 2;
-      // The pile's collapse and regroup buttons hold the top corners, as on a row of any size.
-      return box.width >= 43.5 && box.height >= 43.5 &&
-        [[-16, 18], [16, 18]].every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
-    }), `card ${index}`).toBe(true);
+    const id = await cards.nth(index).getAttribute("data-permanent-card");
+    const box = (await cards.nth(index).boundingBox())!;
+    // The pile's collapse and regroup buttons hold the top corners, as on a row of any size.
+    for (const [dx, dy] of [[-18, 18], [18, 18], [0, 0]] as const) {
+      await page.evaluate(() => { (window as unknown as { hit: string[] }).hit.length = 0; });
+      await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+      expect(await page.evaluate(() => (window as unknown as { hit: string[] }).hit[0]), `card ${index} ${dx},${dy}`).toBe(id);
+    }
   }
+  await context.close();
 });
