@@ -3599,7 +3599,7 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .unwrap_or_default()
 }
 
-/// CR 101.4 + CR 614.6 + CR 615.5: open every population-sacrifice rider's
+/// CR 101.4 + CR 614.6: open every population-sacrifice rider's
 /// choice before any selected permanent is delivered.  This is deliberately a
 /// preparation pass: the existing simultaneous sacrifice collector remains the
 /// only delivery authority.

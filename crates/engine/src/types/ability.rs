@@ -2148,7 +2148,7 @@ pub struct ParkedDamageBatch {
     /// damage is dealt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::types::game_state::HeldBatchRider>,
-    /// CR 101.4 + CR 614.6 + CR 615.5: a joined damage batch may have several
+    /// CR 101.4 + CR 614.6: a joined damage batch may have several
     /// substitution actions that all ask for a player choice.  Keep the typed
     /// rider identities and the answers beside the parked batch until every
     /// answer is latched; no member moves while this is present.
@@ -2183,7 +2183,7 @@ pub struct ParkedDamageBatch {
     pub joined_damage_run: Option<Box<JoinedDamageRunIdentity>>,
 }
 
-/// CR 400.7 + CR 614.6 + CR 615.5 + CR 608.2c: one parked damage-rider
+/// CR 400.7 + CR 614.6 + CR 608.2c: one parked damage-rider
 /// choice, bound to the exact event, batch, host incarnation, frame, slot and
 /// timing that produced it.  The prompt's object list is copied here so a
 /// restored or stale answer cannot be rebound to a different rider.
