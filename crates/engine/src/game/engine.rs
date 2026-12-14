@@ -3586,7 +3586,11 @@ fn finish_action_boundary_with_lifecycle(
     // frozen Priority checkpoint exactly; a standing auto-pass may resume on
     // the next ordinary action boundary, but must not consume that checkpoint
     // as an implicit side effect of withdrawing the authorization.
-    let auto_pass_advanced = if is_actor_scoped_preference || suppress_auto_pass_once || reversed {
+    let auto_pass_advanced = if is_actor_scoped_preference
+        || suppress_auto_pass_once
+        || reversed
+        || departure_kept_declaration_open(&boundary_snapshot, state)
+    {
         false
     } else {
         match run_auto_pass_loop(state, &mut result) {
@@ -12460,6 +12464,29 @@ fn plan_shared_window_beat(
         beat.request_sweep = RequestSweep::SweepFinished;
     }
     beat
+}
+
+/// CR 800.4a: whether a departure leaves an open combat declaration for its own
+/// player to submit, so their submission settles state-based actions and
+/// triggers the usual way (CR 704.3 + CR 603.3b).
+///
+/// An attack prompt is held only across the action in which a player left, since
+/// a later Pass turn still declares no attack. A block prompt its player already
+/// held is kept once anyone has left the game, even with nothing left to block
+/// with and after Pass turn, while attackers remain.
+fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> bool {
+    let departed = |state: &GameState| state.players.iter().filter(|p| p.is_eliminated).count();
+    match (&before.waiting_for, &after.waiting_for) {
+        (
+            WaitingFor::DeclareAttackers { player: was, .. },
+            WaitingFor::DeclareAttackers { player: is, .. },
+        ) => was == is && departed(after) > departed(before),
+        (
+            WaitingFor::DeclareBlockers { player: was, .. },
+            WaitingFor::DeclareBlockers { player: is, .. },
+        ) => was == is && departed(after) > 0 && super::combat::has_attackers_in_play(after),
+        _ => false,
+    }
 }
 
 /// Auto-pass loop: when a player has an auto-pass flag and receives priority,

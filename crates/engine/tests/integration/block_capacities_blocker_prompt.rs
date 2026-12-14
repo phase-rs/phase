@@ -16,7 +16,8 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, FirstPass, GameState, PersistedGameState, TurnBoundary, WaitingFor,
+    AutoPassRequest, FirstPass, GameState, PersistedGameState, StackEntryKind, TurnBoundary,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
@@ -588,6 +589,65 @@ fn concession_republishes_empty_blocker_prompt_after_state_based_actions() {
     assert!(block_capacities.is_empty());
     assert!(block_draft_rooms.is_empty());
     commit_p1_blocks(&mut runner, &[]);
+}
+
+#[test]
+fn concession_leaves_an_emptied_blocker_prompt_for_its_player_to_confirm() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let mage = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Dour Port-Mage",
+            1,
+            3,
+            "Whenever one or more other creatures you control leave the battlefield without dying, draw a card.\n{1}{U}, {T}: Return another target creature you control to its owner's hand.",
+        )
+        .id();
+    let blocker = scenario
+        .add_creature(P2, "Blocker", 1, 1)
+        .controlled_by(P1)
+        .id();
+    let attacker = scenario.add_vanilla(P0, 1, 1);
+    let mut runner = scenario.build();
+    runner.state_mut().objects.get_mut(&mage).unwrap().tapped = true;
+    attack_p1(&mut runner, &[attacker]);
+    assert_p1_block_row(&runner.state().waiting_for, blocker, &[attacker], 1, &[1]);
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("the owner of P1's only untapped creature concedes");
+    let WaitingFor::DeclareBlockers {
+        player: P1,
+        valid_blocker_ids,
+        ..
+    } = &result.waiting_for
+    else {
+        panic!("P1 still declares blockers, got {:?}", result.waiting_for);
+    };
+    assert!(valid_blocker_ids.is_empty());
+    assert!(runner.state().stack.is_empty());
+
+    // Pass turn does not submit the emptied prompt for P1.
+    let armed = runner
+        .act(GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            },
+        })
+        .expect("P1 arms Pass turn at the blocker prompt");
+    assert!(matches!(
+        armed.waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    // P1's own empty declaration places the departure's trigger before
+    // P0 receives priority.
+    commit_p1_blocks(&mut runner, &[]);
+    assert!(runner.state().stack.back().is_some_and(|entry| {
+        entry.source_id == mage && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
+    }));
 }
 
 /// The rooms table for one published capacity: entry `n` is how many more
