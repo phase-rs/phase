@@ -7845,7 +7845,7 @@ pub(super) fn handle_resolution_choice(
                         chosen.len()
                     )));
                 }
-                // CR 701.9b + CR 107.1c: "discard one or more" requires at least
+                // "Discard one or more" (card text) requires at least
                 // `min_count` cards. A floor is only emitted by the quantifier
                 // arm, which never carries an `unless_filter`, so the two never
                 // co-occur.

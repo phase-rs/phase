@@ -2328,7 +2328,7 @@ pub fn candidate_actions_broad_with_probe(
             source_id,
             ..
         } => {
-            // CR 701.9b + CR 107.1c: When up_to, generate combinations for all
+            // CR 701.9b: When up_to, generate combinations for all
             // valid sizes min_count..=count ("one or more" excludes zero).
             let sizes = if *up_to {
                 (*min_count..=*count).collect()

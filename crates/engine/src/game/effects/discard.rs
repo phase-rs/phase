@@ -3203,7 +3203,7 @@ mod tests {
         card
     }
 
-    /// CR 107.1c + CR 118.12 + CR 608.2d: "discard one or more land cards" with
+    /// CR 118.12 + CR 608.2d: "discard one or more land cards" with
     /// no land card in hand is an impossible option, so the optional prompt is
     /// suppressed; one land makes it possible. The same effect with floor 0
     /// ("any number of land cards") is never impossible.

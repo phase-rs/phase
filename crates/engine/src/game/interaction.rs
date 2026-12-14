@@ -5575,7 +5575,7 @@ fn selection_projection(
             ..
         } => Some(SelectionProjection {
             object_ids: cards.clone(),
-            // CR 701.9b: an up-to discard ranges `min_count..=count` ("one or more" = 1; "any number" = 0, CR 107.1c).
+            // An up-to discard ranges `min_count..=count`: 0 for "any number" (CR 107.1c), 1 for "one or more" (from the card text).
             constraint: count_constraint(*min_count, *count),
             confirm: ConfirmSemantics::Explicit,
             intent: InteractionIntentCode::Choose,

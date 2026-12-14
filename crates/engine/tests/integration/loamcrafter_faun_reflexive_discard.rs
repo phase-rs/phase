@@ -531,7 +531,7 @@ fn declined_discard_creates_no_reflexive() {
     }
 }
 
-/// CR 107.1c + CR 118.12 + CR 608.2d: with no land card in hand "discard one or
+/// CR 118.12 + CR 608.2d: with no land card in hand "discard one or
 /// more land cards" cannot be performed, so the "may" is not offered and no
 /// reflexive triggers. Reach guard: the Faun's trigger was on the stack.
 #[test]

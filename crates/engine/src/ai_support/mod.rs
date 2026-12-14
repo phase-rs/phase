@@ -1084,7 +1084,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
-            // CR 107.1c: an "up to" choice spans `min_count..=count`.
+            // An "up to" choice spans `min_count..=count` (0 for "any number", CR 107.1c; 1 for "one or more").
             let exact = if *up_to { None } else { Some(*count) };
             selection_mismatch(chosen, cards, exact)
                 || (*up_to && chosen.len() > *count)

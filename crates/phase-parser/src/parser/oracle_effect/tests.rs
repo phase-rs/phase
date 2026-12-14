@@ -122391,7 +122391,7 @@ fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
     }
 }
 
-// ── "discard one or more" floor (CR 701.9b + CR 107.1c) ──────────────────────
+// ── "discard one or more" floor (from the card text) ─────────────────────────
 
 /// Every `Effect::Discard` a card's parse produces, in walk order.
 fn card_discard_effects(parsed: &crate::parser::oracle::ParsedAbilities) -> Vec<Effect> {
