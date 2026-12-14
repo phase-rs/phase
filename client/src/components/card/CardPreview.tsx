@@ -1338,6 +1338,8 @@ function CardPreviewInner({
             showFooter={showCardPreviewFooter}
             compactDesktop={handPreview && !touchHoldCard}
             fittedWidth={touchHoldCard ? previewWidth : handWidth}
+            // The centred hold is a 5:7 card; the hand zoom keeps the printed ratio.
+            fittedRatio={touchHoldCard ? { upright: "5 / 7", rotated: "7 / 5" } : undefined}
             obj={obj}
             gameReads={gameReads}
             showOtherFace={showOtherFace}
@@ -1624,6 +1626,7 @@ function CardImagePreview({
   showFooter,
   compactDesktop,
   fittedWidth,
+  fittedRatio = { upright: "488 / 680", rotated: "680 / 488" },
   obj,
   gameReads,
   showOtherFace,
@@ -1642,6 +1645,7 @@ function CardImagePreview({
   showFooter?: boolean;
   compactDesktop?: boolean;
   fittedWidth?: number | null;
+  fittedRatio?: { upright: string; rotated: string };
   obj: GameObject | null;
   /** The game reads, kept with the preview's own object once its game was replaced. */
   gameReads: PreviewGameReads;
@@ -1758,7 +1762,7 @@ function CardImagePreview({
         data-hand-preview-frame={fitted || undefined}
         style={{
           ...(underlay ? { backgroundImage: `url("${underlay}")`, backgroundSize: "100% 100%" } : undefined),
-          ...(fitted ? { aspectRatio: isRotated ? "680 / 488" : "488 / 680" } : undefined),
+          ...(fitted ? { aspectRatio: isRotated ? fittedRatio.rotated : fittedRatio.upright } : undefined),
         }}
         className={`${frameClass} ${!fitted && !isRotated ? "aspect-[488/680]" : ""} relative rounded-[4%] overflow-hidden`}
       >
