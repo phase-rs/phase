@@ -125,6 +125,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, ove
         <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] shadow-md">
           <div className="w-full h-full rounded-[4.5px] bg-[#222] animate-pulse" />
         </div>
+        {/* The overlay says what the permanent is doing, which does not wait for its art. */}
+        {overlay}
       </div>
     );
   }

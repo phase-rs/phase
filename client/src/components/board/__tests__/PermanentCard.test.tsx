@@ -2566,6 +2566,7 @@ describe("PermanentCard", () => {
     useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
     const selected = renderPermanent();
     expect(selected.container.querySelector("[data-attack-arrow]")?.getAttribute("data-attack-arrow")).toBe("up");
+    expect(selected.container.querySelector("[data-attack-arrow] svg")?.getAttribute("class")).not.toContain("rotate-180");
   });
 
   it.each(["full_card", "art_crop"] as const)("keeps the %s attack arrow in the face's own layer, under the badges, turned by its drawing", (display) => {
