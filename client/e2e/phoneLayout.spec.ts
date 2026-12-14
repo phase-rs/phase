@@ -1,4 +1,6 @@
 /// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
@@ -39,6 +41,40 @@ async function mulliganCardAgainstMain(page: Page): Promise<{ same: boolean; car
     probe.remove();
     return { same: result.card.join() === result.main.join(), ...result };
   });
+}
+
+const committedCard = (name: string): object => {
+  const key = name.toLowerCase();
+  const line = readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+    .split("\n").find((entry) => entry.startsWith(`{"key":"${key}",`))!;
+  return (JSON.parse(line) as { card: object }).card;
+};
+/** A commander whose one-word name is the seat's name, and a legal deck for it. */
+const LONG_COMMANDER = "Asmoranomardicadaistinaculdacar";
+const COMMANDER_CARDS = Object.fromEntries([LONG_COMMANDER, "Snow-Covered Swamp", "Snow-Covered Mountain"]
+  .map((name) => [name.toLowerCase(), committedCard(name)]));
+
+/** Start a Commander match in which every opponent is named after LONG_COMMANDER. */
+async function startCommanderRoll(page: Page, seats: number): Promise<void> {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: COMMANDER_CARDS }));
+  await page.addInitScript(({ playerCount, commander }) => {
+    Math.random = () => 0.5;
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 42,
+      state: {
+        language: "en", nativeEngineEnabled: false, boardBackground: "none", logPanelLastChoice: "closed",
+        lastFormat: "Commander", lastPlayerCount: playerCount, lastMatchType: "Bo1",
+        aiSeats: Array.from({ length: playerCount - 1 }, () => ({ difficulty: "VeryEasy", deckId: "saved:Asmor" })),
+      },
+    }));
+    localStorage.setItem("phase-deck:Asmor", JSON.stringify({
+      main: [{ count: 50, name: "Snow-Covered Swamp" }, { count: 49, name: "Snow-Covered Mountain" }], sideboard: [], commander: [commander],
+    }));
+    localStorage.setItem("phase-active-deck", "Asmor");
+  }, { playerCount: seats, commander: LONG_COMMANDER });
+  await page.goto("/setup");
+  await page.getByRole("main").getByRole("button", { name: /^Start Match/ }).click();
 }
 
 /** Start a real match and leave the starting-player roll on screen. Momir is a two-seat format; more seats roll in a
@@ -256,9 +292,10 @@ for (const { width, height } of PHONES) {
         });
       });
       expect(dice.every((die) => die.inside)).toBe(true);
+      // Whatever the platform's font makes of the name, a phone ends it in an ellipsis rather than leave the screen.
+      for (const die of dice) expect(die.overflow).toBe("ellipsis");
       if (height < 500) for (const die of dice) {
         expect(Math.abs(die.middle - dice[0].middle)).toBeLessThan(2);
-        expect(die.overflow).toBe("ellipsis");
         // Four shares are narrower than the name, so it ends in the ellipsis.
         if (seats === 4) expect(die.cut).toBe(true);
       }
@@ -298,6 +335,63 @@ for (const { width, height } of PHONES) {
       await expect(confirm).toBeEnabled();
       await confirm.tap();
       await expect(confirm).toBeHidden();
+    });
+
+    test("a long commander name stays on screen in the starting-player roll", async ({ page }) => {
+      await startCommanderRoll(page, 4);
+      const snapshot = await (await page.waitForFunction((commander) => {
+        const row = document.querySelector("[data-testid=dice-row]");
+        const caption = Array.from(document.querySelectorAll("body *"))
+          .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""));
+        if (!row || !caption) return null;
+        const inside = (element: Element) => {
+          const { left, right, top, bottom } = element.getBoundingClientRect();
+          return left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight;
+        };
+        const names = Array.from(row.children).map((die) => die.querySelector("span")!);
+        return {
+          long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
+          inside: [...Array.from(row.children), ...names, caption].map(inside),
+        };
+      }, LONG_COMMANDER, { timeout: 60_000 })).jsonValue();
+      if (!snapshot) throw new Error("the roll never showed its parts at once");
+      expect(snapshot.long).toEqual(["ellipsis", "ellipsis", "ellipsis"]);
+      expect(snapshot.inside.every(Boolean)).toBe(true);
+    });
+
+    test("on a split board the menu keeps its 44px and the first seat keeps its taps", async ({ page }) => {
+      await openScene(page, "target", 4, "split");
+      const menu = page.getByRole("button", { name: "Game menu", exact: true });
+      await expectReach44(menu);
+      // The first seat's header is a target of the spell being cast; its strip nearest the menu is its own.
+      const seat = page.locator("button[data-hud-target]").first();
+      const box = (await seat.boundingBox())!;
+      const point = { x: Math.max(box.x, 0) + 2 > 48 ? box.x + 2 : 48, y: box.y + Math.min(box.height / 2, 30) };
+      expect(box.x).toBeLessThanOrEqual(point.x);
+      expect(await seat.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+      await page.touchscreen.tap(point.x, point.y);
+      await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeHidden();
+      await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
+    });
+
+    test("keeping one plane of two: Confirm completes the prompt", async ({ page }) => {
+      await openScene(page, "planar", 2);
+      const dialog = page.getByRole("dialog", { name: /^Scry/ });
+      const confirm = dialog.getByRole("button", { name: /^Confirm/ });
+      await expectOnScreen(page, confirm, "Confirm");
+      // Only one stays on top, so there is nothing to reorder.
+      await expect(dialog.getByRole("button", { name: /^Move .* (earlier|later)$/ })).toHaveCount(0);
+      // On a screen under 375px tall the confirm is in the header, above the cards; on a taller one it is below them.
+      const cards = (await dialog.locator('[role="group"][aria-label]').first().boundingBox())!;
+      const button = (await confirm.boundingBox())!;
+      if (height < 375) expect(button.y + button.height).toBeLessThanOrEqual(cards.y);
+      else expect(button.y).toBeGreaterThanOrEqual(cards.y + cards.height);
+      // With both kept, Confirm does nothing; with one sent to the bottom it completes the prompt.
+      await confirm.click();
+      await expect(dialog).toBeVisible();
+      await dialog.getByRole("button", { name: "Top", exact: true }).nth(1).click();
+      await confirm.click();
+      await expect(dialog).toBeHidden();
     });
 
     test("the game-over screen keeps its title and all three buttons on screen", async ({ page }) => {

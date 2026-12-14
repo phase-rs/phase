@@ -26,6 +26,12 @@ const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixt
   };
 }).card;
 
+const plane = (name: string, subtype: string, oracle_text: string) => ({
+  name, card_type: { supertypes: [], core_types: ["Plane"], subtypes: [subtype] }, oracle_text,
+});
+const AKOUM = plane("Akoum", "Zendikar", "Players may cast enchantment spells as though they had flash.\nWhenever chaos ensues, destroy target creature that isn't enchanted.");
+const AGYREM = plane("Agyrem", "Ravnica", "Whenever a white creature dies, return it to the battlefield under its owner's control at the beginning of the next end step.\nWhenever a nonwhite creature dies, return it to its owner's hand at the beginning of the next end step.\nWhenever chaos ensues, creatures can't attack you until a player planeswalks.");
+
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
   name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes },
@@ -108,7 +114,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "target" | "cost" | "planar";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -160,6 +166,18 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
       return waiting(state, "ScryChoice", { player: 0, cards: libraryIds });
     case "surveil":
       return waiting(state, "SurveilChoice", { player: 0, cards: libraryIds });
+    case "planar": {
+      // Susan Foreman's planeswalk: two planes off the top of seat 0's planar deck, exactly one stays on top.
+      const objects = state.objects as Record<number, object>;
+      const planes = [960, 961];
+      [AKOUM, AGYREM].forEach((plane, index) => {
+        objects[planes[index]] = {
+          ...objectFor("island", planes[index], 0, "Command"), name: plane.name, base_name: plane.name,
+          card_types: plane.card_type, base_card_types: plane.card_type, face_down: true,
+        };
+      });
+      return waiting(state, "ArrangePlanarDeckTopChoice", { player: 0, cards: planes, keep_on_top: 1 }, { objects, planar_deck: planes, planar_controller: 0 });
+    }
     case "attackers": {
       // Seat 0's untapped creatures may attack seat 1.
       const objects = state.objects as Record<number, ReturnType<typeof objectFor> & { tapped?: boolean }>;
@@ -176,22 +194,22 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 }
 
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
-export async function openScene(page: Page, scene: PhoneScene, seats: number): Promise<void> {
+export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto"): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
-  await page.addInitScript(() => {
+  await page.addInitScript((multiplayerBoardLayout) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
         language: "en", multiplayerSplitLayoutNudgeDismissed: true, dismissedFlowHelpNudge: true, dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
         animationSpeedMultiplier: 0, masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none", nativeEngineEnabled: false,
-        priorityPassingMode: "FullControl", logPanelLastChoice: "closed", cardPreviewMode: "side",
+        priorityPassingMode: "FullControl", logPanelLastChoice: "closed", cardPreviewMode: "side", multiplayerBoardLayout,
       },
     }));
-  });
+  }, layout);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(sceneState(scene, seats)));

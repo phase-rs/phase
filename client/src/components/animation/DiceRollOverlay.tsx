@@ -496,6 +496,11 @@ function ContestDice({
   const { rowRef, size, slot } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
   // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
   const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;
+  // A name is a player's own or a commander's and can be wider than a phone held upright. There the row still wraps,
+  // and a column stops short of the screen's edges, with room for the winner's 1.06 scale.
+  const narrowScreen = useMediaQuery("(max-width: 699px)");
+  const narrowPhone = narrowScreen && touch;
+  const cutName = oneRow || narrowPhone;
 
   return (
     <div className={`relative flex w-full flex-col items-center select-none ${shortScreen ? "gap-2" : "gap-8"}`}>
@@ -523,7 +528,7 @@ function ContestDice({
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
               className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
-              style={{ maxWidth: oneRow ? slot : undefined }}
+              style={{ maxWidth: oneRow ? slot : narrowPhone ? "90vw" : undefined }}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,
@@ -533,7 +538,7 @@ function ContestDice({
               transition={{ type: "spring", stiffness: 260, damping: 22 }}
             >
               <span
-                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"} ${oneRow ? "max-w-full truncate" : "text-balance"}`}
+                className={`text-center font-bold uppercase tracking-wide transition-colors ${shortScreen ? "text-sm" : "text-base"} ${cutName ? "max-w-full truncate" : "text-balance"}`}
                 style={{ color: revealed && isWinner ? `rgb(${GOLD})` : "#cbd5e1" }}
               >
                 {playerLabel(roll.playerId)}
@@ -577,7 +582,7 @@ function ContestDice({
           {revealed && caption && (
             <motion.span
               ref={captionRef}
-              className={`text-center text-balance font-extrabold uppercase tracking-wider ${shortScreen ? "text-2xl" : "text-4xl"}`}
+              className={`text-center text-balance font-extrabold uppercase tracking-wider ${shortScreen ? "text-2xl" : "text-4xl"} ${narrowPhone ? "min-w-0 break-words" : ""}`}
               style={{
                 color: `rgb(${GOLD})`,
                 textShadow: `0 0 22px rgba(${GOLD},0.6), 0 2px 4px rgba(0,0,0,0.5)`,

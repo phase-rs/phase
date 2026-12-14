@@ -180,9 +180,10 @@ export function GameMenu({
           onClick={() => {
             setOpen(!open);
           }}
-          // The phone tap area reaches right and up. Not left: a tap in the screen's corner is how a
-          // player dismisses things. Not down: the first opponent's tab or header keeps its own taps.
-          className={`phone-hit touch-phone:before:!left-0 touch-phone:before:!-top-[17px] touch-phone:before:!-right-[17px] touch-phone:before:!-bottom-px touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+          // The phone tap area is the 44px square in the screen's corner, less the corner itself: a tap
+          // there is how a player dismisses things. No further right, where a split board's first seat
+          // header takes taps, and no further down, where the first opponent's tab is.
+          className={`phone-hit touch-phone:before:!-left-[13px] touch-phone:before:!-top-[17px] touch-phone:before:!-right-[5px] touch-phone:before:!-bottom-px touch-phone:before:[clip-path:polygon(12px_0,100%_0,100%_100%,0_100%,0_16px,12px_16px)] touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
             open
               ? "border-cyan-200/80 bg-cyan-300/18 text-cyan-50"
               : "border-white/15 bg-white/7 text-gray-100 hover:border-cyan-200/70 hover:bg-cyan-300/14"
