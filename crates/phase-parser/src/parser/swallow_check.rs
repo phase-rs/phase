@@ -11739,16 +11739,21 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             "DamageDealtThisTurn(LastTurn) must not suppress Duration_ThisTurn, got {last_turn_warnings:?}"
         );
 
-        // Paired positive reach-guard: changing `"last turn"` to `"this turn"`
-        // produces `window: TurnWindow::ThisTurn`, which discharges `Duration_ThisTurn`.
-        let this_turn_card = parse_named(
-            "At the beginning of each upkeep, if an opponent was dealt noncombat damage this turn, \
-             return this card from your graveyard to your hand.",
-            "Test This Turn Damage Discharge Guard",
-            &["Creature"],
+        // Paired positive reach-guard: verbatim Wall of Resistance (`mir #46`,
+        // CR 120.1 + CR 514.2) parses an end-step trigger with
+        // `window: TurnWindow::ThisTurn`, which discharges `Duration_ThisTurn`.
+        let wall_of_resistance = parse_oracle_text(
+            "Defender (This creature can't attack.)\n\
+             Flying\n\
+             At the beginning of each end step, if this creature was dealt damage this turn, \
+             put a +0/+1 counter on it.",
+            "Wall of Resistance",
+            &["Defender".into(), "Flying".into()],
+            &["Creature".into()],
+            &["Wall".into()],
         );
         assert!(
-            this_turn_card.triggers.iter().any(|t| matches!(
+            wall_of_resistance.triggers.iter().any(|t| matches!(
                 t.condition,
                 Some(
                     crate::types::ability::TriggerCondition::QuantityComparison {
@@ -11762,15 +11767,15 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
                     }
                 )
             )),
-            "REACH: positive twin must carry DamageDealtThisTurn(ThisTurn), got {:?}",
-            this_turn_card.triggers
+            "REACH: Wall of Resistance end-step trigger must carry DamageDealtThisTurn(ThisTurn), got {:?}",
+            wall_of_resistance.triggers
         );
         let mut this_turn_warnings = Vec::new();
         super::detect_duration_this_turn(
             probe_text,
             probe_text,
-            &UnitEvidence::of(&this_turn_card),
-            &this_turn_card,
+            &UnitEvidence::of(&wall_of_resistance),
+            &wall_of_resistance,
             &mut this_turn_warnings,
         );
         assert!(

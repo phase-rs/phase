@@ -12572,12 +12572,22 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
 
 /// Coverage for the windowed history families read by
 /// `effects::candidate_player_scalar`. Both life-loss windows are readable.
-/// A this-turn spell attr or a filtered last-turn spell attr fails closed in
-/// that reader and must remain `Unhandled`. Other attrs are unchanged.
+/// A this-turn spell attr, a filtered last-turn spell attr, `CardsCycled`, and
+/// `DamageDealtThisTurn` (both windows) fail closed in that reader and must
+/// remain `Unhandled`. Other attrs are unchanged.
 fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
     use FeatureSupport::*;
     match attr {
-        QuantityRef::CardsCycled { .. } => Unhandled,
+        QuantityRef::CardsCycled { .. }
+        | QuantityRef::DamageDealtThisTurn {
+            source: _,
+            target: _,
+            aggregate: _,
+            group_by: _,
+            damage_kind: _,
+            channel: _,
+            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
+        } => Unhandled,
         QuantityRef::SpellsCast {
             scope: _,
             filter: _,
@@ -12590,15 +12600,6 @@ fn window_attr_support(attr: &QuantityRef) -> FeatureSupport {
         }
         | QuantityRef::LifeLost {
             player: _,
-            window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
-        }
-        | QuantityRef::DamageDealtThisTurn {
-            source: _,
-            target: _,
-            aggregate: _,
-            group_by: _,
-            damage_kind: _,
-            channel: _,
             window: TurnWindow::ThisTurn | TurnWindow::LastTurn,
         } => Handled,
         // Every other ref is `Handled` here (their classification is unchanged),
@@ -32305,6 +32306,8 @@ mod swallow_provenance_tests {
 
     #[test]
     fn damage_dealt_turn_window_coverage_and_formatting() {
+        use crate::types::ability::{Comparator, PlayerRelation};
+
         let make = |window: TurnWindow| QuantityRef::DamageDealtThisTurn {
             source: Box::new(TargetFilter::Any),
             target: Box::new(TargetFilter::Player),
@@ -32336,5 +32339,30 @@ mod swallow_provenance_tests {
             last_label.contains("damage dealt last turn"),
             "unexpected last-turn label: {last_label}"
         );
+
+        // Neither `effects::candidate_player_scalar` nor
+        // `effects::candidate_player_scalar_with_state` reads
+        // `DamageDealtThisTurn`, so `PlayerAttribute` / `PlayerCount` nesting
+        // must report `Unhandled` for both windows while top-level
+        // `DamageDealtThisTurn` remains `Handled`.
+        for attr in [this_turn, last_turn] {
+            let filter = PlayerFilter::PlayerAttribute {
+                relation: PlayerRelation::All,
+                attr: Box::new(attr),
+                comparator: Comparator::GE,
+                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+            };
+            assert_eq!(
+                super::player_filter_feature(&filter),
+                ("PlayerAttribute", FeatureSupport::Unhandled)
+            );
+            let outer = QuantityRef::PlayerCount { filter };
+            let mut features = HashMap::new();
+            super::extract_quantity_features(&QuantityExpr::Ref { qty: outer }, &mut features);
+            assert_eq!(
+                features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")],
+                FeatureSupport::Unhandled
+            );
+        }
     }
 }

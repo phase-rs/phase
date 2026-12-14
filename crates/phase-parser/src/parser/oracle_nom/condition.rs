@@ -25312,6 +25312,12 @@ mod tests {
 
     /// CR 120.1 + CR 500.1: All sibling damage-history condition grammars
     /// accept `"last turn"` via the shared `parse_turn_window` combinator.
+    /// No printed card currently uses `"last turn"` on these 7 sibling shapes;
+    /// the nearest printed cards are Command the Stage (`fra #77`, `"an opponent
+    /// was dealt noncombat damage last turn"`) for `"last turn"` damage and the
+    /// `"this turn"` class members (Wall of Resistance, Lost Monarch of Ifnir,
+    /// Maarika, Brutal Gladiator, Burning-Eye Zubera, Spinerock Knoll) for each
+    /// parameterized grammar.
     #[test]
     fn parse_sibling_damage_history_last_turn_conditions() {
         let (rest, player_thresh) =
@@ -25446,8 +25452,13 @@ mod tests {
     }
 
     /// CR 500.1 + CR 603.4: Multi-turn rolling windows (`"since your last turn"`
-    /// / `"since your last turn ended"`, e.g. Marchesa, Resolute Monarch) must
-    /// fail closed rather than collapsing to `TurnWindow::LastTurn`.
+    /// / `"since your last turn ended"`) must fail closed rather than collapsing
+    /// to `TurnWindow::LastTurn`. No printed card carries `"you were dealt 4 or
+    /// more damage last turn"` or `"you were dealt 4 or more damage since your
+    /// last turn ended"`; the nearest printed cards are Command the Stage (`fra #77`)
+    /// for `"last turn"` damage and Marchesa, Resolute Monarch (`mom #114`,
+    /// `"if you haven't been dealt combat damage since your last turn"`) for the
+    /// rolling-window negative.
     #[test]
     fn parse_damage_history_rejects_since_your_last_turn_windows() {
         // Positive reach-guard: the immediately preceding turn window parses.
