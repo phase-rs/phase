@@ -443,7 +443,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight || tightCost ? "2xs" : "xs"}
-          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? "top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : "top-[2%]"}`}
+          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? `top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg ${tightCost ? "[&_[data-mana-cost-backdrop]]:bottom-0" : ""}` : "top-[2%]"}`}
         />
       )}
       </CardCarrySurface>
