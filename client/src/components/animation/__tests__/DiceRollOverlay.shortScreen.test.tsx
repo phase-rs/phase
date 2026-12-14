@@ -108,6 +108,8 @@ describe("DiceRollOverlay's starting-player roll on a short screen", () => {
     expect(screen.getByText("Rolling for first player").className).toContain("text-sm");
     expect(screen.getByText(/won the roll/i).className).toContain("text-4xl");
     expect(screen.getByText(/won the roll/i).parentElement!.className).toContain("min-h-10");
+    expect(screen.getByText(/click to continue/i).className).not.toContain("text-xs");
+    expect(screen.getByText(/click to continue/i).parentElement!.className).toContain("gap-6");
   });
 
   it("keeps the heading and caption at their usual size on a tall screen", async () => {

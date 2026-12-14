@@ -133,7 +133,7 @@ export function DiceRollOverlay() {
   const coarsePointer = useMediaQuery("(pointer: coarse)");
   const tightHeight = isCompactHeight && logPanelOpen && logDocksBelow;
   // The starting-player roll on a short screen packs its heading, dice, winner and hint into the height (see ContestDice).
-  const startingContestShort = isCompactHeight && diceRoll?.context === "startingPlayer";
+  const startingContestShort = isCompactHeight && coarsePointer && diceRoll?.context === "startingPlayer";
   const yieldsToPrompt =
     diceRoll?.context !== "startingPlayer" &&
     (waitingForType === "PhysicalContest" || (canAct && waitingForType !== "Priority"));

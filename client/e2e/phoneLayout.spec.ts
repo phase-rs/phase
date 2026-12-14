@@ -480,6 +480,9 @@ test.describe("not a phone: short mouse window, the roll", () => {
     await expect(page.getByText(/won the roll/i)).toBeVisible({ timeout: 60_000 });
     await expect(page.getByText(/won the roll/i)).toHaveClass(/text-4xl/);
     await expect(page.getByText("Rolling for first player")).toHaveClass(/text-sm/);
+    const hint = page.getByText("Click to continue", { exact: true });
+    await expect(hint).not.toHaveClass(/text-xs/);
+    await expect(hint.locator("..")).toHaveClass(/gap-6/);
   });
 });
 
