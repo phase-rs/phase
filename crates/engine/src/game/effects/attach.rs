@@ -526,7 +526,7 @@ fn resolve_attachment_members(
                             inline_completion.as_deref(),
                         );
                     }
-                    state.waiting_for = waiting_for;
+                    state.set_waiting_for(waiting_for);
                     return Ok(AttachResolutionOutcome::Paused);
                 }
             }
@@ -1467,7 +1467,7 @@ fn park_resolution_attachment_choice(
                     },
                 )
                 .expect("attachment choice child frame must re-park atomically");
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return;
         }
     }
@@ -1503,7 +1503,7 @@ fn park_resolution_attachment_choice(
             },
         )
         .expect("attachment choice child frame must push atomically");
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
 }
 
 fn attachment_choice_bounds(
@@ -6704,6 +6704,7 @@ mod retirement_ownership_tests {
                             affected_recipient: Some(reference),
                             duration_subject: Some(reference),
                             granting_object: None,
+                            fixed_affected_set: None,
                         },
                     )
                     .expect("the fixture's duration begins");
@@ -6818,6 +6819,7 @@ mod retirement_ownership_tests {
                     affected_recipient: Some(reference),
                     duration_subject: Some(reference),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");

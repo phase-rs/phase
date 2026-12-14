@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use engine::ai_support::AiDecisionContract;
+use engine::ai_support::{ai_decision_state, AiDecisionContract};
 use engine::database::CardDatabase;
 use engine::game::match_flow::game_on_board;
 use engine::game::visibility::filter_state_for_viewer;
@@ -357,6 +357,7 @@ fn number_alike(lines: Vec<String>) -> Vec<String> {
 
 /// The fingerprint of a contract's option domain.
 pub fn decision_fingerprint(state: &GameState, contract: &AiDecisionContract) -> String {
+    let state = &*ai_decision_state(state);
     let visible = filter_state_for_viewer(state, contract.semantic_owner);
     DecisionOptions::new(state, &visible, contract).fingerprint(contract)
 }
@@ -557,6 +558,7 @@ pub fn build_game_decision_prompt(
     db: Option<&CardDatabase>,
     history: &[GameLogEntry],
 ) -> LlmResult<GameDecisionRequest> {
+    let state = &*ai_decision_state(state);
     let viewer = contract.semantic_owner;
     // The engine's own visibility authority decides what this seat may read:
     // the board and the options are both rendered from this one state, as
@@ -695,6 +697,7 @@ pub fn select_action_from_response(
     expected_fingerprint: &str,
     reply: LlmReply<'_>,
 ) -> LlmResult<LlmActionSelection> {
+    let state = &*ai_decision_state(state);
     let visible = filter_state_for_viewer(state, contract.semantic_owner);
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {
@@ -748,6 +751,7 @@ pub fn select_action(
     expected_fingerprint: &str,
     completion_text: &str,
 ) -> LlmResult<LlmActionSelection> {
+    let state = &*ai_decision_state(state);
     let visible = filter_state_for_viewer(state, contract.semantic_owner);
     let options = DecisionOptions::new(state, &visible, contract);
     if options.fingerprint(contract) != expected_fingerprint {
@@ -1747,6 +1751,96 @@ mod tests {
         assert!(user.contains("Sol Ring (Artifact): 2 mana, {C}"), "{user}");
         assert!(user.contains("up to 3 more mana available now"), "{user}");
         assert!(user.contains("Three Drop — Cast Spell"), "{user}");
+    }
+
+    /// CR 805.10d + CR 702.111b: while a teammate's lone paid blocker on a
+    /// menace attacker is staged, declaring no blockers is illegal for the
+    /// second seat, so the prompt doesn't offer it.
+    #[test]
+    fn a_staged_teammate_block_removes_the_declare_nothing_option() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::effects::attach::attach_to_with_events;
+        use engine::game::engine::apply;
+        use engine::game::layers::evaluate_layers;
+        use engine::game::scenario::GameScenario;
+        use engine::types::mana::ManaColor;
+
+        let (p0, p2, p3) = (PlayerId(0), PlayerId(2), PlayerId(3));
+        let mut sc = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        sc.at_phase(Phase::PreCombatMain);
+        let brute = sc
+            .add_creature_from_oracle(p0, "Boggart Brute", 3, 2, "Menace")
+            .id();
+        let rays = sc
+            .add_enchantment_from_oracle(p0, "Oppressive Rays", "Enchant creature\nEnchanted creature can't attack or block unless its controller pays {3}.\nActivated abilities of enchanted creature cost {3} more to activate.")
+            .with_subtypes(vec!["Aura"])
+            .id();
+        let blocker = sc.add_creature(p2, "Runeclaw Bear", 2, 2).id();
+        for _ in 0..3 {
+            sc.add_basic_land(p2, ManaColor::Green);
+        }
+        for _ in 0..2 {
+            sc.add_creature(p3, "Grizzly Bears", 2, 2);
+        }
+        let mut runner = sc.build();
+        attach_to_with_events(runner.state_mut(), rays, blocker, &mut Vec::new());
+        evaluate_layers(runner.state_mut());
+        let drive = |runner: &mut engine::game::scenario::GameRunner| {
+            while matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+                runner
+                    .pass_holding_team()
+                    .expect("the team passes priority");
+            }
+        };
+        drive(&mut runner);
+        for (index, (seat, action)) in [
+            (
+                p0,
+                GameAction::DeclareAttackers {
+                    attacks: vec![(brute, AttackTarget::Player(p2))],
+                    bands: vec![],
+                },
+            ),
+            (
+                p2,
+                GameAction::DeclareBlockers {
+                    assignments: vec![(blocker, brute)],
+                },
+            ),
+            (p2, GameAction::PayCombatTax { accept: true }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            apply(runner.state_mut(), seat, action).expect("the declaration is legal");
+            if index == 0 {
+                drive(&mut runner);
+            }
+        }
+        let state = runner.state();
+        assert!(
+            matches!(state.waiting_for, WaitingFor::DeclareBlockers { player, .. } if player == p3)
+                && state.payment_transaction.is_some(),
+            "P2's paid block is staged while P3 answers"
+        );
+
+        let contract = AiDecisionContract::issue(state, p3);
+        let request =
+            build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[]).unwrap();
+        assert!(
+            !request.prompt.user.contains("Declare no blockers"),
+            "{}",
+            request.prompt.user
+        );
+        assert_eq!(request.option_count, 2, "one option per Bears");
+        let selected = select_action(
+            state,
+            &contract,
+            &request.fingerprint,
+            r#"{"choices": [0]}"#,
+        )
+        .unwrap();
+        assert!(contract.permits(state, p3, &selected.action));
     }
 
     /// When a seat pays mana by hand, the engine offers each mana source's

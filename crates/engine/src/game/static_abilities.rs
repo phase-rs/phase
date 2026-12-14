@@ -280,6 +280,7 @@ pub fn build_static_registry() -> HashMap<StaticMode, StaticAbilityHandler> {
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             handle_rule_mod,
@@ -1082,23 +1083,50 @@ pub fn check_static_ability_sources(
         .collect()
 }
 
-/// CR 611.2b: Return player-scoped effects whose duration and conditions hold.
+/// CR 611.2b: Return player-scoped transient effects whose full liveness gate
+/// holds. `player = None` selects every player, for the global presence probe.
+///
+/// The liveness reading is [`crate::game::layers::transient_effect_is_live`] —
+/// the single authority for the duration / `"for as long as"` condition,
+/// host-bound, recipient-incarnation, and granted-turn gates. Reading only the
+/// condition pair here (as an earlier local gate did) let host-bound durations
+/// through, so the same effect could be live for one reader and dead for
+/// another.
+fn player_scoped_transient_effects(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    state.transient_continuous_effects.iter().filter(move |tce| {
+        matches!(tce.affected, TargetFilter::SpecificPlayer { id } if player.is_none_or(|p| id == p))
+            && crate::game::layers::transient_effect_is_live(state, tce)
+    })
+}
+
+/// CR 611.2b: Return player-scoped effects whose liveness gates hold.
 fn active_player_transient_effects(
     state: &GameState,
     player: PlayerId,
-) -> impl Iterator<Item = &crate::types::game_state::TransientContinuousEffect> {
-    state
-        .transient_continuous_effects
-        .iter()
-        .filter(move |tce| {
-            matches!(tce.affected, TargetFilter::SpecificPlayer { id } if id == player)
-                && crate::game::layers::transient_gate_conditions(tce).all(|condition| {
-                    evaluate_condition(state, condition, tce.controller, tce.source_id)
-                })
-                // CR 611.2a + CR 500.7: a granted-turn window holds only during
-                // its bound turn.
-                && crate::game::layers::granted_turn_duration_window_holds(state, &tce.duration)
+) -> impl Iterator<Item = &TransientContinuousEffect> {
+    player_scoped_transient_effects(state, Some(player))
+}
+
+/// CR 611.2 + CR 611.2c: the live player-scoped `GrantStaticAbility`
+/// definitions, each with the transient effect's source and controller — the
+/// one authority for which transient grants a player has. `player = None`
+/// selects every player, for the presence probe that answers a
+/// player-independent question.
+pub(crate) fn player_scoped_transient_grant_definitions(
+    state: &GameState,
+    player: Option<PlayerId>,
+) -> impl Iterator<Item = (ObjectId, PlayerId, &StaticDefinition)> {
+    player_scoped_transient_effects(state, player).flat_map(|tce| {
+        tce.modifications.iter().filter_map(move |modification| {
+            let ContinuousModification::GrantStaticAbility { definition } = modification else {
+                return None;
+            };
+            Some((tce.source_id, tce.controller, definition.as_ref()))
         })
+    })
 }
 
 pub(crate) fn player_transient_static_modes(
@@ -1237,7 +1265,10 @@ pub(crate) fn transient_grants_static_mode_to_object(
         if !grants_mode {
             continue;
         }
-        let ctx = FilterContext::from_source(state, tce.source_id);
+        // CR 109.5: "you" follows the effect's captured controller, not the
+        // source object's current controller (the source may have moved
+        // zones, e.g. a stolen spell's card to the owner's graveyard).
+        let ctx = FilterContext::from_source_with_controller(tce.source_id, tce.controller);
         if matches_target_filter(state, object_id, &tce.affected, &ctx) {
             return true;
         }
@@ -1295,6 +1326,27 @@ pub(crate) fn transient_cant_be_countered_prohibits(
     transient_object_rule_applies(state, object_id, &StaticMode::CantBeCountered)
 }
 
+/// A live transient effect granting `StaticMode::CantBeTargeted`, with its `who`.
+pub(crate) type CantBeTargetedGrant<'a> = (&'a TransientContinuousEffect, &'a ProhibitionScope);
+
+/// The live transient `CantBeTargeted` grants: the target-invariant half of
+/// [`transient_cant_be_targeted_prohibits`], collected once per target enumeration.
+pub(crate) fn cant_be_targeted_grants(state: &GameState) -> Vec<CantBeTargetedGrant<'_>> {
+    state
+        .transient_continuous_effects
+        .iter()
+        .filter_map(|tce| {
+            let who = tce.modifications.iter().find_map(|m| match m {
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBeTargeted { who },
+                } => Some(who),
+                _ => None,
+            })?;
+            crate::game::layers::transient_effect_is_live(state, tce).then_some((tce, who))
+        })
+        .collect()
+}
+
 /// CR 611.2c + CR 613.11 + CR 109.5: True iff a live resolution-created effect
 /// ("creatures you control can't be the targets of spells or abilities your
 /// opponents control this turn", "target creature can't be the target of ...")
@@ -1310,19 +1362,11 @@ pub(crate) fn transient_cant_be_countered_prohibits(
 /// (CR 109.5), which a resolved spell or ability retains.
 pub(crate) fn transient_cant_be_targeted_prohibits(
     state: &GameState,
+    grants: &[CantBeTargetedGrant<'_>],
     obj: &crate::game::game_object::GameObject,
     source_controller: PlayerId,
 ) -> bool {
-    state.transient_continuous_effects.iter().any(|tce| {
-        let who = tce.modifications.iter().find_map(|m| match m {
-            ContinuousModification::AddStaticMode {
-                mode: StaticMode::CantBeTargeted { who },
-            } => Some(who),
-            _ => None,
-        });
-        let Some(who) = who else {
-            return false;
-        };
+    grants.iter().any(|&(tce, who)| {
         // CR 109.2: an unzoned card-type description ("creatures you control")
         // means permanents on the battlefield, so a creature spell on the stack
         // is outside the rule's scope. A filter naming its own zone, or a
@@ -1330,7 +1374,6 @@ pub(crate) fn transient_cant_be_targeted_prohibits(
         let in_scope = obj.zone == Zone::Battlefield
             || !crate::game::filter::filter_denotes_battlefield_permanent(&tce.affected);
         in_scope
-            && crate::game::layers::transient_effect_is_live(state, tce)
             && matches_target_filter(
                 state,
                 obj.id,
@@ -1413,8 +1456,8 @@ pub(crate) fn object_has_active_cant_phase_in(state: &GameState, object_id: Obje
 /// payments that have no spell object in context (effects, activations without
 /// an activation-source filter) and as the base case of the spell-scoped and
 /// activation-source-scoped checks. Spell-filtered statics (Vizier of the
-/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron /
-/// Joiner Adept) are NOT consulted here; see
+/// Menagerie) and activation-source-filtered statics (Agatha's Soul Cauldron)
+/// are NOT consulted here; see
 /// [`player_mana_spend_permission_for_spell_object`] and
 /// [`player_mana_spend_permission_for_activation_source`].
 pub fn player_board_wide_mana_spend_permission(
@@ -1432,6 +1475,7 @@ pub fn player_board_wide_mana_spend_permission(
             StaticMode::SpendManaAsAnyColor {
                 spell_filter: None,
                 activation_source_filter: None,
+                input_type: None,
                 concession,
             },
             &StaticCheckContext {
@@ -1448,7 +1492,7 @@ pub fn player_board_wide_mana_spend_permission(
 /// activation-source-filtered
 /// `StaticMode::SpendManaAsAnyColor { activation_source_filter: Some(filter) }`
 /// controlled by `player_id` whose filter `source_id` matches (Agatha's Soul
-/// Cauldron / Joiner Adept: "you may spend mana as though it were mana of any
+/// Cauldron: "you may spend mana as though it were mana of any
 /// color to activate abilities of creatures you control").
 ///
 /// The filtered concession is re-derived against the activating permanent at
@@ -1457,12 +1501,15 @@ pub fn player_mana_spend_permission_for_activation_source(
     state: &GameState,
     player_id: PlayerId,
     source_id: ObjectId,
-) -> Option<ManaSpendPermission> {
-    let mut granted = player_board_wide_mana_spend_permission(state, player_id);
+) -> Option<crate::types::mana::ManaSpendPolicy> {
+    use crate::types::mana::ManaSpendPolicy;
+    let mut granted =
+        player_board_wide_mana_spend_permission(state, player_id).map(ManaSpendPolicy::from);
     for (obj, def) in game_active_statics(state) {
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: None,
             activation_source_filter: Some(ref filter),
+            input_type,
             concession,
         } = def.mode
         else {
@@ -1473,7 +1520,8 @@ pub fn player_mana_spend_permission_for_activation_source(
         }
         let ctx = FilterContext::from_source_with_controller(obj.id, player_id);
         if matches_target_filter(state, source_id, filter, &ctx) {
-            granted = Some(granted.map_or(concession, |g| g.union(concession)));
+            let policy = ManaSpendPolicy::from_concession(concession, input_type);
+            granted = Some(granted.map_or(policy, |g| g.union(policy)));
         }
     }
     granted
@@ -1507,6 +1555,7 @@ pub fn player_mana_spend_permission_for_spell_object(
         let StaticMode::SpendManaAsAnyColor {
             spell_filter: Some(ref filter),
             activation_source_filter: None,
+            input_type: None,
             concession,
         } = def.mode
         else {
@@ -1571,7 +1620,7 @@ pub fn player_life_payment_colors(
 pub fn build_cost_permission_context(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
 ) -> crate::types::mana::CostPermissionContext {
     build_cost_permission_context_for_payment(state, player_id, mana_spend_permission, None)
 }
@@ -1580,7 +1629,7 @@ pub fn build_cost_permission_context(
 pub(super) fn build_cost_permission_context_for_payment(
     state: &GameState,
     player_id: PlayerId,
-    mana_spend_permission: Option<crate::types::ability::ManaSpendPermission>,
+    mana_spend_permission: Option<crate::types::mana::ManaSpendPolicy>,
     ctx: Option<&crate::types::mana::PaymentContext<'_>>,
 ) -> crate::types::mana::CostPermissionContext {
     crate::types::mana::CostPermissionContext {

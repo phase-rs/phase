@@ -66,7 +66,8 @@ export function TurnStatusLine({ compact = false, className = "" }: { compact?: 
     : "border-white/20 bg-slate-900/95";
 
   const statusSentence = canIActNow ? (
-    t("status.yourPriority")
+    // Declaring attackers is a decision of its own, not a priority window.
+    t(reason?.id === "declareAttackers" ? "status.chooseAttackers" : "status.yourPriority")
   ) : (
     <Trans
       t={t}

@@ -45,6 +45,7 @@ import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
 import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
 import { createGameLoopController } from "../game/controllers/gameLoopController";
@@ -53,6 +54,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
@@ -113,7 +115,7 @@ import {
 import { currentEngineClaim } from "../stores/engineRecoveryGate";
 import type { AISeatBinding } from "../game/controllers/aiController";
 import { useMultiplayerStore } from "../stores/multiplayerStore";
-import { useMultiplayerDraftStore } from "../stores/multiplayerDraftStore";
+import { useMultiplayerDraftStore, type DraftMatchPodReturn } from "../stores/multiplayerDraftStore";
 import { isCoherentUnresolvedDraftStage, matchPayload } from "../stores/draftStore";
 import {
   TURTLE_TEAMUP_SURVIVOR_IDENTITIES,
@@ -476,6 +478,7 @@ function saveWasmAiResumePointer(
   fallbackDifficulty: string | undefined,
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
+  pile: string | undefined,
 ): void {
   // A start flow that already wrote this game's seat snapshot (Host Game's
   // all-AI path) owns the per-seat difficulty and deck: keep it rather than
@@ -488,6 +491,7 @@ function saveWasmAiResumePointer(
       difficulty: existing.aiSeats[0].difficulty,
       aiSeats: existing.aiSeats,
       formatConfig: existing.formatConfig ?? formatConfig,
+      pile,
     });
     return;
   }
@@ -506,6 +510,7 @@ function saveWasmAiResumePointer(
     difficulty: seats[0]?.difficulty ?? fallbackDifficulty ?? "Medium",
     aiSeats: seats,
     formatConfig,
+    pile,
   });
 }
 
@@ -858,6 +863,7 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
+  onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
   /** Called when a saved game could not be resumed and a fresh game was started instead. */
   onResumeReset?: (reason: string) => void;
   children: ReactNode;
@@ -884,6 +890,7 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
+  onDraftMatchReturn,
   onResumeReset,
   children,
 }: GameProviderProps) {
@@ -900,6 +907,7 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
+  const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
   const onResumeResetRef = useRef(onResumeReset);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -910,6 +918,7 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
+  onDraftMatchReturnRef.current = onDraftMatchReturn;
   onResumeResetRef.current = onResumeReset;
   tRef.current = t;
 
@@ -1012,9 +1021,7 @@ export function GameProvider({
         if (!shouldUseNativeAi) {
           setupRandomAvatars(playerCount ?? 2, gameId);
         }
-      } else if (mode === "draft-match") {
-        setupDraftMatchAvatars(gameId);
-      } else {
+      } else if (mode !== "draft-match") {
         useMultiplayerStore.setState({ playerNames: new Map(), playerAvatars: new Map() });
       }
     }
@@ -1048,14 +1055,33 @@ export function GameProvider({
 
     if (mode === "draft-match") {
       const existing = useGameStore.getState();
+      const ready = () => {
+        setupDraftMatchAvatars(gameId);
+        const attached = useGameStore.getState().adapter;
+        if (attached instanceof P2PHostAdapter || attached instanceof P2PGuestAdapter) {
+          const listener = (event: P2PAdapterEvent) => onP2PEventRef.current?.(event);
+          p2pUnsubscribe = attached.onEvent(listener);
+          if (attached instanceof P2PHostAdapter) attached.publishPendingDisconnect(listener);
+        }
+        activateGameSleeve(gameId);
+        onReadyRef.current?.();
+        audioManager.setContext("battlefield");
+      };
       if (existing.gameId !== gameId || !existing.adapter || !existing.gameState) {
-        onNoDeckRef.current?.();
-        return;
+        void useMultiplayerDraftStore.getState().recoverDraftMatch(gameId, signal).then((recovered) => {
+          if (signal.aborted) return;
+          if (recovered.status === "started" && recovered.gameId === gameId) ready();
+          else if (recovered.status === "closed" || recovered.status === "hostLeft") onDraftMatchReturnRef.current?.(recovered);
+          else onNoDeckRef.current?.();
+        }).catch(() => {
+          if (!signal.aborted) onNoDeckRef.current?.();
+        });
+      } else {
+        ready();
       }
-      activateGameSleeve(gameId);
-      onReadyRef.current?.();
-      audioManager.setContext("battlefield");
       return () => {
+        p2pUnsubscribe?.();
+        ac.abort();
         audioManager.setContext("menu");
         clearPromptOverlayState();
         clearWireAssignedSeat();
@@ -1217,6 +1243,10 @@ export function GameProvider({
               loadP2PHostSession(gameId),
             ]);
             signal.throwIfAborted();
+            if (savedSession?.draftRoom) {
+              onNoDeckRef.current?.();
+              return;
+            }
 
             const isNativeResume = savedSession?.nativeSession !== undefined;
             if (savedSession) {
@@ -1684,6 +1714,9 @@ export function GameProvider({
           }
         });
 
+        // A reload rejoins through `tryReconnect`, which loads this game with no
+        // store action: its first board is the load.
+        let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
@@ -1712,6 +1745,10 @@ export function GameProvider({
             const needAdapter = !useGameStore.getState().adapter && wsAdapter;
             if (needAdapter) {
               useGameStore.setState({ adapter: wsAdapter });
+            }
+            if (rejoinedOn !== undefined) {
+              adoptLoadedReturnMode(event.snapshot.state, getPlayerId(), rejoinedOn);
+              rejoinedOn = undefined;
             }
             processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets).catch((err) => {
               debugLog(`remote update failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -2514,6 +2551,7 @@ export function GameProvider({
                         }))
                       : undefined,
                     formatConfig,
+                    pile,
                     nativeSession: session,
                   },
             );
@@ -2554,7 +2592,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
           await setupLocal(deckList);
         }
       };

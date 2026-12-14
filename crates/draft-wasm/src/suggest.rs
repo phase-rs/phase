@@ -17,6 +17,7 @@ use phase_ai::{draft_eval, mana_colors};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SuggestedDeck {
     pub main_deck: Vec<String>,
+    pub main_copy_ids: Vec<String>,
     pub main_printings: Vec<DeckPrinting>,
     pub lands: HashMap<String, u8>,
     /// CR 903.3 + CR 903.5a: the designated commander(s). Every name here is
@@ -67,6 +68,7 @@ pub fn suggest_deck(
     if pool.is_empty() {
         return SuggestedDeck {
             main_deck: Vec::new(),
+            main_copy_ids: Vec::new(),
             main_printings: Vec::new(),
             lands: HashMap::new(),
             commander: Vec::new(),
@@ -270,6 +272,10 @@ pub fn suggest_deck(
 
     SuggestedDeck {
         main_deck: selected.iter().map(|card| card.name.clone()).collect(),
+        main_copy_ids: selected
+            .iter()
+            .map(|card| card.instance_id.clone())
+            .collect(),
         main_printings: project_main_printings(selected),
         lands,
         commander,

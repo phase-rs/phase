@@ -69,6 +69,7 @@ import {
 } from "../stores/multiplayerStore";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
+  bindJoinedDraftPodVisit,
   DRAFT_OFFLINE_ERROR,
   isMultiplayerDraftPodLive,
   useMultiplayerDraftStore,
@@ -697,15 +698,16 @@ function MultiplayerPageContent({
           const headDifficulty = aiSeats[0]?.difficulty ?? "Medium";
           const gameId = crypto.randomUUID();
           clearWsSession();
+          const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
           saveActiveGame({
             id: gameId,
             mode: "ai",
             difficulty: headDifficulty,
             aiSeats,
             formatConfig: action.settings.formatConfig,
+            pile: pileName ?? undefined,
           });
           useGameStore.setState({ gameId });
-          const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
           navigate(
             `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
@@ -889,7 +891,9 @@ function MultiplayerPageContent({
         case "opened":
           // `entry=guest`: a reload of `/draft-pod` then recovers this guest
           // seat, never a saved hosted pod.
-          navigate("/draft-pod?entry=guest");
+          navigate("/draft-pod?entry=guest", {
+            state: { joinedDraftPodVisit: bindJoinedDraftPodVisit(join.signal) },
+          });
           return;
         case "superseded":
           return;

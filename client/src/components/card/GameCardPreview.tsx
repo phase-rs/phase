@@ -32,7 +32,10 @@ export function GameCardPreview() {
   const inspectedCardName = useUiStore((s) => s.inspectedCardName);
   const inspectedFaceIndex = useUiStore((s) => s.inspectedFaceIndex);
   const previewPlacement = useUiStore((s) => s.previewPlacement);
-  const isDragging = useUiStore((s) => s.isDragging);
+  const isDragging = useUiStore((s) =>
+    s.isDragging || s.cardCarrySettleOwners.size > 0 || s.mobileHandGesture?.phase === "return",
+  );
+  const isReturningRefusal = useUiStore((s) => s.cardReturnPreviewOwners.size > 0);
   const shiftHeld = useUiStore((s) => s.shiftHeld);
   const previewSticky = useUiStore((s) => s.previewSticky);
   // A replaced game reuses object ids, so an open inspection would carry over to
@@ -115,7 +118,8 @@ export function GameCardPreview() {
   // A sticky preview is an explicit request (long-press or a log card link),
   // so it must remain visible even when the hover-only Shift mode is selected.
   const previewSuppressed =
-    inspectionReplaced || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
+    isDragging || isReturningRefusal || inspectionReplaced
+    || (cardPreviewMode === "shift" && !shiftHeld && !previewSticky);
 
   return (
     <CardPreview
@@ -124,7 +128,14 @@ export function GameCardPreview() {
       objectGeneration={touchGestureLive ? sessionGeneration : inspectionRef.current.generation}
       backFaceName={previewSuppressed ? null : inspectedOtherFaceName}
       dockSide={cardPreviewMode === "side" || previewPlacement === "side"}
-      handSourceObjectId={inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null}
+      mobileLayout={
+        !previewSticky && (previewSource === "pointerHover" || previewSource === "playerHand")
+          ? "hover"
+          : "modal"
+      }
+      handSourceObjectId={
+        inspectedObj?.zone === "Hand" && previewSource === "playerHand" ? inspectedObj.id : null
+      }
     />
   );
 }

@@ -15,7 +15,8 @@ use super::game_state::{
 };
 use super::game_state_kinds::{DistributionUnit, TargetSelectionConstraint};
 use super::identifiers::{
-    CardId, DamageDeliveryOwnerId, EpicEffectId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION,
+    CardId, DamageDeliveryOwnerId, EpicEffectId, ObjectId, ObjectIncarnationRef, TrackedSetId,
+    LEGACY_INCARNATION,
 };
 use super::keywords::Keyword;
 use super::mana::{ManaColor, ManaCost, ManaType};
@@ -996,7 +997,7 @@ pub(crate) fn mass_population_target_mut(effect: &mut Effect) -> Option<&mut Tar
         | Effect::PumpAll { target, .. }
         | Effect::PutCounterAll { target, .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -2302,10 +2303,23 @@ impl RevealedCardsByPlayer {
     }
 }
 
+/// CR 602.2a + CR 609.4b: The announced grant and its bound payment terms.
+/// Spending restrictions on source characteristics use the grant's recipient
+/// incarnation at payment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedActivationPaymentSnapshot {
+    pub spending: crate::types::ability::GrantedActivationManaSpending,
+    pub ability_tag: Option<crate::types::ability::AbilityTag>,
+    pub mana_color_constraint: crate::types::mana::ActivationManaColorConstraint,
+}
+
 /// Casting-time facts that flow with a spell from casting through resolution.
 /// Conditions in the sub_ability chain are evaluated against this context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct SpellContext {
+    /// CR 602.2a + CR 609.4b: The activated instance's payment context, captured before costs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub granted_activation_mana_spending: Option<Box<GrantedActivationPaymentSnapshot>>,
     /// CR 608.2c: The preceding card-type choice carried across an instruction's
     /// branch prompt. Only marked branches read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2696,6 +2710,13 @@ pub struct SpellContext {
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
+    /// CR 602.2a + CR 707.9a: the "this ability" text bound at this
+    /// activation's announcement (`casting::record_activation_announcement`),
+    /// on every node of an activation whose copy effect keeps it, and on every
+    /// copy of it (CR 707.10). `None` on every other ability. Not redacted from
+    /// viewer states: it is the ability's text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced_this_ability: Option<AnnouncedThisAbility>,
     /// CR 608.2c + CR 608.2d: players this ability's own `Choose(Player |
     /// Opponent)` instructions have chosen earlier in this resolution — the
     /// reference set a `DistinctFromPriorChoices` choice excludes. Travels with
@@ -2759,6 +2780,22 @@ pub struct SpellContext {
 pub struct ObjectPlayerAssignment {
     pub object: ObjectId,
     pub player: PlayerId,
+}
+
+/// CR 602.2a + CR 707.9a: "this ability" for an activated ability whose copy
+/// effect keeps it, bound at the activation's announcement
+/// (`effects::become_copy::bind_announced_this_ability`) from the
+/// characteristic set the announced slot names, or from the selected granted
+/// definition when the slot was granted. The stack object has
+/// the text of the ability that created it, so it is never re-read: an effect
+/// that ends in response (an Aura's copy effect, a grant) cannot change it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data")]
+pub enum AnnouncedThisAbility {
+    /// The text the copy gains (CR 707.9a), without a granter stamp or lineage.
+    Definition(Box<AbilityDefinition>),
+    /// The announced slot named no definition: the copy keeps nothing (fail closed).
+    Unnamed,
 }
 
 impl SpellContext {
@@ -4525,8 +4562,12 @@ impl<'de> Deserialize<'de> for ResolvedAbility {
 /// `ResolvedAbility` field is a compile error here (missing binding) or a
 /// denied `unused_variables` warning (bound but not compared) rather than a
 /// silent equality hole.
+///
+/// Under `RenderingStrict` it compares every field its derived `Debug` renders: the raw pins,
+/// the legacy pin carrier, `announced_usage_key` and whole `cost_paid_objects` records.
 impl PartialEq for ResolvedAbility {
     fn eq(&self, other: &Self) -> bool {
+        let strict = crate::types::mana::rendering_strict();
         let Self {
             effect: a_effect,
             coin_branches: a_coin_branches,
@@ -4547,14 +4588,14 @@ impl PartialEq for ResolvedAbility {
             delayed_origin: a_delayed_origin,
             force_block_attacker: a_force_block_attacker,
             target_incarnations: a_target_incarnations,
-            target_pins: _,
-            legacy_selected_target_incarnations: _,
+            target_pins: a_target_pins,
+            legacy_selected_target_incarnations: a_legacy_selected_target_incarnations,
             chosen_target_slots: a_chosen_target_slots,
             activation_cost_reduction: a_activation_cost_reduction,
             activation_record: a_activation_record,
             // Transport only: the announcement's own key rides the ability
-            // to the placement journal and never participates in equality.
-            announced_usage_key: _,
+            // to the placement journal and is compared only under `RenderingStrict`.
+            announced_usage_key: a_announced_usage_key,
             illegal_target_slots: a_illegal_target_slots,
             unjudged_target_slots: a_unjudged_target_slots,
             illegal_local_target_slots: a_illegal_local_target_slots,
@@ -4636,13 +4677,13 @@ impl PartialEq for ResolvedAbility {
             delayed_origin: b_delayed_origin,
             force_block_attacker: b_force_block_attacker,
             target_incarnations: b_target_incarnations,
-            target_pins: _,
-            legacy_selected_target_incarnations: _,
+            target_pins: b_target_pins,
+            legacy_selected_target_incarnations: b_legacy_selected_target_incarnations,
             chosen_target_slots: b_chosen_target_slots,
             activation_cost_reduction: b_activation_cost_reduction,
             activation_record: b_activation_record,
-            // Transport only: never participates in equality.
-            announced_usage_key: _,
+            // Transport only: compared only under `RenderingStrict`.
+            announced_usage_key: b_announced_usage_key,
             illegal_target_slots: b_illegal_target_slots,
             unjudged_target_slots: b_unjudged_target_slots,
             illegal_local_target_slots: b_illegal_local_target_slots,
@@ -4726,7 +4767,14 @@ impl PartialEq for ResolvedAbility {
             && a_target_incarnations == b_target_incarnations
             // CR 400.7: occurrence pins compare in their normalized, aligned
             // form, so a legacy keyed decode equals its positional re-encode.
-            && self.aligned_target_pins() == other.aligned_target_pins()
+            && if strict {
+                a_target_pins == b_target_pins
+                    && a_legacy_selected_target_incarnations
+                        == b_legacy_selected_target_incarnations
+                    && a_announced_usage_key == b_announced_usage_key
+            } else {
+                self.aligned_target_pins() == other.aligned_target_pins()
+            }
             && a_chosen_target_slots == b_chosen_target_slots
             && a_activation_cost_reduction == b_activation_cost_reduction
             && a_activation_record == b_activation_record
@@ -4772,7 +4820,11 @@ impl PartialEq for ResolvedAbility {
             && a_cost_paid_object == b_cost_paid_object
             && a_noted_mana_payment == b_noted_mana_payment
             // CR 601.2h: id-sequence only — see the impl doc comment above.
-            && cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
+            && if strict {
+                a_cost_paid_objects == b_cost_paid_objects
+            } else {
+                cost_paid_object_snapshot_ids_eq(a_cost_paid_objects, b_cost_paid_objects)
+            }
             && a_effect_context_object == b_effect_context_object
             && a_amassed_army_object == b_amassed_army_object
             && a_ability_index == b_ability_index
@@ -5867,6 +5919,39 @@ impl ResolvedAbility {
         }
     }
 
+    /// CR 603.7c: every announced target and pin naming `from` names `to` instead, through the
+    /// chain, for a comparison frame that identifies the two objects.
+    pub(crate) fn rename_target_object_for_loop(&mut self, from: ObjectId, to: ObjectId) {
+        for target in self.targets.iter_mut() {
+            if *target == TargetRef::Object(from) {
+                *target = TargetRef::Object(to);
+            }
+        }
+        for pin in self
+            .target_incarnations
+            .iter_mut()
+            .chain(self.target_pins.iter_mut().flatten())
+        {
+            if pin.object_id == from {
+                pin.object_id = to;
+            }
+        }
+        for (_, child) in self.child_links_mut() {
+            child.rename_target_object_for_loop(from, to);
+        }
+    }
+
+    /// CR 608.2c: each mass population naming tracked set `from` names `to` instead, through the
+    /// chain.
+    pub(crate) fn rename_tracked_set_for_loop(&mut self, from: TrackedSetId, to: TrackedSetId) {
+        if let Some(population) = mass_population_target_mut(&mut self.effect) {
+            population.rebind_tracked_set(from, to);
+        }
+        for (_, child) in self.child_links_mut() {
+            child.rename_tracked_set_for_loop(from, to);
+        }
+    }
+
     /// CR 400.7: every incarnation this chain captured for an object, as
     /// `(object, incarnation)`, for loop normalization to rank with the other
     /// carriers:
@@ -6278,6 +6363,18 @@ impl ResolvedAbility {
         self.context.source_ability_provenance = provenance;
         for (_, child) in self.child_links_mut() {
             child.set_source_ability_provenance_recursive(provenance);
+        }
+    }
+
+    /// CR 602.2a + CR 707.9a: propagate the "this ability" text bound at an
+    /// activation's announcement through every branch of the ability.
+    pub fn set_announced_this_ability_recursive(
+        &mut self,
+        this_ability: Option<AnnouncedThisAbility>,
+    ) {
+        self.context.announced_this_ability = this_ability.clone();
+        for (_, child) in self.child_links_mut() {
+            child.set_announced_this_ability_recursive(this_ability.clone());
         }
     }
 

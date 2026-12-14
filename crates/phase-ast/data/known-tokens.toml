@@ -23447,7 +23447,7 @@ subtypes = [
     "Soldier",
 ]
 supertypes = []
-colors = []
+colors = ["White"]
 keywords = ["Flying"]
 
 [[token.source_card_refs]]
@@ -32811,7 +32811,7 @@ toughness = 1
 core_types = ["Creature"]
 subtypes = ["Tribble"]
 supertypes = []
-colors = []
+colors = ["White"]
 keywords = []
 
 [[token.source_card_refs]]
@@ -210112,7 +210112,7 @@ toughness = 1
 core_types = ["Creature"]
 subtypes = ["Tribble"]
 supertypes = []
-colors = []
+colors = ["White"]
 keywords = []
 
 [token.token_image_ref]

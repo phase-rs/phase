@@ -454,12 +454,8 @@ fn the_controller_is_offered_and_told_the_controlled_seats_window() {
     controlled.state_mut().turn_decision_controller = Some(P2);
     controlled.state_mut().priority_player = P2;
     let set_by = |runner: &mut GameRunner, actor: PlayerId, mode: PriorityPassingMode| {
-        engine::game::engine::apply(
-            runner.state_mut(),
-            actor,
-            GameAction::SetPriorityPassingMode { mode },
-        )
-        .expect("a preference write is legal in any state");
+        engine::game::engine::select_priority_passing_mode(runner.state_mut(), actor, mode)
+            .expect("a preference write is legal in any state");
     };
 
     // The controller is the seat that is offered the window; the controlled seat is not.

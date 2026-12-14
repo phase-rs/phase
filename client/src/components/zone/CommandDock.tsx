@@ -43,8 +43,9 @@ function dockStyle(scale: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-const INLINE_SCALE = 0.68;
-const POPOVER_SCALE = 0.82;
+const INLINE_SCALE = 0.9;
+const SPLIT_INLINE_SCALE = 0.68;
+const POPOVER_SCALE = 1;
 
 /**
  * Command zone (CR 408) rendered as a self-contained corner dock — commander
@@ -115,7 +116,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false }: Com
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(INLINE_SCALE)}
+        style={dockStyle(splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
@@ -250,6 +251,10 @@ function CompactCommandDock({
   const scheduleCloseDock = () => {
     if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
+      if (popoverRef.current?.querySelector("[data-command-card-carried]")) {
+        scheduleCloseDock();
+        return;
+      }
       setOpen(false);
       closeTimerRef.current = null;
     }, 120);
@@ -258,7 +263,7 @@ function CompactCommandDock({
   return (
     <div
       ref={anchorRef}
-      className="relative overflow-visible"
+      className="game-scaled-chrome relative overflow-visible"
       onMouseEnter={openDock}
       onMouseLeave={scheduleCloseDock}
       data-debug-label="Command"
@@ -289,11 +294,15 @@ function CompactCommandDock({
             />
           </span>
         ) : firstCard ? (
-          <CardArtFallback
-            name={displayName}
-            variant="artCrop"
-            className="h-full w-full rounded-lg"
-          />
+          // The dock's zoom already scales this tile; the fallback must not zoom
+          // its name a second time.
+          <span className="contents [--screen-scale:1]">
+            <CardArtFallback
+              name={displayName}
+              variant="artCrop"
+              className="h-full w-full rounded-lg"
+            />
+          </span>
         ) : (
           <span aria-hidden className="text-2xl leading-none text-amber-500/80">✦</span>
         )}

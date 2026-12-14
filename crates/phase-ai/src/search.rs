@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -1594,17 +1596,25 @@ pub fn emit_trace_for_candidate(
 /// exactly `count`) leaves this arm byte-identical to its previous behaviour
 /// rather than making it worse.
 fn issued_selection(contract: &AiDecisionContract) -> Option<GameAction> {
-    contract
-        .candidates
-        .iter()
-        .filter_map(|candidate| match &candidate.action {
-            GameAction::SelectCards { cards } => Some((cards.len(), &candidate.action)),
+    smallest_selection(
+        contract
+            .candidates
+            .iter()
+            .map(|candidate| &candidate.action),
+    )
+    .cloned()
+}
+
+fn smallest_selection<'a>(actions: impl Iterator<Item = &'a GameAction>) -> Option<&'a GameAction> {
+    actions
+        .filter_map(|action| match action {
+            GameAction::SelectCards { cards } => Some((cards.len(), action)),
             _ => None,
         })
         .min_by(|(left_len, left), (right_len, right)| {
             left_len.cmp(right_len).then_with(|| left.cmp_stable(right))
         })
-        .map(|(_, action)| action.clone())
+        .map(|(_, action)| action)
 }
 
 /// CR 118.5 + CR 118.12a: a payable zero Mana cost protecting a spell from
@@ -2115,10 +2125,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -2902,7 +2912,10 @@ pub fn fallback_action(
             issued(|action| matches!(action, GameAction::ChooseCounterMoveDistribution { .. }))
         }
         WaitingFor::RemoveCountersChoice { .. } => {
-            issued(|action| matches!(action, GameAction::ChooseCountersToRemove { .. }))
+            use engine::types::game_state::CounterRemovalResponse;
+            issued(|action| matches!(action, GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Decline | CounterRemovalResponse::Remove(_),
+            }))
         }
 
         // Remaining pending-cast states are caught by the has_pending_cast
@@ -2963,6 +2976,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2984,7 +2998,10 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
-    if has_certified_pact_root(state, ai_player) {
+    let state = &*ai_decision_state(state);
+    // This prompt issues only selections, so Pact preflight would just apply
+    // them all ahead of the deadline-bounded scorer.
+    if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
         return Vec::new();
     }
 
@@ -3221,6 +3238,19 @@ fn score_candidates_uncertified(
             config,
             session,
             None,
+            root_deadline,
+            root,
+            prompt_answers,
+        );
+    }
+    // Battlefield-entry outcomes are scored on the live resolution prompt.
+    // One pass keeps the evaluation cap and deadline decision-wide.
+    if chooses_battlefield_entries(state) {
+        return score_candidates_core_for_root(
+            root_domain,
+            config,
+            session,
+            (config.search.determinization_samples > 0).then_some(deadline),
             root_deadline,
             root,
             prompt_answers,
@@ -4122,6 +4152,10 @@ fn score_candidates_core_for_root(
         }
     }
 
+    if chooses_battlefield_entries(state) {
+        return score_battlefield_entries(state, ctx.candidates, &mut services);
+    }
+
     let prepared = prepare_payment_candidates(state, ctx.candidates.clone());
     if let Some(seeds) = crate::policies::payment_surplus_seeds(state, &prepared) {
         services.context.payment_surplus.seed(seeds);
@@ -4631,6 +4665,84 @@ fn build_ai_context(state: &GameState, player: PlayerId, config: &AiConfig) -> A
     build_ai_context_with_session(state, player, config, AiSession::arc_from_game(state))
 }
 
+#[cfg(test)]
+thread_local! {
+    // Lets a chooser test expire the scoring budget between settled outcomes.
+    static ENTRY_OUTCOMES_BEFORE_EXPIRY: std::cell::Cell<Option<usize>> =
+        const { std::cell::Cell::new(None) };
+}
+
+fn score_battlefield_entries(
+    state: &GameState,
+    mut candidates: Vec<engine::ai_support::CandidateAction>,
+    services: &mut PlannerServices<'_>,
+) -> Vec<(GameAction, f64)> {
+    // Keep the floor finite for consumers that serialize scores as JSON.
+    const UNEVALUATED_SCORE: f64 = eval::LOSS_SCORE * 2.0;
+
+    candidates.sort_by(|a, b| a.action.cmp_stable(&b.action));
+    let mut scored = Vec::with_capacity(candidates.len());
+    let mut settled = false;
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        #[cfg(test)]
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| {
+            if left.get() == Some(0) {
+                services.deadline = engine::util::Deadline::after(0);
+            }
+        });
+        let score = if index < engine::ai_support::DISTINCT_NAME_CANDIDATE_CAP
+            && !services.deadline.expired()
+        {
+            // This application validates the issued selection and gives us its successor.
+            let Some(successor) = services.apply_candidate(state, &candidate) else {
+                continue;
+            };
+            let score = services.evaluate_entry_outcome(&successor);
+            if services.deadline.expired() {
+                UNEVALUATED_SCORE
+            } else {
+                #[cfg(test)]
+                ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(left.get().map(|n| n - 1)));
+                settled = true;
+                score
+            }
+        } else {
+            UNEVALUATED_SCORE
+        };
+        scored.push((candidate.action, score));
+    }
+    if !settled {
+        // When no outcome settled, prefer the same smallest issued selection
+        // as the chooser fallback. An unevaluated choice cannot outrank a
+        // settled outcome when we have one.
+        let fallback = smallest_selection(scored.iter().map(|(action, _)| action));
+        if let Some(index) = scored
+            .iter()
+            .position(|(action, _)| fallback.is_some_and(|pick| pick.cmp_stable(action).is_eq()))
+        {
+            scored[index].1 = eval::LOSS_SCORE - 1.0;
+        }
+    }
+    scored
+}
+
+fn chooses_battlefield_entries(state: &GameState) -> bool {
+    let WaitingFor::ChooseFromZoneChoice { source_id, .. } = &state.waiting_for else {
+        return false;
+    };
+    state.active_ability_continuation().is_some_and(|pending| {
+        pending.chain.source_id == *source_id
+            && matches!(
+                pending.chain.effect,
+                engine::types::ability::Effect::ChangeZone {
+                    destination: engine::types::zones::Zone::Battlefield,
+                    target: engine::types::ability::TargetFilter::ParentTarget,
+                    ..
+                }
+            )
+    })
+}
+
 /// Handle deterministic decisions that don't benefit from search or parallelism.
 /// Returns `Some(action)` for special cases, `None` to proceed to scoring.
 ///
@@ -5077,6 +5189,10 @@ pub(crate) fn deterministic_choice(
 
     // CR 608.2d: ChooseFromZoneChoice — select cards from a tracked set.
     if let WaitingFor::ChooseFromZoneChoice { player, .. } = &state.waiting_for {
+        if chooses_battlefield_entries(state) {
+            return None;
+        }
+
         // The search optimizes for `ai_player`, so a choice made by any other
         // player is an opponent's (they pick the highest-value cards for
         // themselves; the AI picks the lowest when choosing for itself).
@@ -5449,11 +5565,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
@@ -10377,6 +10494,91 @@ mod tests {
             !out.is_empty(),
             "K-sample ensemble must return a floor, never empty"
         );
+    }
+
+    #[test]
+    fn battlefield_entry_chooser_settles_once_when_deadline_expires_mid_scoring() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        let mana = [
+            ManaType::White,
+            ManaType::White,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Green,
+            ManaType::Green,
+        ]
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]));
+        scenario
+            .at_phase(Phase::PreCombatMain)
+            .with_mana_pool(P0, mana.to_vec());
+        scenario.with_library_top(P0, &["Plains"]);
+        scenario.with_library_top(P1, &["Plains"]);
+        let eerie = scenario.add_real_card(P0, "Eerie Ultimatum", Zone::Hand, db);
+        let plains = scenario.add_real_card(P0, "Plains", Zone::Graveyard, db);
+        scenario.add_real_card(P0, "Phage the Untouchable", Zone::Graveyard, db);
+        let mut runner = scenario.build();
+        runner
+            .act(GameAction::CastSpell {
+                object_id: eerie,
+                card_id: runner.state().objects[&eerie].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("cast Eerie");
+        runner.resolve_top();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { player: P0, .. }
+        ));
+        let contract = AiDecisionContract::issue(runner.state(), P0);
+        assert!(contract.candidates.len() > 2);
+
+        let mut config = create_config(AiDifficulty::Hard, Platform::Native);
+        config.search.determinization_samples = 3;
+        config.search.time_budget_ms = None;
+        config.temperature = 0.0;
+        ROOT_SEARCH_DEADLINES.with_borrow_mut(Vec::clear);
+        ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.set(Some(2)));
+        let before = engine::game::perf_counters::zone_selection_simulations();
+        let chosen = choose_action(
+            runner.state(),
+            P0,
+            &config,
+            &mut SmallRng::seed_from_u64(42),
+        );
+        let applications = engine::game::perf_counters::zone_selection_simulations() - before;
+        let remaining = ENTRY_OUTCOMES_BEFORE_EXPIRY.with(|left| left.replace(None));
+        assert_eq!(
+            remaining,
+            Some(0),
+            "the deadline must expire after two outcomes"
+        );
+        assert_eq!(ROOT_SEARCH_DEADLINES.with_borrow(Vec::len), 1);
+        assert_eq!(applications, 2);
+        let action = chosen.expect("the chooser must answer after partial scoring");
+        assert!(contract.contains_action(runner.state(), &action));
+        assert_eq!(
+            action,
+            GameAction::SelectCards {
+                cards: vec![plains]
+            }
+        );
+        runner
+            .act(action)
+            .expect("the selected outcome must be legal");
+        runner.advance_until_stack_empty();
+        assert!(runner
+            .state()
+            .battlefield
+            .iter()
+            .any(|id| { runner.state().objects[id].name == "Plains" }));
+        assert!(engine::game::players::is_alive(runner.state(), P0));
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
     }
 
     #[test]
@@ -20009,6 +20211,7 @@ mod tests {
                     ability_index: Some(0),
                     rules_execution_node: None,
                     ability_snapshot: Some(ability),
+                    granted_activation_payment: None,
                     announced_source_incarnation: None,
                     announced_usage_key: None,
                     color_override: None,
@@ -20976,7 +21179,14 @@ one on the bottom of your library.";
         use engine::game::scenario::P1;
         use engine::types::actions::PrecastCopyShortcutResponse;
 
-        let mut runner = precast_responder_window(GameScenario::new());
+        // CR 732.2b: P1 may shorten only where it has a different game choice, so it holds
+        // a printed Lightning Bolt ("Lightning Bolt deals 3 damage to any target.") and a
+        // Mountain to cast it with.
+        let mut scenario = GameScenario::new();
+        let db = shared_integration_card_db();
+        scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+        scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+        let mut runner = precast_responder_window(scenario);
         let WaitingFor::RespondToPrecastCopyShortcut {
             epoch,
             ref breakpoint_ids,
@@ -25683,9 +25893,16 @@ one on the bottom of your library.";
                     epoch,
                     response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                 };
+                // The engine now refuses a Shorten where P1 has no different game choice
+                // (CR 732.2b), so the validated contract drops it; the public breakpoint stays.
                 assert_eq!(
                     contract_actions(state, P1),
-                    vec![accept.clone(), shorten.clone()]
+                    if bolt {
+                        vec![accept.clone(), shorten.clone()]
+                    } else {
+                        vec![accept.clone()]
+                    },
+                    "bolt={bolt}"
                 );
                 let expected = if bolt { shorten } else { accept };
                 for seed in 0..3 {
@@ -25695,6 +25912,194 @@ one on the bottom of your library.";
                         "bolt={bolt} seed {seed}"
                     );
                 }
+            }
+        }
+
+        /// R5b. A pre-cast responder whose only extra choice is an untapped printed Mountain
+        /// ("({T}: Add {R}.)") is offered Shorten (CR 732.1 + CR 605.3a).
+        /// The look-ahead clears the divergence latch and selects Shorten only if it finds
+        /// a non-pass answer. The AI omits the standalone mana tap here and answers Accept.
+        #[test]
+        fn a_mana_only_precast_responder_is_issued_the_shorten_and_answers_accept() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the Accept below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                assert_eq!(
+                    answer(state, AiDifficulty::Medium, seed),
+                    Some(accept.clone()),
+                    "seed {seed}"
+                );
+            }
+        }
+
+        /// R5c. A pre-cast responder whose only extra choice is Elvish Spirit Guide in hand
+        /// ("Exile this card from your hand: Add {G}.") is issued the Shorten (CR 605.3a + CR 732.1:
+        /// the Guide's mana ability is an action it may take at its priority). The AI either
+        /// accepts, or shortens and then has a non-pass answer at the committed boundary, where the
+        /// latch withholds the pass (CR 732.2c): it is never stranded behind its own Shorten, and
+        /// the reducer takes the answer it gives there.
+        #[test]
+        fn a_spirit_guide_only_precast_responder_accepts_or_is_never_stranded_behind_its_shorten() {
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Elvish Spirit Guide", Zone::Hand, db);
+            let runner = precast_responder_window(scenario);
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            // Reach guard: the Shorten is issued, so the answer below is a choice between two.
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let choice = answer(state, AiDifficulty::Medium, seed).expect("an answer");
+                if choice == accept {
+                    continue;
+                }
+                assert_eq!(choice, shorten, "seed {seed}");
+                let mut committed = state.clone();
+                apply(&mut committed, P1, shorten.clone()).expect("the Shorten is admitted");
+                apply(&mut committed, PlayerId(2), accept.clone()).expect("P2 accepts");
+                assert_eq!(
+                    committed.waiting_for,
+                    WaitingFor::Priority { player: P1 },
+                    "seed {seed}: reach guard: P1 holds the shortened boundary"
+                );
+                let follow_up = answer(&committed, AiDifficulty::Medium, seed)
+                    .expect("an answer at the shortened boundary");
+                assert_ne!(
+                    follow_up,
+                    GameAction::PassPriority,
+                    "seed {seed}: a Shorten the AI commits to must leave it a non-pass answer"
+                );
+                apply(&mut committed, P1, follow_up).expect("the reducer takes the answer");
+            }
+        }
+
+        /// R5d. Bane of the Living ("Morph {X}{B}{B}") alone makes Shorten
+        /// available. Force that branch, then ask the AI for both decisions.
+        #[test]
+        fn an_x_morph_only_precast_responder_can_shorten_and_finish_the_flip() {
+            use engine::types::identifiers::ObjectId;
+            use engine::types::mana::{ManaType, ManaUnit};
+
+            let mut scenario = GameScenario::new_n_player(3, 42);
+            let db = shared_integration_card_db();
+            let bane = scenario.add_real_card(P1, "Bane of the Living", Zone::Battlefield, db);
+            let mut runner = precast_responder_window(scenario);
+            {
+                let state = runner.state_mut();
+                let object = state.objects.get_mut(&bane).expect("Bane exists");
+                object.back_face = Some(engine::game::printed_cards::snapshot_object_face(object));
+                object.face_down = true;
+                for _ in 0..3 {
+                    state.players[1].mana_pool.add(ManaUnit::new(
+                        ManaType::Black,
+                        ObjectId(0),
+                        false,
+                        vec![],
+                    ));
+                }
+            }
+            let state = runner.state();
+            let WaitingFor::RespondToPrecastCopyShortcut {
+                epoch,
+                ref breakpoint_ids,
+                ..
+            } = state.waiting_for
+            else {
+                unreachable!("precast_responder_window stops at the response window");
+            };
+            let [breakpoint_id] = breakpoint_ids[..] else {
+                panic!("P1 is issued one breakpoint, got {breakpoint_ids:?}");
+            };
+            let accept = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Accept,
+            };
+            let shorten = GameAction::PrecastCopyShortcut {
+                epoch,
+                response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
+            };
+            assert_eq!(
+                contract_actions(state, P1),
+                vec![accept.clone(), shorten.clone()]
+            );
+            for seed in 0..3 {
+                let action = answer(state, AiDifficulty::Medium, seed).expect("shortcut reply");
+                assert!(action == accept || action == shorten);
+            }
+            let mut boundary = state.clone();
+            apply(&mut boundary, P1, shorten).expect("Bane alone permits Shorten");
+            apply(&mut boundary, PlayerId(2), accept).expect("P2 accepts");
+            let flip = GameAction::TurnFaceUp {
+                object_id: bane,
+                x: None,
+            };
+            assert_eq!(contract_actions(&boundary, P1), vec![flip.clone()]);
+            for seed in 0..3 {
+                let mut committed = boundary.clone();
+                let open = answer(&committed, AiDifficulty::Medium, seed).expect("a non-pass");
+                assert_eq!(open, flip);
+                apply(&mut committed, P1, open).unwrap();
+                let amounts = contract_actions(&committed, P1);
+                assert_eq!(amounts.len(), 2, "never offer a cancellation loop");
+                for amount in 0..=1 {
+                    assert!(amounts.contains(&GameAction::SubmitPayAmount { amount }));
+                }
+                let choice = answer(&committed, AiDifficulty::Medium, seed).expect("choose X");
+                let GameAction::SubmitPayAmount { amount } = choice else {
+                    panic!("the AI must answer the number prompt");
+                };
+                apply(&mut committed, P1, choice).expect("the announced amount is payable");
+                assert!(!committed.objects[&bane].face_down);
+                assert_eq!(committed.players[1].mana_pool.total(), 1 - amount as usize);
+                apply(&mut committed, P1, GameAction::PassPriority).expect("the flip committed");
             }
         }
 
@@ -25710,7 +26115,13 @@ one on the bottom of your library.";
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             assert_eq!(fallback_action(&state, &config, &contract), Some(accept()));
 
-            let runner = precast_responder_window(GameScenario::new());
+            // CR 732.2b: P1 holds a printed Lightning Bolt ("Lightning Bolt deals 3 damage to
+            // any target.") and a Mountain, so its Shorten is admitted and issued.
+            let mut scenario = GameScenario::new();
+            let db = shared_integration_card_db();
+            scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+            scenario.add_real_card(P1, "Mountain", Zone::Battlefield, db);
+            let runner = precast_responder_window(scenario);
             let precast = runner.state();
             let contract = AiDecisionContract::issue(precast, P1);
             assert_eq!(

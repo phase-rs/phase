@@ -29,7 +29,7 @@ use crate::types::ability::{
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
-use crate::types::events::GameEvent;
+use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, EventLosses,
     GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter, PendingLifelinkGain,
@@ -41,6 +41,7 @@ use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
 use crate::types::player::{PlayerCounterKind, PlayerId};
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
 use crate::types::resolution::ChildStackDepth;
+use crate::types::resolved_commands::ResolvedObjectStatus;
 use crate::types::zones::Zone;
 
 /// Source attributes needed for damage application (CR 120.3).
@@ -734,7 +735,7 @@ pub(crate) fn apply_damage_to_target(
             park_damage_context(state, ctx);
             // Only set waiting_for for non-combat damage; combat damage cannot pause mid-resolution.
             if !is_combat {
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             }
             Ok(DamageResult::NeedsChoice)
         }
@@ -1038,6 +1039,7 @@ pub(crate) fn apply_damage_after_replacement(
                                 ctx.has_lifelink,
                                 lifelink_amount,
                                 ctx.controller,
+                                ctx.source_id,
                                 events,
                             ) {
                                 // CR 616.1: two or more co-applicable life-gain
@@ -1052,12 +1054,23 @@ pub(crate) fn apply_damage_after_replacement(
                     }
                 }
             } else if is_creature {
-                if let Some(target_obj) = state.objects.get_mut(obj_id) {
+                if let Some(marked) = state.objects.get(obj_id).map(|obj| obj.damage_marked) {
                     // CR 120.3e: Damage to a creature marks damage.
-                    target_obj.damage_marked += primary_amount;
+                    crate::game::object_state::resolve_and_apply_marked_damage(
+                        state,
+                        *obj_id,
+                        marked + primary_amount,
+                    )
+                    .expect("a present creature accepts its marked damage");
                     // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
                     if ctx.has_deathtouch && actual_amount > 0 {
-                        target_obj.dealt_deathtouch_damage = true;
+                        crate::game::object_state::resolve_and_apply_object_edit(
+                            state,
+                            *obj_id,
+                            ResolvedObjectStatus::DealtDeathtouchDamage,
+                            true,
+                        )
+                        .expect("a present creature accepts the deathtouch flag");
                     }
                 }
             }
@@ -1274,6 +1287,7 @@ pub(crate) fn apply_damage_after_replacement(
             ctx.has_lifelink,
             lifelink_amount,
             ctx.controller,
+            ctx.source_id,
             events,
         ) {
             // CR 616.1: two or more co-applicable life-gain replacements — the gaining
@@ -1751,78 +1765,40 @@ fn emit_damage_dealt_at_recipient(
                 }
             }
         }
-        state.damage_dealt_this_turn.push_back(record);
-        // CR 120.3 + CR 702.11b + CR 613.1f: Mark the source as having
-        // actually dealt damage (this branch is gated on `dealt_amount > 0`, i.e.
-        // a nonzero amount actually dealt per CR 120.3, not the would-be amount
-        // before replacement/prevention modification, CR 120.4b). Only
-        // battlefield-resident sources carry this sticky flag, since the reset in
-        // `apply_zone_exit_cleanup` is gated on a battlefield exit. When the id is NEWLY inserted, mark layers fully dirty
-        // so `flush_layers` recomputes the materialized keyword set that
-        // `has_hexproof` reads — otherwise the conditional hexproof grant for
-        // "has hexproof if it hasn't dealt damage yet" would never drop at the
-        // targeting check (a Clean `layers_dirty` no-ops `flush_layers`).
-        //
-        // CR 120.2a / CR 120.2b: the same battlefield guard also records the
-        // damage KIND on the source object's `dealt_damage_kinds` latch (read by
-        // the "hasn't dealt combat damage yet" gate), so a non-battlefield source
-        // leaves neither store stale. Both stores are written by the two `let`s
-        // below; the dirty flag must OR both, because `newly_any` alone misses
-        // the first combat hit after noncombat damage. `|` (not `||`) so both
-        // stores are always written. The kind latch is read before `get_mut`:
-        // `ObjectMap::get_mut` unshares a copy-on-write object, so a repeat
-        // same-kind hit (latch already set) must not take a mutable borrow.
-        //
-        // CR 400.7: both sticky stores belong to the source INCARNATION that
-        // dealt the damage. When the context captured an incarnation and the
-        // object has since left and returned (a blink while the damage
-        // ability waited on the stack), the live object is a new object that
-        // dealt nothing: neither store is written for it (the occurrence,
-        // `DamageDealt` and the record above, still carries the old
-        // incarnation). `None` (a fallback context, or a snapshot saved before
-        // the field existed) has nothing to compare and keeps the zone check.
-        let (source_is_live_incarnation, kind_pending) =
-            state.objects.get(&source_id).map_or((false, false), |obj| {
-                (
-                    obj.zone == crate::types::zones::Zone::Battlefield
-                        && source_incarnation
-                            .is_none_or(|incarnation| obj.incarnation == incarnation),
-                    obj.dealt_damage_kinds.would_record(is_combat),
-                )
-            });
-        if source_is_live_incarnation {
-            let newly_any = state.objects_that_dealt_damage.insert(source_id);
-            let newly_kind = kind_pending
-                && state
-                    .objects
-                    .get_mut(&source_id)
-                    .is_some_and(|obj| obj.dealt_damage_kinds.record(is_combat));
-            if newly_any | newly_kind {
-                state.layers_dirty.mark_full();
-            }
-        }
+        // CR 120.3 + CR 120.6: gated on damage actually dealt (`dealt_amount > 0`),
+        // not CR 120.1a's would-be amount.
+        let expected_len = u32::try_from(state.damage_dealt_this_turn.len())
+            .expect("a turn's damage history fits in u32");
+        crate::game::ledger::resolve_and_apply_ledger_edit(
+            state,
+            crate::types::resolved_commands::ResolvedLedgerEdit::DamageDealt {
+                record: Box::new(record),
+                expected_len,
+            },
+        )
+        .expect("damage history length is read from the live ledger");
     }
 }
 
 /// CR 120.2a + CR 120.2b + CR 611.3a + CR 707.2a + CR 400.11b: whether anything
-/// the game can bring into play reads a per-kind damage history. Every object
-/// in any zone counts, and so does every card outside the game that an effect
-/// can fetch (a Wish from the sideboard, a companion): those live as
+/// the game can bring into play has a static condition for which `reads` holds.
+/// Every object in any zone counts, and so does every card outside the game that
+/// an effect can fetch (a Wish from the sideboard, a companion): those live as
 /// `DeckEntry`s in `deck_pools`, not in `state.objects`.
-fn game_has_damage_kind_reader(state: &GameState) -> bool {
-    let reads = |def: &crate::types::ability::StaticDefinition| {
-        def.condition
-            .as_ref()
-            .is_some_and(|condition| condition.reads_damage_kind())
-    };
+pub(crate) fn game_has_damage_history_reader(
+    state: &GameState,
+    reads: fn(&crate::types::ability::StaticCondition) -> bool,
+) -> bool {
+    let def_reads =
+        |def: &crate::types::ability::StaticDefinition| def.condition.as_ref().is_some_and(reads);
     state.objects.values().any(|obj| {
-        obj.static_definitions.iter_all().any(reads)
-            || obj.base_static_definitions.iter().any(reads)
+        obj.static_definitions.iter_all().any(def_reads)
+            || obj.base_static_definitions.iter().any(def_reads)
     }) || state.deck_pools.iter().any(|pool| {
         pool.current_sideboard
             .iter()
             .chain(pool.current_companion.iter())
-            .any(|entry| entry.card.static_abilities.iter().any(reads))
+            .any(|entry| entry.card.static_abilities.iter().any(def_reads))
     })
 }
 
@@ -1834,8 +1810,8 @@ fn game_has_damage_kind_reader(state: &GameState) -> bool {
 /// latch. Returns whether any latch changed.
 ///
 /// Trigger (idempotence): an object on the battlefield, in
-/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The writer
-/// above sets both stores under one guard and retirement clears both
+/// `objects_that_dealt_damage` (the Any set), with an EMPTY latch. The ledger's
+/// `DamageDealt` applier sets both stores under one guard and retirement clears both
 /// (CR 400.7), so a current-format state never matches and this is a no-op on it;
 /// the recovered latch serializes as an ordinary latch, so a second restore is
 /// a no-op too.
@@ -1872,7 +1848,10 @@ pub(crate) fn recover_legacy_dealt_damage_kinds(
     // ability later (a copy of Ruric Thar), but the source must already be in
     // the game (any zone), so one pass over every object decides for the whole
     // restore. A game with no kind reader loads as it always did.
-    let kind_reader_in_game = game_has_damage_kind_reader(state);
+    let kind_reader_in_game = game_has_damage_history_reader(
+        state,
+        crate::types::ability::StaticCondition::reads_damage_kind,
+    );
     let mut changed = false;
     for id in candidates {
         let Some(obj) = state.objects.get(&id) else {
@@ -1917,20 +1896,29 @@ pub(crate) fn recover_legacy_dealt_damage_kinds(
     Ok(changed)
 }
 
-/// CR 702.15b / CR 120.3f: gain the lifelink life for one damage leg. Returns
-/// whether the gain parked on co-applicable life-gain replacements (the prompt
-/// is already in `waiting_for`; the LifeGain arm resumes it). Shared by the
-/// synchronous path and the post-loss resume drain.
+/// CR 702.15b / CR 120.3f: gain the lifelink life for one damage leg, naming
+/// `source_id`, the source that dealt the damage. Returns whether the gain
+/// parked on co-applicable life-gain replacements (the prompt is already in
+/// `waiting_for`; the LifeGain arm resumes it). Shared by the synchronous path
+/// and the post-loss resume drain.
 fn gain_lifelink_for_damage_leg(
     state: &mut GameState,
     has_lifelink: bool,
     lifelink_amount: u32,
     controller: PlayerId,
+    source_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> bool {
     has_lifelink
         && lifelink_amount > 0
-        && super::life::apply_life_gain(state, controller, lifelink_amount, events).is_err()
+        && super::life::apply_damage_lifelink_gain(
+            state,
+            controller,
+            source_id,
+            lifelink_amount,
+            events,
+        )
+        .is_err()
 }
 
 /// Outcome of [`settle_parked_player_damage_results`] (and
@@ -2017,6 +2005,7 @@ pub(crate) fn settle_parked_player_damage_results(
         stashed.has_lifelink,
         stashed.actual_amount + stashed.lifelink_bonus,
         stashed.controller,
+        stashed.source_id,
         events,
     ) {
         // CR 616.1: the gaining player must choose which replacement applies
@@ -2077,13 +2066,15 @@ pub(crate) fn wither_infect_post_counter_core(
     };
 
     if let TargetRef::Object(obj_id) = target {
-        if is_creature {
-            if let Some(target_obj) = state.objects.get_mut(obj_id) {
-                // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
-                if ctx.has_deathtouch && actual_amount > 0 {
-                    target_obj.dealt_deathtouch_damage = true;
-                }
-            }
+        // CR 702.2b + CR 120.8: only nonzero damage from a deathtouch source is recorded for CR 704.5h.
+        if is_creature && ctx.has_deathtouch && actual_amount > 0 {
+            crate::game::object_state::resolve_and_apply_object_edit(
+                state,
+                *obj_id,
+                ResolvedObjectStatus::DealtDeathtouchDamage,
+                true,
+            )
+            .expect("a present creature accepts the deathtouch flag");
         }
     }
 
@@ -2233,6 +2224,7 @@ pub(crate) fn drain_pending_damage_post_counter(
                 ctx.has_lifelink,
                 primary_amount + ctx.lifelink_bonus,
                 ctx.controller,
+                ctx.source_id,
                 events,
             ) {
                 // CR 616.1: the gaining player must choose which replacement
@@ -2608,6 +2600,7 @@ fn run_damage_batch_phases(
         // CR 614.9: a capped redirect's split-off part (`SplitDamagePortion`) is a portion too,
         // carried through its automatic replacements before any choice is asked.
         let next = portions.pop_front().or_else(|| split.pop_front());
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let (portion, parked_choice) = match next {
             Some(portion) => (portion, None),
             None => match deferred
@@ -2736,7 +2729,7 @@ fn run_damage_batch_phases(
                 // CR 616.1e: this portion's replacements need an order. The answer hands its
                 // replaced event back to the parked batch (`return_answered_portion_to_batch`),
                 // which finishes the other portions' replacement before any delivery.
-                state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
                 let remaining = park_waiting(portions, waiting, split);
                 let awaiting = state
                     .pending_replacement
@@ -2908,6 +2901,7 @@ fn run_damage_batch_phases(
                     player_id: gain.controller,
                     amount: gain.amount,
                     applied: HashSet::new(),
+                    damage_source: gain.damage_source,
                 },
                 events,
             );
@@ -3054,6 +3048,8 @@ fn commit_split_damage(
                     PendingLifelinkGain {
                         controller: ctx.controller,
                         amount,
+                        // CR 120.3f + CR 702.15e: one gain per source, naming it.
+                        damage_source: DamageResultSource(Some(ctx.source_id)),
                     },
                 ));
             }
@@ -3273,6 +3269,7 @@ fn stage_split_gains_before_result(
         })
     });
     loop {
+        #[expect(clippy::disallowed_methods, reason = "player order rank")]
         let next = results
             .remaining
             .iter()
@@ -3313,11 +3310,13 @@ fn stage_split_gains_before_result(
 }
 
 /// CR 616.1: return a staged LifeGain answer to its own noncombat batch.
+/// `answered` is the surviving gain's amount and the source it names (CR 120.3f
+/// + CR 702.15b), or `None` when the answer left no gain.
 pub(crate) fn return_split_lifelink_answer(
     state: &mut GameState,
     owner: Option<DamageDeliveryOwnerId>,
     player: PlayerId,
-    amount: Option<u32>,
+    answered: Option<(u32, DamageResultSource)>,
 ) -> bool {
     let Some(owner) = owner else { return false };
     let matching = state
@@ -3338,10 +3337,11 @@ pub(crate) fn return_split_lifelink_answer(
         return false;
     };
     results.awaiting = None;
-    if let Some(amount) = amount {
+    if let Some((amount, damage_source)) = answered {
         results.staged.push(PendingLifelinkGain {
             controller: player,
             amount,
+            damage_source,
         });
     }
     true
@@ -3757,6 +3757,7 @@ fn run_internal_damage_batch(
         (ctx.has_lifelink && ctx.lifelink_bonus > 0).then_some(PendingLifelinkGain {
             controller: ctx.controller,
             amount: ctx.lifelink_bonus,
+            damage_source: DamageResultSource(Some(ctx.source_id)),
         });
     let portions = targets
         .into_iter()
@@ -3973,6 +3974,7 @@ pub(crate) fn defer_choice_behind_earlier_players(
     {
         return false;
     }
+    #[expect(clippy::disallowed_methods, reason = "player order rank")]
     let earliest_outstanding = remaining
         .iter()
         .map(|portion| affected_rank(state, &order, &portion.target))
@@ -5341,7 +5343,7 @@ fn pause_for_resolution_division(
     node.sub_ability = None;
     node.else_ability = None;
     node.context.damage_delivery_owner = current_damage_delivery_owner();
-    state.waiting_for = crate::types::game_state::WaitingFor::DistributeAmong {
+    state.set_waiting_for(crate::types::game_state::WaitingFor::DistributeAmong {
         player,
         total,
         targets: candidates.into_iter().map(TargetRef::Object).collect(),
@@ -5349,7 +5351,7 @@ fn pause_for_resolution_division(
         scope: crate::types::game_state::DistributionScope::ResolutionCandidates {
             pending_effect: Box::new(node),
         },
-    };
+    });
     Ok(())
 }
 
@@ -6742,14 +6744,8 @@ fn collect_matching_players(
                         )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -7193,14 +7189,8 @@ fn collect_each_player_damage<'a>(
                             )
                     }
                     PlayerFilter::HighestSpeed => {
-                        let highest_speed = state
-                            .players
-                            .iter()
-                            .filter(|player| !player.is_eliminated)
-                            .map(|player| crate::game::speed::effective_speed(state, player.id))
-                            .max()
-                            .unwrap_or(0);
-                        crate::game::speed::effective_speed(state, p.id) == highest_speed
+                        crate::game::speed::effective_speed(state, p.id)
+                            == crate::game::speed::highest_speed(state)
                     }
                     PlayerFilter::ZoneChangedThisWay => state
                         .last_zone_changed_ids
@@ -10948,7 +10938,7 @@ mod tests {
                                 qty: QuantityRef::EventContextAmount,
                             },
                             target: TargetFilter::SelfRef,
-                            scope: crate::types::ability::EffectScope::Single,
+                            scope: crate::types::ability::CounterRemovalScope::Single,
                         },
                     ))
                     .description("Protean Hydra prevention shield".to_string()),
@@ -11502,6 +11492,63 @@ mod tests {
         );
     }
 
+    /// CR 702.15e + CR 120.3f: a source with lifelink that deals damage as two
+    /// incarnations in one split batch owes one gain per incarnation, and each
+    /// gain names that source. No printed card reaches two incarnations of one
+    /// source inside one batch through the integration harness, so the batch is
+    /// driven directly. `DamageResultSource` equality is transparent, so each
+    /// source is read by `.0`.
+    #[test]
+    fn a_split_batch_names_the_source_on_each_of_its_lifelink_gains() {
+        let state = GameState::new_two_player(42);
+        let source = ObjectId(200);
+        let portion = |incarnation: u64, target: PlayerId, amount: u32| {
+            let mut ctx = DamageContext::fallback(source, PlayerId(0));
+            ctx.has_lifelink = true;
+            ctx.source_incarnation = Some(incarnation);
+            (
+                ctx,
+                ProposedEvent::Damage {
+                    source_id: source,
+                    target: TargetRef::Player(target),
+                    amount,
+                    is_combat: false,
+                    source_name: None,
+                    source_incarnation: Some(incarnation),
+                    applied: HashSet::new(),
+                },
+            )
+        };
+        let mut replaced = vec![portion(1, PlayerId(1), 2), portion(2, PlayerId(0), 3)];
+
+        let results = commit_split_damage(&state, &mut replaced, None);
+
+        assert_eq!(replaced.len(), 2, "reach guard: both portions survive");
+        let gains: Vec<(u32, Option<ObjectId>)> = results
+            .remaining
+            .iter()
+            .map(|gain| (gain.amount, gain.damage_source.0))
+            .collect();
+        assert_eq!(gains, vec![(2, Some(source)), (3, Some(source))]);
+    }
+
+    /// Every life gain in `events` as (player, amount, the source it names).
+    /// `DamageResultSource` equality is transparent, so the source is read by `.0`.
+    fn named_life_gains(events: &[GameEvent]) -> Vec<(PlayerId, i32, Option<ObjectId>)> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::LifeChanged {
+                    player_id,
+                    amount,
+                    damage_source,
+                    ..
+                } if *amount > 0 => Some((*player_id, *amount, damage_source.0)),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn make_source_with_keyword(
         state: &mut GameState,
         keyword: crate::types::keywords::Keyword,
@@ -11552,6 +11599,11 @@ mod tests {
         // CR 702.15b: Source controller gains life equal to damage dealt.
         assert_eq!(state.players[1].life, 17); // 20 - 3
         assert_eq!(state.players[0].life, 23); // 20 + 3
+                                               // CR 120.3f: the gain names the source whose damage caused it.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 3, Some(source_id))]
+        );
     }
 
     #[test]
@@ -11595,6 +11647,12 @@ mod tests {
         assert_eq!(
             state.players[0].life, 22,
             "lifelink must come from the triggering source, not the ability source"
+        );
+        // CR 120.3f: the gain names the source that dealt the damage, not the
+        // object whose ability resolved.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 2, Some(triggering_source))]
         );
     }
 
@@ -11731,6 +11789,10 @@ mod tests {
         assert_eq!(state.objects[&target_id].damage_marked, 3);
         // CR 702.15b: Lifelink triggers on creature damage too.
         assert_eq!(state.players[0].life, 23); // 20 + 3
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 3, Some(source_id))]
+        );
     }
 
     /// Issue #2013: Judith grants deathtouch/lifelink to the cast instant/sorcery via a
@@ -11768,6 +11830,11 @@ mod tests {
         assert_eq!(
             state.players[0].life, 22,
             "lifelink from a transient spell grant must apply when the spell deals damage"
+        );
+        // CR 120.3f: a lifelink spell is itself the damage's source, so the gain names it.
+        assert_eq!(
+            named_life_gains(&events),
+            vec![(PlayerId(0), 2, Some(spell_id))]
         );
     }
 
