@@ -440,9 +440,12 @@ for (const rail of ["docked", "dragged"] as const) {
       const railButton = Array.from(document.querySelectorAll("button"))
         .find((candidate) => candidate.textContent?.trim() === "Clear Attackers") ?? null;
       // The overlay is appended after the rail, so paint order alone would
-      // cover it; its layer has to be the higher one too.
+      // cover it; its layer has to be the higher one too. The rail's own
+      // stacking context is `absolute`, not `fixed` - climb to the nearest
+      // positioned ancestor (any non-static position), not specifically
+      // a fixed one, or this always lands past it with no z-index to compare.
       let rail = railButton?.parentElement ?? null;
-      while (rail && getComputedStyle(rail).position !== "fixed") rail = rail.parentElement;
+      while (rail && getComputedStyle(rail).position === "static") rail = rail.parentElement;
       return {
         overPicker: top !== null && overlay !== null && overlay.contains(top),
         overRailButton: top !== null && railButton !== null && railButton.contains(top),
