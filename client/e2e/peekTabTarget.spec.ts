@@ -636,8 +636,18 @@ const abradeModes = (() => {
         .build(),
     }),
     open: async (page: Page) => {
-      await page.locator('[data-hand-card][data-object-id="301"]').dispatchEvent("dblclick");
-      await expect(page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ })).toBeVisible();
+      const size = page.viewportSize()!;
+      // Under the mobile breakpoint a hand card takes no double click: cast at a desktop width.
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible();
+      const card = page.locator('[data-hand-card][data-object-id="301"]');
+      const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
+      // A play the board receives before it settles is dropped, so play again until the prompt is up.
+      await expect(async () => {
+        if (!await mode.isVisible()) await card.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
+        await expect(mode).toBeVisible({ timeout: 3_000 });
+      }).toPass({ timeout: 30_000 });
+      await page.setViewportSize(size);
     },
   } satisfies Scene;
 })();
@@ -650,8 +660,10 @@ for (const font of [16, 24]) test.describe(`coarse 812x375 modal spell beside th
   test("a mode's right edge takes its own touch, and the tab keeps 44px", async ({ page, context }) => {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Page.enable");
-    await cdp.send("Page.setFontSizes", { fontSizes: { standard: font } });
     const panics = await load(page, abradeModes);
+    // Set once the game is up: at 24px the menu's Load button takes no click on this screen.
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: font } });
+    await page.waitForTimeout(400);
     expect(await page.evaluate(() => matchMedia("(min-width: 40rem)").matches), "the default font moved `sm`").toBe(font === 16);
     const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
     const tab = await probe(page, PEEK);
