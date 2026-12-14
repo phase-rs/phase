@@ -6,11 +6,11 @@ import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { delMany, get, setMany } from "idb-keyval";
 import { expect, it, vi } from "vitest";
-import initDraft from "@wasm/draft";
+import initDraft, { resolve_workspace_policy } from "@wasm/draft";
 import { loadSavedDeck } from "../../constants/storage";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import * as connection from "../../network/connection";
-import { decodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
+import { decodeDraftWireMessage, encodeDraftWireMessage, type DraftP2PMessage } from "../../network/draftProtocol";
 import type { TransportConnection, TransportPeer } from "../../network/transport";
 import {
   getDraftStore,
@@ -30,10 +30,10 @@ import { P2PDraftHost } from "../p2p-draft-host";
 import { commanderDraftV34 } from "./fixtures/commanderDraftV34";
 
 import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
-import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
+import { createDraftWorkspaceState, workspacePolicyRequest } from "../../components/draft/workspace/workspacePlacement";
 import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
 import { projectWorkspacePartition } from "../../components/draft/workspace/workspaceProjection";
-import type { DraftCardPlacement } from "../../components/draft/workspace/types";
+import type { DraftCardPlacement, DraftWorkspaceState } from "../../components/draft/workspace/types";
 import type { DraftDeckPayload } from "../../network/draftProtocol";
 import * as deckCompatibility from "../../services/deckCompatibility";
 import * as engineRuntime from "../../services/engineRuntime";
@@ -55,6 +55,30 @@ class LinkedDraftConnection extends FakeDataConnection {
 
   async draftMessages(): Promise<DraftP2PMessage[]> {
     return Promise.all(this.sentRaw.map(decodeDraftWireMessage));
+  }
+}
+
+/**
+ * A host-to-guest link that can stand in one packet: the guest reads exactly
+ * what the real host sent, except that `rewrite` may replace a decoded message
+ * (re-encoded on the real wire format) before delivery. Order is preserved.
+ */
+class RewritingDraftConnection extends LinkedDraftConnection {
+  rewrite?: (message: DraftP2PMessage) => DraftP2PMessage | null;
+  private delivery: Promise<void> = Promise.resolve();
+
+  override send(bytes: unknown): void {
+    if (!(bytes instanceof Uint8Array)) throw new Error("Expected draft wire bytes");
+    this.sentRaw.push(bytes);
+    const other = this.other;
+    this.delivery = this.delivery.then(async () => {
+      let out = bytes;
+      if (this.rewrite) {
+        const replacement = this.rewrite(await decodeDraftWireMessage(bytes));
+        if (replacement) out = await encodeDraftWireMessage(replacement);
+      }
+      await other?.simulateData(out);
+    });
   }
 }
 
@@ -328,3 +352,158 @@ it.each(["designated", "undesignated"] as const)(
     }
   }, 30_000,
 );
+
+// R11 / F4: a guest's legacy workspace -- a displaced virtual Piper saved in the
+// Pool beside a printed Piper twin and a retained virtual Piper -- arrives
+// through the real guest decoder, is repaired by the real draft-core policy,
+// published once to the real host, persisted, and survives a host reload and a
+// guest reconnect with no further repair.
+it("repairs a guest's legacy grant through the real decoder and draft-core, and the repair survives host reload and reconnect", async () => {
+  const wasm = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
+  await initDraft({ module_or_path: await WebAssembly.compile(wasm) });
+
+  const piper = "The Prismatic Piper";
+  const peerId = "phase2-ABCDE";
+  const hostKey = "phase-draft-host:" + peerId;
+  const guestKey = "phase-draft-guest:" + peerId;
+  const records = JSON.parse(gunzipSync(Buffer.from(commanderDraftV34, "base64")).toString("utf8")) as
+    [string, { timestamp?: number }][];
+  const disk = getDraftStore();
+  vi.spyOn(Date, "now").mockReturnValue(
+    Math.max(...records.map(([, value]) => value.timestamp ?? 0)),
+  );
+  installFifoWebLocks();
+  const hosts: P2PDraftHost[] = [];
+  try {
+    await resetSavedDeckLibraryForTests();
+    await setMany(records.filter(([key]) => key === hostKey || key === guestKey), disk);
+    const [saved, guest] = await Promise.all([loadDraftHostSession(peerId), loadDraftGuestSession(peerId)]);
+    if (saved.type !== "admitted" || !guest) throw new Error("Expected the v34 host and guest records");
+    const seat = guest.seatIndex;
+    const exported = JSON.parse(saved.session.draftSessionJson!) as {
+      pools: DraftCardInstance[][];
+      submitted_decks?: Record<string, unknown>;
+    };
+    const [original, ...rest] = exported.pools[seat];
+    const twin = { ...original, name: piper, collector_number: "1", type_line: "Legendary Creature — Shapeshifter" };
+    exported.pools[seat] = [twin, ...rest];
+    // The guest seat is still building: no accepted deck owns its workspace.
+    if (exported.submitted_decks) delete exported.submitted_decks[String(seat)];
+    await saveDraftHostSession(peerId, {
+      ...saved.session,
+      draftSessionJson: JSON.stringify(exported),
+      deckSubmissionReceipts: (saved.session.deckSubmissionReceipts ?? []).filter((receipt) => receipt.seat !== seat),
+      perSeatWorkspaceSnapshots: {},
+    });
+
+    const twinPlacement: DraftCardPlacement = { zone: "sideboard", column: 2, row: 0, order: 0 };
+    const forests = Array.from({ length: 3 }, (_, order) => ({ instanceId: `forest-${order}`, name: "Forest" }));
+    const legacy: DraftWorkspaceState = {
+      ...createDraftWorkspaceState(),
+      placements: {
+        ...Object.fromEntries(forests.map(({ instanceId }, order) => [
+          instanceId, { zone: "deck" as const, column: 0, row: 0, order },
+        ])),
+        [twin.instance_id]: twinPlacement,
+        kept: { zone: "deck", column: 1, row: 0, order: 0 },
+        displaced: { zone: "sideboard", column: 1, row: 0, order: 0 },
+      },
+      virtualBasics: [...forests, { instanceId: "kept", name: piper }, { instanceId: "displaced", name: piper }],
+    };
+
+    const startHost = async () => {
+      const persisted = await loadDraftHostSession(peerId);
+      if (persisted.type !== "admitted") throw new Error("Expected the persisted host record");
+      const session = persisted.session;
+      let accept!: (conn: TransportConnection) => void;
+      const peer = { id: peerId, destroy() {} } as unknown as TransportPeer;
+      const host = new P2PDraftHost(peer, (handler) => {
+        accept = handler;
+        return () => {};
+      }, session.poolInput, session.kind, session.podSize, session.hostDisplayName,
+      session.tournamentFormat, session.podPolicy, undefined, peerId, session.roomCode);
+      hosts.push(host);
+      expect((await host.restoreFromPersisted(session))?.status).toBe("Deckbuilding");
+      await host.initialize();
+      const hostSide = new RewritingDraftConnection("guest");
+      const guestSide = new LinkedDraftConnection(peerId);
+      hostSide.other = guestSide;
+      guestSide.other = hostSide;
+      vi.spyOn(connection, "joinRoom").mockImplementation(async () => {
+        accept(hostSide as unknown as TransportConnection);
+        return {
+          conn: guestSide as unknown as TransportConnection,
+          peer: { id: "guest", destroy() {} } as unknown as TransportPeer,
+          closeConn: () => guestSide.close(),
+          destroyPeer: () => guestSide.close(),
+        };
+      });
+      return { host, hostSide, guestSide };
+    };
+    const reconnect = async () => expect(await useMultiplayerDraftStore.getState().joinDraft({
+      kind: "reconnect", hostPeerId: peerId, roomCode: guest.roomCode,
+      draftToken: guest.draftToken, displayName: guest.displayName,
+    })).toEqual({ status: "opened" });
+    const updatesFrom = async (side: LinkedDraftConnection) => (await side.draftMessages())
+      .filter((message) => message.type === "draft_workspace_update");
+
+    // First contact: the host holds no snapshot for the seat; the legacy
+    // workspace rides its reconnect acknowledgement, through the real decoder.
+    const first = await startHost();
+    first.hostSide.rewrite = (message) => (message.type === "draft_reconnect_ack"
+      ? { ...message, workspaceState: legacy }
+      : null);
+    await reconnect();
+    const pod = useMultiplayerDraftStore.getState;
+    await vi.waitUntil(() => pod().workspaceState?.virtualBasics.every(({ instanceId }) => instanceId !== "displaced"), 5_000);
+    const view = pod().view!;
+    expect(view.grantable_commander_fillers).toContainEqual(expect.objectContaining({ card_name: piper }));
+    // The real draft-core policy names exactly the displaced virtual grant.
+    const policy = resolve_workspace_policy(JSON.stringify(workspacePolicyRequest(legacy, view))) as {
+      remove_virtual_ids: string[];
+      virtual_deck_only_ids: string[];
+    };
+    expect(policy.remove_virtual_ids).toEqual(["displaced"]);
+    expect(policy.virtual_deck_only_ids).toEqual(["kept"]);
+
+    const repaired = pod().workspaceState!;
+    expect(repaired.placements[twin.instance_id]).toEqual(twinPlacement);
+    expect(repaired.placements).not.toHaveProperty("displaced");
+    expect(repaired.virtualBasics).toEqual([...forests, { instanceId: "kept", name: piper }]);
+    expect(repaired.placements.kept).toEqual(legacy.placements.kept);
+
+    // One repaired publish reaches the host, which persists it.
+    await vi.waitUntil(async () => (await updatesFrom(first.guestSide)).length > 0, 5_000);
+    const published = await updatesFrom(first.guestSide);
+    expect(published).toHaveLength(1);
+    expect((published[0] as { workspaceState: DraftWorkspaceState }).workspaceState).toEqual(repaired);
+    await waitFor(async () => {
+      const persisted = await loadDraftHostSession(peerId);
+      expect(persisted.type === "admitted" && persisted.session.perSeatWorkspaceSnapshots?.[seat]).toEqual(repaired);
+    });
+
+    // Host reload and guest reconnect: the repaired workspace comes back as is
+    // and nothing further is repaired or published.
+    await pod().leave(true);
+    await first.host.dispose();
+    vi.mocked(connection.joinRoom).mockRestore();
+    const second = await startHost();
+    await reconnect();
+    await vi.waitUntil(async () => (await second.hostSide.draftMessages())
+      .some((message) => message.type === "draft_reconnect_ack"), 5_000);
+    const ack = (await second.hostSide.draftMessages()).find((message) => message.type === "draft_reconnect_ack") as
+      { workspaceState: DraftWorkspaceState | null };
+    expect(ack.workspaceState).toEqual(repaired);
+    await vi.waitUntil(() => pod().workspaceState !== null, 5_000);
+    expect(pod().workspaceState).toEqual(repaired);
+    expect(await updatesFrom(second.guestSide)).toHaveLength(0);
+  } finally {
+    await useMultiplayerDraftStore.getState().leave(true);
+    for (const host of hosts) await host.dispose();
+    await awaitSavedDeckLibraryIdle();
+    await delMany([hostKey, guestKey], disk);
+    await resetSavedDeckLibraryForTests();
+    uninstallWebLocks();
+    vi.restoreAllMocks();
+  }
+}, 60_000);

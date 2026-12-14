@@ -562,7 +562,8 @@ interface MultiplayerDraftActions {
   autoSuggestLands: () => Promise<void>;
   setWorkspaceState: (next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline) => boolean;
   setWorkspacePlacement: (instanceId: string, placement: DraftCardPlacement) => void;
-  addBasicLand: (name: string) => void;
+  /** Add one authorized copy; `false` when the store or the engine refused it. */
+  addBasicLand: (name: string) => boolean;
   removeBasicLand: (name: string) => void;
   retryWorkspaceSync: () => Promise<void>;
   setIntergameWorkspaceState: (next: DraftWorkspaceState) => void;
@@ -3514,11 +3515,12 @@ export const useMultiplayerDraftStore = create<
   addBasicLand: (name) => {
     const state = get();
     if (state.pickInteractionLocked || !state.view || !state.workspaceState
-      || draftViewPresentation(state.view).isReadOnly) return;
+      || draftViewPresentation(state.view).isReadOnly) return false;
     // The engine's capacity, read on the repaired workspace the addition joins.
     const base = addWorkspaceAddition(state.workspaceState, state.view, name);
-    if (base === null) return;
+    if (base === null) return false;
     installWorkspace({ view: state.view, base, publish: true });
+    return true;
   },
 
   removeBasicLand: (name) => {

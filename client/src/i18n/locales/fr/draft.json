@@ -398,6 +398,13 @@
     "compatibilityUnavailable": "La compatibilité du deck est indisponible pour le moment — réessayez avant de le soumettre.",
     "statisticsPending": "Lecture des statistiques du deck…",
     "statisticsUnavailable": "Les statistiques du deck sont indisponibles pour le moment — certaines cartes n'ont pas pu être identifiées.",
+    "addCards": "Ajouter des cartes",
+    "cards": "Cartes",
+    "queueReduced": "Moins d'exemplaires peuvent être ajoutés maintenant, la sélection a donc été réduite. Vérifiez-la et ajoutez de nouveau.",
+    "queueRefused": "Certains exemplaires n'ont pas pu être ajoutés. Les autres restent sélectionnés.",
+    "cardDetailsPending": "Chargement des détails des cartes — les terrains de base enneigés sont listés avec les autres pour l'instant.",
+    "cardDataUnavailable": "Les détails des cartes n'ont pas pu être chargés : les statistiques du deck et Vider sont indisponibles.",
+    "retryCardData": "Réessayer",
     "grantedFiller": "Votre réserve comprend également jusqu'à {{maximum}} × {{name}}, utilisable uniquement comme commandant."
   },
   "landing": {

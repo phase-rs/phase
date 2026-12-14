@@ -238,7 +238,8 @@ interface DraftStoreActions {
   setWorkspaceState(next: DraftWorkspaceState, baseline?: WorkspaceEditBaseline): boolean;
   setWorkspacePlacement(instanceId: string, placement: DraftCardPlacement): void;
   selectCard(cardInstanceId: string | null): void;
-  addBasicLand(name: string): void;
+  /** Add one authorized copy; `false` when the store or the engine refused it. */
+  addBasicLand(name: string): boolean;
   removeBasicLand(name: string): void;
   autoSuggestDeck(): Promise<void>;
   autoSuggestLands(): Promise<void>;
@@ -2012,10 +2013,10 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
 
   addBasicLand: (name) => {
     const state = get();
-    if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return;
+    if (workspaceMutationBlocked(state) || !state.workspaceState || !state.view) return false;
     // The engine's capacity, read on the repaired workspace the addition joins.
     const workspace = addWorkspaceAddition(state.workspaceState, state.view, name);
-    if (workspace === null) return;
+    if (workspace === null) return false;
     installWorkspace({
       kind: "state",
       authoritativeView: state.view,
@@ -2023,6 +2024,7 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
       patch: {},
       persistence: "schedule",
     });
+    return true;
   },
 
   removeBasicLand: (name) => {

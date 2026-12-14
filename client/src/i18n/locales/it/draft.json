@@ -398,6 +398,13 @@
     "compatibilityUnavailable": "La compatibilità del mazzo non è disponibile al momento: riprova prima di inviarlo.",
     "statisticsPending": "Lettura delle statistiche del mazzo...",
     "statisticsUnavailable": "Le statistiche del mazzo non sono disponibili al momento — alcune carte non sono state identificate.",
+    "addCards": "Aggiungi carte",
+    "cards": "Carte",
+    "queueReduced": "Ora si possono aggiungere meno copie, quindi la selezione è stata ridotta. Controllala e aggiungi di nuovo.",
+    "queueRefused": "Alcune copie non sono state aggiunte. Le altre restano selezionate.",
+    "cardDetailsPending": "Caricamento dei dettagli delle carte: per ora le terre base innevate sono elencate con le altre.",
+    "cardDataUnavailable": "Non è stato possibile caricare i dettagli delle carte, quindi le statistiche del mazzo e Svuota non sono disponibili.",
+    "retryCardData": "Riprova",
     "grantedFiller": "La tua riserva include anche fino a {{maximum}} × {{name}}, utilizzabile solo come comandante."
   },
   "landing": {

@@ -291,9 +291,11 @@ function useCommanderDesignation({
 
   /**
    * Restore a designation for an accepted Undo. `deckNames` is the exact name
-   * multiset of the workspace the store installed for that Undo; the names are
-   * restored only when it backs every copy they designate (CR 702.124h), and
-   * any pending edit begun against the cleared deck is abandoned.
+   * multiset of the workspace the store installed for that Undo. CR 903.3: a
+   * commander is a card of the deck, so each designated card must be present in
+   * the restored deck -- the names are restored only when that multiset holds
+   * at least as many copies of each name as are designated -- and any pending
+   * edit begun against the cleared deck is abandoned.
    */
   const restoreDesignation = useCallback((names: readonly string[], deckNames: readonly string[]) => {
     const counts = countNames(deckNames);
@@ -657,7 +659,14 @@ const PENDING_ANALYSIS: WorkspaceDeckAnalysisState = { status: "pending" };
 function useWorkspaceDeckAnalysis(
   view: DraftPlayerView,
   workspace: DraftWorkspaceState,
-): { current: WorkspaceDeckAnalysisState; display: WorkspaceDeckAnalysisState } {
+): {
+  current: WorkspaceDeckAnalysisState;
+  display: WorkspaceDeckAnalysisState;
+  /** Ask again -- after a failed card-data load, it refetches the export. */
+  retry: () => void;
+} {
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const request = useMemo<DraftWorkspaceDeckRequest>(() => {
     const virtualDeck: DraftWorkspaceVirtualCopy[] = [];
     const virtualPool: DraftWorkspaceVirtualCopy[] = [];
@@ -675,7 +684,9 @@ function useWorkspaceDeckAnalysis(
         ...(view.grantable_commander_fillers ?? []).map((grant) => grant.card_name),
       ])],
     };
-  }, [view, workspace]);
+    // `attempt` is a dependency only: a retry builds a new request to ask again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, workspace, attempt]);
   const [answer, setAnswer] = useState<{
     request: DraftWorkspaceDeckRequest;
     state: WorkspaceDeckAnalysisState;
@@ -695,7 +706,7 @@ function useWorkspaceDeckAnalysis(
     };
   }, [request]);
   const current = answer?.request === request ? answer.state : PENDING_ANALYSIS;
-  return { current, display: current.status === "pending" && answer !== null ? answer.state : current };
+  return { current, display: current.status === "pending" && answer !== null ? answer.state : current, retry };
 }
 
 /** One readiness verdict, read by every deck status and every Submit control. */
@@ -745,7 +756,8 @@ export type LocalDeckBuilderController = WorkspaceDeckBuilderControllerBase & {
     next: DraftWorkspaceState,
     baseline: WorkspaceEditBaseline,
   ) => DraftWorkspaceState | null;
-  onAddBasicLand: (name: string) => void;
+  /** Add one copy of an authorized name; `false` reports that the store refused it. */
+  onAddBasicLand: (name: string) => boolean | void;
   onRemoveBasicLand: (name: string) => void;
   onAutoSuggestDeck?: () => void | Promise<void>;
   onAutoSuggestLands?: () => void | Promise<void>;
@@ -817,6 +829,8 @@ function WorkspaceDeckBuilder({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [snowCovered, setSnowCovered] = useState(false);
   const [requestedLands, setRequestedLands] = useState<Record<string, number>>({});
+  /** Why the picker's queue no longer holds everything the player queued. */
+  const [pickerNotice, setPickerNotice] = useState<"reduced" | "refused" | null>(null);
 
   const [clearEntry, setClearEntry] = useState<{
     before: DraftWorkspaceState;
@@ -960,16 +974,39 @@ function WorkspaceDeckBuilder({
   const colorDistribution = compatibility.colorDistribution;
   // One engine reading of the projected Deck feeds every status, curve and
   // statistics display, and Clear.
-  const { current: deckAnalysisState, display: displayedAnalysisState } = useWorkspaceDeckAnalysis(view, workspace);
+  const {
+    current: deckAnalysisState,
+    display: displayedAnalysisState,
+    retry: retryDeckAnalysis,
+  } = useWorkspaceDeckAnalysis(view, workspace);
   // Actions (Clear, the picker) read only the answer for THIS workspace.
   const deckAnalysis = deckAnalysisState.status === "resolved" ? deckAnalysisState.analysis : null;
   // Displays read the latest answer, which is this workspace's once it arrives.
   const displayedAnalysis = displayedAnalysisState.status === "resolved" ? displayedAnalysisState.analysis : null;
   const deckStatistics = displayedAnalysis?.statistics ?? null;
-  const totalLands = deckStatistics?.lands;
+  // The status breakdown sits beside the LIVE card count, so it reads only the
+  // answer for this exact workspace: a previous snapshot's land count against
+  // the current total could read as a negative spell count. While the current
+  // answer is pending the breakdown is withheld.
+  const currentStatistics = deckAnalysis?.statistics ?? null;
+  const deckBreakdown = currentStatistics === null
+    ? undefined
+    : { spells: currentStatistics.spells, lands: currentStatistics.lands };
+  const cardDataFailed = deckAnalysisState.status === "error";
   const statisticsLabel = displayedAnalysisState.status === "pending"
     ? t("limitedDeck.statisticsPending")
-    : t("limitedDeck.statisticsUnavailable");
+    : displayedAnalysisState.status === "error"
+      ? t("limitedDeck.cardDataUnavailable")
+      : t("limitedDeck.statisticsUnavailable");
+  // Shown wherever a control waits on the card data that failed to load.
+  const cardDataNotice = cardDataFailed && (
+    <p role="alert" data-card-data-unavailable className="flex flex-wrap items-center gap-2 text-xs text-amber-300/80">
+      {t("limitedDeck.cardDataUnavailable")}
+      <button type="button" onClick={retryDeckAnalysis}
+        className={menuButtonClass({ tone: "neutral", size: "xs" })}
+      >{t("limitedDeck.retryCardData")}</button>
+    </p>
+  );
   // The engine's addition capabilities for the installed workspace. Absent
   // only while the draft engine is unprepared, when every virtual copy stays
   // put and nothing can be added.
@@ -1051,33 +1088,78 @@ function WorkspaceDeckBuilder({
   // listed under both.
   const additionsByName = new Map((displayedAnalysis?.additions ?? []).map((addition) => [addition.name, addition]));
   const pickerNames = [...new Set(view.addable_cards)];
+  // Authorization and capacity come from the stateless policy, so the picker
+  // adds with or without card data. Only its presentation needs the engine's
+  // classification: until it arrives (or if card data fails to load) the snow
+  // partition is not drawn and every authorized name is listed together.
+  const classified = displayedAnalysis !== null;
   const hasSnow = pickerNames.some((name) => {
     const addition = additionsByName.get(name);
     return addition?.basic_land === true && addition.snow === true;
   });
   const showSnow = hasSnow && snowCovered;
+  // A row with copies queued stays listed whatever the partition, so nothing
+  // queued is ever out of sight (or out of the batch).
   const visiblePickerNames = pickerNames.filter((name) => {
     const addition = additionsByName.get(name);
-    return addition?.basic_land !== true || (addition.snow === true) === showSnow;
+    return (requestedLands[name] ?? 0) > 0
+      || addition?.basic_land !== true || (addition.snow === true) === showSnow;
   });
-  const requestedLandTotal = visiblePickerNames.reduce((sum, name) => sum + (requestedLands[name] ?? 0), 0);
-  // The engine's shared remaining materialization bounds the whole batch, and
-  // each name's own capacity bounds its rows; the picker never queues more.
+  // "Add Cards" once the engine says an authorized choice is not a land.
+  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land === false);
+  const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
+  // The engine's capacity admits the queue in picker order: each name up to
+  // its own capacity, the whole batch up to the shared remaining capacity.
   const remainingMaterialization = workspacePolicy?.remaining_materialization ?? 0;
-  const pickerIncrementDisabled = (name: string) => deckAnalysis === null
-    || requestedLandTotal >= remainingMaterialization
+  const admittedQueue = (() => {
+    let shared = remainingMaterialization;
+    const admitted: Record<string, number> = {};
+    for (const name of pickerNames) {
+      const take = Math.min(requestedLands[name] ?? 0, additionCapacity(name), shared);
+      if (take > 0) admitted[name] = take;
+      shared -= take;
+    }
+    return admitted;
+  })();
+  const queueExceedsCapacity = pickerNames.some((name) => (requestedLands[name] ?? 0) > (admittedQueue[name] ?? 0));
+  const requestedLandTotal = pickerNames.reduce((sum, name) => sum + (requestedLands[name] ?? 0), 0);
+  // Capacity can shrink while the picker is open (Auto Lands, another seat's
+  // edit arriving, a repair): the queue is cut back to what is still admitted,
+  // visibly, rather than left to be refused on confirmation.
+  const admittedQueueKey = JSON.stringify(admittedQueue);
+  useEffect(() => {
+    if (!queueExceedsCapacity) return;
+    setRequestedLands(JSON.parse(admittedQueueKey) as Record<string, number>);
+    setPickerNotice("reduced");
+  }, [queueExceedsCapacity, admittedQueueKey]);
+  const pickerIncrementDisabled = (name: string) => requestedLandTotal >= remainingMaterialization
     || (requestedLands[name] ?? 0) >= additionCapacity(name);
   const landColor = (name: string) => LAND_COLOR_CLASSES[name.replace(/^Snow-Covered /, "")] ?? "bg-neutral-300";
   const handleAddLands = (close: () => void) => {
     if (interactionLocked || editableController === null || requestedLandTotal === 0) return;
+    // Re-validated at confirmation: a queue the engine no longer admits in
+    // full is cut back and shown, not partly refused out of sight.
+    if (queueExceedsCapacity) {
+      setRequestedLands(admittedQueue);
+      setPickerNotice("reduced");
+      return;
+    }
     // Each addition re-reads the store's latest workspace and the engine's
-    // capacity on it, so the batch installs exactly what the picker queued.
-    for (const name of visiblePickerNames) {
-      for (let index = 0; index < (requestedLands[name] ?? 0); index += 1) {
-        editableController.onAddBasicLand(name);
+    // capacity on it. A refused copy stops the batch: what was not added stays
+    // queued and the picker stays open to say so.
+    const remaining: Record<string, number> = { ...requestedLands };
+    for (const name of pickerNames) {
+      while ((remaining[name] ?? 0) > 0) {
+        if (editableController.onAddBasicLand(name) === false) {
+          setRequestedLands(remaining);
+          setPickerNotice("refused");
+          return;
+        }
+        remaining[name] -= 1;
       }
     }
     setRequestedLands({});
+    setPickerNotice(null);
     close();
   };
 
@@ -1169,7 +1251,7 @@ function WorkspaceDeckBuilder({
 
   const landPicker = (label: string, compactTouchTarget = false) => poolChangesEnabled ? (
     <PopoverMenu
-      ariaLabel={t("limitedDeck.addLands")}
+      ariaLabel={pickerLabel}
       variant="dialog"
       menuWidthPx={288}
       renderTrigger={({ ref, open, toggle }) => (
@@ -1192,6 +1274,17 @@ function WorkspaceDeckBuilder({
     >
       {(close) => (
         <div className="p-4">
+          {pickerNotice !== null && (
+            <p role="status" data-picker-queue-notice className="mb-3 text-xs text-amber-300/80">
+              {t(pickerNotice === "reduced" ? "limitedDeck.queueReduced" : "limitedDeck.queueRefused")}
+            </p>
+          )}
+          {!classified && !cardDataFailed && (
+            <p role="status" data-picker-classification-pending className="mb-3 text-xs text-white/55">
+              {t("limitedDeck.cardDetailsPending")}
+            </p>
+          )}
+          {cardDataNotice && <div className="mb-3">{cardDataNotice}</div>}
           <div className="flex flex-col gap-2">
             {visiblePickerNames.map((name) => (
               <LandRow
@@ -1217,7 +1310,7 @@ function WorkspaceDeckBuilder({
               <input
                 type="checkbox"
                 checked={showSnow}
-                onChange={(event) => { setSnowCovered(event.target.checked); setRequestedLands({}); }}
+                onChange={(event) => { setSnowCovered(event.target.checked); setRequestedLands({}); setPickerNotice(null); }}
                 className="accent-jade"
               />
               {t("limitedDeck.snowCovered")}
@@ -1248,7 +1341,7 @@ function WorkspaceDeckBuilder({
               className: "mt-3 w-full",
             })}
           >
-            {t("limitedDeck.addLands")}
+            {pickerLabel}
           </button>
         </div>
       )}
@@ -1256,7 +1349,7 @@ function WorkspaceDeckBuilder({
   ) : null;
 
   const landControls = poolChangesEnabled ? (
-    landPicker(t("limitedDeck.addLands"), tabletLayout)
+    landPicker(pickerLabel, tabletLayout)
   ) : null;
   const suggestDeckVisible = editableController?.onAutoSuggestDeck !== undefined;
   const suggestDeckEnabled = suggestDeckVisible && !interactionLocked;
@@ -1323,11 +1416,12 @@ function WorkspaceDeckBuilder({
       {exportControl}
       {suggestDeckControl}
       {clearControl}
+      {cardDataNotice}
     </div>
-  ) : <>{landControls}{exportControl}{clearControl}</>;
+  ) : <>{landControls}{exportControl}{clearControl}{cardDataNotice}</>;
 
   const compactLandControls = landPicker(
-    (phoneLayout || tabletLayout) ? t("limitedDeck.addLands") : t("limitedDeck.lands"),
+    (phoneLayout || tabletLayout) ? pickerLabel : offersNonlands ? t("limitedDeck.cards") : t("limitedDeck.lands"),
     phoneLayout || tabletLayout,
   );
   const desktopSubmitControl = (
@@ -1375,7 +1469,7 @@ function WorkspaceDeckBuilder({
       responsiveContext="builder"
       fixedPool={!poolChangesEnabled}
       deckOnlyIds={deckOnlyIds}
-      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}</div>}
+      phoneActions={<div className="flex flex-wrap gap-1 p-2">{suggestDeckControl}{compactLandControls}{clearControl}{exportControl}{clearFeedback}{cardDataNotice}</div>}
       phoneDeckBasicIds={phoneDeckBasicIds}
       phoneDeckSection={phoneDeckSection}
       phoneAnalysis={(
@@ -1384,13 +1478,13 @@ function WorkspaceDeckBuilder({
         </aside>
       )}
       tabletDeckBarStatus={tabletPortraitDeckBar && (
-        <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} readiness={readiness} compact />
+        <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} compact />
       )}
       deckSummary={<>
         {!desktopDeckRail && emptyDeckHint}
         {!desktopDeckRail && clearFeedback}
         {!tabletLayout && <ManaCurve curve={deckStatistics?.curve ?? null} unavailableLabel={statisticsLabel} colorDistribution={colorDistribution} presentation="compact" />}
-        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} lands={totalLands} min={minDeckSize} readiness={readiness} />}
+        {!tabletPortraitDeckBar && <DeckStatus total={deckNames.length} breakdown={deckBreakdown} min={minDeckSize} readiness={readiness} />}
         {!tabletLayout && desktopSubmitControl}
       </>}
       onWorkspaceChange={handleWorkspaceChange}
@@ -1550,7 +1644,7 @@ function WorkspaceDeckBuilder({
         >
           {!poolChangesEnabled && <DeckStatus
             total={deckNames.length}
-            lands={totalLands}
+            breakdown={deckBreakdown}
             min={minDeckSize}
             readiness={readiness}
             className={responsiveLayout === "desktop" || tabletLayout ? "w-full flex-1" : undefined}
@@ -1730,8 +1824,8 @@ function WorkspaceDeckBuilder({
               {t("workspace.zone.deck")} {deckNames.length} {t("limitedDeck.cardCount", { min: minDeckSize })}
             </strong>
             <div className="flex flex-wrap items-baseline gap-x-1 text-[10px] text-fg-muted">
-              {totalLands !== undefined && <span data-mobile-deck-breakdown>
-                {t("limitedDeck.spellCount", { count: deckNames.length - totalLands })} + {t("limitedDeck.landCount", { count: totalLands })} ·
+              {deckBreakdown !== undefined && <span data-mobile-deck-breakdown>
+                {t("limitedDeck.spellCount", { count: deckBreakdown.spells })} + {t("limitedDeck.landCount", { count: deckBreakdown.lands })} ·
               </span>}
               <span data-mobile-deck-remaining>{readiness.label}</span>
             </div>
@@ -1758,9 +1852,10 @@ function WorkspaceDeckBuilder({
 
 // ── Deck status bar ─────────────────────────────────────────────────────
 
-function DeckStatus({ total, lands, min, readiness, className, compact = false }: {
+function DeckStatus({ total, breakdown: counts, min, readiness, className, compact = false }: {
   total: number;
-  lands?: number;
+  /** The engine's spell and land counts for this exact Deck, when known. */
+  breakdown?: { spells: number; lands: number };
   min: number;
   /** The builder's one readiness verdict; the same one Submit is gated by. */
   readiness: DeckReadiness;
@@ -1772,8 +1867,8 @@ function DeckStatus({ total, lands, min, readiness, className, compact = false }
   const pct = Math.min(100, (total / min) * 100);
 
   const count = <>{total} <span className="text-white/40">{t("limitedDeck.cardCount", { min })}</span></>;
-  const breakdown = lands === undefined ? null : (
-    <span>{t("limitedDeck.spellCount", { count: total - lands })} + {t("limitedDeck.landCount", { count: lands })}</span>
+  const breakdown = counts === undefined ? null : (
+    <span>{t("limitedDeck.spellCount", { count: counts.spells })} + {t("limitedDeck.landCount", { count: counts.lands })}</span>
   );
   const status = valid
     ? <span className="font-medium text-emerald-300">{readiness.label}</span>

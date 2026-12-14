@@ -398,6 +398,13 @@
     "compatibilityUnavailable": "Sprawdzanie zgodności talii jest teraz niedostępne — spróbuj ponownie przed zatwierdzeniem.",
     "statisticsPending": "Odczytywanie statystyk talii...",
     "statisticsUnavailable": "Statystyki talii są teraz niedostępne — nie udało się rozpoznać niektórych kart.",
+    "addCards": "Dodaj karty",
+    "cards": "Karty",
+    "queueReduced": "Można teraz dodać mniej kopii, więc wybór został zmniejszony. Sprawdź go i dodaj ponownie.",
+    "queueRefused": "Nie udało się dodać niektórych kopii. Pozostałe są nadal wybrane.",
+    "cardDetailsPending": "Wczytywanie szczegółów kart — śnieżne lądy podstawowe są na razie na liście razem z innymi.",
+    "cardDataUnavailable": "Nie udało się wczytać szczegółów kart, więc statystyki talii i Wyczyść są niedostępne.",
+    "retryCardData": "Spróbuj ponownie",
     "grantedFiller": "Twoja pula zawiera także do {{maximum}} × {{name}}, do użycia wyłącznie jako dowódca."
   },
   "landing": {

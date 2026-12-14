@@ -459,6 +459,13 @@
     "compatibilityUnavailable": "現在デッキの適合性を確認できません。提出前にもう一度お試しください。",
     "statisticsPending": "デッキの統計を読み込んでいます…",
     "statisticsUnavailable": "現在デッキの統計を表示できません — 一部のカードを識別できませんでした。",
+    "addCards": "カードを追加",
+    "cards": "カード",
+    "queueReduced": "追加できる枚数が減ったため、選択を減らしました。確認してからもう一度追加してください。",
+    "queueRefused": "一部のカードを追加できませんでした。残りは選択されたままです。",
+    "cardDetailsPending": "カード情報を読み込んでいます — それまで冠雪の基本土地は他と一緒に表示されます。",
+    "cardDataUnavailable": "カード情報を読み込めなかったため、デッキの統計とクリアは使えません。",
+    "retryCardData": "再試行",
     "grantedFiller": "カードプールには{{name}}も最大{{maximum}}枚含まれます。統率者としてのみ使用できます。"
   },
   "landing": {

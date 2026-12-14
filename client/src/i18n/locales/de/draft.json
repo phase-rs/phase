@@ -398,6 +398,13 @@
     "compatibilityUnavailable": "Die Deckkompatibilität ist derzeit nicht verfügbar — versuche es vor dem Einreichen erneut.",
     "statisticsPending": "Deckstatistik wird gelesen …",
     "statisticsUnavailable": "Die Deckstatistik ist gerade nicht verfügbar — einige Karten konnten nicht erkannt werden.",
+    "addCards": "Karten hinzufügen",
+    "cards": "Karten",
+    "queueReduced": "Es können jetzt weniger Exemplare hinzugefügt werden, daher wurde die Auswahl gekürzt. Prüfe sie und füge erneut hinzu.",
+    "queueRefused": "Einige Exemplare konnten nicht hinzugefügt werden. Die übrigen bleiben ausgewählt.",
+    "cardDetailsPending": "Kartendetails werden geladen — Schnee-Standardländer stehen vorerst bei den anderen.",
+    "cardDataUnavailable": "Kartendetails konnten nicht geladen werden, daher sind Deckstatistik und Leeren nicht verfügbar.",
+    "retryCardData": "Erneut versuchen",
     "grantedFiller": "Dein Pool enthält außerdem bis zu {{maximum}} × {{name}}, nur als Kommandeur verwendbar."
   },
   "landing": {

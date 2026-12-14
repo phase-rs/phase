@@ -406,6 +406,13 @@
     "compatibilityUnavailable": "Deck compatibility is unavailable right now — try again before submitting.",
     "statisticsPending": "Reading deck statistics...",
     "statisticsUnavailable": "Deck statistics are unavailable right now — some cards could not be identified.",
+    "addCards": "Add Cards",
+    "cards": "Cards",
+    "queueReduced": "Fewer copies can be added now, so the queue was reduced. Review it and add again.",
+    "queueRefused": "Some copies could not be added. The rest are still queued.",
+    "cardDetailsPending": "Loading card details — snow basics are listed with the others for now.",
+    "cardDataUnavailable": "Card details could not be loaded, so deck statistics and Clear are unavailable.",
+    "retryCardData": "Retry",
     "grantedFiller": "Your pool also includes up to {{maximum}} × {{name}}, usable only as your commander."
   },
   "landing": {

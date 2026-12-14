@@ -24,6 +24,11 @@ afterEach(cleanup);
 // vitest; contract-faithful fakes of draft-core's operations stand in for them.
 // Every analysis request is recorded so tests can assert what the builder asked.
 const analysisRequests = vi.hoisted(() => [] as DraftWorkspaceDeckRequest[]);
+/** How the fake card database answers: at once, held until released, or failing to load. */
+const analysisControl = vi.hoisted(() => ({
+  mode: "answer" as "answer" | "hold" | "fail",
+  held: [] as (() => void)[],
+}));
 vi.mock("../../../adapter/draft-adapter", async (importOriginal) => {
   const fake = (await import("../../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports;
   return {
@@ -31,12 +36,20 @@ vi.mock("../../../adapter/draft-adapter", async (importOriginal) => {
     ...fake,
     analyzeWorkspaceDeck: (request: DraftWorkspaceDeckRequest) => {
       analysisRequests.push(request);
+      if (analysisControl.mode === "fail") return Promise.reject(new Error("card data unavailable"));
+      if (analysisControl.mode === "hold") {
+        return new Promise((resolve) => {
+          analysisControl.held.push(() => resolve(fake.analyzeWorkspaceDeck(request)));
+        });
+      }
       return fake.analyzeWorkspaceDeck(request);
     },
   };
 });
 afterEach(() => {
   analysisRequests.length = 0;
+  analysisControl.mode = "answer";
+  analysisControl.held.length = 0;
   resetFakeWorkspaceCards();
 });
 
@@ -4458,7 +4471,7 @@ interface ReviewInstall {
  * the live workspace.
  */
 function ReviewBuilder({
-  view, initial, layout = "desktop", transaction, suggestDeck, suggestLands, submit, added,
+  view, initial, layout = "desktop", transaction, suggestDeck, suggestLands, submit, added, refuse,
 }: {
   view: BuilderView;
   initial: DraftWorkspaceState;
@@ -4468,6 +4481,8 @@ function ReviewBuilder({
   suggestLands?: (store: ReviewInstall) => Promise<void>;
   submit?: (commanders: string[] | undefined) => void;
   added?: (workspace: DraftWorkspaceState) => void;
+  /** A store that refuses this addition outright (returns `false`). */
+  refuse?: (name: string) => boolean;
 }) {
   const [workspace, setWorkspace] = useState(() => reconcileWorkspaceState(initial, view.pool));
   const workspaceRef = useRef(workspace);
@@ -4487,12 +4502,18 @@ function ReviewBuilder({
     onPreferencesChange: setPreferences,
     onSubmitDeck: (commanders) => submit?.(commanders),
     onAddBasicLand: (name) => {
+      if (refuse?.(name) === true) return false;
       const next = addWorkspaceAddition(workspaceRef.current, view, name);
-      if (next === null) return;
+      if (next === null) return false;
       const installed = install(next);
       added?.(installed);
+      return true;
     },
-    onRemoveBasicLand: () => {},
+    onRemoveBasicLand: (name) => {
+      const copy = [...workspaceRef.current.virtualBasics].reverse().find((basic) => basic.name === name
+        && workspaceRef.current.placements[basic.instanceId]?.zone === "deck");
+      if (copy) install(removeVirtualBasic(workspaceRef.current, copy.instanceId));
+    },
     ...(suggestDeck ? { onAutoSuggestDeck: () => suggestDeck(store()) } : {}),
     ...(suggestLands ? { onAutoSuggestLands: () => suggestLands(store()) } : {}),
   }} />;
@@ -4609,9 +4630,9 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     addable_cards: ["Academy Ruins", "Walking Corpse", "Snow-Covered Forest", "Island"],
   };
 
-  function openPicker() {
-    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
-    return within(screen.getByRole("dialog", { name: "Add Lands" }));
+  function openPicker(label: "Add Lands" | "Add Cards" = "Add Lands") {
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    return within(screen.getByRole("dialog", { name: label }));
   }
 
   it("lists every authorized addition by its engine classification under both snow settings", async () => {
@@ -4622,7 +4643,9 @@ describe("review round: authorized additions in the Add Lands picker", () => {
     const added = vi.fn();
     render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} added={added} />);
     await settleWorkspaceAnalysis();
-    let picker = openPicker();
+    // F6: with a spell among the choices the picker names its action "Add Cards".
+    expect(screen.queryByRole("button", { name: "Add Lands" })).toBeNull();
+    let picker = openPicker("Add Cards");
     expect(picker.getByRole("button", { name: "Add Academy Ruins" })).toBeEnabled();
     expect(picker.getByRole("button", { name: "Add Walking Corpse" })).toBeEnabled();
     expect(picker.getByRole("button", { name: "Add Island" })).toBeEnabled();
@@ -4638,12 +4661,12 @@ describe("review round: authorized additions in the Add Lands picker", () => {
 
     fireEvent.click(picker.getByRole("button", { name: "Add Academy Ruins" }));
     fireEvent.click(picker.getByRole("button", { name: "Add Walking Corpse" }));
-    fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Cards" }));
     expect(added).toHaveBeenCalledTimes(2);
     expect(added.mock.lastCall![0].virtualBasics.map(({ name }: { name: string }) => name))
       .toEqual(["Academy Ruins", "Walking Corpse"]);
     await settleWorkspaceAnalysis();
-    picker = openPicker();
+    picker = openPicker("Add Cards");
     expect(picker.getByRole("button", { name: "Add Island" })).toBeEnabled();
   });
 
@@ -4957,5 +4980,136 @@ describe("review round: Clear by the engine's basic-land identity", () => {
     await settleWorkspaceAnalysis();
     expect(container.querySelector("[data-deck-status]")).toHaveTextContent("0 spells + 2 lands");
     expect(screen.getByRole("button", { name: "Clear deck" })).toBeDisabled();
+  });
+});
+
+describe("implementation review round: picker queue, breakdown and card data", () => {
+  const deckAtOrder = (order: number) => ({ zone: "deck" as const, row: 0, column: 0, order });
+
+  function plainsWorkspace(count: number): DraftWorkspaceState {
+    const virtualBasics = Array.from({ length: count }, (_, index) => ({ instanceId: `plains-${index}`, name: "Plains" }));
+    return {
+      ...createDraftWorkspaceState(),
+      placements: Object.fromEntries(virtualBasics.map(({ instanceId }, index) => [instanceId, deckAtOrder(index)])),
+      virtualBasics,
+    };
+  }
+
+  // F1: capacity shrinks while the picker is open (here Auto Lands fills the
+  // shared ceiling); the queue is cut back visibly and confirming installs
+  // exactly what is still admitted.
+  it("cuts a queue back visibly when capacity shrinks while the picker is open", async () => {
+    const view = { ...TEST_VIEW, addable_cards: ["Plains", "Island"] };
+    const added = vi.fn();
+    const suggestLands = vi.fn(async ({ workspace, install }: ReviewInstall) => {
+      install(addVirtualBasic(addVirtualBasic(workspace, view.pool, { name: "Plains", instanceId: "auto-1" }),
+        view.pool, { name: "Plains", instanceId: "auto-2" }));
+    });
+    render(<ReviewBuilder view={view} initial={plainsWorkspace(996)} added={added} suggestLands={suggestLands} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    const island = () => picker.getByRole("button", { name: "Add Island" });
+    for (let copy = 0; copy < 4; copy += 1) fireEvent.click(island());
+    expect(island()).toBeDisabled();
+    expect(picker.getByText("4")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(picker.getByRole("button", { name: "Auto Lands" }));
+    });
+    expect(suggestLands).toHaveBeenCalledOnce();
+    await settleWorkspaceAnalysis();
+    // Only two copies are admitted now: the row says so, and so does the picker.
+    expect(picker.getByText("2")).toBeInTheDocument();
+    expect(picker.getByRole("status")).toHaveTextContent("Fewer copies can be added now");
+    fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
+    expect(added).toHaveBeenCalledTimes(2);
+    expect(added.mock.lastCall![0].virtualBasics).toHaveLength(1000);
+    expect(screen.queryByRole("dialog", { name: "Add Lands" })).toBeNull();
+  }, 30_000);
+
+  it("keeps the picker open with the unadded copies when the store refuses one", async () => {
+    const view = { ...TEST_VIEW, addable_cards: ["Island"] };
+    const added = vi.fn();
+    let accepted = 0;
+    render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} added={added}
+      refuse={() => accepted++ >= 2} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    for (let copy = 0; copy < 5; copy += 1) fireEvent.click(picker.getByRole("button", { name: "Add Island" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
+    expect(added).toHaveBeenCalledTimes(2);
+    const open = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    expect(open.getByText("3")).toBeInTheDocument();
+    expect(open.getByRole("status")).toHaveTextContent("Some copies could not be added");
+  });
+
+  // F2: while the answer for the current Deck is pending, the status shows no
+  // breakdown mixed from an older snapshot (no "-1 spells").
+  it("withholds the status breakdown until the current analysis arrives", async () => {
+    const view = { ...TEST_VIEW, pool: [], addable_cards: ["Forest"] };
+    const initial = addVirtualBasic(createDraftWorkspaceState(), [], { name: "Forest", instanceId: "forest" });
+    const { container } = render(<ReviewBuilder view={view} initial={initial} layout="phone-portrait" />);
+    await settleWorkspaceAnalysis();
+    const dock = container.querySelector("[data-mobile-builder-submit-dock]")!;
+    expect(dock.querySelector("[data-mobile-deck-breakdown]")).toHaveTextContent("0 spells + 1 land");
+    analysisControl.mode = "hold";
+    fireEvent.click(screen.getByRole("tab", { name: "Deck (0)" }));
+    fireEvent.click(within(container.querySelector<HTMLElement>('[data-land-row="Forest"]')!)
+      .getByRole("button", { name: "Remove Forest" }));
+    await settleWorkspaceAnalysis();
+    expect(dock).toHaveTextContent("Deck 0 / 40 cards");
+    expect(dock).not.toHaveTextContent("-1");
+    expect(dock.querySelector("[data-mobile-deck-breakdown]")).toBeNull();
+    await act(async () => {
+      for (const release of analysisControl.held.splice(0)) release();
+    });
+    await settleWorkspaceAnalysis();
+    expect(dock.querySelector("[data-mobile-deck-breakdown]")).toHaveTextContent("0 spells + 0 lands");
+  });
+
+  // F3: authorization and capacity come from the stateless policy, so ordinary
+  // additions do not wait on card data; what needs classification says so.
+  it("adds an authorized basic while card data is still loading", async () => {
+    analysisControl.mode = "hold";
+    const view = { ...TEST_VIEW, addable_cards: ["Forest", "Snow-Covered Forest"] };
+    const added = vi.fn();
+    render(<ReviewBuilder view={view} initial={createDraftWorkspaceState()} added={added} />);
+    await settleWorkspaceAnalysis();
+    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    expect(picker.getByRole("status")).toHaveTextContent("Loading card details");
+    fireEvent.click(picker.getByRole("button", { name: "Add Forest" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
+    expect(added).toHaveBeenCalledOnce();
+    expect(added.mock.calls[0][0].virtualBasics.map(({ name }: { name: string }) => name)).toEqual(["Forest"]);
+    expect(screen.getByRole("button", { name: "Clear deck" })).toBeDisabled();
+  });
+
+  it("adds while card data failed to load and retries the load on request", async () => {
+    analysisControl.mode = "fail";
+    const view = { ...TEST_VIEW, addable_cards: ["Forest"] };
+    const added = vi.fn();
+    const initial: DraftWorkspaceState = { ...createDraftWorkspaceState(), placements: { "card-1": deckAtOrder(0) } };
+    render(<ReviewBuilder view={view} initial={initial} added={added} />);
+    await settleWorkspaceAnalysis();
+    expect(screen.getByRole("button", { name: "Clear deck" })).toBeDisabled();
+    const notice = screen.getAllByRole("alert").find((element) => element.hasAttribute("data-card-data-unavailable"))!;
+    expect(notice).toHaveTextContent("Card details could not be loaded");
+    fireEvent.click(screen.getByRole("button", { name: "Add Lands" }));
+    const picker = within(screen.getByRole("dialog", { name: "Add Lands" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Forest" }));
+    fireEvent.click(picker.getByRole("button", { name: "Add Lands" }));
+    expect(added).toHaveBeenCalledOnce();
+    await settleWorkspaceAnalysis();
+
+    analysisControl.mode = "answer";
+    const requests = analysisRequests.length;
+    fireEvent.click(within(notice.isConnected ? notice : screen.getAllByRole("alert")[0]).getByRole("button", { name: "Retry" }));
+    await settleWorkspaceAnalysis();
+    expect(analysisRequests.length).toBeGreaterThan(requests);
+    expect(document.querySelector("[data-card-data-unavailable]")).toBeNull();
+    expect(screen.getByRole("button", { name: "Clear deck" })).toBeEnabled();
   });
 });

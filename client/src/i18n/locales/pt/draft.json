@@ -398,6 +398,13 @@
     "compatibilityUnavailable": "A compatibilidade do deck está indisponível no momento — tente novamente antes de enviar.",
     "statisticsPending": "Lendo as estatísticas do deck...",
     "statisticsUnavailable": "As estatísticas do deck estão indisponíveis no momento — algumas cartas não puderam ser identificadas.",
+    "addCards": "Adicionar cartas",
+    "cards": "Cartas",
+    "queueReduced": "Agora é possível adicionar menos cópias, então a seleção foi reduzida. Revise-a e adicione de novo.",
+    "queueRefused": "Algumas cópias não puderam ser adicionadas. As demais continuam selecionadas.",
+    "cardDetailsPending": "Carregando os detalhes das cartas — por enquanto, os terrenos básicos nevados aparecem com os outros.",
+    "cardDataUnavailable": "Não foi possível carregar os detalhes das cartas, então as estatísticas do deck e Limpar estão indisponíveis.",
+    "retryCardData": "Tentar novamente",
     "grantedFiller": "Sua reserva também inclui até {{maximum}} × {{name}}, utilizável apenas como seu comandante."
   },
   "landing": {
