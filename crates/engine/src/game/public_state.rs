@@ -83,15 +83,15 @@ fn step_bound_phase(waiting_for: &WaitingFor) -> Option<Phase> {
 }
 
 pub fn sync_waiting_for(state: &mut GameState, waiting_for: &WaitingFor) {
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     // CR 800.4j: the active player who left would receive priority, so the next player in turn
     // order does; the installs naming it open a window with no pass recorded (CR 117.3a /
     // CR 117.3b).
     if let WaitingFor::Priority { player } = state.waiting_for {
         if player == state.active_player && !super::players::is_alive(state, player) {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: super::engine::living_priority_seat(state),
-            };
+            });
         }
     }
     // CR 703.1: a turn-based action happens automatically when its own step
@@ -156,17 +156,19 @@ fn normalize_legacy_attach_waiting_for(state: &mut GameState) {
         .unwrap_or(1)
         .min(cards.len().max(1));
 
-    if let WaitingFor::EffectZoneChoice {
-        count,
-        min_count,
-        up_to,
-        ..
-    } = &mut state.waiting_for
-    {
-        *count = normalized_count;
-        *min_count = 0;
-        *up_to = true;
-    }
+    state.edit_waiting_for(|prompt| {
+        if let WaitingFor::EffectZoneChoice {
+            count,
+            min_count,
+            up_to,
+            ..
+        } = prompt
+        {
+            *count = normalized_count;
+            *min_count = 0;
+            *up_to = true;
+        }
+    });
 }
 
 fn sync_priority_player_from_waiting_for(state: &mut GameState) {
@@ -265,7 +267,8 @@ pub fn mark_public_state_from_events(state: &mut GameState, events: &[GameEvent]
     // the entered objects' display is recomputed. The entry's own
     // `ZoneChanged` event is also handled by GATE 2 below.
     match &state.layers_dirty {
-        crate::types::game_state::LayersDirty::Full => {
+        crate::types::game_state::LayersDirty::Full
+        | crate::types::game_state::LayersDirty::Underived => {
             mark_public_state_all_dirty(state);
             return;
         }

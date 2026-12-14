@@ -4533,8 +4533,28 @@ fn a_mutated_pile_with_an_incubator_on_top_transforms() {
         })
         .expect("reach guard: the transform is journaled");
     assert_eq!(command.resulting_timestamp, pile_ts);
+    let merge_row = |state: &engine::types::game_state::GameState| {
+        state
+            .transient_continuous_effects
+            .iter()
+            .find(|effect| effect.id == effect_id)
+            .cloned()
+    };
+    let row_before = merge_row(&replay);
+    let journal_len = replay.resolved_rules_journal.entries().len();
     engine::game::transform::apply_resolved_transform(&mut replay, &command)
         .expect("the replay applies");
+    assert_ne!(
+        merge_row(&replay),
+        row_before,
+        "reach guard: the transform rederives the merge effect"
+    );
+    // The replayed rederivation records nothing of its own and lands on the live effects.
+    assert_eq!(replay.resolved_rules_journal.entries().len(), journal_len);
+    assert_eq!(
+        replay.transient_continuous_effects,
+        runner.state().transient_continuous_effects
+    );
     evaluate_layers(&mut replay);
     assert_eq!(replay.objects[&incubator].name, "Phyrexian Token");
     assert_eq!(replay.objects[&incubator].timestamp, pile_ts);

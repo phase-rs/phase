@@ -291,9 +291,9 @@ fn resolve_all_ready_prefix_with_inner(
     // Ready is deliberately inert. Materialize the saved priority checkpoint
     // only inside this Resolve All consumer; ordinary actions can never pass
     // through Ready.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
 
     let resolution_cap = run.max_resolutions.max_resolutions().unwrap_or(u32::MAX);
 
@@ -696,9 +696,9 @@ fn materialize_restored_legacy_ready_session(state: &mut GameState) {
         .iter()
         .map(|participant| participant.representative)
         .collect();
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: run.priority_snapshot.waiting_player,
-    };
+    });
     install_stack_resolution_session(
         state,
         representatives,
@@ -745,7 +745,7 @@ fn restore_ordinary_priority_after_stack_automation_repair(state: &mut GameState
         .then_some(preferred)
         .or_else(|| topology::priority_pass_participants(state).first().copied())
         .unwrap_or(preferred);
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = turn_control::authorized_submitter_for_player(state, player);
     state.priority_pass_count = 0;
     state.priority_passes.clear();

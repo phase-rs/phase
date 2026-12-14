@@ -607,7 +607,7 @@ fn open_private_zone_cast_selection(
     // gate to a `Fixed` on the stashed ability now, while the trigger context is
     // live, so the resume's finalize-time re-evaluation is correct.
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: ability.controller,
         cards: eligible,
@@ -638,7 +638,7 @@ fn open_private_zone_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
     Ok(())
 }
 
@@ -760,7 +760,7 @@ fn open_linked_exile_cast_selection(
         return Ok(());
     }
     crate::game::effects::append_to_pending_continuation(state, Some(Box::new(stash)));
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: ability.controller,
         cards: pool,
@@ -791,7 +791,7 @@ fn open_linked_exile_cast_selection(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+    });
     Ok(())
 }
 
@@ -1444,7 +1444,7 @@ pub fn resolve(
         // Mint before publishing the offer. The ID is cleanup authority, not a
         // presentation detail of the selected card/source.
         let offer_id = state.allocate_resolution_cast_offer_id();
-        state.waiting_for = WaitingFor::CastOffer {
+        state.set_waiting_for(WaitingFor::CastOffer {
             player: ability.controller,
             kind: crate::types::game_state::CastOfferKind::GraveyardPaidCast {
                 hit_card: target_ids[0],
@@ -1486,7 +1486,7 @@ pub fn resolve(
                         .map(Box::new),
                 },
             },
-        };
+        });
         return Ok(());
     }
 
@@ -1863,7 +1863,7 @@ fn adopt_resolution_land_play_commit(
         | Some(crate::game::engine::LandPlayCommit::Entered)
         | Some(crate::game::engine::LandPlayCommit::Prevented) => {}
         Some(crate::game::engine::LandPlayCommit::AwaitingEntryChoice(waiting_for)) => {
-            state.waiting_for = *waiting_for;
+            state.set_waiting_for(*waiting_for);
         }
     }
 }
@@ -2680,9 +2680,9 @@ fn cast_stack_spell_copy_during_resolution(
     crate::game::casting_costs::commit_copy_cast(state, copy_id, ability.controller, events)
         .map_err(|error| EffectError::InvalidParam(error.to_string()))?;
 
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: ability.controller,
-    };
+    });
     Ok(())
 }
 
@@ -2873,11 +2873,11 @@ fn cast_resolution_request_during_resolution(
     match initiation {
         crate::game::casting::ResolutionElectionInitiation::Cast(
             crate::game::casting::ResolutionCastInitiation::WaitingFor(waiting_for),
-        ) => state.waiting_for = *waiting_for,
+        ) => state.set_waiting_for(*waiting_for),
         crate::game::casting::ResolutionElectionInitiation::Cast(
             crate::game::casting::ResolutionCastInitiation::Rejected(cleanup),
         ) => {
-            state.waiting_for = crate::game::engine_resolution_choices::abort_resolution_cast(
+            let next = crate::game::engine_resolution_choices::abort_resolution_cast(
                 state,
                 ability.controller,
                 card,
@@ -2885,6 +2885,7 @@ fn cast_resolution_request_during_resolution(
                 events,
             )
             .map_err(|e| EffectError::InvalidParam(e.to_string()))?;
+            state.set_waiting_for(next);
         }
         // CR 712.12 + CR 305.2a: the land face is the only legal face of a
         // Play election, so it is played as the instruction resolves.

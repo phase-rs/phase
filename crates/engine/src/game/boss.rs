@@ -1237,11 +1237,11 @@ fn max_power_ties(state: &GameState, horde: PlayerId) -> Vec<ObjectId> {
         .iter()
         .flat_map(|hero| hero_creatures(state, *hero))
         .collect();
-    let max = pool
-        .iter()
-        .filter_map(|id| state.objects.get(id).and_then(|o| o.power))
-        .max()
-        .unwrap_or(0);
+    let max = crate::game::extremum::greatest(
+        pool.iter()
+            .filter_map(|id| state.objects.get(id).and_then(|o| o.power)),
+    )
+    .unwrap_or(0);
     pool.into_iter()
         .filter(|id| {
             state
@@ -1436,7 +1436,7 @@ fn advance_hero_event_queue(
                 min,
             } => {
                 queue.remove(0);
-                state.waiting_for = WaitingFor::HeroEventChoice {
+                state.set_waiting_for(WaitingFor::HeroEventChoice {
                     player: hero,
                     event: kind,
                     event_id,
@@ -1448,7 +1448,7 @@ fn advance_hero_event_queue(
                     answers,
                     copies_pending,
                     fired_baxters,
-                };
+                });
                 return HeroEventProgress::Prompted;
             }
         }
@@ -1891,8 +1891,9 @@ fn apply_one_hero_event_step(
             ) {
                 ZoneMoveResult::Done => {}
                 ZoneMoveResult::NeedsChoice(player) => {
-                    state.waiting_for =
-                        crate::game::replacement::replacement_choice_waiting_for(player, state);
+                    state.set_waiting_for(
+                        crate::game::replacement::replacement_choice_waiting_for(player, state),
+                    );
                 }
                 // ZoneMove producers move non-Aura cards (Ninjas, Events);
                 // no Aura attachment choice can arise.
@@ -1947,8 +1948,9 @@ fn apply_one_hero_event_step(
                 ) {
                     ZoneMoveResult::Done => {}
                     ZoneMoveResult::NeedsChoice(player) => {
-                        state.waiting_for =
-                            crate::game::replacement::replacement_choice_waiting_for(player, state);
+                        state.set_waiting_for(
+                            crate::game::replacement::replacement_choice_waiting_for(player, state),
+                        );
                         break;
                     }
                     // Graveyard destination: no Aura attachment choice can arise.
