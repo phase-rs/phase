@@ -36364,6 +36364,7 @@ mod tests {
         // CR 120.9: the damage-history source filter routes.
         assert!(player_filter_reads_life(
             &PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: DamageKindFilter::Any,
                 source: Some(Box::new(life_filter.clone())),
                 min_sources: 1,

@@ -200,11 +200,13 @@ fn relax_x_mana_value_constraint_player(player: &PlayerFilter) -> PlayerFilter {
                 .collect(),
         },
         PlayerFilter::OpponentDealtDamage {
+            window,
             source,
             kind,
             min_sources,
             relation,
         } => PlayerFilter::OpponentDealtDamage {
+            window: *window,
             source: source
                 .as_deref()
                 .map(|s| Box::new(relax_x_mana_value_constraint(s))),
@@ -3017,6 +3019,7 @@ mod tests {
             comparator: Comparator::GE,
         });
         let dealt_damage = wrap(PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisTurn,
             source: Some(Box::new(cmc_x())),
             kind: DamageKindFilter::Any,
             min_sources: 1,

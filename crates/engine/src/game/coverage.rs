@@ -2353,8 +2353,8 @@ fn fmt_quantity_ref(qty: &QuantityRef) -> String {
             name,
         } => {
             let window = match window {
-                crate::types::ability::CyclingHistoryWindow::ThisTurn => "this turn",
-                crate::types::ability::CyclingHistoryWindow::ThisGame => "this game",
+                crate::types::ability::HistoryWindow::ThisTurn => "this turn",
+                crate::types::ability::HistoryWindow::ThisGame => "this game",
             };
             match name {
                 None => format!("cards cycled {window} ({scope:?})"),
@@ -2513,6 +2513,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         // and "damage from three distinct Pirates" into one signature, which
         // makes a real semantic change invisible in the coverage receipt.
         PlayerFilter::OpponentDealtDamage {
+            window,
             kind,
             source,
             min_sources,
@@ -2540,7 +2541,10 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
             if *min_sources > 1 {
                 rendered.push_str(&format!(" by {min_sources} distinct sources"));
             }
-            rendered.push_str(" this turn");
+            rendered.push_str(match window {
+                crate::types::ability::HistoryWindow::ThisTurn => " this turn",
+                crate::types::ability::HistoryWindow::ThisGame => " this game",
+            });
             return rendered;
         }
         PlayerFilter::OpponentAttacked { subject, scope } => match (subject, scope) {
@@ -18693,6 +18697,7 @@ mod tests {
             min_sources: u32,
         ) -> PlayerFilter {
             PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind,
                 source: source.map(Box::new),
                 min_sources,
@@ -18716,6 +18721,16 @@ mod tests {
             ("3 distinct sources", &three_distinct),
             ("combat only", &combat_only),
         ]);
+
+        let lifetime = PlayerFilter::OpponentDealtDamage {
+            window: crate::types::ability::HistoryWindow::ThisGame,
+            kind: DamageKindFilter::CombatOnly,
+            source: Some(Box::new(typed(TypeFilter::Creature))),
+            min_sources: 1,
+            relation: PlayerRelation::Opponent,
+        };
+        assert!(fmt_player_filter(&lifetime).ends_with(" this game"));
+        assert!(fmt_player_filter(&combat_only).ends_with(" this turn"));
 
         // `AllExcept` is a recursive carrier: different exclusions must differ.
         assert_all_distinct(&[
@@ -31839,7 +31854,7 @@ mod typed_protection_fence_tests {
 #[cfg(test)]
 mod cycling_quantity_coverage_tests {
     use super::*;
-    use crate::types::ability::CyclingHistoryWindow;
+    use crate::types::ability::HistoryWindow;
 
     #[test]
     fn phase3_v3_v4_cycling_quantity_support_is_context_sensitive() {
@@ -31851,10 +31866,7 @@ mod cycling_quantity_coverage_tests {
             extract_quantity_features(&QuantityExpr::Ref { qty }, &mut features);
             features[&ResolverFeatureFamily::QuantityRef.key(key)]
         };
-        for window in [
-            CyclingHistoryWindow::ThisTurn,
-            CyclingHistoryWindow::ThisGame,
-        ] {
+        for window in [HistoryWindow::ThisTurn, HistoryWindow::ThisGame] {
             let cycle = |name| QuantityRef::CardsCycled {
                 scope: CountScope::ScopedPlayer,
                 window,

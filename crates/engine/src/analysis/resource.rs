@@ -9637,6 +9637,14 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 732.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    if !s.player_damage_history.is_empty() {
+        s.player_damage_history = std::sync::Arc::new(
+            s.player_damage_facts()
+                .into_iter()
+                .map(crate::types::game_state::PlayerDamageFact::into_projected_record)
+                .collect(),
+        );
+    }
     let stale_witnesses = project_damage_recipient_relations_for_loop(&mut s);
     // Rank the bounded witnesses before the axes/objects they may name are
     // projected away. `canonicalize_loop_identities` is the strict rank pass;
@@ -10492,6 +10500,67 @@ mod tests {
             ));
         }
         state
+    }
+
+    #[test]
+    fn player_damage_history_recurrence_preserves_new_facts_and_collapses_fresh_sources() {
+        use crate::types::game_state::DamageRecord;
+
+        let mut prior = GameState::new(crate::types::format::FormatConfig::free_for_all(), 3, 331);
+        let caster = PlayerId(0);
+        let recipient = PlayerId(1);
+        let row = DamageRecord {
+            source_id: ObjectId(331),
+            source_incarnation: Some(1),
+            target: TargetRef::Player(recipient),
+            target_controller: recipient,
+            amount: 1,
+            is_combat: true,
+            source_name: "Gollum, Obsessed Stalker".to_owned(),
+            source_core_types: vec![CoreType::Creature],
+            ..DamageRecord::default()
+        };
+        prior.record_player_damage_history(&row);
+
+        let other_recipient = PlayerId(2);
+        let mut next = prior.clone();
+        next.record_player_damage_history(&DamageRecord {
+            target: TargetRef::Player(other_recipient),
+            target_controller: other_recipient,
+            ..row.clone()
+        });
+        next.players[0].life += 1;
+        assert_eq!(prior.player_damage_history.len(), 1);
+        assert_eq!(next.player_damage_history.len(), 2);
+        // A hit on a new opponent changes the lifetime predicate even with history on both laps.
+        assert_eq!(
+            resource_recurrence_covers(&prior, &next, caster, None, None),
+            None
+        );
+
+        let mut repeat = next.clone();
+        repeat.record_player_damage_history(&DamageRecord {
+            source_id: ObjectId(332),
+            source_incarnation: Some(2),
+            ..row
+        });
+        repeat.players[0].life += 1;
+        assert_eq!(repeat.player_damage_history.len(), 3);
+        assert_eq!(
+            next.player_damage_history_digest(),
+            repeat.player_damage_history_digest()
+        );
+        assert!(!loop_states_equal(
+            &next.normalize_for_loop(),
+            &repeat.normalize_for_loop()
+        ));
+        assert_eq!(
+            resource_recurrence_covers(&next, &repeat, caster, None, None),
+            Some(PairCover::Certified(
+                CoveredGrowth::Mintable,
+                RecurrenceCover::Equal
+            ))
+        );
     }
 
     fn relational_projection_feeds(a: &GameState, b: &GameState, expected: bool) {
@@ -13751,7 +13820,7 @@ mod tests {
         state: &GameState,
         player: PlayerId,
         scope: crate::types::ability::CountScope,
-        window: crate::types::ability::CyclingHistoryWindow,
+        window: crate::types::ability::HistoryWindow,
         name: Option<&str>,
     ) -> i32 {
         let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), player);
@@ -13769,14 +13838,14 @@ mod tests {
     }
 
     fn with_added_cycle(current: &GameState) -> GameState {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow};
+        use crate::types::ability::{CountScope, HistoryWindow};
         let caster = PlayerId(0);
         let count = |state: &GameState| {
             cycling_count(
                 state,
                 caster,
                 CountScope::Controller,
-                CyclingHistoryWindow::ThisTurn,
+                HistoryWindow::ThisTurn,
                 None,
             )
         };
@@ -13827,7 +13896,7 @@ mod tests {
 
     #[test]
     fn phase4_v2_resource_comparison_retains_cycling_ledger_shape() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         let caster = PlayerId(0);
         let other = PlayerId(1);
         let yidaro = "Yidaro, Wandering Monster";
@@ -26355,7 +26424,7 @@ mod tests {
 
     #[test]
     fn phase4_v3_turn_cycle_preserves_current_turn_membership() {
-        use crate::types::ability::{CountScope, CyclingHistoryWindow::*};
+        use crate::types::ability::{CountScope, HistoryWindow::*};
         use crate::types::format::FormatConfig;
         let caster = PlayerId(0);
         let other = PlayerId(1);
@@ -29140,6 +29209,7 @@ mod tests {
         };
         let stack_reading = crate::types::ability::TriggerCondition::DuringPlayersTurn {
             player: crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                window: crate::types::ability::HistoryWindow::ThisTurn,
                 kind: crate::types::ability::DamageKindFilter::Any,
                 source: Some(Box::new(TargetFilter::SourceController)),
                 min_sources: 1,

@@ -60,7 +60,7 @@ use crate::types::ability::{
     TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
     VoteSubject, VoteTally, ZoneOwner,
 };
-use crate::types::ability::{CyclingHistoryWindow, TurnWindow};
+use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
 use crate::types::ability_visit::DefinitionNode;
 use crate::types::ability_visit::{
@@ -6516,7 +6516,7 @@ fn detect_duration_this_turn(
                 window: TurnWindow::ThisTurn,
                 ..
             } | QuantityRef::CardsCycled {
-                window: CyclingHistoryWindow::ThisTurn,
+                window: HistoryWindow::ThisTurn,
                 ..
             } | QuantityRef::SpellsCastBeforeTriggeringSpell { .. }
                 | QuantityRef::EnteredThisTurn { .. }

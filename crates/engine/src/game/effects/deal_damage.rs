@@ -1753,6 +1753,8 @@ fn emit_damage_dealt_at_recipient(
                 }
             }
         }
+        // CR 120.8: only committed, nonzero damage reaches the histories.
+        state.record_player_damage_history(&record);
         state.damage_dealt_this_turn.push_back(record);
         // CR 120.3 + CR 702.11b + CR 613.1f: Mark the source as having
         // actually dealt damage (this branch is gated on `dealt_amount > 0`, i.e.

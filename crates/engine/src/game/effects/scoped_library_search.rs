@@ -247,12 +247,12 @@ pub(super) fn start_with_completion(
             current_player: None,
         }
     };
-    let pending = PendingScopedLibrarySearch {
+    let pending = Box::new(PendingScopedLibrarySearch {
         completion,
         ability: Box::new(ability.clone()),
         phase,
         after_scope,
-    };
+    });
     if ability.optional {
         state.pending_scoped_library_search = Some(pending);
         advance_acceptance(state, events)
@@ -874,7 +874,7 @@ fn deliver_collected_cards(
 ) -> Result<(), EffectError> {
     let pending = state
         .pending_scoped_library_search
-        .as_ref()
+        .as_deref()
         .expect("completion requires pending scoped search")
         .clone();
     let delivery = match &pending.completion {
@@ -1801,7 +1801,7 @@ mod tests {
         };
 
         state.pending_scoped_library_search =
-            Some(pending_for(&state, search.clone(), &first_cards));
+            Some(Box::new(pending_for(&state, search.clone(), &first_cards)));
         deliver_collected_cards(&mut state, &mut Vec::new()).unwrap();
         assert_eq!(state.last_revealed_ids, first_cards);
 
@@ -1816,7 +1816,8 @@ mod tests {
                 )
             })
             .collect();
-        state.pending_scoped_library_search = Some(pending_for(&state, search, &second_cards));
+        state.pending_scoped_library_search =
+            Some(Box::new(pending_for(&state, search, &second_cards)));
         deliver_collected_cards(&mut state, &mut Vec::new()).unwrap();
 
         assert_eq!(state.last_revealed_ids, second_cards);
@@ -1944,7 +1945,7 @@ mod tests {
                 after_scope: None,
             },
         };
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             ability: Box::new(ability),
             completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
                 position: LibraryPosition::Top,
@@ -1957,7 +1958,7 @@ mod tests {
                 }),
             },
             after_scope: None,
-        });
+        }));
         (state, resume, survivors)
     }
 
@@ -2136,7 +2137,7 @@ mod tests {
         let wire = serde_json::to_value(&pending).unwrap();
         assert_eq!(
             serde_json::from_value::<PendingScopedLibrarySearch>(wire.clone()).unwrap(),
-            pending
+            *pending
         );
         for rows in [
             vec![survivors[0], (survivors[0].0, survivors[1].1)],
@@ -2376,7 +2377,7 @@ mod tests {
         .sub_ability(delivery);
         let identity = ObjectIncarnationRef::from_object(&state.objects[&shared]);
         let replacement_source = ObjectIncarnationRef::from_object(&state.objects[&source]);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
@@ -2413,7 +2414,7 @@ mod tests {
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
-        });
+        }));
         let mut events = Vec::new();
 
         deliver_collected_cards(&mut state, &mut events).unwrap();
@@ -2472,7 +2473,7 @@ mod tests {
                     ))
                     .destination_zone(Zone::Hand),
             );
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
@@ -2504,7 +2505,7 @@ mod tests {
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
-        });
+        }));
 
         let mut initial_events = Vec::new();
         deliver_collected_cards(&mut state, &mut initial_events).unwrap();
@@ -2621,7 +2622,7 @@ mod tests {
                     ))
                     .destination_zone(Zone::Exile),
             );
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(search),
             phase: ScopedLibrarySearchPhase::CollectSelections {
@@ -2642,7 +2643,7 @@ mod tests {
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
-        });
+        }));
 
         deliver_collected_cards(&mut state, &mut Vec::new()).unwrap();
 

@@ -5619,6 +5619,53 @@ mod restored_card_db_requirements_tests {
     }
 
     #[test]
+    fn player_damage_history_survives_wasm_restore_and_changes_wire_hash() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        use state_codec::{state_hash, WireState};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 18);
+        let state = runner.state();
+        assert_eq!(state.player_damage_history.len(), 1);
+        let current = serde_json::to_string(state).unwrap();
+        let mut legacy = serde_json::to_value(state).unwrap();
+        assert!(legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("player_damage_history")
+            .is_some());
+        let legacy = legacy.to_string();
+
+        let hash = |state: &GameState| state_hash(&WireState::from_game_state(state).unwrap());
+        let mut without_fact = state.clone();
+        without_fact.player_damage_history = Default::default();
+        assert_ne!(hash(state), hash(&without_fact));
+
+        for (snapshot, expected) in [
+            (current, state.player_damage_history.as_ref().clone()),
+            (legacy, Default::default()),
+        ] {
+            clear_game_state();
+            set_multiplayer_mode(false);
+            load_minimal_test_card_database();
+            restore_game_state_inner(&snapshot).expect("restore succeeds");
+            assert_eq!(
+                with_state(|restored| restored.player_damage_history.as_ref().clone()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn decoded_restore_requires_a_card_database_before_state_mutation() {
         clear_game_state();
         set_multiplayer_mode(false);

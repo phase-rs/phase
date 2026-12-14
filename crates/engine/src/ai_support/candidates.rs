@@ -11039,7 +11039,7 @@ mod tests {
         // the simulation. Same `legal` action as the premise above — only the
         // scoped flag differs, so a green here cannot come from anything else.
         let (mut scoped, ids) = single_card_search_state();
-        scoped.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        scoped.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Draw {
@@ -11057,7 +11057,7 @@ mod tests {
                 current_player: None,
             },
             after_scope: None,
-        });
+        }));
         assert!(
             !crate::ai_support::structurally_valid_search_selection(&scoped, &legal),
             "a scoped search must defer to the simulation"

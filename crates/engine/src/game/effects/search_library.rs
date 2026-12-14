@@ -3767,7 +3767,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         add_library_creature(&mut state, 87, PlayerId(0), "Target");
         let ability = make_search_ability(TargetFilter::Any, 1);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(ability.clone()),
             phase: ScopedLibrarySearchPhase::CollectAcceptance {
@@ -3777,7 +3777,7 @@ mod tests {
                 current_player: None,
             },
             after_scope: None,
-        });
+        }));
         let before = state.clone();
         let mut events = Vec::new();
 

@@ -259,6 +259,13 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! Task #331's lifetime player-damage ledger (an 8 B `Arc` field) brought
+//! `GameState` to 16,912 B on x86_64-unknown-linux-gnu, measured with a const
+//! `size_of` probe. Boxing `pending_scoped_library_search` (256 B inline,
+//! populated only while a simultaneous scoped library search awaits private
+//! selections) brought it to 16,656 B with the same probe, under the unchanged
+//! 16,896 B ceiling.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!

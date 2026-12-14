@@ -3949,6 +3949,154 @@ pub struct DamageRecord {
     pub excess: u32,
 }
 
+#[derive(PartialEq, Eq)]
+struct PlayerDamageHistoryKey<'a> {
+    source_id: ObjectId,
+    source_controller: PlayerId,
+    target: &'a TargetRef,
+    target_controller: PlayerId,
+    target_incarnation: Option<u64>,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
+    source_name: &'a str,
+    source_core_types: &'a [CoreType],
+    source_subtypes: &'a [String],
+    source_supertypes: &'a [Supertype],
+    source_keywords: &'a [Keyword],
+    source_power: Option<i32>,
+    source_toughness: Option<i32>,
+    source_colors: &'a [ManaColor],
+    source_mana_value: u32,
+    source_controller_snapshot: PlayerId,
+    source_owner: PlayerId,
+    source_zone: Zone,
+}
+
+impl DamageRecord {
+    fn history_key(&self) -> PlayerDamageHistoryKey<'_> {
+        let Self {
+            source_id,
+            source_controller,
+            target,
+            target_controller,
+            target_incarnation,
+            source_incarnation,
+            amount: _,
+            is_combat,
+            source_name,
+            source_core_types,
+            source_subtypes,
+            source_supertypes,
+            source_keywords,
+            source_power,
+            source_toughness,
+            source_colors,
+            source_mana_value,
+            source_controller_snapshot,
+            source_owner,
+            source_zone,
+            excess: _,
+        } = self;
+        PlayerDamageHistoryKey {
+            source_id: *source_id,
+            source_controller: *source_controller,
+            target,
+            target_controller: *target_controller,
+            target_incarnation: *target_incarnation,
+            source_incarnation: *source_incarnation,
+            is_combat: *is_combat,
+            source_name,
+            source_core_types,
+            source_subtypes,
+            source_supertypes,
+            source_keywords,
+            source_power: *source_power,
+            source_toughness: *source_toughness,
+            source_colors,
+            source_mana_value: *source_mana_value,
+            source_controller_snapshot: *source_controller_snapshot,
+            source_owner: *source_owner,
+            source_zone: *source_zone,
+        }
+    }
+}
+
+/// Canonical observation shared by loop recurrence and AI cache keys.
+#[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct PlayerDamageFact {
+    recipient: PlayerId,
+    is_combat: bool,
+    source_name: String,
+    source_core_types: Vec<CoreType>,
+}
+
+impl PlayerDamageFact {
+    // Projected loop frames use the ordinary GameState equality machinery.
+    pub(crate) fn into_projected_record(self) -> DamageRecord {
+        DamageRecord {
+            target: TargetRef::Player(self.recipient),
+            target_controller: self.recipient,
+            is_combat: self.is_combat,
+            source_name: self.source_name,
+            source_core_types: self.source_core_types,
+            ..DamageRecord::default()
+        }
+    }
+}
+
+impl GameState {
+    /// CR 608.2i + CR 120.8: Records a committed, nonzero hit to a player in the
+    /// game-long history, keeping only the first hit per distinct fact.
+    pub(crate) fn record_player_damage_history(&mut self, record: &DamageRecord) {
+        if !matches!(record.target, TargetRef::Player(_)) {
+            return;
+        }
+        let key = record.history_key();
+        if !self
+            .player_damage_history
+            .iter()
+            .any(|prior| prior.history_key() == key)
+        {
+            Arc::make_mut(&mut self.player_damage_history).push_back(record.clone());
+        }
+    }
+
+    /// CR 608.2i + CR 201.2a: The observable lifetime facts (recipient, combat
+    /// kind, damage-time name and core types), sorted and deduplicated so source
+    /// identity and hit amounts never distinguish equal answers.
+    pub(crate) fn player_damage_facts(&self) -> Vec<PlayerDamageFact> {
+        let mut facts: Vec<_> = self
+            .player_damage_history
+            .iter()
+            .filter_map(|record| {
+                let TargetRef::Player(recipient) = record.target else {
+                    return None;
+                };
+                let mut source_core_types = record.source_core_types.clone();
+                source_core_types.sort_unstable();
+                source_core_types.dedup();
+                Some(PlayerDamageFact {
+                    recipient,
+                    is_combat: record.is_combat,
+                    source_name: record.source_name.to_lowercase(),
+                    source_core_types,
+                })
+            })
+            .collect();
+        facts.sort_unstable();
+        facts.dedup();
+        facts
+    }
+
+    pub fn player_damage_history_digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.player_damage_facts().hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
 /// The five-field damage event/journal join (CR 400.7 + CR 608.2k).
 /// Optional source identity is exact; excess and snapshot payload are not keys.
 /// This internal value is neither serialized nor added to game state.
@@ -35848,6 +35996,12 @@ declare_game_state! {
     /// of deep-copying them on the AI-search hot path.
     #[serde(default)]
     pub damage_dealt_this_turn: im::Vector<DamageRecord>,
+    /// CR 608.2i: First delivered hit for each distinct player damage fact.
+    /// Cleanup leaves this game-long ledger intact.
+    /// An older save loads with empty history, so damage before the upgrade
+    /// cannot qualify. The shared vector keeps the inline state and clone cost small.
+    #[serde(default)]
+    pub player_damage_history: Arc<im::Vector<DamageRecord>>,
     /// CR 702.110b + CR 400.7: Exploit records this turn for "if it exploited that creature" queries.
     #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
     pub creatures_exploited_this_turn: im::Vector<ExploitRecord>,
@@ -36165,7 +36319,10 @@ declare_game_state! {
     /// scoped self-library search. Kept separate from the generic continuation
     /// so the action phase cannot begin before every player has chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_scoped_library_search: Option<PendingScopedLibrarySearch>,
+    /// Boxed to keep `GameState` inside its stack budget
+    /// (`types/game_state_size.rs`): it is populated only during one simultaneous
+    /// scoped library search, and inline it cost 256 B.
+    pub pending_scoped_library_search: Option<Box<PendingScopedLibrarySearch>>,
     /// CR 101.4 + CR 701.20a: Pending private selections for a player-scoped
     /// hand reveal. The selected cards are not published until every
     /// participating player has selected or declined.
@@ -47079,6 +47236,7 @@ impl GameState {
             batched_zone_change_trigger_fired: im::HashSet::new(),
             battlefield_entries_this_turn: im::Vector::new(),
             damage_dealt_this_turn: im::Vector::new(),
+            player_damage_history: Arc::default(),
             creatures_exploited_this_turn: im::Vector::new(),
             assassin_or_commander_dealt_combat_damage_this_turn: HashSet::new(),
             creature_types_dealt_combat_damage_this_turn: im::HashSet::new(),
@@ -50442,7 +50600,11 @@ impl GameState {
         }
         // Full journal identity participates in the same pool as its event.
         // Do not prune or reorder damage-time look-back payload (CR 608.2i).
-        for record in &self.damage_dealt_this_turn {
+        for record in self
+            .damage_dealt_this_turn
+            .iter()
+            .chain(self.player_damage_history.iter())
+        {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation {
@@ -50908,7 +51070,13 @@ impl GameState {
                 *stamp = canonical(record.object_id, *stamp);
             }
         }
-        for record in self.damage_dealt_this_turn.iter_mut() {
+        let lifetime = (!self.player_damage_history.is_empty())
+            .then(|| Arc::make_mut(&mut self.player_damage_history));
+        for record in self
+            .damage_dealt_this_turn
+            .iter_mut()
+            .chain(lifetime.into_iter().flat_map(im::Vector::iter_mut))
+        {
             #[cfg(test)]
             LOOP_DAMAGE_JOURNAL_VISITS.with(|visits| visits.set(visits.get() + 1));
             if let Some(incarnation) = record.source_incarnation.as_mut() {
@@ -51136,6 +51304,7 @@ impl GameState {
             lki_by_incarnation: _,
             lki_copiable_values_by_incarnation: _,
             damage_dealt_this_turn: _,
+            player_damage_history: _,
             creature_blocked_attackers_this_turn: _,
             combat: _,
             crew_activated_this_turn: _,
@@ -52533,6 +52702,7 @@ pub(crate) fn loop_states_equal(a: &GameState, b: &GameState) -> bool {
         || a.active_player != b.active_player
         || a.stack.len() != b.stack.len()
         || a.damage_dealt_this_turn.len() != b.damage_dealt_this_turn.len()
+        || a.player_damage_history.len() != b.player_damage_history.len()
     {
         return false;
     }
@@ -53127,6 +53297,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         batched_zone_change_trigger_fired: _,
         battlefield_entries_this_turn: _,
         damage_dealt_this_turn: _,
+        player_damage_history: _,
         creatures_exploited_this_turn: _,
         assassin_or_commander_dealt_combat_damage_this_turn: _,
         creature_types_dealt_combat_damage_this_turn: _,
@@ -53875,6 +54046,7 @@ impl PartialEq for GameState {
             && self.batched_zone_change_trigger_fired == other.batched_zone_change_trigger_fired
             && self.battlefield_entries_this_turn == other.battlefield_entries_this_turn
             && self.damage_dealt_this_turn == other.damage_dealt_this_turn
+            && self.player_damage_history == other.player_damage_history
             && self.creatures_exploited_this_turn == other.creatures_exploited_this_turn
             && self.assassin_or_commander_dealt_combat_damage_this_turn
                 == other.assassin_or_commander_dealt_combat_damage_this_turn
@@ -67239,6 +67411,32 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             !normalized_equal(&stale, &live),
             "dealer3/target4 must not collapse into dealer5/target6 with live7/6"
         );
+    }
+
+    #[test]
+    fn player_damage_history_strict_loop_equality_preserves_damage_time_snapshot() {
+        let frame = |shift| {
+            let mut state = relational_damage_frame(5, shift);
+            let mut row = state.damage_dealt_this_turn[0].clone();
+            row.target = TargetRef::Player(PlayerId(1));
+            row.target_incarnation = None;
+            state.record_player_damage_history(&row);
+            state.damage_dealt_this_turn.clear();
+            state
+        };
+        let early = frame(0);
+        let later = frame(20);
+        assert_eq!(early.player_damage_history.len(), 1);
+        assert_ne!(early.player_damage_history, later.player_damage_history);
+        assert!(normalized_equal(&early, &later));
+
+        let mut changed = later;
+        Arc::make_mut(&mut changed.player_damage_history)[0].source_name =
+            "Different creature".to_owned();
+        assert!(!normalized_equal(&early, &changed));
+        let mut without_history = early.clone();
+        without_history.player_damage_history = Arc::default();
+        assert!(!normalized_equal(&early, &without_history));
     }
 
     /// CR 608.2i: strict comparison preserves complete meaningful history, not just pending readers.
@@ -82917,17 +83115,18 @@ mod restored_exact_attack_authority_tests {
                 }
                 // A scoped library search's own ability.
                 15 => {
-                    state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
-                        completion: Default::default(),
-                        ability: node.clone(),
-                        phase: ScopedLibrarySearchPhase::CollectAcceptance {
-                            remaining_players: vec![],
-                            accepted_players: vec![],
-                            acceptance_authorities: vec![],
-                            current_player: None,
-                        },
-                        after_scope: None,
-                    });
+                    state.pending_scoped_library_search =
+                        Some(Box::new(PendingScopedLibrarySearch {
+                            completion: Default::default(),
+                            ability: node.clone(),
+                            phase: ScopedLibrarySearchPhase::CollectAcceptance {
+                                remaining_players: vec![],
+                                accepted_players: vec![],
+                                acceptance_authorities: vec![],
+                                current_player: None,
+                            },
+                            after_scope: None,
+                        }));
                     state.waiting_for.clone()
                 }
                 // A scoped search delivery's "after the search" tail.

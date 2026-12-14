@@ -6292,7 +6292,16 @@ fn redact_hidden_identity_side_tables(state: &mut GameState, hidden_ids: &HashSe
             redact_public_zone_change_record(record, hidden_ids);
         }
     }
-    for record in state.damage_dealt_this_turn.iter_mut() {
+    let lifetime = state
+        .player_damage_history
+        .iter()
+        .any(|record| hidden_ids.contains(&record.source_id))
+        .then(|| Arc::make_mut(&mut state.player_damage_history));
+    for record in state
+        .damage_dealt_this_turn
+        .iter_mut()
+        .chain(lifetime.into_iter().flat_map(im::Vector::iter_mut))
+    {
         if hidden_ids.contains(&record.source_id) {
             redact_damage_record_source(record);
         }
@@ -9569,15 +9578,16 @@ mod tests {
                 "/pending_scoped_library_search/".to_string(),
                 4,
                 Box::new(|state: &mut GameState| {
-                    state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
-                        completion: Default::default(),
-                        ability: effect(),
-                        phase: ScopedLibrarySearchPhase::Delivering {
-                            placement: None,
-                            search_keys: vec![owner],
-                        },
-                        after_scope: Some(effect()),
-                    });
+                    state.pending_scoped_library_search =
+                        Some(Box::new(PendingScopedLibrarySearch {
+                            completion: Default::default(),
+                            ability: effect(),
+                            phase: ScopedLibrarySearchPhase::Delivering {
+                                placement: None,
+                                search_keys: vec![owner],
+                            },
+                            after_scope: Some(effect()),
+                        }));
                 }),
             ),
             (
@@ -9589,20 +9599,21 @@ mod tests {
                     use crate::types::game_state::{
                         ScopedLibrarySearchCompletion, ScopedShufflePlacement,
                     };
-                    state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
-                        ability: effect(),
-                        completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
-                            position: LibraryPosition::Top,
-                        },
-                        phase: ScopedLibrarySearchPhase::Delivering {
-                            search_keys: vec![owner],
-                            placement: Some(ScopedShufflePlacement {
+                    state.pending_scoped_library_search =
+                        Some(Box::new(PendingScopedLibrarySearch {
+                            ability: effect(),
+                            completion: ScopedLibrarySearchCompletion::ShuffleThenPlace {
                                 position: LibraryPosition::Top,
-                                survivors: vec![(owner, ObjectIncarnationRef::of(paid, 0))],
-                            }),
-                        },
-                        after_scope: None,
-                    });
+                            },
+                            phase: ScopedLibrarySearchPhase::Delivering {
+                                search_keys: vec![owner],
+                                placement: Some(ScopedShufflePlacement {
+                                    position: LibraryPosition::Top,
+                                    survivors: vec![(owner, ObjectIncarnationRef::of(paid, 0))],
+                                }),
+                            },
+                            after_scope: None,
+                        }));
                 }),
             ),
             (
@@ -12043,7 +12054,7 @@ mod tests {
             Zone::Library,
         );
         let source_id = ObjectId(99);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
@@ -12068,7 +12079,7 @@ mod tests {
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
-        });
+        }));
         state.waiting_for = WaitingFor::SearchChoice {
             player: p1,
             library_owner: None,
@@ -12170,7 +12181,7 @@ mod tests {
             })
             .collect();
         assert_eq!(survivors[0].1.incarnation, survivors[1].1.incarnation);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             ability: Box::new(ResolvedAbility::new(
                 Effect::Shuffle {
                     target: TargetFilter::Controller,
@@ -12190,7 +12201,7 @@ mod tests {
                 }),
             },
             after_scope: None,
-        });
+        }));
 
         for (viewer, expected) in [
             (observer, &survivors[..0]),
@@ -12249,7 +12260,7 @@ mod tests {
         );
         state.active_player = p0;
         state.turn_decision_controller = Some(live_controller);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             completion: Default::default(),
             ability: Box::new(ResolvedAbility::new(
                 Effect::Unimplemented {
@@ -12302,7 +12313,7 @@ mod tests {
                 pending_reveals: Vec::new(),
             },
             after_scope: None,
-        });
+        }));
         state.waiting_for = WaitingFor::SearchChoice {
             player: later_searcher,
             library_owner: Some(later_searcher),

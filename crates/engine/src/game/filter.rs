@@ -25000,6 +25000,7 @@ mod tests {
             vec![FilterProp::DealtDamageThisTurn {
                 kind: DamageKindFilter::Any,
                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: DamageKindFilter::Any,
                     source: Some(Box::new(TargetFilter::LastCreated)),
                     min_sources: 1,
@@ -25511,6 +25512,7 @@ mod tests {
                             FilterProp::DealtDamageThisTurn {
                                 kind: DamageKindFilter::Any,
                                 recipient: Some(PlayerFilter::OpponentDealtDamage {
+                                    window: crate::types::ability::HistoryWindow::ThisTurn,
                                     kind: DamageKindFilter::Any,
                                     source: Some(Box::new(owned())),
                                     min_sources: 1,
@@ -25794,6 +25796,7 @@ mod tests {
                 FilterProp::DealtDamageThisTurn {
                     kind: DamageKindFilter::Any,
                     recipient: Some(PlayerFilter::OpponentDealtDamage {
+                        window: crate::types::ability::HistoryWindow::ThisTurn,
                         kind: DamageKindFilter::Any,
                         source: Some(Box::new(chosen())),
                         min_sources: 1,
@@ -30286,6 +30289,7 @@ mod tests {
         TargetFilter::Typed(TypedFilter::default().properties(vec![
             FilterProp::ControllerMatches {
                 player: Box::new(crate::types::ability::PlayerFilter::OpponentDealtDamage {
+                    window: crate::types::ability::HistoryWindow::ThisTurn,
                     kind: crate::types::ability::DamageKindFilter::CombatOnly,
                     source: Some(Box::new(TargetFilter::Typed(
                         TypedFilter::creature().with_type(

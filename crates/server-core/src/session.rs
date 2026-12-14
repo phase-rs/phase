@@ -5536,6 +5536,34 @@ mod tests {
     /// must deserialize and resume at ordinary priority rather than preserving
     /// a protocol wait it cannot validate.
     #[test]
+    fn player_damage_history_survives_trusted_server_restore() {
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_basic_land(P0, ManaColor::Red);
+        let shock = scenario
+            .add_spell_to_hand_from_oracle(P0, "Shock", true, "Shock deals 2 damage to any target.")
+            .with_mana_cost(parse_mtgjson_mana_cost("{R}"))
+            .id();
+        let mut runner = scenario.build();
+        runner.cast(shock).target_player(P1).resolve();
+        assert_eq!(runner.life(P1), 18);
+        let state = runner.state();
+        assert_eq!(state.player_damage_history.len(), 1);
+        let (mgr, code, _, _) = setup_two_player_game();
+        let mut persisted = mgr.try_session(&code).unwrap().to_persisted();
+        persisted.state = PersistedGameState::capture(state.clone());
+        let decoded = serde_json::from_slice(&serde_json::to_vec(&persisted).unwrap()).unwrap();
+        let db = Arc::new(CardDatabase::from_json_str("{}").unwrap());
+        let restored = GameSession::from_persisted(decoded, &db, &ComboTable::default()).unwrap();
+        assert_eq!(
+            restored.state.player_damage_history,
+            state.player_damage_history
+        );
+    }
+
+    #[test]
     fn persisted_session_restores_legacy_raw_state_and_current_trusted_envelope() {
         let (mgr, code, _token0, _token1) = setup_two_player_game();
         let (runner, stale_epoch) = precast_offer_runner();

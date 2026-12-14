@@ -6118,8 +6118,8 @@ mod tests {
             ObjectId(902),
             PlayerId(0),
         );
-        state.pending_scoped_library_search =
-            Some(crate::types::game_state::PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(
+            crate::types::game_state::PendingScopedLibrarySearch {
                 completion: Default::default(),
                 ability: Box::new(ability),
                 phase: crate::types::game_state::ScopedLibrarySearchPhase::Delivering {
@@ -6127,7 +6127,8 @@ mod tests {
                     search_keys: vec![PlayerId(0), PlayerId(1), PlayerId(2)],
                 },
                 after_scope: None,
-            });
+            },
+        ));
         let mut batch = pending_search_found_zone_delivery(ObjectId(77));
         batch.completion = Some(
             crate::types::game_state::BatchCompletion::LibrarySearchDeliverySettled {
@@ -6209,7 +6210,7 @@ mod tests {
             })
             .collect();
         let source_id = ObjectId(902);
-        state.pending_scoped_library_search = Some(PendingScopedLibrarySearch {
+        state.pending_scoped_library_search = Some(Box::new(PendingScopedLibrarySearch {
             ability: Box::new(ResolvedAbility::new(
                 Effect::Shuffle {
                     target: crate::types::ability::TargetFilter::Controller,
@@ -6229,7 +6230,7 @@ mod tests {
                 }),
             },
             after_scope: None,
-        });
+        }));
         let mut batch = pending_search_found_zone_delivery(ObjectId(77));
         batch.completion = Some(BatchCompletion::LibrarySearchDeliverySettled {
             resume: LibrarySearchDeliveryResume::Scoped {
