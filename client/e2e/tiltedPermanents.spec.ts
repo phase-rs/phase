@@ -1809,23 +1809,21 @@ test("1920x1080: a running lunge and its chevrons leave the other cards unread",
 });
 
 // A full card without art names itself in its own heading, lower than a printed title bar: the upward chevrons start under it.
-for (const [width, height] of [[1920, 1080], [1366, 1024], [390, 844]] as const) {
+// Above 1080p the heading grows with the screen while a crowded board holds its cards small.
+for (const [width, height, creatures] of [[1920, 1080, 6], [1366, 1024, 6], [390, 844, 6], [3840, 2160, 13]] as const) {
   test(`${width}x${height}: upward chevrons on full cards without art leave the name readable`, async ({ page }) => {
     await page.setViewportSize({ width, height });
-    await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 0 });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures, tapped: "none", motion: true, attackingSeat: 0 });
     const area = page.getByTestId("player-area-0");
     await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
     await page.waitForTimeout(2000);
+    // Stood upright, so painted boxes compare directly, whatever each part's own zoom.
+    await page.addStyleTag({ content: "[data-permanent-card] { transform: none !important; }" });
     const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => {
-      const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
-      const name = card.querySelector<HTMLElement>('[data-testid="card-art-fallback"] [role="img"]')!;
-      // In the card's own layout, so the card's tilt is not mistaken for overlap.
-      const downFrom = (element: HTMLElement) => {
-        let y = 0;
-        for (let node: HTMLElement | null = element; node; node = node.offsetParent as HTMLElement | null) y += node.offsetTop;
-        return y;
-      };
-      return { over: Math.max(0, downFrom(name) + name.offsetHeight - downFrom(arrow) - 1), past: Math.max(0, downFrom(arrow) + arrow.offsetHeight - downFrom(card) - card.offsetHeight - 1) };
+      const card = arrow.closest<HTMLElement>("[data-permanent-card]")!.getBoundingClientRect();
+      const name = arrow.closest("[data-permanent-card]")!.querySelector('[data-testid="card-art-fallback"] [role="img"]')!.getBoundingClientRect();
+      const at = arrow.getBoundingClientRect();
+      return { over: Math.max(0, name.bottom - at.top - 1), past: Math.max(0, at.bottom - card.bottom - 1) };
     }));
     expect(seen).toEqual(Array.from({ length: 3 }, () => ({ over: 0, past: 0 })));
   });
