@@ -656,6 +656,14 @@ export function DieKeepModal({ data }: { data: DieKeepChoice["data"] }) {
 }
 
 export function DigModal({ data }: { data: DigChoice["data"] }) {
+  // The engine's selection bounds decide whether every card is kept. Only a
+  // plain count qualifies: a constrained selection can report equal bounds
+  // and still reject some full sets.
+  const countSelection = useGameStore((s) => s.viewerInteraction?.opportunities.find(
+    ({ response }) => response.type === "schema"
+      && response.data.spec.type === "select"
+      && response.data.spec.data.constraint.type === "count",
+  )?.progress);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -689,10 +697,10 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   if (!objects) return null;
 
   if (
-    !isUpTo &&
-    data.constraint == null &&
-    data.cards.every((id) => selectableSet.has(id)) &&
-    showsReorderTitle
+    placesOnTop &&
+    data.rest_destination === "Library" &&
+    countSelection?.minimum === data.cards.length &&
+    countSelection.maximum === data.cards.length
   ) {
     return <DigTopOrderModal data={data} />;
   }

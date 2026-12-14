@@ -3,7 +3,8 @@ import type * as FramerMotion from "framer-motion";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ObjectId, WaitingFor } from "../../../adapter/types.ts";
+import type { InteractionId } from "../../../adapter/generated/interaction";
+import type { ObjectId, ViewerInteraction, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
@@ -146,7 +147,7 @@ async function pointerPress(target: HTMLElement, pointerType: string, axis: "x" 
   sendPointer(window, "pointerup", 40);
 }
 
-function mount(waitingFor: WaitingFor, displayCards = cards) {
+function mount(waitingFor: WaitingFor, displayCards = cards, viewerInteraction: ViewerInteraction | null = null) {
   const state = gameStateFactory
     .withPlayers(playerFactory.withId(0).withLibrary(
       ...displayCards.filter((card) => card.zone === "Library").map((card) => card.id),
@@ -154,8 +155,41 @@ function mount(waitingFor: WaitingFor, displayCards = cards) {
     .withObjects(...displayCards)
     .waitingFor(waitingFor)
     .build();
-  setGameStoreForTest({ gameMode: "online", gameState: state, viewerInteraction: null });
+  setGameStoreForTest({ gameMode: "online", gameState: state, viewerInteraction });
   return render(<CardChoiceModal />);
+}
+
+function digProjection(minimum: number, maximum: number, engineValidated = false): ViewerInteraction {
+  return {
+    waitingForKind: { code: "select", terminal: false, simultaneous: null },
+    authorizedSubmitters: [0],
+    canSubmit: true,
+    autoPassRecommended: false,
+    opportunities: [{
+      interactionId: "dig-selection" as InteractionId,
+      response: {
+        type: "schema",
+        data: {
+          spec: {
+            type: "select",
+            data: {
+              constraint: {
+                type: engineValidated ? "engineValidatedCount" : "count",
+                data: { min: minimum, max: maximum },
+              },
+              confirm: "explicit",
+            },
+          },
+          candidates: [],
+        },
+      },
+      surfaces: [],
+      progress: { selected: 0, minimum, maximum, aggregate: null, confirmable: minimum === 0 },
+    }],
+    attachmentFans: {},
+    attachmentViews: {},
+    availability: { type: "inputRequired" },
+  };
 }
 
 function confirm(expected: ObjectId[]) {
@@ -524,6 +558,7 @@ describe("library ordering click paths", () => {
 const fullDigData = {
   player: 0,
   cards: ids,
+  selectable_cards: ids,
   keep_count: ids.length,
   kept_destination: "Library",
   rest_destination: "Library",
@@ -605,7 +640,7 @@ describe("new card placement strips", () => {
   });
 
   it("starts dig with every card placed and submits the same permutation by each control", () => {
-    mount({ type: "DigChoice", data: fullDigData });
+    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(ids.length, ids.length));
     const submit = (order: number[]) => {
       const button = screen.getByRole("button", { name: "Confirm Order (3/3)" });
       expect(button).toBeEnabled();
@@ -628,7 +663,12 @@ describe("new card placement strips", () => {
     { selectable_cards: [10, 11] },
     { constraint: { type: "TotalManaValue", comparator: "LE", value: 10 } as const },
   ])("retains dig's reorder cues and selection rules for %j", (overrides) => {
-    mount({ type: "DigChoice", data: { ...fullDigData, ...overrides } });
+    const maximum = overrides.selectable_cards?.length ?? ids.length;
+    mount(
+      { type: "DigChoice", data: { ...fullDigData, ...overrides } },
+      cards,
+      digProjection(overrides.up_to ? 0 : maximum, maximum, overrides.constraint != null),
+    );
     expect(screen.getByRole("heading", { name: "Reorder Cards" })).toBeInTheDocument();
     expect(screen.getByText(/top-to-bottom order/)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
@@ -656,6 +696,19 @@ describe("new card placement strips", () => {
     });
   });
 
+  it.each([
+    ["a lower projected minimum", digProjection(2, 3)],
+    ["no projection", null],
+  ])("keeps Dig on the click path with %s", (_description, projection) => {
+    mount({ type: "DigChoice", data: fullDigData }, cards, projection);
+    expect(screen.queryByRole("region", { name: "Placement order" })).not.toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: /confirm order/i });
+    expect(confirm).toBeDisabled();
+    const [first] = screen.getAllByRole("button");
+    fireEvent.click(first);
+    expect(within(first).getByText("1")).toBeInTheDocument();
+  });
+
   it("reorders selected Dig cards on top when the rest go elsewhere", () => {
     mount({ type: "DigChoice", data: { ...fullDigData, keep_count: 2, rest_destination: "Graveyard" } });
     const [first, second] = screen.getAllByRole("button");
@@ -673,7 +726,7 @@ describe("new card placement strips", () => {
   });
 
   it("allows a drag from a card grip only", async () => {
-    mount({ type: "DigChoice", data: fullDigData });
+    mount({ type: "DigChoice", data: fullDigData }, cards, digProjection(ids.length, ids.length));
     const row = screen.getByRole("group", { name: "Lightning Bolt" });
     expect(row.style.touchAction).toBe("auto");
     await pointerPress(row, "touch");
