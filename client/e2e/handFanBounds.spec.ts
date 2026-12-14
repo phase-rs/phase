@@ -354,6 +354,15 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
 // Portrait raises the fan clear of the docked bar; the organizer must rise with it.
 test("portrait: no hand card covers the organizer button", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 1366 });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: { language: "en", boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl" },
+    }));
+  });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));

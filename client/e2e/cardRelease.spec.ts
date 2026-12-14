@@ -365,7 +365,8 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
         // slow machine can step straight past the overlap, and a resting card proves nothing. The fan
         // is judged only on the way, since later neighbours cover a card that has arrived.
         const home = y >= homeY - 1;
-        if (home ? getComputedStyle(el).zIndex === "39" : y > lastY + 0.25) {
+        // In the slim bar the layer lives on the card's wrapper, which clips and stacks it.
+        if (home ? [el, el.parentElement!].some((node) => getComputedStyle(node).zIndex === "39") : y > lastY + 0.25) {
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
