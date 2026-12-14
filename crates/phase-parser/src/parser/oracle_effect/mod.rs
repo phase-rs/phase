@@ -121,8 +121,8 @@ use super::oracle_target::{
 };
 use super::oracle_util::{
     contains_possessive, first_sentence, has_unconsumed_conditional, parse_count_expr,
-    parse_count_slot, parse_creature_subtype, parse_equal_to_count, parse_mana_symbols,
-    parse_number, split_around, starts_with_possessive, strip_after, CountSlot, TextPair,
+    parse_count_slot, parse_equal_to_count, parse_mana_symbols, parse_number, split_around,
+    starts_with_possessive, strip_after, CountSlot, TextPair,
 };
 use crate::parser::oracle_effect::subject::parse_subject_application;
 use crate::parser::oracle_ir::diagnostic::{ClauseGapKind, OracleDiagnostic};
@@ -18884,7 +18884,8 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_reads_chain_local_result(filter)
         }
-        QuantityRef::HandSize { .. }
+        QuantityRef::InstructionResultAmount { .. }
+        | QuantityRef::HandSize { .. }
         | QuantityRef::LifeTotal { .. }
         | QuantityRef::GraveyardSize { .. }
         | QuantityRef::LifeAboveStarting
@@ -25655,7 +25656,7 @@ fn try_parse_for_each_counter_kind_adjust_target(text: &str) -> Option<ParsedEff
                 counter_type: Some(CounterType::Plus1Plus1),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::ParentTarget,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             },
         )
     };
@@ -27587,6 +27588,82 @@ fn try_split_targeted_compound(text: &str, ctx: &mut ParseContext) -> Option<Par
         }
     }
 
+    // CR 608.2c + CR 603.2c: Counted card-zone conjunct of one instruction.
+    // "You may exile this spell and four cards named Sphinx's Approach from
+    // your graveyard" (Sphinx's Approach, Dragon's Approach) splits on " and "
+    // into the verbless sub-text "four cards named … from your graveyard" — a
+    // counted card phrase, not an instruction of its own. Prepend the primary
+    // verb and lower through the typed exile grammar, which builds the exact
+    // `MultiTargetSpec` and zone filter (CR 107.1).
+    //
+    // The printed pair is ONE simultaneous action (CR 608.2f), so the counted
+    // pick owns the instruction: it gathers the controller's selection first
+    // and its replacement-aware batch also carries the source exile. The self
+    // move becomes its committed continuation, which the engine consumes into
+    // that batch — otherwise the two halves settle as two CR 603.2c zone-change
+    // events (The War Doctor triggers twice instead of once).
+    if matches!(sub_clause.effect, Effect::Unimplemented { .. })
+        && starts_counted_card_object(sub_lower.as_str())
+    {
+        if let Some(verb) = extract_effect_verb(&primary_effect) {
+            let reparsed_text = format!("{verb} {sub_text}");
+            let pick =
+                imperative::parse_counted_exile_clause(&reparsed_text, &mut continuation_ctx);
+            if let Some(pick) = pick {
+                let same_destination = match (&primary_effect, &pick.effect) {
+                    (
+                        Effect::ChangeZone {
+                            destination: primary_destination,
+                            ..
+                        },
+                        Effect::ChangeZone {
+                            destination: pick_destination,
+                            ..
+                        },
+                    ) => primary_destination == pick_destination,
+                    _ => false,
+                };
+                if same_destination
+                    && matches!(
+                        primary_effect,
+                        Effect::ChangeZone {
+                            target: TargetFilter::SelfRef,
+                            ..
+                        }
+                    )
+                {
+                    // The source exile is a continuation of the pick's
+                    // instruction; the pick's own tail (the "If you do"
+                    // search) follows the source move in printed order.
+                    let mut source_move =
+                        AbilityDefinition::new(AbilityKind::Spell, primary_effect);
+                    source_move.sub_ability = pick.sub_ability;
+                    source_move.sub_link = SubAbilityLink::ContinuationStep;
+                    source_move.instruction_join = InstructionJoin::ListSlot;
+                    return Some(ParsedEffectClause {
+                        history: pick.history,
+                        damage_source_subject: None,
+                        head_text: None,
+                        optional_targeting: false,
+                        unlowered_guard: None,
+                        linked_exile_return: None,
+                        effect: pick.effect,
+                        duration: None,
+                        sub_ability: Some(Box::new(source_move)),
+                        distribute: None,
+                        multi_target: pick.multi_target,
+                        condition: None,
+                        optional: false,
+                        unless_pay: None,
+                        entry_onset: ContinuousEffectOnset::WhenFollowed,
+                    });
+                }
+                sub_clause = pick;
+                shares_primary_verb = true;
+            }
+        }
+    }
+
     // CR 301.5 + CR 303.4: a mass leg qualified by an attachment relation ("and
     // all Auras attached to it") names the Auras/Equipment attached to the
     // primary object. No `TargetFilter` expresses that relation, so the
@@ -28519,6 +28596,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::LifeLost { .. }
@@ -30255,6 +30333,21 @@ fn text_is_compound_subject_distribution(text: &str) -> bool {
     parse_compound_subject_prefix(&text.to_lowercase()).is_some()
 }
 
+fn parse_shared_counter_removal_amount(lower: &str) -> OracleResult<'_, Option<CounterType>> {
+    all_consuming(terminated(
+        super::oracle_quantity::parse_counters_removed_phrase,
+        (tag(" this way"), opt(tag("."))),
+    ))
+    .parse(lower.trim())
+}
+
+/// Recover the optional counter kind from a shared removal amount at binding time.
+pub(crate) fn shared_counter_removal_qualifier(lower: &str) -> Option<Option<CounterType>> {
+    nom_primitives::scan_at_word_boundaries(lower, |input| {
+        preceded(tag("equal to "), parse_shared_counter_removal_amount).parse(input)
+    })
+}
+
 /// CR 608.2c: "[you ]<verb> <resource> and <verb> <resource> [and …] equal to
 /// <quantity>" — coordinated amount-elided verbs sharing ONE trailing
 /// "equal to" postmodifier (Lifeblood Hydra: "you gain life and draw cards
@@ -30290,9 +30383,19 @@ fn try_parse_shared_equal_to_quantity_compound(
     // (e.g. the gain-life "equal to" arm) would accept just the head conjunct
     // and silently drop the rest, so a decline must be an explicit
     // `Unimplemented` for the whole clause, never `None`.
-    let Some(qty) = parse_equal_to_count(rest_lower, ctx).filter(|qty| {
-        !is_difference_anaphor_placeholder(qty) && !quantity_reads_chain_local_result(qty)
-    }) else {
+    // CR 608.2h: both conjuncts read the same settled removal result.
+    // The chain builder binds this provisional reference to its producer.
+    let removed_count = parse_shared_counter_removal_amount(rest_lower)
+        .is_ok()
+        .then_some(QuantityExpr::Ref {
+            qty: QuantityRef::InstructionResultAmount { producer: None },
+        });
+    let Some(qty) = removed_count
+        .or_else(|| parse_equal_to_count(rest_lower, ctx))
+        .filter(|qty| {
+            !is_difference_anaphor_placeholder(qty) && !quantity_reads_chain_local_result(qty)
+        })
+    else {
         return Some(parsed_clause(Effect::unimplemented(
             "shared_equal_to_quantity_compound",
             tp.original,
@@ -31553,6 +31656,36 @@ fn starts_counted_counter_placement(sub_lower: &str) -> bool {
         || nom_primitives::scan_contains(after_count, "counters on")
 }
 
+/// CR 608.2c: a verbless counted card-zone conjunct — a count (article, number
+/// word, digit or X, all read by `parse_number_or_x`) followed by the card noun,
+/// with no verb of its own: "four cards named Sphinx's Approach from your
+/// graveyard" (Sphinx's Approach, Dragon's Approach), "two cards from your
+/// graveyard". The singular and plural noun are one axis. Counter conjuncts open
+/// with the same count shape but are claimed by
+/// [`starts_counted_counter_placement`] first, so this is the card sibling of
+/// that count-led arm.
+fn starts_counted_card_object(sub_lower: &str) -> bool {
+    let Ok((after_count, _)) = terminated(
+        nom_primitives::parse_number_or_x,
+        tag::<_, _, OracleError<'_>>(" "),
+    )
+    .parse(sub_lower) else {
+        return false;
+    };
+    alt((
+        value((), tag::<_, _, OracleError<'_>>("cards")),
+        value(
+            (),
+            terminated(
+                tag::<_, _, OracleError<'_>>("card"),
+                peek(alt((space1, eof))),
+            ),
+        ),
+    ))
+    .parse(after_count)
+    .is_ok()
+}
+
 /// Check if text contains anaphoric pronouns referencing a previously mentioned object.
 /// Unlike `contains_object_pronoun`, this handles word boundaries at end-of-string
 /// (e.g., "counter on it" where "it" is the last word).
@@ -32462,7 +32595,7 @@ fn replace_target_with_parent(effect: &mut Effect) {
         // target to rebind; a mass removal's population is not "it".
         Effect::PutCounter { target, .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             target,
             ..
         }
@@ -40373,7 +40506,7 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         }
         // CR 122.1 + CR 115.10a: likewise only the single-scope counter removal.
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             target,
             ..
         }
@@ -45512,17 +45645,8 @@ fn parse_card_type_other_than(rest: &str) -> Option<Vec<CoreType>> {
 /// restricted `options` list rather than collapsing to the generic chooser
 /// (a partial candidate set is the whole point — CR 205.3m + CR 607.2d).
 fn parse_creature_type_enumeration(rest: &str) -> Option<Vec<String>> {
-    fn creature_type_word(input: &str) -> nom::IResult<&str, String, OracleError<'_>> {
-        match parse_creature_subtype(input) {
-            Some((canonical, len)) => Ok((&input[len..], canonical)),
-            None => Err(oracle_err(input)),
-        }
-    }
-    fn separator(input: &str) -> nom::IResult<&str, &str, OracleError<'_>> {
-        alt((tag(", or "), tag(", "), tag(" or "))).parse(input)
-    }
     let rest = rest.trim_end_matches('.').trim_end();
-    match all_consuming(nom::multi::separated_list1(separator, creature_type_word)).parse(rest) {
+    match all_consuming(crate::types::text_grammar::parse_creature_subtype_list).parse(rest) {
         Ok((_, items)) if items.len() >= 2 => Some(items),
         _ => None,
     }

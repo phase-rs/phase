@@ -10993,6 +10993,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -11873,6 +11874,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -13085,7 +13087,7 @@ pub fn mass_population_target(effect: &Effect) -> Option<&TargetFilter> {
         // CR 122.1 + CR 115.10a: a mass counter removal's population is a
         // resolution-time scan, the removal twin of `PutCounterAll`.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -13220,6 +13222,25 @@ impl EffectScope {
     /// field that defaults to it can be omitted from the payload.
     pub fn is_single(&self) -> bool {
         matches!(self, EffectScope::Single)
+    }
+}
+
+/// CR 122.1 + CR 608.2d: How a removal instruction allocates its count.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum CounterRemovalScope {
+    /// Remove from a single designated object.
+    #[default]
+    Single,
+    /// Apply the count to every matching object.
+    All,
+    /// Choose a distribution across matching objects.
+    Among,
+}
+
+impl CounterRemovalScope {
+    pub fn is_single(&self) -> bool {
+        matches!(self, Self::Single)
     }
 }
 
@@ -14397,6 +14418,7 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
         | QuantityRef::ExiledCardPower { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
@@ -15226,6 +15248,11 @@ impl PowerTargetSlot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum QuantityRef {
+    /// CR 608.2h: A settled scalar from a named instruction in this occurrence.
+    InstructionResultAmount {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        producer: Option<ReturnResultId>,
+    },
     /// CR 402: Number of cards in `player`'s hand. `PlayerScope::Controller`
     /// is the default reading; `Target`, `Opponent { .. }`, and `AllPlayers`
     /// cover targeted-player and cross-player aggregate variants.
@@ -16387,6 +16414,7 @@ impl QuantityRef {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
@@ -16551,6 +16579,7 @@ impl QuantityRef {
                 stickers: NameStickerSet::ThatSticker,
                 letters: _,
             }
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::LifeLost { .. }
@@ -16665,6 +16694,7 @@ impl QuantityRef {
             | QuantityRef::TrackedSetSize
             | QuantityRef::FilteredTrackedSetSize { .. }
             | QuantityRef::ExiledFromHandThisResolution
+            | QuantityRef::InstructionResultAmount { .. }
             | QuantityRef::PreviousEffectAmount { .. }
             | QuantityRef::PreviousEffectCount
             | QuantityRef::UnspentMana { .. }
@@ -17600,6 +17630,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         | QuantityRef::PlayerCounter { .. } | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. } | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectCount | QuantityRef::UnspentMana { .. }
         | QuantityRef::EventContextAmount | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen | QuantityRef::CrimesCommittedThisTurn
@@ -20172,6 +20203,12 @@ impl StaticCondition {
                 StaticCondition::SourceHasDealtDamage { kind } if *kind != DamageKindFilter::Any
             )
         })
+    }
+
+    /// CR 120.2a + CR 120.2b: true when some leaf of this condition reads whether its source has
+    /// dealt damage, of any kind (`SourceHasDealtDamage`).
+    pub fn reads_dealt_damage(&self) -> bool {
+        self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
     }
 
     /// True when any LEAF of this condition tree satisfies `predicate`.
@@ -25594,7 +25631,7 @@ pub enum Effect {
         count: QuantityExpr,
         /// CR 115.1: For `scope: Single`, the selectable target filter or a
         /// context anaphor (`SelfRef`, `ParentTarget`, ...). For `scope: All`,
-        /// the non-targeting population filter.
+        /// the non-targeting population filter, as it is for `Among`.
         #[serde(default = "default_target_filter_any")]
         target: TargetFilter,
         /// CR 122.1 + CR 115.10a + CR 608.2h: `Single` removes counters from one
@@ -25603,13 +25640,10 @@ pub enum Effect {
         /// control") names no target: `target` is a population whose members
         /// are fixed once, when the effect applies, and `target_filter()`
         /// exposes no target slot for it. `count` keeps its per-object meaning
-        /// in both scopes. Omitted from serialized `Single` payloads so they
-        /// stay byte-identical to the pre-scope shape.
-        #[serde(
-            default = "default_effect_scope_single",
-            skip_serializing_if = "EffectScope::is_single"
-        )]
-        scope: EffectScope,
+        /// in those two scopes. `Among` chooses a total across the population.
+        /// The default `Single` is omitted to preserve the existing wire form.
+        #[serde(default, skip_serializing_if = "CounterRemovalScope::is_single")]
+        scope: CounterRemovalScope,
     },
     Sacrifice {
         #[serde(default = "default_target_filter_any")]
@@ -29411,7 +29445,7 @@ pub fn mass_all_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         // CR 122.1 + CR 115.10a: mass counter removal ("remove all counters
         // from all permanents") reads its population at resolution.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -30623,7 +30657,7 @@ fn effect_references_parent_target_combat_relation(effect: &Effect) -> bool {
             ..
         }
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All | CounterRemovalScope::Among,
             target,
             ..
         }
@@ -30802,11 +30836,15 @@ pub fn effect_target_slot_filter(effect: &Effect) -> Option<QuantitySlotDerivati
         }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: CounterRemovalScope::All,
             target,
             ..
         }
         | Effect::DoublePTAll { target, .. } => filter_target_slot_filter(target),
+        Effect::RemoveCounter {
+            scope: CounterRemovalScope::Single | CounterRemovalScope::Among,
+            ..
+        } => None,
         _ => None,
     }
 }
@@ -31468,6 +31506,7 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::UnspentMana { .. }
@@ -35511,12 +35550,12 @@ impl Effect {
             // all counters from all permanents") names no target: its population
             // filter is read when the effect applies and builds no slot.
             Effect::RemoveCounter {
-                scope: EffectScope::Single,
+                scope: CounterRemovalScope::Single,
                 target,
                 ..
             } => Some(target),
             Effect::RemoveCounter {
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All | CounterRemovalScope::Among,
                 ..
             } => None,
 
@@ -36074,12 +36113,12 @@ impl Effect {
             // all counters from all permanents") names no target: its population
             // filter is read when the effect applies and builds no slot.
             Effect::RemoveCounter {
-                scope: EffectScope::Single,
+                scope: CounterRemovalScope::Single,
                 target,
                 ..
             } => Some(target),
             Effect::RemoveCounter {
-                scope: EffectScope::All,
+                scope: CounterRemovalScope::All | CounterRemovalScope::Among,
                 ..
             } => None,
 
@@ -40288,16 +40327,20 @@ pub struct ReturnResultReadSpec {
 
 /// CR 608.2c: Kind and parse-local key of an instruction's publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum InstructionResultDeclaration {
+    Amount(ReturnResultId),
+    #[serde(untagged)]
     ZoneChanges(ReturnResultId),
-    Choice { id: ReturnResultId },
+    #[serde(untagged)]
+    Choice {
+        id: ReturnResultId,
+    },
 }
 
 impl InstructionResultDeclaration {
     pub fn id(self) -> ReturnResultId {
         match self {
-            Self::ZoneChanges(id) | Self::Choice { id } => id,
+            Self::ZoneChanges(id) | Self::Choice { id } | Self::Amount(id) => id,
         }
     }
 }
@@ -40312,10 +40355,14 @@ pub enum ChoiceResultSide {
 /// CR 608.2c: The instruction result expected by a consumer.
 /// The zone-change form preserves the existing card-data representation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
 pub enum InstructionResultRead {
+    Amount,
+    #[serde(untagged)]
     ZoneChanges(ReturnResultReadSpec),
-    Choice { side: ChoiceResultSide },
+    #[serde(untagged)]
+    Choice {
+        side: ChoiceResultSide,
+    },
 }
 
 /// A trigger's ordinal among the characteristic triggers of its printed face.
@@ -59627,5 +59674,35 @@ mod single_damage_source_serde_tests {
             serde_json::from_str::<Effect>(&encoded).expect("EventTarget deserializes"),
             event_target
         );
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_scope_tests {
+    use super::*;
+
+    #[test]
+    fn counter_removal_all_preserves_existing_wire_payload() {
+        // Aether Snap from the existing generated card data.
+        let legacy = r#"{"type":"RemoveCounter","counter_type":null,"count":{"type":"Fixed","value":-1},"target":{"type":"Typed","type_filters":["Permanent"],"controller":null,"properties":[]},"scope":{"type":"All"}}"#;
+        let effect: Effect = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            effect,
+            Effect::RemoveCounter {
+                scope: CounterRemovalScope::All,
+                ..
+            }
+        ));
+        assert_eq!(serde_json::to_string(&effect).unwrap(), legacy);
+        let single: Effect =
+            serde_json::from_str(&legacy.replace(r#","scope":{"type":"All"}"#, "")).unwrap();
+        assert!(matches!(
+            single,
+            Effect::RemoveCounter {
+                scope: CounterRemovalScope::Single,
+                ..
+            }
+        ));
+        assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
     }
 }

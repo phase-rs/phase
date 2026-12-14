@@ -40,8 +40,8 @@ use engine::types::actions::{DebugAction, DebugCardCreationKind, GameAction};
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    CastPaymentMode, GameState, LoopDetectionMode, StackEntry, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    CastPaymentMode, DeferredTriggerQueue, GameState, LoopDetectionMode, StackEntry,
+    StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -2536,7 +2536,9 @@ fn cleanup_loss_board(commander: bool, seed_older: bool) -> CleanupLossBoard {
             .expect("serialize setup context")
             .get("batch_origin")
             .is_none());
-        runner.state_mut().deferred_triggers.push(prefix.clone());
+        let mut queue = runner.state().deferred_triggers.to_vec();
+        queue.push(prefix.clone());
+        runner.state_mut().deferred_triggers = DeferredTriggerQueue::from_contexts_for_tests(queue);
     }
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     CleanupLossBoard {
@@ -2722,7 +2724,7 @@ fn terminal_cleanup_loss_parks_the_exact_sba_batch_for_the_commander_answer() {
         );
         assert!(state.pending_trigger_order.is_none());
         let konrad = board.konrad.expect("commander setup");
-        let mut captured = state.deferred_triggers.as_slice();
+        let mut captured = &state.deferred_triggers[..];
         if let Some(older) = &board.older {
             let (prefix, tail) = captured
                 .split_first()

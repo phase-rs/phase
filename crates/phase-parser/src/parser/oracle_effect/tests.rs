@@ -5652,6 +5652,125 @@ fn compound_verb_carry_forward_up_to_prefix() {
     }
 }
 
+/// CR 608.2c + CR 603.2c: the counted card-zone conjunct of one printed
+/// instruction. Sphinx's Approach and Dragon's Approach print "You may exile
+/// this spell and four cards named <this card> from your graveyard." The pair is
+/// ONE simultaneous action, so the counted pick owns the instruction and the
+/// source exile is its committed continuation; the pick's exact count and zone
+/// filter come from the typed exile grammar (CR 107.1).
+#[test]
+fn compound_counted_named_graveyard_conjunct_rides_the_typed_parse() {
+    let clause = parse_effect_clause(
+        "exile this spell and four cards named Sphinx's Approach from your graveyard",
+        &mut ParseContext::default(),
+    );
+    let Effect::ChangeZone {
+        origin: Some(Zone::Graveyard),
+        destination: Zone::Exile,
+        target: TargetFilter::Typed(filter),
+        ..
+    } = &clause.effect
+    else {
+        panic!(
+            "the counted pick must own the instruction, got {:?}",
+            clause.effect
+        );
+    };
+    assert!(
+        filter.properties.contains(&FilterProp::Named {
+            name: "Sphinx's Approach".to_string()
+        }),
+        "the counted set must keep the printed name, got {filter:?}"
+    );
+    assert_eq!(
+        clause.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the exact count must come from the typed parse"
+    );
+    let source_move = clause
+        .sub_ability
+        .expect("the source exile chains under the pick");
+    assert!(
+        matches!(
+            *source_move.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "the source exile must be the pick's committed continuation, got {:?}",
+        source_move.effect
+    );
+    assert_eq!(
+        source_move.sub_link,
+        crate::types::ability::SubAbilityLink::ContinuationStep,
+        "the source exile is part of the same instruction"
+    );
+}
+
+/// CR 608.2c + CR 608.2d: the same shape on the whole card. Sphinx's Approach
+/// is one optional counted instruction whose source exile is its committed
+/// continuation, followed by the "If you do" search. No clause falls back to
+/// `Unimplemented`.
+#[test]
+fn counted_named_graveyard_set_keeps_the_approach_class_supported() {
+    let parsed = parse_oracle_text(
+        "Draw two cards. Then you may exile this spell and four cards named Sphinx's Approach \
+         from your graveyard. If you do, search your library for a Sphinx creature card, put it \
+         onto the battlefield, then shuffle.\nA deck can have any number of cards named Sphinx's \
+         Approach.",
+        "Sphinx's Approach",
+        &[],
+        &["Instant".to_string()],
+        &[],
+    );
+    let draw = parsed
+        .abilities
+        .first()
+        .expect("Sphinx's Approach is a spell ability");
+    assert!(
+        !tree_has_unimplemented(draw),
+        "the whole card must parse without a gap, got {:#?}",
+        draw
+    );
+    let pick = draw
+        .sub_ability
+        .as_deref()
+        .expect("the optional counted pick follows the draw");
+    assert!(pick.optional, "the printed 'you may' is the optional head");
+    assert_eq!(
+        pick.multi_target,
+        Some(MultiTargetSpec::exact(QuantityExpr::Fixed { value: 4 })),
+        "the whole card keeps the exact four"
+    );
+    let source_move = pick
+        .sub_ability
+        .as_deref()
+        .expect("the source exile chains under the pick");
+    assert!(
+        matches!(
+            &*source_move.effect,
+            Effect::ChangeZone {
+                destination: Zone::Exile,
+                target: TargetFilter::SelfRef,
+                ..
+            }
+        ),
+        "expected the source exile, got {:?}",
+        source_move.effect
+    );
+    let search = source_move
+        .sub_ability
+        .as_deref()
+        .expect("the gated search follows the source exile");
+    assert!(
+        matches!(*search.effect, Effect::SearchLibrary { .. }),
+        "expected the Sphinx search, got {:?}",
+        search.effect
+    );
+}
+
 #[test]
 fn compound_verb_carry_forward_return_target_only_tail_aether_tradewinds() {
     let clause = parse_effect_clause(
@@ -99012,50 +99131,67 @@ fn shared_equal_to_quantity_unparseable_qty_stays_unimplemented() {
     }
 }
 
-/// CR 608.2c: Eventide's Shadow's verbatim second sentence shares a "this
-/// way" look-back (`PreviousEffectAmount`). Each conjunct re-stamps the
-/// previous-effect result, so the distributor must decline instead of cloning
-/// that quantity into a chained conjunct; the clause stays Unimplemented.
-/// Reach-guard: T2 proves the same Draw → LoseLife shape lowers fully when
-/// the shared quantity is not resolution-local.
 #[test]
-fn shared_equal_to_quantity_declines_previous_effect_look_back() {
-    let positive = parse_effect_chain(
-        "You draw cards and lose life equal to its power.",
+fn shared_equal_to_quantity_binds_counter_removal_amount() {
+    use crate::types::ability::{InstructionResultDeclaration, InstructionResultRead};
+
+    let def = parse_effect_chain(
+        "Remove any number of counters from among permanents on the battlefield. You draw cards and lose life equal to the number of counters removed this way.",
         AbilityKind::Spell,
     );
-    assert_eq!(
-        shared_equal_to_chain_effects(&positive).len(),
-        2,
-        "reach-guard: parseable shared quantity lowers to a two-link chain"
-    );
-    assert_eq!(chain_unimplemented_count(&positive), 0, "reach-guard");
-
-    let reads_previous = |effect: &Effect| {
-        let mut hit = false;
-        effect.for_each_quantity_expr(&mut |qty| {
-            hit |= qty.any_ref(&mut |r| matches!(r, QuantityRef::PreviousEffectAmount { .. }));
-        });
-        hit
+    let Some(InstructionResultDeclaration::Amount(id)) = def.declares_return_result else {
+        panic!("the removal must declare an amount: {def:?}");
     };
-    for text in [
-        "You draw cards and lose life equal to the number of counters removed this way.",
-        "Remove any number of counters from among permanents on the battlefield. You draw cards and lose life equal to the number of counters removed this way.",
+    let draw = def.sub_ability.as_deref().expect("draw conjunct");
+    let loss = draw.sub_ability.as_deref().expect("life-loss conjunct");
+    let qty = QuantityExpr::Ref {
+        qty: QuantityRef::InstructionResultAmount { producer: Some(id) },
+    };
+    assert!(matches!(draw.effect.as_ref(), Effect::Draw { count, .. } if *count == qty));
+    assert!(matches!(loss.effect.as_ref(), Effect::LoseLife { amount, .. } if *amount == qty));
+    for reader in [draw, loss] {
+        assert_eq!(
+            reader.reads_return_result,
+            Some((id, InstructionResultRead::Amount))
+        );
+    }
+}
+
+#[test]
+fn shared_equal_to_quantity_checks_the_counter_removal_kind() {
+    let tail =
+        "You draw cards and lose life equal to the number of stun counters removed this way.";
+    for removal in [
+        "Remove any number of counters from among permanents on the battlefield.",
+        "Remove any number of charge counters from among permanents on the battlefield.",
     ] {
-        let def = parse_effect_chain(text, AbilityKind::Spell);
-        let effects = shared_equal_to_chain_effects(&def);
-        assert!(
-            !effects.windows(2).any(|pair| matches!(
-                pair,
-                [draw @ Effect::Draw { .. }, lose @ Effect::LoseLife { .. }]
-                    if reads_previous(draw) && reads_previous(lose)
-            )),
-            "{text}: must not chain Draw -> LoseLife sharing a previous-effect quantity, got {effects:?}"
-        );
-        assert!(
-            chain_has_unimplemented(&def),
-            "{text}: declined compound stays Unimplemented, got {def:?}"
-        );
+        let def = parse_effect_chain(&format!("{removal} {tail}"), AbilityKind::Spell);
+        assert!(chain_has_unimplemented(&def), "{def:?}");
+        assert!(!shared_equal_to_chain_effects(&def)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Draw { .. } | Effect::LoseLife { .. })));
+    }
+
+    let def = parse_effect_chain(
+        &format!(
+            "Remove any number of stun counters from among permanents on the battlefield. {tail}"
+        ),
+        AbilityKind::Spell,
+    );
+    assert!(!chain_has_unimplemented(&def), "{def:?}");
+    assert!(def.declares_return_result.is_some(), "{def:?}");
+}
+
+#[test]
+fn shared_equal_to_quantity_declines_missing_or_ambiguous_counter_removal() {
+    let tail = "You draw cards and lose life equal to the number of counters removed this way.";
+    let removal = "Remove all counters from all permanents.";
+    for text in [tail.to_string(), format!("{removal} {removal} {tail}")] {
+        let def = parse_effect_chain(&text, AbilityKind::Spell);
+        assert!(chain_has_unimplemented(&def), "{text}: {def:?}");
+        assert!(!shared_equal_to_chain_effects(&def)
+            .iter()
+            .any(|effect| matches!(effect, Effect::Draw { .. } | Effect::LoseLife { .. })));
     }
 }
 
@@ -118723,6 +118859,313 @@ fn nahiri_ultimate_haste_binds_the_found_card() {
     );
 }
 
+/// The chain under `root`, following `sub_ability` only.
+fn p4b_spine(root: &AbilityDefinition) -> Vec<&AbilityDefinition> {
+    std::iter::successors(Some(root), |def| def.sub_ability.as_deref()).collect()
+}
+
+fn p4b_trigger_execute(name: &str, text: &str) -> AbilityDefinition {
+    let parsed = parse_oracle_text(text, name, &[], &["Enchantment".to_string()], &[]);
+    *parsed.triggers[0]
+        .execute
+        .clone()
+        .unwrap_or_else(|| panic!("{name} has a trigger body"))
+}
+
+/// CR 608.2c + CR 614.15: a mission's override replaces the instruction it restates, and the
+/// quest counter before it is put regardless.
+#[test]
+fn a_mission_override_binds_the_instruction_it_restates() {
+    let vengeance = p4b_trigger_execute(
+        "Vengeance Mission",
+        "Whenever a creature dies, put a quest counter on this enchantment. Target opponent loses 1 life. That player loses 2 life instead if there are seven or more quest counters on this enchantment.",
+    );
+    let spine = p4b_spine(&vengeance);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::PutCounter { counter_type: crate::types::counter::CounterType::Generic(kind), .. } if kind == "quest")
+            && spine[0].condition.is_none(),
+        "{vengeance:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 1 },
+                target: Some(TargetFilter::Typed(TypedFilter {
+                    controller: Some(ControllerRef::Opponent),
+                    ..
+                }))
+            }
+        ),
+        "{vengeance:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ) && matches!(
+            spine[2].effect.as_ref(),
+            Effect::LoseLife {
+                amount: QuantityExpr::Fixed { value: 2 },
+                target: Some(TargetFilter::ParentTarget)
+            }
+        ),
+        "{vengeance:?}"
+    );
+
+    let support = p4b_trigger_execute(
+        "Support Mission",
+        "Whenever a creature you control enters, put a quest counter on this enchantment. Put a +1/+1 counter on that creature. If this enchantment has five or more quest counters on it, instead put two +1/+1 counters on that creature.",
+    );
+    let spine = p4b_spine(&support);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::PutCounter { counter_type: crate::types::counter::CounterType::Generic(kind), .. } if kind == "quest")
+            && spine[0].condition.is_none(),
+        "{support:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::TriggeringSource
+            }
+        ),
+        "{support:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ) && matches!(
+            spine[2].effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: crate::types::counter::CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 2 },
+                target: TargetFilter::ParentTarget
+            }
+        ),
+        "{support:?}"
+    );
+}
+
+/// CR 608.2c: an override whose first instruction restates it, or that no instruction restates,
+/// still replaces the first instruction.
+#[test]
+fn an_override_restating_the_first_instruction_or_none_binds_the_first() {
+    for (name, text, types) in [
+        (
+            "Dark Temper",
+            "Dark Temper deals 2 damage to target creature. If you control a black permanent, destroy the creature instead.",
+            "Instant",
+        ),
+        (
+            "Festering Newt",
+            "When this creature dies, target creature an opponent controls gets -1/-1 until end of turn. That creature gets -4/-4 instead if you control a creature named Bogbrew Witch.",
+            "Creature",
+        ),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[types.to_string()], &[]);
+        let root = parsed
+            .abilities
+            .first()
+            .cloned()
+            .or_else(|| parsed.triggers[0].execute.as_deref().cloned())
+            .unwrap();
+        let spine = p4b_spine(&root);
+        assert_eq!(spine.len(), 2, "{name}: {root:?}");
+        assert!(
+            matches!(spine[0].effect.as_ref(), Effect::DealDamage { .. } | Effect::Pump { .. })
+                && matches!(spine[1].condition, Some(AbilityCondition::ConditionInstead { .. })),
+            "{name}: {root:?}"
+        );
+    }
+}
+
+fn p4b_spell_spine(name: &str, text: &str, types: &str) -> AbilityDefinition {
+    parse_oracle_text(text, name, &[], &[types.to_string()], &[]).abilities[0].clone()
+}
+
+fn p4b_put_step(root: &AbilityDefinition) -> (Option<Zone>, Zone) {
+    let spine = p4b_spine(root);
+    let search = spine
+        .iter()
+        .position(|def| matches!(def.effect.as_ref(), Effect::SearchLibrary { .. }))
+        .unwrap_or_else(|| panic!("a search: {root:?}"));
+    match spine[search + 1].effect.as_ref() {
+        Effect::ChangeZone {
+            origin,
+            destination,
+            ..
+        } => (*origin, *destination),
+        other => panic!("the search's put-step: {other:?}"),
+    }
+}
+
+/// CR 701.23a + CR 608.2c: a search puts its card where its own text first says after the
+/// search; a destination before the search or in a later override is not its put-step.
+#[test]
+fn a_search_put_step_is_the_first_destination_after_the_search() {
+    let father = p4b_spell_spine(
+        "From Father to Son",
+        "Search your library for a Vehicle card, reveal it, and put it into your hand. If this spell was cast from a graveyard, put that card onto the battlefield instead. Then shuffle.\nFlashback {4}{W}{W}{W} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+        "Sorcery",
+    );
+    let spine = p4b_spine(&father);
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::SearchLibrary { .. }),
+        "{father:?}"
+    );
+    assert!(
+        matches!(
+            spine[1].effect.as_ref(),
+            Effect::ChangeZone {
+                origin: Some(Zone::Library),
+                destination: Zone::Hand,
+                ..
+            }
+        ) && spine[1].condition.is_none(),
+        "{father:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        ) && matches!(
+            spine[2].condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        ),
+        "{father:?}"
+    );
+    assert!(
+        matches!(spine[3].effect.as_ref(), Effect::Shuffle { .. }),
+        "{father:?}"
+    );
+
+    let doctors = p4b_spell_spine(
+        "The Five Doctors",
+        "Kicker {5} (You may pay an additional {5} as you cast this spell.)\nSearch your library and/or graveyard for up to five Doctor cards, reveal them, and put them into your hand. If you search your library this way, shuffle. If this spell was kicked, put those cards onto the battlefield instead of putting them into your hand.",
+        "Sorcery",
+    );
+    assert_eq!(p4b_put_step(&doctors).1, Zone::Hand, "{doctors:?}");
+
+    let dismissal = p4b_spell_spine(
+        "Dovin's Dismissal",
+        "Put up to one target tapped creature on top of its owner's library. You may search your library and/or graveyard for a card named Dovin, Architect of Law, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+        "Instant",
+    );
+    assert_eq!(p4b_put_step(&dismissal).1, Zone::Hand, "{dismissal:?}");
+
+    let gift = p4b_spell_spine(
+        "Steelshaper's Gift",
+        "Search your library for an Equipment card, reveal that card, put it into your hand, then shuffle.",
+        "Sorcery",
+    );
+    assert_eq!(
+        p4b_put_step(&gift),
+        (Some(Zone::Library), Zone::Hand),
+        "{gift:?}"
+    );
+
+    let rector = parse_oracle_text(
+        "When this creature dies, you may exile it. If you do, search your library for an enchantment card, put that card onto the battlefield, then shuffle.",
+        "Academy Rector",
+        &[],
+        &["Creature".to_string()],
+        &[],
+    );
+    let rector = rector.triggers[0].execute.as_deref().unwrap();
+    assert_eq!(
+        p4b_put_step(rector),
+        (Some(Zone::Library), Zone::Battlefield),
+        "{rector:?}"
+    );
+}
+
+/// CR 608.2c: a choice partition's rest may enter the battlefield tapped, and the
+/// partition owns where the found cards go.
+#[test]
+fn a_choice_partition_rest_enters_the_battlefield_tapped() {
+    let teachings = p4b_spell_spine(
+        "Elemental Teachings",
+        "Search your library for up to four land cards with different names and reveal them. An opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest onto the battlefield tapped, then shuffle.",
+        "Instant",
+    );
+    let spine = p4b_spine(&teachings);
+    let shape: Vec<_> = spine
+        .iter()
+        .map(|def| match def.effect.as_ref() {
+            Effect::ChangeZone {
+                destination,
+                enter_tapped,
+                ..
+            } => format!("ChangeZone {destination:?} {enter_tapped:?}"),
+            other => format!("{:?}", std::mem::discriminant(other)),
+        })
+        .collect();
+    assert!(
+        matches!(spine[0].effect.as_ref(), Effect::SearchLibrary { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[2].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                enter_tapped: crate::types::zones::EtbTapState::Tapped,
+                ..
+            }
+        ),
+        "{shape:?}"
+    );
+    assert!(
+        matches!(spine[4].effect.as_ref(), Effect::Shuffle { .. }),
+        "{shape:?}"
+    );
+    assert_eq!(spine.len(), 5, "{shape:?}");
+
+    let realms = p4b_spell_spine(
+        "Realms Uncharted",
+        "Search your library for up to four land cards with different names and reveal them. An opponent chooses two of those cards. Put the chosen cards into your graveyard and the rest into your hand. Then shuffle.",
+        "Instant",
+    );
+    let spine = p4b_spine(&realms);
+    assert!(
+        matches!(spine[1].effect.as_ref(), Effect::ChooseFromZone { .. }),
+        "{realms:?}"
+    );
+    assert!(
+        matches!(
+            spine[3].effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                ..
+            }
+        ),
+        "{realms:?}"
+    );
+}
+
 /// CR 120.1 + CR 601.2c + CR 208.1: Origin of Thor Chapter III — target creature
 /// dealing power damage to each opponent wraps in `TargetOnly` + `DamageEachPlayer`
 /// with `damage_source: Some(DamageSource::Target)` and `Power { Target }`, and
@@ -121783,4 +122226,162 @@ fn parse_duration_scoped_activate_as_instant_hostiles() {
         "Comet clause must still lower to GrantExtraLoyaltyActivations, got {:?}",
         comet.effect
     );
+}
+
+#[test]
+fn dimir_keyrune_animation_and_restriction_shape() {
+    let parsed = parse_named_face(
+        "{T}: Add {U} or {B}.\n{U}{B}: This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn.",
+        "Dimir Keyrune",
+        &["Artifact"],
+    );
+    let [mana, animation] = parsed.abilities.as_slice() else {
+        panic!("expected mana and animation abilities");
+    };
+    assert!(matches!(&*mana.effect, Effect::Mana { .. }));
+    assert!(mana.sub_ability.is_none());
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = &*animation.effect
+    else {
+        panic!("expected a self animation: {:?}", animation.effect);
+    };
+    let [animation_static] = static_abilities.as_slice() else {
+        panic!("expected one animation static: {static_abilities:?}");
+    };
+    assert_eq!(animation_static.mode, StaticMode::Continuous);
+    assert_eq!(animation_static.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        animation_static.modifications,
+        vec![
+            ContinuousModification::SetPower { value: 2 },
+            ContinuousModification::SetToughness { value: 2 },
+            ContinuousModification::SetColor {
+                colors: vec![ManaColor::Blue, ManaColor::Black],
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Creature,
+            },
+            ContinuousModification::RemoveAllSubtypes {
+                set: SubtypeSet::Creature,
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Horror".to_string(),
+            },
+        ]
+    );
+    assert_eq!(animation.duration, Some(Duration::UntilEndOfTurn));
+    let rider = animation.sub_ability.as_deref().expect("restriction rider");
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = &*rider.effect
+    else {
+        panic!("expected a self restriction: {:?}", rider.effect);
+    };
+    let [restriction] = static_abilities.as_slice() else {
+        panic!("expected one restriction: {static_abilities:?}");
+    };
+    assert_eq!(restriction.mode, StaticMode::CantBeBlocked);
+    assert_eq!(restriction.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        restriction.modifications,
+        vec![ContinuousModification::AddStaticMode {
+            mode: StaticMode::CantBeBlocked,
+        }]
+    );
+    assert_eq!(rider.duration, Some(Duration::UntilEndOfTurn));
+    assert!(rider.sub_ability.is_none());
+    assert!(animation.multi_target.is_none());
+    assert!(rider.multi_target.is_none());
+}
+
+#[test]
+fn become_restriction_split_preserves_other_animations() {
+    let katsumasa = parse_oracle_text(
+        "Flying\n{2}{U}: Until end of turn, target noncreature artifact you control becomes an artifact creature and gains flying. If it's not a Vehicle, it has base power and toughness 1/1 until end of turn.\nAt the beginning of your upkeep, put a +1/+1 counter on each of up to three target noncreature artifacts.",
+        "Katsumasa, the Animator",
+        &["Flying".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Moonfolk".to_string(), "Artificer".to_string()],
+    );
+    let azorius = parse_named_face(
+        "{T}: Add {W} or {U}.\n{W}{U}: This artifact becomes a 2/2 white and blue Bird artifact creature with flying until end of turn.",
+        "Azorius Keyrune",
+        &["Artifact"],
+    );
+    for def in [&katsumasa.abilities[0], &azorius.abilities[1]] {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration: Some(Duration::UntilEndOfTurn),
+            ..
+        } = &*def.effect
+        else {
+            panic!("expected a temporary animation, got {def:?}");
+        };
+        let [animation] = static_abilities.as_slice() else {
+            panic!("expected one animation static, got {static_abilities:?}");
+        };
+        assert!(
+            animation
+                .modifications
+                .contains(&ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                }),
+            "{def:?}"
+        );
+        assert!(
+            animation
+                .modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying,
+                }),
+            "{def:?}"
+        );
+    }
+    assert!(katsumasa.abilities[0]
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| sub.condition.is_some()));
+    assert!(azorius.abilities[1].sub_ability.is_none());
+}
+
+/// CR 120.3 + CR 608.2c: Thunderwave reads "deals 3 damage to each creature not
+/// chosen this way", where the exclusion depends on the preceding choice. The
+/// scanner reports the byte offset of the exclusion, so the separator before it
+/// may be a run of whitespace rather than one space; folding the run must not
+/// change the amount or the audience. Swept over the run widths rather than the
+/// printed single space alone, because the reader slices the suffix at
+/// `damage.len()` and any width-narrowing assumption would show up on a run.
+#[test]
+fn self_damage_exclusion_reads_a_separator_run_like_a_single_space() {
+    let printed = "~ deals 3 damage to each creature not chosen this way";
+    let expected = super::parse_self_damage_excluding_chosen(printed)
+        .expect("the printed single-space clause must parse");
+    assert_eq!(
+        expected.0,
+        QuantityExpr::Fixed { value: 3 },
+        "the amount is the printed 3"
+    );
+
+    for width in 2..=4usize {
+        let clause = format!(
+            "~ deals 3 damage to each creature{}not chosen this way",
+            " ".repeat(width)
+        );
+        let spread = super::parse_self_damage_excluding_chosen(&clause)
+            .unwrap_or_else(|| panic!("a {width}-space run must not drop the clause"));
+        assert_eq!(
+            spread, expected,
+            "a {width}-space run must read as the same amount and audience"
+        );
+    }
 }

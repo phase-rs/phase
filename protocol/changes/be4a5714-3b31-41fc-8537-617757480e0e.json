@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Resolved rules journal gains stack-entry edits and the loop-decision, turn-tally, player-action, damage, fight and batched-zone-change ledger edits"
+}

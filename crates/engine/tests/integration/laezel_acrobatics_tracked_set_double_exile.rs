@@ -76,7 +76,6 @@ fn cast_in(
     let mut committed = runner.cast(spell).commit();
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     let mut events = Vec::new();
     for _ in 0..4 {

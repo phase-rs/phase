@@ -1853,7 +1853,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         let flip_res = runner
             .act(GameAction::TurnFaceUp {
                 object_id: stalker,
-                x: 0,
+                x: Some(0),
             })
             .expect("turn Glacial Stalker face up via Morph");
         assert!(
@@ -1956,7 +1956,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: stalker,
-                x: 0,
+                x: Some(0),
             })
             .expect("turn Glacial Stalker face up via Morph");
         assert_eq!(
@@ -2675,7 +2675,7 @@ fn pyrotechnic_performer_ignores_creation_of_avacyn_exile_reveal_but_fires_on_ba
     let flip_res = runner
         .act(GameAction::TurnFaceUp {
             object_id: stalker,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn Glacial Stalker face up on battlefield");
     assert!(

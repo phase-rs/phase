@@ -887,7 +887,7 @@ fn d10_individual_morph_prompts_reveal_and_return_to_hidden_hand() {
         &mut coverage,
         GameAction::TurnFaceUp {
             object_id: down,
-            x: 0,
+            x: Some(0),
         },
     );
     settle(&mut runner, &mut coverage);
