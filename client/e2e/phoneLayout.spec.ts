@@ -183,11 +183,19 @@ async function longNameRoll(page: Page) {
       Array.from(document.querySelectorAll("body *")).find((element) => element.children.length === 0 && pattern.test(element.textContent ?? ""));
     const [heading, caption, hint] = [/^(Rolling for first player|Tie — reroll!)$/i, /won the roll/i, /^Tap to continue$/i].map(leaf);
     if (!row || !heading || !caption || !hint) return null;
+    // Whole pixels, so a part that sits on the screen's edge counts as inside it.
     const inside = (element: Element) => {
       const { left, right, top, bottom } = element.getBoundingClientRect();
-      return left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight;
+      return Math.round(left) >= 0 && Math.round(right) <= window.innerWidth && Math.round(top) >= 0 && Math.round(bottom) <= window.innerHeight;
     };
     const dice = Array.from(row.children);
+    // The dice and the caption are still moving for a moment: take the reading once two polls agree.
+    const placed = [heading, caption, ...dice].map((element) => Object.values(element.getBoundingClientRect().toJSON() as Record<string, number>).map(Math.round)).join();
+    const seen = window as Window & { rollPlaced?: string };
+    if (seen.rollPlaced !== placed) {
+      seen.rollPlaced = placed;
+      return null;
+    }
     const names = dice.map((die) => die.querySelector("span")!);
     return {
       long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
@@ -199,7 +207,7 @@ async function longNameRoll(page: Page) {
       })).size,
       caption: caption.textContent ?? "",
     };
-  }, LONG_COMMANDER, { timeout: 60_000 })).jsonValue();
+  }, LONG_COMMANDER, { timeout: 60_000, polling: 250 })).jsonValue();
   if (!snapshot) throw new Error("the roll never showed its parts at once");
   return snapshot;
 }

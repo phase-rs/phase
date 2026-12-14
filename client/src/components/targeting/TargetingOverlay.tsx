@@ -181,6 +181,11 @@ function useBoardChoiceAnchor(
   }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
 
+// A phone's Cancel reaches 44px downward only. When the target buttons share its row it sits over the foot of the
+// hand button above, which keeps the rest of its taps.
+const CANCEL_CLASS =
+  "phone-hit touch-phone:before:!top-0 touch-phone:before:!-bottom-1 pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
+
 export function TargetingOverlay({
   boardRef,
   playerHud,
@@ -833,7 +838,7 @@ export function TargetingOverlay({
               waitingFor.data.resume.type === "Spell")) && (
             <button
               onClick={handleCancel}
-              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -841,7 +846,7 @@ export function TargetingOverlay({
           {isEquipTarget && canCancel && (
             <button
               onClick={handleCancel}
-              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
@@ -863,7 +868,7 @@ export function TargetingOverlay({
           {boardChoice?.cancelAction && canCancel && (
             <button
               onClick={handleCancelBoardChoice}
-              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className={CANCEL_CLASS}
             >
               {t("common:actions.cancel")}
             </button>
