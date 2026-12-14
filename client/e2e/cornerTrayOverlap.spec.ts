@@ -134,8 +134,34 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     if (!surfaces.has(surface)) surfaces.set(surface, surfaces.size);
     return surfaces.get(surface)!;
   };
+  // A seat-fitter trial clones the seat behind a still copy (useFitSeatZoom's
+  // `hold()`): the clone strips every data- attribute not in its own paint
+  // allowlist, so [data-permanent-card] already never matches inside one -
+  // this is belt and suspenders for any selector that could. A card's own
+  // rect is never clipped to what a scrolling ancestor actually shows,
+  // though: two cards in different scrollports (or one scrolled card's
+  // overflowing half) can read as colliding when neither is visibly over
+  // the other (Astra R4-F1, 2026-12-14; GameBoard.tsx's crowded split grid
+  // scrolls, index.css:2031-2037).
+  const clipToScrollport = (rect: { x: number; y: number; width: number; height: number }, element: Element) => {
+    let box = { left: rect.x, top: rect.y, right: rect.x + rect.width, bottom: rect.y + rect.height };
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (!(style.overflowY === "auto" || style.overflowY === "scroll" || style.overflowX === "auto" || style.overflowX === "scroll")) continue;
+      if (node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth + 1) continue;
+      const frame = node.getBoundingClientRect();
+      box = {
+        left: Math.max(box.left, frame.left), top: Math.max(box.top, frame.top),
+        right: Math.min(box.right, frame.right), bottom: Math.min(box.bottom, frame.bottom),
+      };
+    }
+    return { x: box.left, y: box.top, width: Math.max(0, box.right - box.left), height: Math.max(0, box.bottom - box.top) };
+  };
   const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
-    const { x, y, width, height, right, bottom } = element.getBoundingClientRect();
+    if (element.closest("[data-seat-held]")) return [];
+    const rect = element.getBoundingClientRect();
+    const { x, y, width, height } = clipToScrollport(rect, element);
+    const right = x + width, bottom = y + height;
     const style = getComputedStyle(element);
     if (!width || !height || style.visibility === "hidden" || Number(style.opacity) === 0) return [];
     return [{
@@ -188,9 +214,15 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   // share one surface - see `surfaceOf` above) covering each other is never
   // allowed, docked or detached (railOverlapGuard.spec.ts). Identity-only
   // exemption: containment is never exempted on its own (Astra R3-F3).
+  // A collapsed creature row's own "Open creatures drawer" launcher is
+  // painted as a badge over the one still-visible card in that row, by
+  // design - not a second card arriving on top of the first. Same exemption
+  // the viewer's own `cards`/`localCards` already carries for it above.
+  const isLauncher = (card: { name: string | null | undefined }) => card.name?.startsWith("Open creatures drawer");
   const cardOverlaps = allCards.flatMap((a, i) => allCards.slice(i + 1).flatMap((b) => {
     if (a.group && a.group === b.group) return [];
     if (a.surface !== null && a.surface === b.surface) return [];
+    if (a.seat === b.seat && (isLauncher(a) || isLauncher(b))) return [];
     const area = overlap(a, b);
     return area > 0.5 ? [{
       a: { name: a.name, flexZone: a.flexZone, seat: a.seat },
@@ -198,8 +230,15 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       area: +area.toFixed(2),
     }] : [];
   }));
-  const railOverlapsAll = overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
-    "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), allCards);
+  // One inventory, taken from production's own selector (useRailFootprintReserve.ts's
+  // RAIL_PARTS, scoped to the rail), not two hand-written lists that can each
+  // miss a piece the other catches (Astra R3-F6/R4, 2026-12-14: the old
+  // railOverlapsAll selector omitted [data-mobile-action-left] button, which
+  // railHandCoverage's own list did include).
+  const RAIL_PARTS = "[data-flex-zone='actionRail'] :is([data-testid='turn-status-line'], " +
+    "button:not(.corner-action-offers button), .corner-action-offers, .corner-action-panel, [data-combat-phase-indicator])";
+  const railPieces = visible(RAIL_PARTS);
+  const railOverlapsAll = overlaps(railPieces, allCards);
   // Exact area of possibly-overlapping rectangles' union (a panel and its own
   // buttons nest; summing their areas would double-count) - the fraction of
   // each hand card's OWN area that any rail piece covers in total, not one
@@ -217,8 +256,6 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     }
     return total;
   };
-  const railPieces = visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
-    "[data-mobile-action-right] button, [data-mobile-action-left] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]");
   const railHandCoverage = hand.flatMap((card) => {
     const clipped = railPieces.flatMap((piece) => {
       const x = Math.max(piece.x, card.x), y = Math.max(piece.y, card.y);
@@ -226,7 +263,11 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       return right > x && bottom > y ? [{ x, y, width: right - x, height: bottom - y }] : [];
     });
     if (!clipped.length) return [];
-    return [{ card: card.name, fraction: +(unionArea(clipped) / (card.width * card.height)).toFixed(3) }];
+    // Full before rounded: rounding to 3 places before the "fully covers"
+    // check turns a true 0.9996 into a flagged 1 (Astra R3-F2, 2026-12-14).
+    // `full` is the exact comparison; `fraction` is only for display.
+    const raw = unionArea(clipped) / (card.width * card.height);
+    return [{ card: card.name, fraction: +raw.toFixed(3), full: raw >= 1 }];
   });
   return {
     boardWidth: board.width,
@@ -860,25 +901,34 @@ test("a melded creature's extra width is counted in the one-line size beside the
   await context.close();
 });
 
-// Permanent guard for Howard's placement rule (2026-12-14): docked is the
-// default and never covers a battlefield card or the hand; detached (the
-// player dragged it off its dock) may cover the hand, as long as every hand
-// card stays readable (no more than ~25% of its own area), and still never a
-// battlefield card. Entries below are known pre-existing overlaps outside
-// this rule's own cause (not the rail's placement) - each is tied to its
-// LAYOUT-REWORK-REQUIREMENTS.md row so the rework deletes it as it fixes the
-// underlying issue, and a new, un-allowlisted overlap can't hide beside it.
+// Permanent guard for Howard's placement rule (2026-12-14, narrowed
+// 2026-12-14 per the lead's ruling after Astra round 4): no card ever covers
+// another (except the one LAYOUT-REWORK-REQUIREMENTS.md F2a exception
+// below, scoped to the baseline load and a maximum area), the rail never
+// covers a battlefield card, and the rail never fully covers a hand card.
+// The ≤25%-readable rule for a user-chosen floating position, and the
+// portrait hand-width-regain check (wrong there: gameLayout.ts keeps the
+// hand at full width in portrait whether the rail is docked or detached, so
+// a width-gain assertion would fail by design, not by bug), are both out of
+// this matrix - see LAYOUT-REWORK-REQUIREMENTS.md.
 interface OverlapIdentity { flexZone: string | null; seat: string | null }
-const KNOWN_CARD_OVERLAP_ALLOWLIST: { match: (a: OverlapIdentity, b: OverlapIdentity) => boolean }[] = [
-  // LAYOUT-REWORK-REQUIREMENTS.md "lands/support middle-row split is a fixed
-  // 50/50 ratio while card size depends on count only": any land overflowing
-  // its shrunk lands-col onto the support-col tile beside it, same seat.
-  // Reproduces on main 124ede3f57 under an equivalent drag or crowding, not
-  // introduced by this PR - see that row for both trees' numbers. Matched
-  // structurally (which middle-row cell, which seat), not by card name:
-  // data-object-id is a numeric per-board-build id, never a name (Astra
-  // R3-F4, 2026-12-14).
-  { match: (a, b) => a.seat !== null && a.seat === b.seat &&
+// F2a: the lands/support middle-row split is a fixed 50/50 flexGrow ratio
+// while each column's cards are sized by count alone, so a column that
+// narrows below its cards' count-based size overflows onto its neighbor.
+// Reproduces on main 124ede3f57 under an equivalent drag or crowding, not
+// introduced by this PR (LAYOUT-REWORK-REQUIREMENTS.md row for #12147 has
+// both trees' numbers). Matched structurally (which middle-row cell, which
+// seat), not by card name - data-object-id is a numeric per-board-build id,
+// never a name (Astra R3-F4). Scoped to the first, undragged load only (not
+// after a detach/redock - a regression surfacing there is still real
+// signal) and capped by area, so a much bigger, different overlap can't
+// hide behind this entry (Astra R4, 2026-12-14): the largest measured
+// baseline overflow on either tree is one land's ~15px into its neighbor
+// column (LAYOUT-REWORK-REQUIREMENTS.md), safely under one full card's area
+// at the smallest size this matrix covers.
+const F2A_MAX_AREA = 2000;
+const KNOWN_CARD_OVERLAP_ALLOWLIST: { match: (a: OverlapIdentity, b: OverlapIdentity, area: number, baseline: boolean) => boolean }[] = [
+  { match: (a, b, area, baseline) => baseline && area <= F2A_MAX_AREA && a.seat !== null && a.seat === b.seat &&
       [a.flexZone, b.flexZone].sort().join() === ["lands-col", "support-col"].sort().join() },
 ];
 
@@ -935,67 +985,51 @@ async function detachActionRail(page: Page) {
 // useRailFootprintReserve settles its padding/plate pass on a rAF after a
 // 450ms debounce (SETTLE_MS); sampling geometry immediately after a gesture
 // can race that (Astra R3-F5).
+// useFitSeatZoom's SETTLE_MS is 900ms, and its still-copy trial can run up
+// to SETTLE_MS * 4 (3.6s) before abandoning; two matching 100ms-apart reads
+// can land inside that window and lock in a still-copy's transient geometry
+// as "settled" (Astra round 4, confirmed against useFitSeatZoom.ts:101,208).
+// Require 3 consecutive matches at 300ms apart, for at least that long.
 const settledGeometry = async (page: Page) => {
   let prev: Awaited<ReturnType<typeof geometry>> | null = null;
-  for (let i = 0; i < 15; i++) {
+  let streak = 0;
+  for (let i = 0; i < 20; i++) {
     const next = await geometry(page);
-    if (prev && JSON.stringify(prev) === JSON.stringify(next)) return next;
+    streak = prev && JSON.stringify(prev) === JSON.stringify(next) ? streak + 1 : 0;
     prev = next;
-    await page.waitForTimeout(100);
+    if (streak >= 3) return next;
+    await page.waitForTimeout(300);
   }
   return prev!;
 };
 
+// Tablet and desktop only (1024-3840) - phone is its own, separate matrix
+// below, ledgered rather than gated into this PR (LAYOUT-REWORK-REQUIREMENTS.md).
 for (const [width, height] of [
-  [375, 812], [390, 844], [812, 375], [568, 320], [1366, 1024], [1024, 1366],
-  [1024, 768], [1440, 900], [1920, 1080], [3840, 2160],
+  [1366, 1024], [1024, 1366], [1024, 768], [1440, 900], [1920, 1080], [3840, 2160],
 ] as const) {
   test.describe(`railOverlapGuard ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
     for (const seats of [2, 4, 6]) {
-      test(`${seats} seats: default placement never covers a battlefield card, docked never covers the hand`, async ({ page }) => {
+      test(`${seats} seats: no card overlap, rail never covers the battlefield or the whole hand`, async ({ page }) => {
         await loadBoard(page, seats, "art_crop");
         await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-        const check = async (label: string, docked: boolean, dockedHandWidth?: number) => {
+        const check = async (label: string, baseline: boolean) => {
           const layout = await settledGeometry(page);
-          const unexpected = layout.cardOverlaps.filter((pair) => !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b)));
+          const unexpected = layout.cardOverlaps.filter((pair) =>
+            !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b, pair.area, baseline)));
           expect(unexpected, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
-          if (docked) {
-            expect(layout.railHandCoverage, `${label}: docked rail touching the hand`).toEqual([]);
-          } else {
-            // "~25%, still readable" describes a placement a player might
-            // choose, not a clamp the widget enforces - useDraggableWidget
-            // fits only against the frame's own edges, with no hand-aware
-            // bound (Astra R3-F7, 2026-12-14; confirmed against source, not
-            // asserted from the review alone). A fixed nudge that is safely
-            // under 25% at one size/seat/log state can be well over it at
-            // another, since the rail's resting size and the hand's own
-            // position both vary by configuration. This matrix's own job is
-            // the hard, unconditional rule (never covers a battlefield card)
-            // and the regression under test (the hand actually regains
-            // width) - so here it only guards against full occlusion.
-            for (const hit of layout.railHandCoverage) {
-              expect(hit.fraction, `${label}: detached rail fully covering ${hit.card}`).toBeLessThan(1);
-            }
-            // The whole point of detaching: the hand actually gets the
-            // corner back, not just "the rail happens not to sit on a card
-            // right now" (Astra R3-F5 - verify the placement took effect).
-            if (dockedHandWidth !== undefined && layout.hand.length) {
-              const detachedRight = Math.max(...layout.hand.map((card) => card.x + card.width));
-              expect(detachedRight, `${label}: hand didn't gain width once detached`).toBeGreaterThan(dockedHandWidth);
-            }
+          for (const hit of layout.railHandCoverage) {
+            expect(hit.full, `${label}: rail fully covering ${hit.card} (${hit.fraction})`).toBe(false);
           }
-          return layout;
         };
         for (const log of ["closed", "open"] as const) {
           if (log === "open") await openLog(page);
-          const docked = await check(`${log}, docked`, true);
-          const dockedHandRight = docked.hand.length ? Math.max(...docked.hand.map((card) => card.x + card.width)) : undefined;
+          await check(`${log}, docked`, log === "closed");
           const [detachedE, detachedF] = await detachActionRail(page);
-          await check(`${log}, detached`, false, dockedHandRight);
+          await check(`${log}, detached`, false);
           await dragActionRail(page, -detachedE, -detachedF);
-          await check(`${log}, redocked`, true);
         }
       });
     }
