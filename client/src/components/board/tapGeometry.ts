@@ -11,7 +11,7 @@ export function permanentTapAngle(compactHeight: boolean, rotation: TapRotation)
 }
 
 /** Whether a row reserves room above and below for this tilt. A small tilt does not (its corners use the space between rows, as in
- * MTG Arena, so cards keep their size); a quarter turn does. */
+ * MTG Arena); a quarter turn does. A creature row keeps a small tilt's corner free on its line side only (BattlefieldRow). */
 const reservesBlock = (angle: number) => angle > 45;
 
 // Renderer offsets also used by the scrollport's paint envelope.

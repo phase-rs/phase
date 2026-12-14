@@ -3,7 +3,7 @@ import type { Easing } from "framer-motion";
 import type { ObjectId } from "../adapter/types.ts";
 import type { AttackLungeBand } from "./attackLunge.ts";
 
-/** One card's lunge, frozen when it starts: later changes cannot reshape it. */
+/** One shape of a card's lunge. Its timing is set when the attack starts; its sizes follow the room there is while it runs. */
 export interface CardLunge {
   yKeyframes: number[];
   scaleKeyframes: number[];
