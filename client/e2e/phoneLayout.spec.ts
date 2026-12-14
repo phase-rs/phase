@@ -175,6 +175,35 @@ async function expectOnScreen(page: Page, target: Locator, what: string): Promis
   return box!;
 }
 
+/** The settled roll with commander names: how the long names end, whether every part is on screen, and its rows. */
+async function longNameRoll(page: Page) {
+  const snapshot = await (await page.waitForFunction((commander) => {
+    const row = document.querySelector("[data-testid=dice-row]");
+    const leaf = (pattern: RegExp) =>
+      Array.from(document.querySelectorAll("body *")).find((element) => element.children.length === 0 && pattern.test(element.textContent ?? ""));
+    const [heading, caption, hint] = [/^(Rolling for first player|Tie — reroll!)$/i, /won the roll/i, /^Tap to continue$/i].map(leaf);
+    if (!row || !heading || !caption || !hint) return null;
+    const inside = (element: Element) => {
+      const { left, right, top, bottom } = element.getBoundingClientRect();
+      return left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight;
+    };
+    const dice = Array.from(row.children);
+    const names = dice.map((die) => die.querySelector("span")!);
+    return {
+      long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
+      inside: [heading, hint, caption, ...dice, ...names].map(inside),
+      // Dice of one row share their middle to within the winner's scale-up.
+      rows: new Set(dice.map((die) => {
+        const { top, bottom } = die.getBoundingClientRect();
+        return Math.round((top + bottom) / 2 / 40);
+      })).size,
+      caption: caption.textContent ?? "",
+    };
+  }, LONG_COMMANDER, { timeout: 60_000 })).jsonValue();
+  if (!snapshot) throw new Error("the roll never showed its parts at once");
+  return snapshot;
+}
+
 for (const { width, height } of PHONES) {
   test.describe(`phone ${width}x${height}`, () => {
     test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
@@ -337,29 +366,15 @@ for (const { width, height } of PHONES) {
       await expect(confirm).toBeHidden();
     });
 
-    test("a long commander name stays on screen in the starting-player roll", async ({ page }) => {
-      await startCommanderRoll(page, 4);
-      const snapshot = await (await page.waitForFunction((commander) => {
-        const row = document.querySelector("[data-testid=dice-row]");
-        const caption = Array.from(document.querySelectorAll("body *"))
-          .find((element) => element.children.length === 0 && /won the roll/i.test(element.textContent ?? ""));
-        if (!row || !caption) return null;
-        const inside = (element: Element) => {
-          const { left, right, top, bottom } = element.getBoundingClientRect();
-          return left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight;
-        };
-        const names = Array.from(row.children).map((die) => die.querySelector("span")!);
-        const [heading, hint] = [/^(Rolling for first player|Tie — reroll!)$/i, /^Tap to continue$/i].map((pattern) =>
-          Array.from(document.querySelectorAll("body *")).find((element) => element.children.length === 0 && pattern.test(element.textContent ?? "")));
-        if (!heading || !hint) return null;
-        return {
-          long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
-          inside: [heading, hint, ...Array.from(row.children), ...names, caption].map(inside),
-        };
-      }, LONG_COMMANDER, { timeout: 60_000 })).jsonValue();
-      if (!snapshot) throw new Error("the roll never showed its parts at once");
-      expect(snapshot.long).toEqual(["ellipsis", "ellipsis", "ellipsis"]);
+    for (const seats of SEATS) test(`long commander names stay on screen in the ${seats}-seat starting-player roll`, async ({ page }) => {
+      await startCommanderRoll(page, seats);
+      const snapshot = await longNameRoll(page);
+      expect(snapshot.long).toEqual(Array(seats - 1).fill("ellipsis"));
       expect(snapshot.inside.every(Boolean)).toBe(true);
+      // Two names to a row, where the row wraps.
+      expect(snapshot.rows).toBeLessThanOrEqual(2);
+      // With this seed an opponent wins the two-seat roll, so the caption carries the long name too.
+      if (seats === 2) expect(snapshot.caption).toContain(LONG_COMMANDER);
     });
 
     test("on a split board the menu keeps its 44px and the first seat keeps its taps", async ({ page }) => {
@@ -393,10 +408,12 @@ for (const { width, height } of PHONES) {
       if (height < 375) expect(button.y + button.height).toBeLessThanOrEqual(cards.y);
       else expect(button.y).toBeGreaterThanOrEqual(cards.y + cards.height);
       // With both kept, Confirm does nothing; with one sent to the bottom it completes the prompt.
-      await confirm.click();
+      await confirm.tap();
       await expect(dialog).toBeVisible();
-      await dialog.getByRole("button", { name: "Top", exact: true }).nth(1).click();
-      await confirm.click();
+      await dialog.getByRole("button", { name: "Top", exact: true }).nth(1).tap();
+      await expect(dialog.getByRole("button", { name: "Top", exact: true })).toHaveCount(1);
+      await expect(dialog.getByRole("button", { name: "Bottom", exact: true })).toHaveCount(1);
+      await confirm.tap();
       await expect(dialog).toBeHidden();
     });
 
@@ -649,3 +666,15 @@ for (const { name, width, height, touch } of LARGER) {
     });
   });
 }
+
+// Narrower than the gate sizes, where two columns of long names have the least room to share a row.
+test.describe("phone 320x568", () => {
+  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("long commander names keep two to a row in the four-seat roll", async ({ page }) => {
+    await startCommanderRoll(page, 4);
+    const snapshot = await longNameRoll(page);
+    expect(snapshot.inside.every(Boolean)).toBe(true);
+    expect(snapshot.rows).toBeLessThanOrEqual(2);
+  });
+});
