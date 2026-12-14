@@ -17663,12 +17663,13 @@ fn charger_beside(
 }
 
 /// The Charger drive with `companions` attacking P1 beside it, a token entering attacking sent at
-/// `entry`, and each optional effect of a source in `declined` declined.
+/// the first destination `entry` admits, and each optional effect of a source in `declined`
+/// declined.
 fn charger_beside_action(
     state: &GameState,
     charger: ObjectId,
     companions: &[ObjectId],
-    entry: PlayerId,
+    entry: impl Fn(&AttackTarget) -> bool,
     declined: &[ObjectId],
 ) -> GameAction {
     match &state.waiting_for {
@@ -17681,9 +17682,14 @@ fn charger_beside_action(
                 bands: vec![],
             }
         }
-        WaitingFor::EntryAttackTargetChoice { .. } => GameAction::ChooseEntryAttackTarget {
-            target: AttackTarget::Player(entry),
-        },
+        WaitingFor::EntryAttackTargetChoice { valid_targets, .. } => {
+            GameAction::ChooseEntryAttackTarget {
+                target: *valid_targets
+                    .iter()
+                    .find(|target| entry(target))
+                    .expect("the entry destination"),
+            }
+        }
         WaitingFor::OptionalEffectChoice { source_id, .. } => GameAction::DecideOptionalEffect {
             accept: !declined.contains(source_id),
         },
@@ -17691,14 +17697,21 @@ fn charger_beside_action(
     }
 }
 
-/// [`charger_beside`] on two seats played by hand, each combat a period ending at the Charger's
-/// trigger, with the optional effects of the companions named in `declines` declined.
+fn at_p1(_combat: u32, target: &AttackTarget) -> bool {
+    *target == AttackTarget::Player(P1)
+}
+
+/// [`charger_beside`] on `seats` seats played by hand, each combat a period ending at the
+/// Charger's trigger, each token entering attacking in combat `n` sent at the first destination
+/// `entry(n, _)` admits, with the optional effects of the companions named in `declines` declined.
 fn charger_beside_hand(
+    seats: u8,
     companions: &'static [&'static str],
     declines: &'static [&'static str],
+    entry: fn(u32, &AttackTarget) -> bool,
 ) -> impl Fn(LoopDetectionMode) -> HandBoard {
     move |mode| {
-        let (runner, charger, ids) = charger_beside(2, companions, mode);
+        let (runner, charger, ids) = charger_beside(seats, companions, mode);
         let declined: Vec<ObjectId> = companions
             .iter()
             .zip(&ids)
@@ -17708,7 +17721,9 @@ fn charger_beside_hand(
         HandBoard {
             runner,
             step: Box::new(move |runner| {
-                let action = charger_beside_action(runner.state(), charger, &ids, P1, &declined);
+                let combat = combats_begun(runner.state());
+                let at = |target: &AttackTarget| entry(combat, target);
+                let action = charger_beside_action(runner.state(), charger, &ids, at, &declined);
                 runner.act(action).map(drop)
             }),
             window: charger_trigger_top,
@@ -17717,14 +17732,12 @@ fn charger_beside_hand(
     }
 }
 
-/// The Charger's trigger-top frames of combats 2, 3 and 4 on [`charger_beside`], each token
-/// entering attacking in combat `n` sent at `entry(n)`.
+/// The Charger's trigger-top frames of combats 2, 3 and 4 on a [`charger_beside`] board, each
+/// token entering attacking in combat `n` sent at the first destination `entry(n, _)` admits.
 fn charger_beside_frames(
-    seats: u8,
-    companions: &[&str],
-    entry: fn(u32) -> PlayerId,
+    (mut runner, charger, ids): (GameRunner, ObjectId, Vec<ObjectId>),
+    entry: fn(u32, &AttackTarget) -> bool,
 ) -> Vec<GameState> {
-    let (mut runner, charger, ids) = charger_beside(seats, companions, LoopDetectionMode::Off);
     let mut frames = Vec::new();
     for _ in 0..4000 {
         let state = runner.state();
@@ -17734,7 +17747,8 @@ fn charger_beside_frames(
                 return frames;
             }
         }
-        let action = charger_beside_action(state, charger, &ids, entry(combats_begun(state)), &[]);
+        let combat = combats_begun(state);
+        let action = charger_beside_action(state, charger, &ids, |t| entry(combat, t), &[]);
         act(&mut runner, action);
     }
     panic!("the Charger drive did not reach combat 4's trigger");
@@ -17767,7 +17781,7 @@ fn a_charger_period_beside_a_token_made_attacking_each_combat_is_offered_at_its_
     for (case, companions, count) in cases {
         assert_counted_offer(
             case,
-            &charger_beside_hand(companions, &[]),
+            &charger_beside_hand(2, companions, &[], at_p1),
             (count, count),
             HandStop::GameEnds,
         );
@@ -17783,29 +17797,128 @@ fn a_charger_period_beside_a_token_made_attacking_each_combat_is_offered_at_its_
 fn a_charger_period_beside_a_declined_tracked_set_delayed_trigger_is_offered_at_its_hand_count() {
     assert_counted_offer(
         "tilonalli's summoner declined",
-        &charger_beside_hand(&["Tilonalli's Summoner"], &["Tilonalli's Summoner"]),
+        &charger_beside_hand(
+            2,
+            &["Tilonalli's Summoner"],
+            &["Tilonalli's Summoner"],
+            at_p1,
+        ),
         (24, 24),
         HandStop::GameEnds,
     );
 }
 
-/// CR 508.4: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") sent at P1 each combat
-/// is the token it replaces; sent at P2 in combat 4, it is not.
+/// CR 508.4: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") may enter attacking P1,
+/// P2 or P1's Jace Beleren. Sent at P1 each combat it is the token it replaces; sent at Jace or
+/// at P2 in combat 4, it is not. Ragavan first reaches Jace in combat 4, after the last frame, so
+/// each frame holds Jace at its printed 3 loyalty.
 #[test]
-fn a_token_made_attacking_a_different_defender_is_not_the_one_it_replaces() {
-    let kari = &["Kari Zev, Skyship Raider"];
-    assert!(frames_certify(&charger_beside_frames(3, kari, |_| P1)));
-    let moved = charger_beside_frames(3, kari, |combat| if combat >= 4 { PlayerId(2) } else { P1 });
-    assert!(!frames_certify(&moved));
+fn a_token_made_attacking_a_different_destination_is_not_the_one_it_replaces() {
+    let db = shared_card_db().expect("card db");
+    let board = || {
+        let (mut runner, charger, ids) =
+            charger_beside(3, &["Kari Zev, Skyship Raider"], LoopDetectionMode::Off);
+        let state = runner.state_mut();
+        let jace = place(state, P1, "Jace Beleren", db);
+        // CR 306.5b: Jace enters with its printed loyalty.
+        let object = state.objects.get_mut(&jace).expect("Jace");
+        object.counters.insert(CounterType::Loyalty, 3);
+        (runner, charger, ids)
+    };
+    assert!(frames_certify(&charger_beside_frames(board(), at_p1)));
+    let switches: [fn(u32, &AttackTarget) -> bool; 2] = [
+        |combat, target| match combat {
+            4 => matches!(target, AttackTarget::Planeswalker(_)),
+            _ => at_p1(combat, target),
+        },
+        |combat, target| match combat {
+            4 => *target == AttackTarget::Player(P2),
+            _ => at_p1(combat, target),
+        },
+    ];
+    for switch in switches {
+        let frames = charger_beside_frames(board(), switch);
+        let last = &frames[2];
+        assert!(
+            last.combat.as_ref().is_some_and(|combat| combat
+                .attackers
+                .iter()
+                .any(|attacker| last.objects[&attacker.object_id].is_token
+                    && switch(4, &attacker.attack_target))),
+            "reach: Ragavan attacks combat 4's destination"
+        );
+        assert!(!frames_certify(&frames));
+    }
 }
 
-/// CR 702.116a: Dalek Squadron's myriad ("…you may create a token copy that's tapped and
-/// attacking that player… Exile the tokens at end of combat.") tokens, made again each combat,
-/// are compared as the ones they replace.
+/// CR 508.4 + CR 120.3h: Kari Zev's Ragavan ("Ragavan enters tapped and attacking.") sent each
+/// combat at P0's Invasion of Ikoria, which P1 protects (CR 310.9b), removes 2 of its 6 defense
+/// counters, while the Charger and Kari Zev deal P1 8. From 12 at the offer, P1 survives one
+/// repetition and reaches 0 in the second, as the Siege does, so the game ends (CR 104.2a) before
+/// the Siege's CR 310.12b trigger resolves, and the period is offered for the 2 repetitions the
+/// hand game makes.
 #[test]
-fn myriad_tokens_made_each_combat_are_compared_as_the_ones_they_replace() {
-    let frames = charger_beside_frames(3, &["Dalek Squadron"], |_| PlayerId(2));
-    assert!(frames_certify(&frames));
+fn a_charger_period_beside_a_token_made_attacking_a_battle_each_combat_is_offered_at_its_hand_count(
+) {
+    let make = |mode| {
+        let db = shared_card_db().expect("card db");
+        let at_battle = |_: u32, target: &AttackTarget| matches!(target, AttackTarget::Battle(_));
+        let mut board = charger_beside_hand(2, &["Kari Zev, Skyship Raider"], &[], at_battle)(mode);
+        let state = board.runner.state_mut();
+        state.players[1].life = 20;
+        let siege = place(state, P0, "Invasion of Ikoria", db);
+        let object = state.objects.get_mut(&siege).expect("Siege");
+        // CR 310.4b + CR 310.12a: a Siege enters with its printed defense, protected by an opponent.
+        object.counters.insert(CounterType::Defense, 6);
+        object.chosen_attributes.push(ChosenAttribute::Player(P1));
+        board
+    };
+    let offers = assert_counted_offer("kari zev at a battle", &make, (2, 2), HandStop::GameEnds);
+    let offered = &offers[0];
+    let ragavan = offered
+        .combat
+        .as_ref()
+        .expect("combat")
+        .attackers
+        .iter()
+        .find(|attacker| offered.objects[&attacker.object_id].is_token)
+        .expect("Ragavan attacking");
+    let AttackTarget::Battle(siege) = ragavan.attack_target else {
+        panic!("Ragavan attacks the Siege");
+    };
+    assert_eq!(offered.objects[&siege].counters[&CounterType::Defense], 4);
+    assert_eq!(lives(offered), [20, 12]);
+}
+
+/// CR 702.116a + CR 732.2a: Dalek Squadron ("Myriad (Whenever this creature attacks, for each
+/// opponent other than defending player, you may create a token copy that's tapped and attacking
+/// that player or a planeswalker they control. Exile the tokens at end of combat.)") attacking P1
+/// of four seats beside the Umbra-wearing Charger makes a copy attacking each of P2 and P3 every
+/// combat. Each combat deals P1 10 and P2 and P3 3 each, so from 70, 21 and 21 all three leave
+/// together, and the period is offered while they survive, at the count the hand game makes.
+#[test]
+fn myriad_copies_made_each_combat_on_four_seats_are_offered_at_the_hand_count() {
+    let make = |mode| {
+        let mut board = charger_beside_hand(4, &["Dalek Squadron"], &[], at_p1)(mode);
+        for (seat, life) in [(1, 70), (2, 21), (3, 21)] {
+            board.runner.state_mut().players[seat].life = life;
+        }
+        board
+    };
+    let offers = assert_counted_offer("dalek squadron", &make, (6, 6), HandStop::GameEnds);
+    let offered = &offers[0];
+    let mut copies: Vec<PlayerId> = offered
+        .combat
+        .as_ref()
+        .expect("combat")
+        .attackers
+        .iter()
+        .filter(|attacker| offered.objects[&attacker.object_id].is_token)
+        .map(|attacker| attacker.defending_player)
+        .collect();
+    copies.sort();
+    assert_eq!(copies, [P2, P3]);
+    assert_eq!(lives(offered), [20, 60, 18, 18]);
 }
 
 /// CR 608.2c: Mirror-Style Master's "Exile those tokens at end of combat." names a tracked set
@@ -17813,7 +17926,8 @@ fn myriad_tokens_made_each_combat_are_compared_as_the_ones_they_replace() {
 /// naming another set, and a rider that is not one-shot are not.
 #[test]
 fn a_tracked_set_of_tokens_made_each_combat_is_compared_as_the_set_it_replaces() {
-    let frames = charger_beside_frames(2, &["Mirror-Style Master"], |_| P1);
+    let board = charger_beside(2, &["Mirror-Style Master"], LoopDetectionMode::Off);
+    let frames = charger_beside_frames(board, at_p1);
     assert!(frames_certify(&frames));
     let last = &frames[2];
     let charger = last
