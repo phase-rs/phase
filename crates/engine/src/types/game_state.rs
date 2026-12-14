@@ -25754,6 +25754,19 @@ impl GameState {
         }
     }
 
+    pub(crate) fn live_optional_payment_options(
+        &self,
+        player: PlayerId,
+        source_id: ObjectId,
+    ) -> Option<Vec<ResolutionOptionalPaymentOption>> {
+        let frame = self
+            .active_optional_effect_frame()
+            .filter(|frame| frame.ability.source_id == source_id)?;
+        let (payer, options) =
+            crate::game::effects::resolution_optional_payment_options(self, &frame.ability)?;
+        (payer == player).then_some(options)
+    }
+
     fn validate_restored_optional_payment_choice(&self) -> Result<(), PersistedRestoreError> {
         let WaitingFor::ResolutionOptionalPaymentChoice {
             player,
@@ -25763,15 +25776,10 @@ impl GameState {
         else {
             return Ok(());
         };
-        let live_options = self
-            .active_optional_effect_frame()
-            .filter(|frame| frame.ability.source_id == *source_id)
-            .and_then(|frame| {
-                crate::game::effects::resolution_optional_payment_options(self, &frame.ability)
-            });
-        if live_options.is_some_and(|(payer, options)| {
-            payer == *player && costs.iter().all(|offered| options.contains(offered))
-        }) {
+        if self
+            .live_optional_payment_options(*player, *source_id)
+            .is_some_and(|options| costs.iter().all(|offered| options.contains(offered)))
+        {
             Ok(())
         } else {
             Err(PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable)

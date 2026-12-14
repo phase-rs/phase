@@ -76,7 +76,7 @@ fn resolve_sentries_trigger(runner: &mut GameRunner) {
     panic!("Treetop Sentries trigger did not settle");
 }
 
-fn choose_forage_branch(runner: &mut GameRunner, offered: &[usize], index: usize) {
+fn assert_forage_branches(runner: &GameRunner, offered: &[usize]) {
     let WaitingFor::ResolutionOptionalPaymentChoice {
         player: P0, costs, ..
     } = &runner.state().waiting_for
@@ -90,6 +90,10 @@ fn choose_forage_branch(runner: &mut GameRunner, offered: &[usize], index: usize
         costs.iter().map(|option| option.index).collect::<Vec<_>>(),
         offered
     );
+}
+
+fn choose_forage_branch(runner: &mut GameRunner, offered: &[usize], index: usize) {
+    assert_forage_branches(runner, offered);
     runner
         .act(GameAction::ChooseResolutionOptionalPaymentBranch {
             choice: ResolutionOptionalPaymentChoice::Pay { index },
@@ -339,6 +343,76 @@ fn forage_own_graveyard_food_still_pays_when_own_graveyard_is_short() {
         assert_eq!(restored.state().objects[&food].zone, Zone::Graveyard);
         assert!(restored.state().exile.is_empty());
         assert_drew_one(&restored, draw);
+    }
+}
+
+// CR 104.3a + CR 800.4a: P1 can concede during P0's choice. The Food
+// leaves with its owner even though P0 controls it.
+fn forage_after_food_owner_concedes(
+    scenario: GameScenario,
+    before: &[usize],
+    after: &[usize],
+) -> (GameRunner, ObjectId, ObjectId) {
+    let (mut scenario, sentries, draw) = sentries_board(scenario);
+    let db = shared_card_db().expect("integration card fixture");
+    let seize = scenario.add_real_card(P0, "Word of Seizing", Zone::Hand, db);
+    let food = scenario.add_real_card(P1, "Gingerbrute", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 5],
+    );
+    let mut runner = scenario.build();
+    runner.cast(seize).target_object(food).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&food].controller, P0);
+    cast_sentries(&mut runner, sentries);
+    resolve_sentries_trigger(&mut runner);
+    assert_forage_branches(&runner, before);
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes with two other players still in the game");
+    assert!(!runner.state().battlefield.contains(&food));
+    assert_forage_branches(&runner, after);
+    (runner, seize, draw)
+}
+
+#[test]
+fn forage_own_graveyard_keeps_exile_after_the_food_owner_concedes() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    let db = shared_card_db().expect("integration card fixture");
+    let first = scenario.add_real_card(P0, "Opt", Zone::Graveyard, db);
+    let second = scenario.add_real_card(P0, "Opt", Zone::Graveyard, db);
+    let (runner, seize, draw) = forage_after_food_owner_concedes(scenario, &[0, 1], &[0]);
+    for trusted in [false, true] {
+        let state = saved_forage_game(runner.state(), trusted)
+            .into_game_state()
+            .expect("restore the remaining exile branch");
+        let mut restored = GameRunner::from_state(state);
+        choose_forage_branch(&mut restored, &[0], 0);
+        pay_exile_forage(&mut restored, [first, second, seize]);
+        assert_drew_one(&restored, draw);
+    }
+}
+
+#[test]
+fn forage_own_graveyard_can_decline_after_the_only_food_leaves() {
+    let (runner, seize, draw) =
+        forage_after_food_owner_concedes(GameScenario::new_n_player(3, 42), &[1], &[]);
+    for trusted in [false, true] {
+        let state = saved_forage_game(runner.state(), trusted)
+            .into_game_state()
+            .expect("restore the decline-only choice");
+        let mut restored = GameRunner::from_state(state);
+        assert_forage_branches(&restored, &[]);
+        restored
+            .act(GameAction::ChooseResolutionOptionalPaymentBranch {
+                choice: ResolutionOptionalPaymentChoice::Decline,
+            })
+            .expect("decline forage");
+        assert_finished(&restored);
+        assert_eq!(restored.state().objects[&seize].zone, Zone::Graveyard);
+        assert_eq!(restored.state().objects[&draw].zone, Zone::Library);
+        assert!(restored.state().players[0].hand.is_empty());
     }
 }
 

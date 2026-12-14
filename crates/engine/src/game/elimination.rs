@@ -1744,6 +1744,22 @@ pub(crate) fn eliminate_players(
             }
         }
 
+        // CR 800.4a + CR 118.3 + CR 608.2d: losing objects or changing control
+        // can change which costs the surviving payer can pay. An open optional
+        // choice still allows declining even if no payment remains.
+        if let WaitingFor::ResolutionOptionalPaymentChoice {
+            player, source_id, ..
+        } = state.waiting_for
+        {
+            if let Some(costs) = state.live_optional_payment_options(player, source_id) {
+                state.waiting_for = WaitingFor::ResolutionOptionalPaymentChoice {
+                    player,
+                    source_id,
+                    costs,
+                };
+            }
+        }
+
         // CR 104.3a + CR 121.2c + CR 121.2d + CR 805.6a: if a departing player
         // abandoned an interactive draw-step substitute (such as Abundance's
         // land/nonland or bottom-order prompt after accepting its replacement),
