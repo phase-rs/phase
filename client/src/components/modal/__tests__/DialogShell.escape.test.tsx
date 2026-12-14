@@ -42,7 +42,7 @@ describe("DialogShell Escape gating", () => {
 
   it("stops answering Escape once exit starts, and resumes after re-presentation", async () => {
     const onClose = vi.fn();
-    const { getByRole, queryByRole } = render(<Harness onClose={onClose} />);
+    const { getByRole } = render(<Harness onClose={onClose} />);
     const dialog = getByRole("dialog", { name: "Choose a mode" });
 
     fireEvent.keyDown(window, { key: "Escape" });
@@ -59,13 +59,15 @@ describe("DialogShell Escape gating", () => {
 
     // Re-presented after a full exit: Escape must work again exactly once.
     fireEvent.click(getByRole("button", { name: "reopen" }));
-    getByRole("dialog", { name: "Choose a mode" });
+    const secondDialog = getByRole("dialog", { name: "Choose a mode" });
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
 
-    // vi.waitFor, not waitForElementToBeRemoved: the second dialog's exit can
-    // finish (jsdom's exit timing isn't real CSS time) before this line runs,
-    // and that helper requires the element to still exist when it starts.
-    await vi.waitFor(() => expect(queryByRole("dialog")).not.toBeInTheDocument());
+    // toBeInTheDocument, not queryByRole: once exit starts this dialog's
+    // ancestor gets aria-hidden (DialogShell.tsx), which drops it from the
+    // default accessible-tree query immediately, well before it actually
+    // leaves the DOM. vi.waitFor (not waitForElementToBeRemoved) tolerates
+    // the node already being gone by the time this line runs.
+    await vi.waitFor(() => expect(secondDialog).not.toBeInTheDocument());
   });
 });

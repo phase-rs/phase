@@ -104,6 +104,8 @@ describe("DialogShell effects pacing", () => {
       // Guards against exactly that regression: an exit-local transition
       // would override the top-level one above while this matrix stays
       // green on every assertion that doesn't also check `exit` itself.
+      // `exit` must exist (optional chaining alone also accepts a missing one).
+      expect(dialog.exit).toBeDefined();
       expect(dialog.exit?.transition).toBeUndefined();
     }
   });
