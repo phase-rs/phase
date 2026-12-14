@@ -46,6 +46,7 @@ afterEach(cleanup);
 describe("hand drawer wings", () => {
   it("offers the drawer when only castable wings are held", () => {
     render(<HandBadge />);
+    expect(screen.queryByRole("button")).not.toBeNull();
     fireEvent.click(screen.getByRole("button"));
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
   });
@@ -57,7 +58,9 @@ describe("hand drawer wings", () => {
     useUiStore.getState().setMobileHandOpen(true);
     render(<MobileHandDrawer />);
 
-    fireEvent.click(document.querySelector<HTMLElement>(`[data-drawer-wing="${zone}"] button`)!);
+    const card = document.querySelector<HTMLElement>(`[data-drawer-wing="${zone}"] button`);
+    expect(card).not.toBeNull();
+    fireEvent.click(card!);
 
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith(cast(id));
     expect(useUiStore.getState().mobileHandOpen).toBe(false);
