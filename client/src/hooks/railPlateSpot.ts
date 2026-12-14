@@ -41,10 +41,10 @@ function gap(parts: Box[], obstacles: Box[], areaLeft: number): PlateSpot | null
 
 /**
  * Every spot is tried against the battlefield and the hand together: where the parts are, a gap at
- * that height, then the same two lifted to the top of each hand card in turn, the smallest lift
- * first. Only where nothing is clear of both does the battlefield alone decide (the plate then lies
- * on the hand, as it does without the rail's room). Null when no spot is clear of the battlefield
- * either.
+ * that height, then the same two at each higher level where a part gets above a card, the smallest
+ * lift first, never higher than the lift that clears the whole hand. Only where nothing is clear of
+ * both does the battlefield alone decide (the plate then lies on the hand, as it does without the
+ * rail's room). Null when no spot is clear of the battlefield either.
  */
 export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLeft: number): PlateSpot | null {
   const here: PlateSpot = { left: 0, up: 0, scale: 1 };
@@ -54,8 +54,11 @@ export function choosePlateSpot(parts: Box[], cards: Box[], hand: Box[], areaLef
   if (level) return level;
   const top = Math.min(...parts.map((part) => part.top));
   const bottom = Math.max(...parts.map((part) => part.bottom));
-  const lifts = [...new Set(hand.map((box) => bottom - box.top))]
-    .filter((up) => up > 0 && up <= top)
+  // The plate stays in its own band: it need never rise past the top of the hand, nor off the screen.
+  const highest = Math.min(top, bottom - Math.min(...hand.map((box) => box.top)));
+  // What overlaps changes only as a part's bottom passes something's top, so these are all the levels.
+  const lifts = [...new Set(parts.flatMap((part) => everything.map((box) => part.bottom - box.top)))]
+    .filter((up) => up > 0 && up <= highest)
     .sort((a, b) => a - b);
   for (const up of lifts) {
     const lifted = clear(parts.map((part) => ({ left: part.left, right: part.right, top: part.top - up, bottom: part.bottom - up })), everything);

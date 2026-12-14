@@ -354,4 +354,21 @@ describe("BattlefieldRow beside the rail", () => {
     // And each card still has a target to itself.
     expect(face + gap).toBeGreaterThanOrEqual(44);
   });
+
+  // Two cards that nearly fill a line, then a staggered pair: any count of the lines is a pixel from wrong.
+  it("keeps a row that takes the floor inside its band however its cards wrap", () => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(568, 320);
+    const built = [creature("Savannah Lions", 101, 2, 1), creature("Grizzly Bears", 102), creature("Soldier", 103, 1, 1), creature("Soldier", 104, 1, 1)]
+      .map((object) => object.build());
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+    const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
+    const { container } = render(<div data-rail-padded=""><div><BattlefieldRow groups={groups} rowType="creatures" /></div></div>);
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    const observer = observers.find((candidate) => candidate.targets.has(row.parentElement!))!;
+    act(() => observer.deliver(row.parentElement!, 125, 110));
+    expect([row.hasAttribute("data-rail-targets"), row.style.overflowY, row.style.maxHeight]).toEqual([false, "auto", "110px"]);
+  });
 });

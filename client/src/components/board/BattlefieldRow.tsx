@@ -474,6 +474,9 @@ export function BattlefieldRow({
         // cannot be done (tapped cards take the room), they keep the floor and scroll. An open pile's inner cards are never
         // that small.
         let touchGap: number | null = null;
+        // Taking the floor, the cards are wider than the lines were counted for: the row then always gets its scrollport, so
+        // however they wrap they stay inside the band.
+        let tookFloor = false;
         if (railLine && bestH < MINI_CARD_H) {
           // Cards sit a target apart, or the row's gap apart where that is wider: the line must hold both.
           const room = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx;
@@ -487,21 +490,8 @@ export function BattlefieldRow({
             bestRows = 1;
             touchGap = Math.max(gap, TOUCH_PX - bestH * activeAr);
           } else {
-            // The floor is wider than the size the lines were counted at: the lines it wraps to decide whether the row scrolls.
             bestH = MINI_CARD_H;
-            bestRows = 1;
-            let used = 0;
-            renderedGroups.forEach(({ group, renderMode }, i) => {
-              const { faces, scale } = tappedGroups[i];
-              const width = visibleCardSlotWidth(renderMode, group) * activeAr * bestH + visibleStaggerCount(renderMode, group) * groupStaggerPx(rowType)
-                + 2 * faces * (overhangFixedPx + scale * overhang.inline * bestH);
-              if (used > 0 && used + gap + width > cw - fanPx + 0.5) {
-                bestRows += 1;
-                used = width;
-              } else {
-                used += (used > 0 ? gap : 0) + width;
-              }
-            });
+            tookFloor = true;
           }
         }
         railTargets = touchGap !== null;
@@ -514,7 +504,7 @@ export function BattlefieldRow({
         // room around the band, and the seat is zoomed only if they reach other cards (useFitSeatZoom). A pile the player has opened
         // can hold more cards than any zoom fits, so that pane scrolls and every member stays reachable.
         const staysOpen = splitOverview && !isPhone && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
-        if (!staysOpen && facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
+        if (!staysOpen && (tookFloor || facesHeight > ch + 0.5)) creatureScrolls = { maxHeight: ch };
 
         rowStyle = {
           ...(touchGap !== null ? { columnGap: `${touchGap}px` } : closesGaps ? { columnGap: `${bestGap}px` } : {}),
