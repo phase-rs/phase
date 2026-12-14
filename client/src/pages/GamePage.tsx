@@ -1309,7 +1309,7 @@ function GamePageContent({
   // Its measured width is what the board holds back for it, as right padding on the seat strip and
   // on the opponent's rows the dock reaches; their own command cell is left empty.
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
-  const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
+  const opponentDockBox = useMeasuredChild(opponentDockHost, `${opponentDockPlayerId}:${stripRoom.at}`);
   const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
   // A dock taller than what is left of the opponent's half (many commander-damage badges, a short
   // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
@@ -1319,6 +1319,12 @@ function GamePageContent({
   stripRoom.noteDockWidth(opponentDockBox.w > 0 ? opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0) : 0);
   // Its creature row lies under the bottom of a tall dock; only then does that row give up the width too.
   const opponentDockReachesCreatures = useReachesRow(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"] [data-creature-row]`, opponentDockPlayerId);
+  // One object until the measurements change: the board is memoized.
+  const commandReserve = useMemo(() => ({
+    ...opponentDockBox,
+    w: opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0),
+    reachesCreatures: opponentDockReachesCreatures,
+  }), [opponentDockBox, opponentDockRoom?.scrollbar, opponentDockReachesCreatures]);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {
     setMultiplayerBoardLayout(
       resolvedMultiplayerBoardLayout === "split" ? "focused" : "split",
@@ -2110,11 +2116,7 @@ function GamePageContent({
             oppHud={oppHud}
             playerHud={slimBar ? undefined : playerHud}
             commandUnderPilesFor={opponentDockPlayerId}
-            commandReserve={{
-              ...opponentDockBox,
-              w: opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0),
-              reachesCreatures: opponentDockReachesCreatures,
-            }}
+            commandReserve={commandReserve}
             onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
             onViewZone={handleViewZone}
             tableWashHost={tableWashHost}

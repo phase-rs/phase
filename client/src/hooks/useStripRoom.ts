@@ -6,12 +6,14 @@ import { useLayoutEffect, useState } from "react";
  * they cannot fit beside the dock, the dock stays in the opponent's row.
  *
  * The strip's minimum is read from the strip itself (its min-content width, zoom included). The
- * dock's width is only known while it is drawn, so `noteDockWidth` keeps it for as long as the strip,
- * the room and `key` stay the same: the answer does not flip back once the dock is undrawn. Call it
- * with the measured width on every render. Without a seat strip (1v1, split) there is always room.
+ * dock's width is only known while it is drawn, so `noteDockWidth` keeps it for as long as `at` stays
+ * the same (the strip, the room, the window and `key`): the answer does not flip back once the dock is
+ * undrawn. Call it with the measured width on every render, and measure again whenever `at` changes, so
+ * a width read before the change is not noted for after it. Without a seat strip (1v1, split) there is
+ * always room.
  */
-export function useStripRoom(key: string): { fits: boolean; noteDockWidth: (width: number) => void } {
-  const [strip, setStrip] = useState({ need: 0, room: 0 });
+export function useStripRoom(key: string): { at: string; fits: boolean; noteDockWidth: (width: number) => void } {
+  const [strip, setStrip] = useState({ need: 0, room: 0, viewport: "" });
   const [dock, setDock] = useState({ at: "", width: 0 });
 
   useLayoutEffect(() => {
@@ -27,20 +29,26 @@ export function useStripRoom(key: string): { fits: boolean; noteDockWidth: (widt
         row.style.width = width;
         room = Math.floor(zone.getBoundingClientRect().width);
       }
-      setStrip((prev) => (prev.need === need && prev.room === room ? prev : { need, room }));
+      // Card sizes follow the window's height too, which moves neither the strip nor the room.
+      const viewport = `${window.innerWidth}x${window.innerHeight}`;
+      setStrip((prev) => (prev.need === need && prev.room === room && prev.viewport === viewport
+        ? prev : { need, room, viewport }));
     };
     read();
-    if (!zone || typeof ResizeObserver === "undefined") return;
-    const resize = new ResizeObserver(read);
-    resize.observe(zone);
-    return () => resize.disconnect();
+    window.addEventListener("resize", read);
+    const resize = zone && typeof ResizeObserver !== "undefined" ? new ResizeObserver(read) : null;
+    if (zone) resize?.observe(zone);
+    return () => {
+      window.removeEventListener("resize", read);
+      resize?.disconnect();
+    };
   }, [key]);
 
-  const at = `${key}:${strip.need}:${strip.room}`;
+  const at = `${key}:${strip.need}:${strip.room}:${strip.viewport}`;
   const noteDockWidth = (width: number) => {
     if (width > 0 && (dock.at !== at || dock.width !== width)) setDock({ at, width });
   };
   // 8px is the gap the strip keeps beside the dock (`GameBoard`).
   const fits = strip.need === 0 || dock.at !== at || strip.need + dock.width + 8 <= strip.room;
-  return { fits, noteDockWidth };
+  return { at, fits, noteDockWidth };
 }
