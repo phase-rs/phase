@@ -166,11 +166,13 @@ pub fn merge_object_onto(
     crate::game::zones::absorb_component(state, merging_id, None);
     if let Some(merging) = state.objects.get_mut(&merging_id) {
         merging.mutate_form = None;
-        // CR 730.2b/c + CR 614.1d: a merged component never enters the
-        // battlefield, so a cast-this-way enters-tapped rider has no entry to
-        // modify; it ends with the spell (it is stack-scoped).
-        merging.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
     }
+    // CR 730.2b/c + CR 614.1d: a merged component never enters the
+    // battlefield, so a cast-this-way enters-tapped rider has no entry to
+    // modify; it ends with the spell (it is stack-scoped).
+    crate::game::zones::stamp_cast(state, merging_id, |stamp| {
+        stamp.cast_permission_enter_tapped = crate::types::zones::EtbTapState::Unspecified;
+    });
 
     // CR 702.140c + CR 730.2a + CR 730.2e + CR 730.2f: every component of a mutate pile can hide
     // its name from now on (a face-down component under a face-up top, the whole pile once turned
@@ -398,9 +400,7 @@ pub(crate) fn remove_merge_layer_effect(state: &mut GameState, target_id: Object
     let Some(effect_id) = effect_id else {
         return;
     };
-    state
-        .transient_continuous_effects
-        .retain(|effect| effect.id != effect_id);
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
     if let Some(obj) = state.objects.get_mut(&target_id) {
         obj.merge_layer_effect_id = None;
     }
@@ -1714,24 +1714,31 @@ pub(super) fn reconcile_mutate_choice(state: &mut GameState, events: &mut Vec<Ga
     };
     match mutate_choice_status(state, pending) {
         MutateChoiceStatus::Choose(player) => {
-            state.waiting_for = crate::types::game_state::WaitingFor::MutateMergeChoice {
+            let (merging_id, target_id) = (pending.merging_id, pending.target_id);
+            let moved = (pending.controller != player).then(|| {
+                crate::types::resolution::PendingMutateMerge {
+                    controller: player,
+                    ..pending.clone()
+                }
+            });
+            state.set_waiting_for(crate::types::game_state::WaitingFor::MutateMergeChoice {
                 player,
-                merging_id: pending.merging_id,
-                target_id: pending.target_id,
-            };
-            state
-                .active_mutate_merge_frame_mut()
-                .expect("active mutate choice")
-                .controller = player;
+                merging_id,
+                target_id,
+            });
+            if let Some(moved) = moved {
+                state
+                    .replace_active_mutate_merge_frame(moved)
+                    .expect("active mutate choice");
+            }
         }
         status => {
             let pending = state
                 .take_active_mutate_merge_frame()
                 .expect("active mutate choice")
                 .expect("active mutate choice");
-            state.waiting_for = crate::types::game_state::WaitingFor::Priority {
-                player: super::engine::living_priority_seat(state),
-            };
+            let player = super::engine::living_priority_seat(state);
+            state.set_waiting_for(crate::types::game_state::WaitingFor::Priority { player });
             if matches!(status, MutateChoiceStatus::EnterNormally) {
                 super::stack::finish_reverted_mutate_spell(state, pending, events);
             }

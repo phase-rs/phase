@@ -443,6 +443,51 @@ fn winds_of_change_seat_zero_decline_counts_the_commander() {
     assert_eq!(draws_since(&runner, &before), [4, 1]);
 }
 
+/// CR 608.2c + CR 608.2f + CR 903.9b: under Winds of Change, seat 0, with an empty library,
+/// draws back its declined commander and pauses on the redirect; each later seat still draws
+/// its own count.
+#[test]
+fn winds_of_change_seat_zero_draw_pause_keeps_each_later_seats_count() {
+    let mut scenario = commander_game(3);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Winds of Change", false, WINDS_OF_CHANGE)
+        .id();
+    scenario.with_cards_in_hand(P0, &["H1", "H2", "H3"]);
+    seat(&mut scenario, P1, &["H1"]);
+    seat(&mut scenario, P2, &["H1", "H2"]);
+    let commander = commander_in_hand(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let before = drawn(&runner);
+
+    let resolution = cast_and_finish(&mut runner, spell, &[DECLINE]);
+
+    assert_eq!(resolution.prompted, [P0]);
+    assert_eq!(runner.state().objects[&commander].zone, Zone::Hand);
+    assert_eq!(draws_since(&runner, &before), [4, 1, 2]);
+}
+
+/// CR 608.2c + CR 608.2f + CR 903.9b: under Winds of Change, seat 1's draw pauses on its
+/// commander; the seat after it still draws its own count.
+#[test]
+fn winds_of_change_middle_seat_draw_pause_keeps_the_last_seats_count() {
+    let mut scenario = commander_game(3);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Winds of Change", false, WINDS_OF_CHANGE)
+        .id();
+    seat(&mut scenario, P0, &["H1", "H2", "H3"]);
+    scenario.with_cards_in_hand(P1, &["H1"]);
+    seat(&mut scenario, P2, &["H1", "H2", "H3"]);
+    let commander = commander_in_hand(&mut scenario, P1);
+    let mut runner = scenario.build();
+    let before = drawn(&runner);
+
+    let resolution = cast_and_finish(&mut runner, spell, &[DECLINE]);
+
+    assert_eq!(resolution.prompted, [P1]);
+    assert_eq!(runner.state().objects[&commander].zone, Zone::Hand);
+    assert_eq!(draws_since(&runner, &before), [3, 2, 3]);
+}
+
 /// CR 608.2c: without a commander nothing pauses (guard for the rows above).
 #[test]
 fn timetwister_without_a_commander_completes() {

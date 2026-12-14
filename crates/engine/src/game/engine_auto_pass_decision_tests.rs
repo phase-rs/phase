@@ -6544,7 +6544,7 @@ fn a_turn_face_up_special_action_keeps_the_auto_pass_interruption() {
         P0,
         GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         },
     )
     .expect("P0 starts turning the seer face up");
@@ -6571,7 +6571,7 @@ fn a_turn_face_up_special_action_keeps_the_auto_pass_interruption() {
         P0,
         GameAction::TurnFaceUp {
             object_id: seer,
-            x: 0,
+            x: Some(0),
         },
     )
     .expect("P0 starts again");

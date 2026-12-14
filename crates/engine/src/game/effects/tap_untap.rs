@@ -77,6 +77,7 @@ pub(super) fn tap_untap_target_ids(
         // `effects::publish_tracked_set`. Deliberately not routed through
         // `targeting::resolve_tracked_set_id`: that authority SKIPS empty sets, and
         // under mode scoping not skipping is the correct semantics here.
+        #[expect(clippy::disallowed_methods, reason = "latest tracked set id")]
         TargetFilter::TrackedSet {
             id: TrackedSetId(0),
         } => state
@@ -214,8 +215,9 @@ fn resolve_single(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         };
     }
@@ -423,7 +425,7 @@ fn prompt_resolution_tap_untap_choice(
         return true;
     }
 
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: ability.controller,
         cards: eligible,
@@ -456,7 +458,7 @@ fn prompt_resolution_tap_untap_choice(
         // duration rides the round-trip.
         duration: None,
         privacy_zones: None,
-    };
+    });
     true
 }
 
@@ -519,7 +521,7 @@ fn resolve_all(
             TapStateChange::Untap => process_one_untap(state, obj_id, events)?,
         };
         if let TapUntapOutcome::NeedsChoice(player) = outcome {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return Ok(());
         }
     }
