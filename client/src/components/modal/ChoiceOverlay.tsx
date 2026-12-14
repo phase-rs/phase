@@ -192,10 +192,13 @@ export function ChoiceOverlay({
             <ScrollEdgeFades {...scrollEdges} />
           </div>
           {footer && (
+            // On a short screen the open peek tab is level with the footer. The right padding keeps a
+            // footer capped at 576px (`max-w-xl`) clear of it and its inset, and is no more than that
+            // needs: a centred footer on a wide screen does not move.
             <div
               data-testid="choice-footer"
               className={`shrink-0 border-t border-white/5 px-2 pb-3 pt-1 lg:px-5 lg:pb-5 lg:pt-2${
-                peek ? " [@media(max-width:663px)_and_(max-height:499px)]:pr-[calc(2.75rem_+_env(safe-area-inset-right,0px))]" : ""
+                peek ? " max-lg:[@media(max-height:499px)]:pr-[max(0.5rem,min(2.75rem_+_env(safe-area-inset-right,0px),42.5rem_+_env(safe-area-inset-right,0px)_+_env(safe-area-inset-right,0px)_-_100%))]" : ""
               }`}
             >
               {footer}

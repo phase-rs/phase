@@ -317,8 +317,19 @@ test.describe("coarse 568x320 choice footer", () => {
   });
 });
 
-// A footer capped at 576px reaches the open tab up to 663px of width: Learn stacks two full-width
-// buttons there, level with the tab on a short screen.
+/** Which button a touch at the point reaches, by its text. The click stops there, so nothing acts. */
+async function touched(page: Page, x: number, y: number) {
+  await page.evaluate(() => document.addEventListener("click", (event) => {
+    (window as unknown as { touched: string | null }).touched =
+      (event.target as Element).closest("button")?.textContent?.trim() ?? null;
+    event.stopPropagation();
+  }, { capture: true, once: true }));
+  await page.touchscreen.tap(x, y);
+  return page.evaluate(() => (window as unknown as { touched?: string | null }).touched);
+}
+
+// Learn stacks two full-width buttons in a footer capped at 576px, level with the tab on a short
+// screen: the widest footer the tab has to stay clear of, with and without a right inset.
 const learn: Scene = {
   ...named40,
   save: JSON.stringify({
@@ -331,18 +342,25 @@ const learn: Scene = {
     await expect(page.getByRole("dialog").getByRole("button", { name: "Skip", exact: true })).toBeVisible();
   },
 };
-for (const size of [{ width: 640, height: 224 }, { width: 640, height: 300 }, { width: 663, height: 300 }]) {
-  test.describe(`coarse ${size.width}x${size.height} wide choice footer`, () => {
-    test.use({ viewport: size, hasTouch: true });
+for (const { width, height, inset } of [
+  { width: 640, height: 224, inset: 0 }, { width: 640, height: 300, inset: 0 },
+  { width: 663, height: 300, inset: 0 }, { width: 720, height: 224, inset: 44 },
+]) {
+  test.describe(`coarse ${width}x${height} wide choice footer, right inset ${inset}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-    test("keeps the footer's button and the open tab apart", async ({ page }) => {
+    test("the footer's button and the open tab both take touches", async ({ page, context }) => {
       const panics = await load(page, learn);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { right: inset } });
+      await page.waitForTimeout(400);
       const tab = await probe(page, PEEK);
       const skip = page.getByRole("dialog").getByRole("button", { name: "Skip", exact: true });
       const box = (await skip.boundingBox())!;
       expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
       expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
-      await page.touchscreen.tap(tab.drawn.left + tab.drawn.width / 2, tab.drawn.y + tab.drawn.height / 2);
+      expect(await touched(page, box.x + box.width - 3, box.y + box.height / 2), "the button's right end is its own").toBe("Skip");
+      await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "the tab moves the dialog aside").toHaveCount(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
     });
@@ -353,7 +371,7 @@ for (const size of [{ width: 640, height: 224 }, { width: 640, height: 300 }, { 
 test.describe("coarse 812x375 game menu over the restore tab", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-  test("the menu's rows take touches where the tab was, and the tab comes back", async ({ page }) => {
+  test("a menu row takes a touch where the tab was, and the tab comes back", async ({ page }) => {
     await load(page, named4);
     await page.getByLabel(PEEK).tap();
     const restore = page.getByLabel(RESTORE);
@@ -365,8 +383,17 @@ test.describe("coarse 812x375 game menu over the restore tab", () => {
     await menuButton.tap();
     await expect(restore, "it yields to the open menu").toBeHidden();
     await expect(restore).toHaveCount(1);
-    const onMenu = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("[data-peek-yields]"), spot);
-    expect(onMenu, "the menu takes the touch where the tab was").toBe(true);
+    // Scroll a row level with the spot: the first one that can be brought up to it.
+    const row = await page.evaluate(({ y }) => {
+      const menu = document.querySelector<HTMLElement>("[data-peek-yields]")!;
+      const middle = (el: Element) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+      const next = [...menu.querySelectorAll("button")].find((button) => middle(button) >= y)!;
+      menu.scrollTop += middle(next) - y;
+      return next.textContent?.trim() ?? "";
+    }, spot);
+    await page.waitForTimeout(300);
+    expect(await touched(page, spot.x, spot.y), "the row takes the touch where the tab was").toBe(row);
+    await expect(restore, "and the dialog stays out of the way").toHaveCount(1);
     await menuButton.tap();
     await expect(restore).toBeVisible();
     await restore.tap();
