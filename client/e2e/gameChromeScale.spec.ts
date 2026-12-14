@@ -4095,6 +4095,31 @@ test("opponent command dock stays inline beside an Archenemy scheme panel", asyn
   }), "the opponent's commander takes a pointer").toBe(true);
 });
 
+// Eight seats with the log docked: the tabs stop at their minimum width, so beside the large dock the
+// strip would run under it. There the dock stays in the opponent's row; with room it is raised again.
+test("opponent command dock stays inline where the seat strip cannot give up its width", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, logPanelLastChoice: "open" });
+  const raised = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]');
+  const follow = page.locator("[data-opponent-strip] button[aria-pressed]").last();
+  const takesPointer = () => follow.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  });
+  await expect(raised).toHaveCount(1);
+  expect(await takesPointer(), "Follow takes a pointer beside the raised dock").toBe(true);
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await expect(raised).toHaveCount(0);
+  await expect(page.locator("[data-command-dock='opponent']")).toHaveCount(1);
+  await page.waitForTimeout(700);
+  expect(await takesPointer(), "Follow takes a pointer with the log open").toBe(true);
+  const pressed = await follow.getAttribute("aria-pressed");
+  await follow.click();
+  await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await expect(raised, "the dock is raised again where there is room").toHaveCount(1);
+});
+
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
 // and dock switch their own pointer input on, so the gate has to reach them there.
 const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];

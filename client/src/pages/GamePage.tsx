@@ -55,6 +55,7 @@ import { useIsMobile } from "../hooks/useIsMobile.ts";
 import { useIsCompactHeight } from "../hooks/useIsCompactHeight.ts";
 import { useDockRoom, useReachesRow } from "../hooks/useDockRoom.ts";
 import { useMeasuredChild } from "../hooks/useMeasuredChild.ts";
+import { useStripRoom } from "../hooks/useStripRoom.ts";
 import { seatClockText } from "../hooks/useHordeClock.ts";
 import { useLocalizedCardContent } from "../hooks/useLocalizedCardContent.ts";
 import { CardTextReference } from "../components/card/CardTextReference.tsx";
@@ -1295,12 +1296,18 @@ function GamePageContent({
   const opponentAnchorsHome = usePreferencesStore((s) =>
     [s.flexLayout.widgets.opponentPiles, s.flexLayout.opponentHudByTableSize[seatCount === 2 ? "oneVsOne" : "multiplayer"]]
       .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
+  // And where the seat strip cannot give up the dock's width (many seats on a narrow board).
+  const stripRoom = useStripRoom(
+    [activeOpponentId, seatCount, gameState?.eliminated_players?.length, effectiveMultiplayerBoardLayout, slimBar].join(":"),
+  );
   const opponentDockPlayerId =
-    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy ? activeOpponentId : null;
+    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy && stripRoom.fits
+      ? activeOpponentId : null;
   // Its measured width is what the board holds back for it, as right padding on the seat strip and
   // on the opponent's rows the dock reaches; their own command cell is left empty.
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
   const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
+  stripRoom.noteDockWidth(opponentDockBox.w);
   const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
   // A dock taller than what is left of the opponent's half (many commander-damage badges, a short
   // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
