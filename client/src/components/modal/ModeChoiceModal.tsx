@@ -108,9 +108,10 @@ export function ModeChoiceModal() {
     const isSingleChoice = !isBudget && modal.min_choices === 1 && modal.max_choices === 1;
     const canAdd = (index: number) => !isBudget || spent + (pawprints[index] ?? 0) <= budget;
 
-    // CR 602.2b vs CR 603.3c: only an ACTIVATED modal ability is cancellable at the
-    // mode-choice step; a triggered one must resolve its mode. Read engine-provided
-    // is_activated — no game-state inference here.
+    // CR 602.2b + CR 603.3c: an activated modal ability's mode is chosen while it
+    // is being activated, so the UI offers Cancel; a triggered ability's mode is
+    // announced as it goes on the stack. Read engine-provided is_activated — no
+    // game-state inference here.
     const isActivatedAbilityMode =
       waitingFor?.type === "AbilityModeChoice" && waitingFor.data.is_activated === true;
     const canCancel = !isAbilityMode || isActivatedAbilityMode;
