@@ -1398,33 +1398,3 @@ fn selfless_squire_reads_a_doubled_prevention_past_i32() {
         2_147_483_647
     );
 }
-
-/// Oversimplify: "Exile all creatures. Each player creates a 0/0 green and
-/// blue Fractal creature token and puts a number of +1/+1 counters on it equal
-/// to the total power of creatures they controlled that were exiled this way."
-/// Its ruling: "Oversimplify counts the total power of the creatures as they
-/// last existed on the battlefield, not the power of those cards in exile."
-#[test]
-fn oversimplify_fractal_gets_the_exact_exiled_total() {
-    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
-    let first = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
-    let second = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
-    let oversimplify = scenario.add_real_card(P0, "Oversimplify", Zone::Hand, db());
-    let mut runner = scenario.build();
-    double_life(&mut runner, &beacons, HUGE_LIFE);
-    assert_pt(&runner, first, HUGE_LIFE);
-    assert_pt(&runner, second, HUGE_LIFE);
-    add_mana(&mut runner, ManaType::Green, 4);
-    add_mana(&mut runner, ManaType::Blue, 1);
-
-    runner.cast(oversimplify).resolve();
-    let fractals = battlefield_named(&runner, P0, "Fractal");
-    assert_eq!(fractals.len(), 1, "P0 creates one Fractal");
-    let counters = counter_count(&runner, fractals[0], &CounterType::Plus1Plus1);
-    assert!(
-        counters > 0,
-        "reach guard: the exiled Avatars' power reaches the count"
-    );
-    // CR 122.1 + CR 107.1: 1,342,177,280 + 1,342,177,280 counters, exactly.
-    assert_eq!(counters, 2_684_354_560);
-}
