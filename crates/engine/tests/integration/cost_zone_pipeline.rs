@@ -11435,6 +11435,9 @@ impl DelveWitness {
                 || path.starts_with("/resolved_rules_journal/")
                 // Monotone mana-unit id counter, never rewound.
                 || path == "/next_pip_id"
+                // CR 104.4b: monotone loop-decision tally; only a difference between reads counts.
+                || path == "/loop_decision_tally"
+                || path.starts_with("/loop_decision_tally/")
                 // CR 601.2a + CR 733.1: monotone spell-announcement counter; an
                 // undone announcement's id is never reminted.
                 || path == "/next_spell_announcement"

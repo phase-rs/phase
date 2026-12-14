@@ -4,35 +4,47 @@
 //! spend commands executable through their owning authority appliers.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::analysis::decision_template::DecisionTemplate;
+use crate::analysis::repetition_delta::{position_eq, PositionEq};
 use crate::game::combat::{AttackTarget, CombatParticipation};
-use crate::game::game_object::AttachTarget;
+use crate::game::game_object::{AttachTarget, GameObject};
 #[cfg(feature = "test-support")]
 use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
 use super::ability::{
-    ChosenAttribute, ContinuousModification, ResolvedAbility, TriggerDefinitionRef,
+    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
+    CoinFlipResult, ContinuousModification, CopiableValues, CostPaidObjectSnapshot,
+    GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility, ThisWayCause,
+    TriggerDefinitionRef,
 };
+use super::actions::GameAction;
 use super::card::TokenImageRef;
 use super::card_type::CoreType;
 use super::counter::CounterType;
+use super::events::PlayerActionKind;
 use super::game_state::{
-    CastOccurrence, CyclingOccurrence, CyclingRecord, DelayedTrigger, SpellCastRecord, StackEntry,
-    StackEntryKind, StackPaidSnapshot, TransientContinuousEffect, ZoneChangeRecord,
+    BattlefieldEntryRecord, CastOccurrence, CyclingOccurrence, CyclingRecord, DamageRecord,
+    DelayedTrigger, InsertedPhaseResume, LKISnapshot, LinkedExileLki, ManaSpentSourceSnapshot,
+    ResolutionCoinFlip, SpellAnnouncement, SpellCastRecord, StackEntry, StackEntryKind,
+    StackPaidSnapshot, TrackedMemberOrigin, TransientContinuousEffect, TriggerSourceContext,
+    WaitingFor, ZoneChangeRecord,
 };
 use super::identifiers::{
     DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken, ObjectId,
-    ObjectIncarnationRef, TriggerFiring, LEGACY_INCARNATION,
+    ObjectIncarnationRef, TrackedSetId, TriggerFiring, LEGACY_INCARNATION,
 };
-use super::mana::{ManaPipId, ManaUnit};
+use super::keywords::Keyword;
+use super::mana::{ColoredManaCount, ManaPipId, ManaUnit};
 use super::player::{PlayerCounterKind, PlayerId};
 use super::proposed_event::{CopyTokenSpec, TokenSpec};
 use super::resolution::{FrameKind, ResolutionFrame, ResolutionStackError};
 use super::stickers::StickerLocator;
-use super::zones::Zone;
+use super::zones::{EtbTapState, Zone};
 
 /// Globally ordered identity of a resolved command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -91,6 +103,32 @@ pub struct ResolvedManaSpendCommand {
     pub units: Vec<ResolvedManaSpentUnit>,
 }
 
+/// What happens to one unit a pool edit names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PoolUnitEdit {
+    /// CR 106.4 + CR 500.5: the unit leaves the pool unspent.
+    Lost,
+    /// CR 500.5: the unit stays in its slot with this shape, same pip.
+    Reshaped(ManaUnit),
+}
+
+/// One unit of a pool edit: the unit as it stands, pip included, and its fate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedPoolUnitEdit {
+    pub old: ManaUnit,
+    pub edit: PoolUnitEdit,
+}
+
+/// One exact change to a player's pool that is not a payment: a unit lost or
+/// reshaped with no recipient and no payment node (CR 118.3a governs payment;
+/// CR 500.5 + CR 703.4q the step-end loss).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedManaPoolEditCommand {
+    pub player: PlayerId,
+    pub units: Vec<ResolvedPoolUnitEdit>,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// One resolved scalar change to a player's rules-visible resources.
 ///
 /// Each variant is a semantic edit rather than a whole-player replacement, so
@@ -124,16 +162,92 @@ pub enum ResolvedObjectStatus {
     Tapped,
     /// CR 701.43d: The exact object was exerted during this turn.
     Exerted,
+    /// CR 702.2b + CR 704.5h: The creature was dealt damage by a source with
+    /// deathtouch since state-based actions were last checked.
+    DealtDeathtouchDamage,
 }
 
-/// One exact object-status transition with an optimistic old-status precondition.
+/// One in-place edit of an extant object, each with an optimistic old-value precondition.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedObjectStatusCommand {
+pub enum ResolvedObjectEdit {
+    Status {
+        status: ResolvedObjectStatus,
+        expected_old: bool,
+        new: bool,
+    },
+    /// CR 120.3e + CR 120.6: The damage marked on the creature.
+    MarkedDamage { expected_old: u32, new: u32 },
+}
+
+impl ResolvedObjectEdit {
+    pub(crate) fn is_no_op(&self) -> bool {
+        match self {
+            Self::Status {
+                status: _,
+                expected_old,
+                new,
+            } => expected_old == new,
+            Self::MarkedDamage { expected_old, new } => expected_old == new,
+        }
+    }
+}
+
+/// One exact in-place edit of an exact object incarnation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "ResolvedObjectEditWire")]
+pub struct ResolvedObjectEditCommand {
     pub object: ObjectIncarnationRef,
-    pub status: ResolvedObjectStatus,
-    pub expected_old: bool,
-    pub new: bool,
+    pub edit: ResolvedObjectEdit,
     pub cause: RulesExecutionNodeRef,
+}
+
+/// The current shape, or the status-only shape saves wrote before marked damage joined it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ResolvedObjectEditWire {
+    Current {
+        object: ObjectIncarnationRef,
+        edit: ResolvedObjectEdit,
+        cause: RulesExecutionNodeRef,
+    },
+    Legacy {
+        object: ObjectIncarnationRef,
+        status: ResolvedObjectStatus,
+        expected_old: bool,
+        new: bool,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl From<ResolvedObjectEditWire> for ResolvedObjectEditCommand {
+    fn from(wire: ResolvedObjectEditWire) -> Self {
+        match wire {
+            ResolvedObjectEditWire::Current {
+                object,
+                edit,
+                cause,
+            } => Self {
+                object,
+                edit,
+                cause,
+            },
+            ResolvedObjectEditWire::Legacy {
+                object,
+                status,
+                expected_old,
+                new,
+                cause,
+            } => Self {
+                object,
+                edit: ResolvedObjectEdit::Status {
+                    status,
+                    expected_old,
+                    new,
+                },
+                cause,
+            },
+        }
+    }
 }
 
 /// The final mutation to one exact object's counter map.
@@ -357,8 +471,37 @@ pub struct ResolvedContinuousEffectRetirementCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Installation and irreversible retirement of resolution-created effects
-/// (CR 611.2a / CR 611.2b), owned by the continuous-effect storage authority.
+/// One continuous-effect-family edit under its causal rules-execution node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolvedCausedEdit<E> {
+    pub edit: E,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// One edit of an ordered registry, bound by position and the exact rows it reads.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedRowEdit<T> {
+    /// `row` is pushed onto a registry of length `expected_len`.
+    Append {
+        expected_len: usize,
+        row: T,
+    },
+    Withdraw(PositionalWithdrawal<T>),
+    Rewrite(ResolvedRowRewrite<T>),
+}
+
+/// One edit of a keyed set: a key is consumed, or the listed keys, ascending, are released.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedKeyEdit<K> {
+    Consume(K),
+    Release(Vec<K>),
+}
+
+/// Installation, rewriting and retirement of resolution-created effects
+/// (CR 611.2a / CR 611.2b), of the restrictions and prevention or replacement
+/// shields a resolution creates (CR 615.1 / CR 614.3), and of the single-use
+/// play grants a play uses up, owned by the continuous-effect storage authority.
 // clippy::large_enum_variant: `Install` dwarfs `Retire`, but this enum is only
 // ever stored behind the `Box` in `ResolvedRulesCommand::ContinuousEffect`;
 // elsewhere it is a borrowed replay operand. Boxing `Install` as well would add
@@ -368,6 +511,27 @@ pub struct ResolvedContinuousEffectRetirementCommand {
 pub enum ResolvedContinuousEffectEdit {
     Install(ResolvedContinuousEffectCommand),
     Retire(ResolvedContinuousEffectRetirementCommand),
+    /// CR 611.2a + CR 613.7b: an installed effect's duration changes in place; it keeps its id and the timestamp it was created with.
+    Rewrite(ResolvedCausedEdit<ResolvedRowRewrite<TransientContinuousEffect>>),
+    Restriction(ResolvedCausedEdit<ResolvedRowEdit<GameRestriction>>),
+    /// CR 614.3 + CR 615.7: a replacement or prevention shield in the game-state registry, added, used up in place, or ended.
+    Shield(ResolvedCausedEdit<ResolvedRowEdit<ReplacementDefinition>>),
+    /// The single-use play groups a play has used up, and their release once no grant remains.
+    SingleUsePlay(ResolvedCausedEdit<ResolvedKeyEdit<TrackedSetId>>),
+}
+
+impl ResolvedContinuousEffectEdit {
+    /// The rules-execution node the edit was recorded under.
+    pub fn cause(&self) -> RulesExecutionNodeRef {
+        match self {
+            Self::Install(command) => command.cause,
+            Self::Retire(command) => command.cause,
+            Self::Rewrite(edit) => edit.cause,
+            Self::Restriction(edit) => edit.cause,
+            Self::Shield(edit) => edit.cause,
+            Self::SingleUsePlay(edit) => edit.cause,
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
@@ -377,7 +541,7 @@ impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
             type Value = ResolvedContinuousEffectEdit;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("one Install/Retire operation or a legacy bare install")
+                formatter.write_str("one tagged operation or a legacy bare install")
             }
 
             fn visit_map<M: serde::de::MapAccess<'de>>(
@@ -391,6 +555,14 @@ impl<'de> Deserialize<'de> for ResolvedContinuousEffectEdit {
                 let tagged = match first.as_str() {
                     "Install" => Some(ResolvedContinuousEffectEdit::Install(map.next_value()?)),
                     "Retire" => Some(ResolvedContinuousEffectEdit::Retire(map.next_value()?)),
+                    "Rewrite" => Some(ResolvedContinuousEffectEdit::Rewrite(map.next_value()?)),
+                    "Restriction" => {
+                        Some(ResolvedContinuousEffectEdit::Restriction(map.next_value()?))
+                    }
+                    "Shield" => Some(ResolvedContinuousEffectEdit::Shield(map.next_value()?)),
+                    "SingleUsePlay" => Some(ResolvedContinuousEffectEdit::SingleUsePlay(
+                        map.next_value()?,
+                    )),
                     _ => None,
                 };
                 if let Some(edit) = tagged {
@@ -429,12 +601,6 @@ pub enum ResolvedContinuousEffectRetirementInvariantError {
     EmptyBatch,
     #[error("continuous-effect retirement repeats operand id {0}")]
     DuplicateOperandId(u64),
-    /// CR 611.2b: only a state duration, or a used single-cast grant,
-    /// ends outside its stated duration.
-    #[error(
-        "continuous-effect retirement operand {0} is neither a state duration nor a single-cast grant"
-    )]
-    NotRetirable(u64),
     #[error("continuous-effect retirement operand {0} is not installed")]
     MissingEffect(u64),
     #[error("continuous-effect retirement id {0} has multiple installed records")]
@@ -458,33 +624,9 @@ impl ResolvedContinuousEffectRetirementCommand {
                     ResolvedContinuousEffectRetirementInvariantError::DuplicateOperandId(effect.id),
                 );
             }
-            if !effect.duration.is_for_as_long_as() && !grants_single_cast(effect) {
-                return Err(
-                    ResolvedContinuousEffectRetirementInvariantError::NotRetirable(effect.id),
-                );
-            }
         }
         Ok(())
     }
-}
-
-/// An effect whose Oracle wording grants ONE cast ("you may cast a creature
-/// spell from your graveyard this turn") ends with the cast it authorized,
-/// before its stated duration runs out.
-fn grants_single_cast(effect: &TransientContinuousEffect) -> bool {
-    effect.modifications.iter().any(|modification| {
-        matches!(
-            modification,
-            ContinuousModification::GrantStaticAbility { definition }
-                if matches!(
-                    definition.mode,
-                    super::statics::StaticMode::GraveyardCastPermission {
-                        cast_limit: super::statics::PermissionCastLimit::Single,
-                        ..
-                    }
-                )
-        )
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -493,6 +635,39 @@ pub enum ResolvedContinuousEffectEditReplayInvariantError {
     Install(#[from] ResolvedContinuousEffectReplayInvariantError),
     #[error(transparent)]
     Retire(#[from] ResolvedContinuousEffectRetirementInvariantError),
+    #[error(transparent)]
+    Row(#[from] ResolvedRowEditInvariantError),
+    #[error("registry append precondition mismatch: expected length {expected}, found {found}")]
+    AppendLengthMismatch { expected: usize, found: usize },
+    #[error("single-use play group {0:?} is already consumed")]
+    SingleUsePlayConsumed(TrackedSetId),
+    #[error("single-use play group {0:?} is not consumed")]
+    SingleUsePlayNotConsumed(TrackedSetId),
+}
+
+/// Typed failure of a positional row edit, shared by every ordered-row family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedRowEditInvariantError {
+    #[error("row withdrawal positions are not strictly increasing or not one per row")]
+    MalformedWithdrawal,
+    #[error("row withdrawal precondition mismatch at position {position}")]
+    WithdrawMismatch { position: usize },
+    #[error("row rewrite precondition mismatch at index {index}")]
+    RewriteMismatch { index: usize },
+}
+
+impl From<ResolvedRowEditInvariantError> for ResolvedTriggerCollectionReplayInvariantError {
+    fn from(error: ResolvedRowEditInvariantError) -> Self {
+        match error {
+            ResolvedRowEditInvariantError::MalformedWithdrawal => Self::MalformedWithdrawal,
+            ResolvedRowEditInvariantError::WithdrawMismatch { position } => {
+                Self::WithdrawMismatch { position }
+            }
+            ResolvedRowEditInvariantError::RewriteMismatch { index } => {
+                Self::RewriteMismatch { index }
+            }
+        }
+    }
 }
 
 /// Typed failure while applying one already-resolved continuous-effect install.
@@ -721,39 +896,227 @@ pub enum ResolvedControllerOverrideReplayInvariantError {
     MissingBattlefieldEntryRecord(usize),
 }
 
-/// One exact CR 603.6a battlefield-entry provenance stamp.
-///
-/// The entering permanent records which ability put it there so anti-recursion
-/// intervening-ifs ("if it wasn't put onto the battlefield with this ability")
-/// can exclude the permanents that very ability placed. A replay that dropped the
-/// stamp would let those abilities re-trigger off their own output.
-///
-/// `resulting_source` is not an `Option`: the delivery tail stamps only
-/// ability-driven entries, and `reset_for_battlefield_entry` has already cleared
-/// the field, so a recorded stamp always installs a concrete source.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResolvedEntryProvenanceCommand {
+/// CR 601.2a–i: every field a cast stamps on its spell object, read and installed
+/// whole, so a stamp's precondition is the whole record it edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CastStamp {
+    pub cast_from_zone: Option<Zone>,
+    pub cast_controller: Option<PlayerId>,
+    pub cost_x_paid: Option<u32>,
+    pub convoked_creatures: Vec<ObjectId>,
+    pub kickers_paid: Vec<KickerVariant>,
+    pub gift_recipient: Option<PlayerId>,
+    pub chosen_modes: Vec<usize>,
+    pub additional_cost_payments: Vec<AdditionalCostInstancePayment>,
+    pub additional_cost_payment_count: u32,
+    pub cast_timing_permission: Option<(CastTimingPermission, u32)>,
+    pub cast_permission_enter_tapped: EtbTapState,
+    pub cast_variant_paid: Option<(CastVariantPaid, u32)>,
+    pub phyrexian_life_paid: u32,
+    pub fused_split_spell: bool,
+    pub mana_spent_to_cast: bool,
+    pub mana_spent_to_cast_amount: u32,
+    pub colors_spent_to_cast: ColoredManaCount,
+    pub mana_spent_source_snapshots: Vec<ManaSpentSourceSnapshot>,
+    pub cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
+    pub spell_announcement: Option<SpellAnnouncement>,
+    pub cast_occurrence: Option<CastOccurrence>,
+    pub cast_spell_keywords: Vec<Keyword>,
+    pub cast_casualty_grant_sources: Vec<ObjectId>,
+    pub cast_face_committed: bool,
+}
+
+impl CastStamp {
+    pub fn of(object: &GameObject) -> Self {
+        Self {
+            cast_from_zone: object.cast_from_zone,
+            cast_controller: object.cast_controller,
+            cost_x_paid: object.cost_x_paid,
+            convoked_creatures: object.convoked_creatures.clone(),
+            kickers_paid: object.kickers_paid.clone(),
+            gift_recipient: object.gift_recipient,
+            chosen_modes: object.chosen_modes.clone(),
+            additional_cost_payments: object.additional_cost_payments.clone(),
+            additional_cost_payment_count: object.additional_cost_payment_count,
+            cast_timing_permission: object.cast_timing_permission,
+            cast_permission_enter_tapped: object.cast_permission_enter_tapped,
+            cast_variant_paid: object.cast_variant_paid,
+            phyrexian_life_paid: object.phyrexian_life_paid,
+            fused_split_spell: object.fused_split_spell,
+            mana_spent_to_cast: object.mana_spent_to_cast,
+            mana_spent_to_cast_amount: object.mana_spent_to_cast_amount,
+            colors_spent_to_cast: object.colors_spent_to_cast.clone(),
+            mana_spent_source_snapshots: object.mana_spent_source_snapshots.clone(),
+            cast_cost_paid_object: object.cast_cost_paid_object.clone(),
+            spell_announcement: object.spell_announcement,
+            cast_occurrence: object.cast_occurrence,
+            cast_spell_keywords: object.cast_spell_keywords.clone(),
+            cast_casualty_grant_sources: object.cast_casualty_grant_sources.clone(),
+            cast_face_committed: object.cast_face_committed,
+        }
+    }
+
+    pub(crate) fn install(self, object: &mut GameObject) {
+        let Self {
+            cast_from_zone,
+            cast_controller,
+            cost_x_paid,
+            convoked_creatures,
+            kickers_paid,
+            gift_recipient,
+            chosen_modes,
+            additional_cost_payments,
+            additional_cost_payment_count,
+            cast_timing_permission,
+            cast_permission_enter_tapped,
+            cast_variant_paid,
+            phyrexian_life_paid,
+            fused_split_spell,
+            mana_spent_to_cast,
+            mana_spent_to_cast_amount,
+            colors_spent_to_cast,
+            mana_spent_source_snapshots,
+            cast_cost_paid_object,
+            spell_announcement,
+            cast_occurrence,
+            cast_spell_keywords,
+            cast_casualty_grant_sources,
+            cast_face_committed,
+        } = self;
+        object.cast_from_zone = cast_from_zone;
+        object.cast_controller = cast_controller;
+        object.cost_x_paid = cost_x_paid;
+        object.convoked_creatures = convoked_creatures;
+        object.kickers_paid = kickers_paid;
+        object.gift_recipient = gift_recipient;
+        object.chosen_modes = chosen_modes;
+        object.additional_cost_payments = additional_cost_payments;
+        object.additional_cost_payment_count = additional_cost_payment_count;
+        object.cast_timing_permission = cast_timing_permission;
+        object.cast_permission_enter_tapped = cast_permission_enter_tapped;
+        object.cast_variant_paid = cast_variant_paid;
+        object.phyrexian_life_paid = phyrexian_life_paid;
+        object.fused_split_spell = fused_split_spell;
+        object.mana_spent_to_cast = mana_spent_to_cast;
+        object.mana_spent_to_cast_amount = mana_spent_to_cast_amount;
+        object.colors_spent_to_cast = colors_spent_to_cast;
+        object.mana_spent_source_snapshots = mana_spent_source_snapshots;
+        object.cast_cost_paid_object = cast_cost_paid_object;
+        object.spell_announcement = spell_announcement;
+        object.cast_occurrence = cast_occurrence;
+        object.cast_spell_keywords = cast_spell_keywords;
+        object.cast_casualty_grant_sources = cast_casualty_grant_sources;
+        object.cast_face_committed = cast_face_committed;
+    }
+}
+
+/// One provenance stamp on an object occurrence, as old and new values.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ObjectProvenanceEdit {
+    /// CR 603.6a: the ability whose resolution put the permanent onto the
+    /// battlefield. `new` is not an `Option`: only ability-driven entries are
+    /// stamped, on a field the entry reset already cleared.
+    EntrySource {
+        old: Option<ObjectId>,
+        new: ObjectId,
+    },
+    /// CR 601.2a–i: the fields the cast stamps on its spell.
+    Cast {
+        old: Box<CastStamp>,
+        new: Box<CastStamp>,
+    },
+    /// CR 305.1: the zone a land was played from.
+    PlayedFrom {
+        old: Option<Zone>,
+        new: Option<Zone>,
+    },
+    /// CR 701.9a: the turn a card was discarded.
+    Discarded { old: Option<u32>, new: Option<u32> },
+    /// CR 613.7m: the simultaneous battlefield entry a permanent took part in, named by the
+    /// lowest timestamp among its entrants.
+    EntryGroup { old: Option<u64>, new: Option<u64> },
+}
+
+impl ObjectProvenanceEdit {
+    pub fn changes_nothing(&self) -> bool {
+        match self {
+            Self::EntrySource { old, new } => *old == Some(*new),
+            Self::Cast { old, new } => old == new,
+            Self::PlayedFrom { old, new } => old == new,
+            Self::Discarded { old, new } => old == new,
+            Self::EntryGroup { old, new } => old == new,
+        }
+    }
+}
+
+/// One exact provenance stamp on an object occurrence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ObjectProvenanceWire")]
+pub struct ResolvedObjectProvenanceCommand {
     pub object: ObjectIncarnationRef,
-    pub expected_old_source: Option<ObjectId>,
-    pub resulting_source: ObjectId,
+    pub edit: ObjectProvenanceEdit,
     pub cause: RulesExecutionNodeRef,
 }
 
-/// Typed failure while applying one already-resolved entry-provenance stamp.
+/// The current shape, or the entry-source stamp saves wrote before the other
+/// stamps joined it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ObjectProvenanceWire {
+    Current {
+        object: ObjectIncarnationRef,
+        edit: ObjectProvenanceEdit,
+        cause: RulesExecutionNodeRef,
+    },
+    EntrySource {
+        object: ObjectIncarnationRef,
+        expected_old_source: Option<ObjectId>,
+        resulting_source: ObjectId,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl From<ObjectProvenanceWire> for ResolvedObjectProvenanceCommand {
+    fn from(wire: ObjectProvenanceWire) -> Self {
+        match wire {
+            ObjectProvenanceWire::Current {
+                object,
+                edit,
+                cause,
+            } => Self {
+                object,
+                edit,
+                cause,
+            },
+            ObjectProvenanceWire::EntrySource {
+                object,
+                expected_old_source,
+                resulting_source,
+                cause,
+            } => Self {
+                object,
+                edit: ObjectProvenanceEdit::EntrySource {
+                    old: expected_old_source,
+                    new: resulting_source,
+                },
+                cause,
+            },
+        }
+    }
+}
+
+/// Typed failure while applying one already-resolved provenance stamp.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolvedEntryProvenanceReplayInvariantError {
-    #[error("entry-provenance command references an unknown object {0:?}")]
+pub enum ResolvedObjectProvenanceReplayInvariantError {
+    #[error("object-provenance command references an unknown object {0:?}")]
     UnknownObject(ObjectId),
-    #[error("entry-provenance occurrence mismatch: expected {expected:?}, found {found:?}")]
+    #[error("object-provenance occurrence mismatch: expected {expected:?}, found {found:?}")]
     StaleObject {
         expected: ObjectIncarnationRef,
         found: ObjectIncarnationRef,
     },
-    #[error("entry-provenance precondition mismatch: expected {expected:?}, found {found:?}")]
-    SourcePreconditionMismatch {
-        expected: Option<ObjectId>,
-        found: Option<ObjectId>,
-    },
+    #[error("object-provenance precondition mismatch on {0:?}")]
+    PreconditionMismatch(ObjectIncarnationRef),
 }
 
 /// One exact CR 704.5d / CR 704.5e cease-to-exist removal.
@@ -940,6 +1303,54 @@ pub enum ResolvedTokenCreationReplayInvariantError {
     UnreplayableCopyModifications { object: ObjectId, count: usize },
 }
 
+/// CR 707.10 + CR 707.12 + CR 722.3c: one copy birth on the stack or in exile.
+/// The body is the copy as its writer built it; replay inserts it verbatim.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedCopyCreationCommand {
+    pub body: Box<GameObject>,
+    /// The `next_object_id` high-water after the copy's id was drawn.
+    pub resulting_next_object_id: u64,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved copy birth.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedCopyCreationReplayInvariantError {
+    #[error("copy-creation command would overwrite live object {0:?}")]
+    ObjectAlreadyExists(ObjectId),
+    #[error("copy-creation command references an unknown owner {0:?}")]
+    UnknownOwner(PlayerId),
+    #[error("copy-creation id {id:?} is not below its recorded high-water {high_water}")]
+    IdAboveHighWater { id: ObjectId, high_water: u64 },
+    #[error("copy-creation body is born in {0:?}, not on the stack or in exile")]
+    UnsupportedZone(Zone),
+}
+
+/// CR 401.4 + CR 701.22a: one arrangement of cards that stay in a library.
+/// CR 701.20d: `retired_reveals` are the occurrences the arrangement reordered;
+/// each one still revealed stops being revealed and becomes a new object.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedLibraryArrangementCommand {
+    pub player: PlayerId,
+    pub precondition_order: Vec<ObjectId>,
+    pub resulting_order: Vec<ObjectId>,
+    pub retired_reveals: Vec<ObjectIncarnationRef>,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved library arrangement.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedLibraryArrangementReplayInvariantError {
+    #[error("library arrangement references an unknown player {0:?}")]
+    UnknownPlayer(PlayerId),
+    #[error("library arrangement precondition order does not match the live library")]
+    OrderMismatch,
+    #[error("library arrangement resulting order is not a permutation of its precondition")]
+    NotAPermutation,
+    #[error("library arrangement retires a stale occurrence {0:?}")]
+    StaleReveal(ObjectIncarnationRef),
+}
+
 /// The audience that received one exact revealed-card fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedInformationAudience {
@@ -1031,6 +1442,59 @@ pub enum ResolvedTriggerLedgerEdit {
     MaxTimesPerTurn { expected_old: u32 },
     /// CR 603.2h: this player took this ability's indicated action this turn.
     IndicatedActionTaken { player: PlayerId },
+    /// CR 603.2c: these zone changes were collected by this batched trigger;
+    /// each key is `(recorded_turn_number, turn_zone_change_index)`.
+    BatchedZoneChanges {
+        turn_zone_change_keys: Vec<(u32, usize)>,
+    },
+}
+
+/// One coin-flip ledger fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedCoinFlipLedgerEdit {
+    /// CR 705.3: the flipper began their first set of coin flips this turn,
+    /// the set a "first time you flip one or more coins each turn" result reads.
+    SetBegun { flipper: PlayerId },
+    /// CR 705.2 + CR 608.2c: the result a gate reads during one resolution
+    /// changes from `expected_old` to `resulting`.
+    Result {
+        expected_old: Option<ResolutionCoinFlip>,
+        resulting: Option<ResolutionCoinFlip>,
+    },
+}
+
+/// The `LoopDecisionTally` axis one answered loop decision advances.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedLoopDecisionCounter {
+    Optional,
+    Decision,
+    TriggerOrder,
+    AnnouncedTarget,
+    ResolutionSet,
+    ReplacementOrder,
+}
+
+/// The key of one per-turn tally, as its `GameState` map keys it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResolvedTurnTally {
+    AbilityResolved {
+        source: ObjectId,
+        ability_index: usize,
+    },
+    ObjectTapped {
+        object: ObjectId,
+    },
+    CounterPlacement {
+        object: ObjectId,
+    },
+    /// CR 700.14: the mana this player spent on spells this turn.
+    ManaSpentOnSpells {
+        player: PlayerId,
+    },
+    /// CR 701.9a: the cards this player discarded this turn.
+    CardsDiscarded {
+        player: PlayerId,
+    },
 }
 
 /// A named once-per-turn permission slot consumed by a completed play or cast.
@@ -1062,7 +1526,7 @@ pub enum ResolvedLedgerEdit {
     SpellCast {
         player: PlayerId,
         record: SpellCastRecord,
-        expected_turn_count: u8,
+        expected_turn_count: u32,
         expected_game_count: u32,
         expected_turn_history_len: u32,
         expected_game_history_len: u32,
@@ -1120,6 +1584,100 @@ pub enum ResolvedLedgerEdit {
         expected_first_card_drawn_this_turn: Option<ObjectId>,
         resulting_first_card_drawn_this_turn: Option<ObjectId>,
     },
+    /// CR 104.4b: one answered loop decision; the tally is monotone, so its
+    /// prior value is the exact precondition.
+    LoopDecisionTallied {
+        counter: ResolvedLoopDecisionCounter,
+        expected_old: u64,
+    },
+    /// One increase of a per-turn tally by `by` from its prior value.
+    TurnTally {
+        tally: ResolvedTurnTally,
+        expected_old: u32,
+        #[serde(default = "one_u32")]
+        by: u32,
+    },
+    /// Append one player action to this turn's action history.
+    PlayerActionRecorded {
+        player: PlayerId,
+        action: PlayerActionKind,
+        expected_len: u32,
+    },
+    /// CR 120.1: append one damage record; while the incarnation that dealt it
+    /// is on the battlefield, its source joins `objects_that_dealt_damage` and
+    /// its kind joins that object's `dealt_damage_kinds` latch.
+    DamageDealt {
+        record: Box<DamageRecord>,
+        expected_len: u32,
+    },
+    /// CR 701.14a: this creature fought this turn.
+    CreatureFought { fighter: ObjectIncarnationRef },
+    /// CR 903.9a: the owner declined to put this commander, in a graveyard or
+    /// exile, into the command zone.
+    CommanderZoneReturnDeclined { commander: ObjectIncarnationRef },
+    /// CR 608.2c + CR 400.7j: one tracked set's row, the population a later
+    /// instruction of the same effect names, changes from `expected_old` to
+    /// `resulting`.
+    TrackedSet {
+        set: TrackedSetId,
+        expected_old: Box<TrackedSetRow>,
+        resulting: Box<TrackedSetRow>,
+    },
+    /// CR 705.2 + CR 705.3: one coin-flip fact.
+    CoinFlip { edit: ResolvedCoinFlipLedgerEdit },
+    /// CR 603.3b: one trigger-ordering template slot, keyed by owner and group, moved from
+    /// `expected_old` to `resulting` (`None` is an absent slot).
+    DecisionTemplateKey {
+        expected_old: Option<DecisionTemplate>,
+        resulting: Option<DecisionTemplate>,
+    },
+}
+
+/// One tracked set's entries in the four maps keyed by its id; `None` is an
+/// absent entry. Causes and origins are sorted by object id.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackedSetRow {
+    pub members: Option<Vec<ObjectId>>,
+    pub causes: Option<Vec<(ObjectId, ThisWayCause)>>,
+    pub origins: Option<Vec<(ObjectId, TrackedMemberOrigin)>>,
+    pub participants: Option<Vec<(PlayerId, ThisWayCause)>>,
+}
+
+impl ResolvedLedgerEdit {
+    /// The retention of this edit, decided by every reader of its kind.
+    pub fn retention(&self) -> JournalRetention {
+        match self {
+            // Read only by replay inside its action and by a take's measurement; the tallies
+            // themselves live on the state.
+            Self::TrackedSet { .. }
+            | Self::DecisionTemplateKey { .. }
+            | Self::LoopDecisionTallied { .. }
+            | Self::TurnTally { .. }
+            | Self::CoinFlip {
+                edit: ResolvedCoinFlipLedgerEdit::Result { .. },
+            } => JournalRetention::Action,
+            // CR 601.2i + CR 602.2b: a stack-entry finalize's load check names its earlier
+            // spell-cast or completed-cycle edit.
+            Self::SpellCast { .. }
+            | Self::CompletedCycle { .. }
+            | Self::AbilityActivated { .. }
+            | Self::CrimeCommitted { .. }
+            | Self::TriggerFired { .. }
+            | Self::OncePerTurnPermission { .. }
+            | Self::CardsDrawn { .. }
+            | Self::PlayerActionRecorded { .. }
+            | Self::DamageDealt { .. }
+            | Self::CreatureFought { .. }
+            | Self::CoinFlip {
+                edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
+            }
+            | Self::CommanderZoneReturnDeclined { .. } => JournalRetention::Turn,
+        }
+    }
+}
+
+fn one_u32() -> u32 {
+    1
 }
 
 /// One exact per-event ledger mutation with its causal node.
@@ -1141,6 +1699,25 @@ pub struct ResolvedLibraryShuffleCommand {
     pub resulting_order: Vec<ObjectId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub excluded: Vec<ObjectId>,
+    pub pre_word_pos: u128,
+    pub post_word_pos: u128,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// What one coin flip or die roll drew.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DrawnResult {
+    /// CR 705.1: the coin's actual result; a CR 705.3 indicated result replaces it downstream.
+    Coin(CoinFlipResult),
+    /// CR 706.2: a die's natural result.
+    Die { sides: u8, natural: u8 },
+}
+
+/// One coin flip or die roll with its consumed ChaCha20 stream span. Replay advances the
+/// generator through the span and never samples it again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRandomDrawCommand {
+    pub drawn: DrawnResult,
     pub pre_word_pos: u128,
     pub post_word_pos: u128,
     pub cause: RulesExecutionNodeRef,
@@ -1271,6 +1848,85 @@ pub enum ResolvedZoneChangeReplayInvariantError {
     },
     #[error("zone-change installed incarnation mismatch: expected {expected}, found {found}")]
     ResultingIncarnationMismatch { expected: u64, found: u64 },
+    #[error("zone-change names a library position for a move into {0:?}")]
+    PositionedNonLibraryDestination(Zone),
+}
+
+/// One row rewrite: the row at `index` changes from `expected_old` to `resulting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedRowRewrite<T> {
+    pub index: usize,
+    pub expected_old: T,
+    pub resulting: T,
+}
+
+/// One zone-ledger edit for an object that is not moving, each reading its
+/// precondition from the frame it lands on and raising no event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedZoneRecordEdit {
+    /// CR 400.7: append a zone-change row, and the battlefield-entry row of an
+    /// entry, exactly as supplied.
+    Append {
+        record: Box<ZoneChangeRecord>,
+        battlefield_entry: Option<Box<BattlefieldEntryRecord>>,
+        expected_index: usize,
+    },
+    /// CR 701.21a: append one sacrificed-permanent row; an artifact's row also
+    /// records that `player` sacrificed an artifact this turn.
+    Sacrificed {
+        record: Box<ZoneChangeRecord>,
+        player: PlayerId,
+        expected_len: u32,
+    },
+    /// CR 603.10: settle the observation of the unobserved battlefield entry
+    /// at zone-change `position`.
+    ObservationSettled {
+        position: usize,
+        observation: Box<TriggerSourceContext>,
+    },
+    /// CR 400.7: the occurrence becomes `step` incarnations newer in place.
+    IncarnationAdvanced {
+        object: ObjectIncarnationRef,
+        step: u64,
+    },
+    /// Rewrite a recorded zone-change row, battlefield-entry row, or both.
+    Rewrite {
+        zone_change: Option<Box<ResolvedRowRewrite<ZoneChangeRecord>>>,
+        battlefield_entry: Option<Box<ResolvedRowRewrite<BattlefieldEntryRecord>>>,
+    },
+}
+
+/// One exact zone-ledger edit with its causal node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedZoneRecordCommand {
+    pub edit: ResolvedZoneRecordEdit,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved zone-ledger edit.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedZoneRecordReplayInvariantError {
+    #[error("zone-record append index mismatch: expected {expected}, found {found}")]
+    IndexMismatch { expected: usize, found: usize },
+    #[error("zone-record recorded-turn mismatch: expected {expected}, found {found}")]
+    RecordedTurnMismatch { expected: u32, found: u32 },
+    #[error("zone-record sacrificed length mismatch: expected {expected}, found {found}")]
+    LengthMismatch { expected: u32, found: u32 },
+    #[error("zone-record names no battlefield-entry row at {0}")]
+    NotAnEntryRow(usize),
+    #[error("zone-record entry row {0} is already observed")]
+    AlreadyObserved(usize),
+    #[error("zone-record references an unknown object {0:?}")]
+    UnknownObject(ObjectId),
+    #[error("zone-record occurrence mismatch: expected {expected:?}, found {found:?}")]
+    StaleObject {
+        expected: ObjectIncarnationRef,
+        found: ObjectIncarnationRef,
+    },
+    #[error("zone-record incarnation step overflows")]
+    IncarnationOverflow,
+    #[error("zone-record rewrite precondition mismatch at row {0}")]
+    RowMismatch(usize),
 }
 
 /// One bounded structural transition of the resolution-frame stack.
@@ -1312,6 +1968,48 @@ pub struct ResolvedFrameTransitionCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// One whole-value rewrite of the current prompt or of a resolution's continuation state.
+// clippy::large_enum_variant: the journal stores this behind its command's `Arc`, and boxing the
+// prompts would add two allocations to the commonest entry.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolvedPromptTransition {
+    /// The current prompt changes from `expected_old` to `resulting`.
+    Prompt {
+        expected_old: WaitingFor,
+        resulting: WaitingFor,
+    },
+    /// `answer` was submitted at `prompt`; writes nothing.
+    Answer {
+        prompt: WaitingFor,
+        answer: GameAction,
+    },
+    /// CR 608.2c: "that much", `(last_effect_amount, last_effect_excess_amount)`.
+    EffectAmounts {
+        expected_old: (Option<i32>, Option<i32>),
+        resulting: (Option<i32>, Option<i32>),
+    },
+    /// CR 608.2c: "this way", `player_actions_this_way`, sorted.
+    PlayerActionsThisWay {
+        expected_old: Vec<(PlayerId, PlayerActionKind)>,
+        resulting: Vec<(PlayerId, PlayerActionKind)>,
+    },
+    /// CR 500.8: `extra_phase_resume`.
+    ExtraPhaseResume {
+        expected_old: Vec<InsertedPhaseResume>,
+        resulting: Vec<InsertedPhaseResume>,
+    },
+    /// CR 608.2c: a new top-level resolution clears a prior resolution's "that much" and "this way".
+    TopLevelResolutionBegins,
+}
+
+/// One exact prompt transition under its causal rules-execution node.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedPromptTransitionCommand {
+    pub transition: ResolvedPromptTransition,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// Exact trigger occurrences collected at one logical trigger/LKI boundary.
 ///
 /// CR 603.2 + CR 603.3b: collected trigger contexts retain their already
@@ -1327,6 +2025,126 @@ pub enum ResolvedTriggerCollection {
     ConsumeBeforePriority {
         occurrences: Vec<ConsumedTriggerEventOccurrence>,
     },
+    /// CR 603.3: queued or delayed triggers leave their queue at exact positions.
+    Withdraw(TriggerQueueWithdrawal),
+    /// CR 603.3b: in-place stamps on queued contexts, each at its queue index.
+    Rewrite(Vec<ResolvedRowRewrite<PendingTriggerContext>>),
+    /// CR 400.7 + CR 608.2h: the last known information of one departing incarnation.
+    CaptureLki {
+        object: ObjectIncarnationRef,
+        lki: Box<LKISnapshot>,
+        copiable: Option<Box<CopiableValues>>,
+        #[serde(default)]
+        scope: crate::game::zones::ExitLkiScope,
+    },
+    /// CR 607.2a + CR 400.7: one source's linked-exile last known information changes.
+    LinkedExile {
+        source: ObjectId,
+        expected_old: Vec<LinkedExileLki>,
+        resulting: Vec<LinkedExileLki>,
+    },
+    /// CR 608.2c + CR 603.6a: an instruction completed at zone-ledger length `position`.
+    BoundaryMark { position: usize },
+    /// CR 603.3b: a drain holds the queued contexts from `from` on until its matching `Release`.
+    Hold { from: usize, order: StageOrder },
+    /// CR 603.3b: the drain's unplaced held contexts rejoin the queue's tail, in order.
+    Release,
+}
+
+/// CR 603.3b: how a held stage's placement order was taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageOrder {
+    /// Each controller's group was one ability or order-independent; a paused rest keeps it.
+    Settled,
+    /// A controller's order was chosen or taken from a saved order; a later drain derives it.
+    Chosen,
+}
+
+/// Elements removed from one ordered queue: strictly increasing `positions`, each holding the
+/// matching element of `removed` before the removal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PositionalWithdrawal<T> {
+    pub positions: Vec<usize>,
+    pub removed: Vec<T>,
+}
+
+impl<T: PositionEq> PositionalWithdrawal<T> {
+    /// Removes the recorded elements from `queue` after checking every position holds its
+    /// element, so a refused withdrawal leaves the queue unchanged.
+    pub(crate) fn apply_to(&self, queue: &mut Vec<T>) -> Result<(), ResolvedRowEditInvariantError> {
+        self.check(queue, &[])?;
+        self.remove_checked(queue, &mut Vec::new());
+        Ok(())
+    }
+
+    /// Checks the positions, which index `front` followed by `back`, are strictly increasing and
+    /// one per element before reading either, then that every position holds its element.
+    pub(crate) fn check(
+        &self,
+        front: &[T],
+        back: &[T],
+    ) -> Result<(), ResolvedRowEditInvariantError> {
+        if self.positions.len() != self.removed.len()
+            || self.positions.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(ResolvedRowEditInvariantError::MalformedWithdrawal);
+        }
+        let at = |position: usize| match position.checked_sub(front.len()) {
+            None => front.get(position),
+            Some(offset) => back.get(offset),
+        };
+        if let Some((&position, _)) =
+            self.positions
+                .iter()
+                .zip(&self.removed)
+                .find(|(&position, element)| {
+                    !at(position).is_some_and(|queued| position_eq(queued, *element))
+                })
+        {
+            return Err(ResolvedRowEditInvariantError::WithdrawMismatch { position });
+        }
+        Ok(())
+    }
+
+    /// Removes the recorded positions from `front` followed by `back`; `check` passed on both.
+    pub(crate) fn remove_checked(&self, front: &mut Vec<T>, back: &mut Vec<T>) {
+        let split = front.len();
+        let in_back = self.positions.partition_point(|&position| position < split);
+        for &position in self.positions[in_back..].iter().rev() {
+            back.remove(position - split);
+        }
+        for &position in self.positions[..in_back].iter().rev() {
+            front.remove(position);
+        }
+    }
+}
+
+/// Applies `rewrites` to `rows` after checking every row holds its `expected_old`, so a refused
+/// rewrite leaves the rows unchanged.
+pub(crate) fn apply_row_rewrites<T: PositionEq + Clone>(
+    rows: &mut [T],
+    rewrites: &[ResolvedRowRewrite<T>],
+) -> Result<(), ResolvedRowEditInvariantError> {
+    if let Some(rewrite) = rewrites.iter().find(|rewrite| {
+        !rows
+            .get(rewrite.index)
+            .is_some_and(|row| position_eq(row, &rewrite.expected_old))
+    }) {
+        return Err(ResolvedRowEditInvariantError::RewriteMismatch {
+            index: rewrite.index,
+        });
+    }
+    for rewrite in rewrites {
+        rows[rewrite.index] = rewrite.resulting.clone();
+    }
+    Ok(())
+}
+
+/// Which trigger queue a withdrawal leaves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TriggerQueueWithdrawal {
+    Deferred(PositionalWithdrawal<PendingTriggerContext>),
+    Delayed(PositionalWithdrawal<DelayedTrigger>),
 }
 
 /// One exact trigger/LKI collection append under its causal rules-execution node.
@@ -1624,6 +2442,39 @@ pub enum ResolvedStackEntryFinalizeReplayInvariantError {
     MissingResultPaidFacts(ObjectId),
 }
 
+/// One exact in-place edit of a stack entry between its push and its removal
+/// (CR 405.2: the entry keeps its position).
+///
+/// Recorded by `stack::edit_stack_entry`, the single authority for every such
+/// edit (trigger targets, an X rewrite, a copy's or a retargeted spell's new
+/// targets). Replay replaces the entry whole, so a replayed removal sees the
+/// entry the original execution removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedStackEntryEditCommand {
+    /// The edited entry's own id.
+    pub object: ObjectId,
+    /// Zero-based index of the entry (CR 405.2), recorded rather than re-found.
+    pub entry_position: usize,
+    pub expected_old: Box<StackEntry>,
+    pub resulting: Box<StackEntry>,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// Typed failure while applying one already-resolved stack-entry edit.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedStackEntryEditReplayInvariantError {
+    #[error("stack-entry edit targets position {position}, but the stack holds {depth}")]
+    PositionOutOfRange { position: usize, depth: usize },
+    #[error("stack-entry edit targets {expected:?} at position {position}, found {found:?}")]
+    EntryIdentityMismatch {
+        position: usize,
+        expected: ObjectId,
+        found: ObjectId,
+    },
+    #[error("stack-entry edit expected a different pre-edit entry at position {0}")]
+    ExpectedOldMismatch(usize),
+}
+
 /// One exact CR 603.3d removal of an uncommitted triggered ability.
 ///
 /// The "push first, choose second" invariant puts a triggered ability on the
@@ -1742,14 +2593,15 @@ pub enum ResolvedStackRemovalReplayInvariantError {
 
 /// Semantic command payload currently carried by a resolved-rules journal entry.
 ///
-/// Additional command families are intentionally added by their owning P2
-/// authority rather than by a central replay dispatcher.
+/// Each family applies through its owner's `apply_resolved_*`, routed by
+/// [`crate::game::period_batch::apply_command`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ResolvedRulesCommand {
     ManaInsert(ResolvedManaInsertCommand),
     ManaSpend(ResolvedManaSpendCommand),
     PlayerEdit(ResolvedPlayerEditCommand),
-    ObjectStatus(ResolvedObjectStatusCommand),
+    #[serde(alias = "ObjectStatus")]
+    ObjectEdit(ResolvedObjectEditCommand),
     ObjectCounter(ResolvedObjectCounterCommand),
     ObjectTransform(ResolvedObjectTransformCommand),
     Attachment(ResolvedAttachmentCommand),
@@ -1758,27 +2610,36 @@ pub enum ResolvedRulesCommand {
     ContinuousEffect(Box<ResolvedContinuousEffectEdit>),
     CombatMembership(ResolvedCombatMembershipCommand),
     ControllerOverride(ResolvedControllerOverrideCommand),
-    EntryProvenance(ResolvedEntryProvenanceCommand),
+    #[serde(alias = "EntryProvenance")]
+    ObjectProvenance(ResolvedObjectProvenanceCommand),
     ObjectCease(ResolvedObjectCeaseCommand),
     PlayerLeave(ResolvedPlayerLeaveCommand),
     TokenCreation(Box<ResolvedTokenCreationCommand>),
     Information(ResolvedInformationCommand),
     LedgerEdit(ResolvedLedgerEditCommand),
     LibraryShuffle(ResolvedLibraryShuffleCommand),
+    RandomDraw(ResolvedRandomDrawCommand),
     ZoneChange(Box<ResolvedZoneChangeCommand>),
     FrameTransition(Box<ResolvedFrameTransitionCommand>),
+    PromptTransition(Arc<ResolvedPromptTransitionCommand>),
     TriggerCollection(ResolvedTriggerCollectionCommand),
     StackPush(Box<ResolvedStackPushCommand>),
     StackEntryFinalize(Box<ResolvedStackEntryFinalizeCommand>),
     UncommittedTriggerRemoval(Box<ResolvedUncommittedTriggerRemovalCommand>),
     StackRemoval(Box<ResolvedStackRemovalCommand>),
+    StackEntryEdit(Box<ResolvedStackEntryEditCommand>),
+    ZoneRecord(Box<ResolvedZoneRecordCommand>),
+    ManaPoolEdit(ResolvedManaPoolEditCommand),
+    CopyCreation(Box<ResolvedCopyCreationCommand>),
+    LibraryArrangement(ResolvedLibraryArrangementCommand),
 }
 
 /// How long a journal entry is read after the action that recorded it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JournalRetention {
-    /// Read only inside the recording action, by the cast-scoped `entries_since`
-    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1).
+    /// Read only inside the recording action: by the cast-scoped `entries_since`
+    /// classifications a live `SpellCastReversal` anchors (CR 601.2 + CR 733.1), and by a
+    /// take's repetition measurement and replay.
     Action,
     /// Read after the recording action: by a keyed journal index, by the load validator's
     /// cross-checks, by a reader at the action boundary, or by a restore migration.
@@ -1800,46 +2661,81 @@ impl ResolvedRulesCommand {
             // CR 701.20a: `remember_public_reveals` reads the controller reveals since the action's
             // start at the action boundary, after a shortcut's repetitions have committed.
             Self::Information(_) => JournalRetention::Turn,
-            // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
-            Self::LedgerEdit(_) => JournalRetention::Turn,
+            Self::LedgerEdit(command) => command.edit.retention(),
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
             Self::CombatMembership(_) => JournalRetention::Turn,
-            // Read only by the cast-scoped classifications. A zone change a player's leave
+            // Read only inside the recording action. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
             Self::PlayerEdit(_)
-            | Self::ObjectStatus(_)
+            | Self::ObjectEdit(_)
             | Self::ObjectCounter(_)
             | Self::ObjectTransform(_)
             | Self::Attachment(_)
             | Self::ContinuousEffect(_)
             | Self::ControllerOverride(_)
-            | Self::EntryProvenance(_)
+            | Self::ObjectProvenance(_)
             | Self::ObjectCease(_)
             | Self::TokenCreation(_)
             | Self::LibraryShuffle(_)
+            | Self::RandomDraw(_)
             | Self::ZoneChange(_)
             | Self::FrameTransition(_)
+            | Self::PromptTransition(_)
             | Self::TriggerCollection(_)
             | Self::StackPush(_)
             | Self::StackEntryFinalize(_)
             | Self::UncommittedTriggerRemoval(_)
-            | Self::StackRemoval(_) => JournalRetention::Action,
+            | Self::StackRemoval(_)
+            | Self::StackEntryEdit(_)
+            | Self::ZoneRecord(_)
+            | Self::ManaPoolEdit(_)
+            | Self::CopyCreation(_)
+            | Self::LibraryArrangement(_) => JournalRetention::Action,
         }
     }
 }
 
-/// An append-only trigger collection command has no replay-time precondition.
-///
-/// The uninhabited type keeps the uniform resolved-command applier signature
-/// without inventing a failure mode for a pure `Vec::extend` operation.
+/// Typed failure while applying an already-resolved trigger/LKI collection command.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ResolvedTriggerCollectionReplayInvariantError {}
+pub enum ResolvedTriggerCollectionReplayInvariantError {
+    #[error("trigger withdrawal positions are not strictly increasing or not one per element")]
+    MalformedWithdrawal,
+    #[error("trigger withdrawal precondition mismatch at queue position {position}")]
+    WithdrawMismatch { position: usize },
+    #[error("queued trigger rewrite precondition mismatch at queue index {index}")]
+    RewriteMismatch { index: usize },
+    #[error("linked-exile last known information precondition mismatch for {object:?}")]
+    LinkedExileMismatch { object: ObjectId },
+    #[error("instruction boundary mark {position} is past the zone ledger's length {ledger_len}")]
+    MarkBeyondLedger { position: usize, ledger_len: usize },
+    #[error("instruction boundary mark {position} is not past the last mark {last}")]
+    MarkNotAfterLast { position: usize, last: usize },
+    #[error("trigger hold from {from} is past a queue of {queued}")]
+    HoldPastQueue { from: usize, queued: usize },
+    #[error("trigger release with no held stage")]
+    ReleaseWithoutHold,
+}
 
 /// Typed failure while applying an already-resolved frame transition.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ResolvedFrameTransitionReplayInvariantError {
     #[error(transparent)]
     Stack(#[from] ResolutionStackError),
+}
+
+/// Typed failure while applying an already-resolved prompt transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedPromptTransitionReplayInvariantError {
+    #[error("prompt transition precondition mismatch: the current prompt differs")]
+    PromptMismatch,
+    #[error("prompt answer precondition mismatch: the current prompt differs")]
+    AnswerPromptMismatch,
+    #[error("effect amounts precondition mismatch")]
+    EffectAmountsMismatch,
+    #[error("player actions this way precondition mismatch")]
+    PlayerActionsThisWayMismatch,
+    #[error("extra phase resume precondition mismatch")]
+    ExtraPhaseResumeMismatch,
 }
 
 /// Typed failure while advancing the canonical ChaCha20 entropy high-water mark.
@@ -1955,6 +2851,21 @@ impl From<ResolvedRngReplayInvariantError> for ResolvedLibraryShuffleReplayInvar
     }
 }
 
+/// Typed failure while applying an already-resolved coin flip or die roll.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolvedRandomDrawReplayInvariantError {
+    #[error("resolved random draw regresses entropy from {pre} to {post}")]
+    EntropyReceiptRegression { pre: u128, post: u128 },
+    #[error("resolved random draw consumes no entropy at {position}")]
+    EmptyEntropySpan { position: u128 },
+    #[error("resolved die roll natural {natural} is outside 1..={sides}")]
+    DieResultOutOfRange { sides: u8, natural: u8 },
+    #[error("resolved random draw expected ChaCha20 position {expected}, found {found}")]
+    RngCursorPositionPreconditionMismatch { expected: u128, found: u128 },
+    #[error(transparent)]
+    Rng(#[from] ResolvedRngReplayInvariantError),
+}
+
 /// Typed failure while applying an already-resolved mana command to a replay state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedManaReplayInvariantError {
@@ -2027,9 +2938,9 @@ impl std::fmt::Display for ResolvedPlayerEditReplayInvariantError {
 
 impl std::error::Error for ResolvedPlayerEditReplayInvariantError {}
 
-/// Typed failure while applying an already-resolved object-status command.
+/// Typed failure while applying an already-resolved object-edit command.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResolvedObjectStatusReplayInvariantError {
+pub enum ResolvedObjectEditReplayInvariantError {
     UnknownObject(super::identifiers::ObjectId),
     MissingObject(ObjectIncarnationRef),
     StaleObject {
@@ -2041,24 +2952,28 @@ pub enum ResolvedObjectStatusReplayInvariantError {
         expected: bool,
         found: bool,
     },
+    MarkedDamagePreconditionMismatch {
+        expected: u32,
+        found: u32,
+    },
 }
 
-impl std::fmt::Display for ResolvedObjectStatusReplayInvariantError {
+impl std::fmt::Display for ResolvedObjectEditReplayInvariantError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownObject(object) => {
                 write!(
                     f,
-                    "resolved object-status command cannot find object {}",
+                    "resolved object-edit command cannot find object {}",
                     object.0
                 )
             }
             Self::MissingObject(object) => {
-                write!(f, "resolved object-status command cannot find {object:?}")
+                write!(f, "resolved object-edit command cannot find {object:?}")
             }
             Self::StaleObject { expected, found } => write!(
                 f,
-                "resolved object-status command expected {expected:?}, found {found:?}"
+                "resolved object-edit command expected {expected:?}, found {found:?}"
             ),
             Self::StatusPreconditionMismatch {
                 status,
@@ -2068,11 +2983,15 @@ impl std::fmt::Display for ResolvedObjectStatusReplayInvariantError {
                 f,
                 "resolved {status:?} command expected status {expected}, found {found}"
             ),
+            Self::MarkedDamagePreconditionMismatch { expected, found } => write!(
+                f,
+                "resolved marked-damage command expected {expected} damage, found {found}"
+            ),
         }
     }
 }
 
-impl std::error::Error for ResolvedObjectStatusReplayInvariantError {}
+impl std::error::Error for ResolvedObjectEditReplayInvariantError {}
 
 /// Typed failure while applying an already-resolved object-counter command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2203,6 +3122,29 @@ pub enum ResolvedLedgerEditReplayInvariantError {
     },
     PermissionAlreadyConsumed(ResolvedOncePerTurnPermission),
     CounterOverflow,
+    LoopDecisionTallyMismatch {
+        counter: ResolvedLoopDecisionCounter,
+        expected: u64,
+        found: u64,
+    },
+    TurnTallyMismatch {
+        tally: ResolvedTurnTally,
+        expected: u32,
+        found: u32,
+    },
+    AppendLengthMismatch {
+        expected: u32,
+        found: u32,
+    },
+    CreatureAlreadyFought(ObjectIncarnationRef),
+    CommanderReturnNotDeclinable(ObjectIncarnationRef),
+    TrackedSetRowMismatch(TrackedSetId),
+    DecisionTemplatePreconditionMismatch,
+    CoinFlipperAlreadyRecorded(PlayerId),
+    ResolutionCoinFlipMismatch {
+        expected: Option<ResolutionCoinFlip>,
+        found: Option<ResolutionCoinFlip>,
+    },
 }
 
 impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
@@ -2252,6 +3194,50 @@ impl std::fmt::Display for ResolvedLedgerEditReplayInvariantError {
                 write!(f, "resolved {permission:?} permission was already consumed")
             }
             Self::CounterOverflow => write!(f, "resolved ledger command overflows a counter"),
+            Self::LoopDecisionTallyMismatch {
+                counter,
+                expected,
+                found,
+            } => write!(
+                f,
+                "resolved loop-decision tally {counter:?} expected {expected}, found {found}"
+            ),
+            Self::TurnTallyMismatch {
+                tally,
+                expected,
+                found,
+            } => write!(
+                f,
+                "resolved turn tally {tally:?} expected {expected}, found {found}"
+            ),
+            Self::AppendLengthMismatch { expected, found } => write!(
+                f,
+                "resolved ledger append expected history length {expected}, found {found}"
+            ),
+            Self::CreatureAlreadyFought(fighter) => {
+                write!(f, "resolved fight repeats a recorded fighter: {fighter:?}")
+            }
+            Self::CommanderReturnNotDeclinable(commander) => write!(
+                f,
+                "resolved decline names a commander not awaiting a return: {commander:?}"
+            ),
+            Self::TrackedSetRowMismatch(set) => write!(
+                f,
+                "resolved tracked-set rewrite does not match set {}'s row",
+                set.0
+            ),
+            Self::DecisionTemplatePreconditionMismatch => {
+                f.write_str("resolved decision-template edit does not match its slot")
+            }
+            Self::CoinFlipperAlreadyRecorded(player) => write!(
+                f,
+                "resolved coin-flip set repeats a recorded flipper {}",
+                player.0
+            ),
+            Self::ResolutionCoinFlipMismatch { expected, found } => write!(
+                f,
+                "resolved coin-flip result expected {expected:?}, found {found:?}"
+            ),
         }
     }
 }
@@ -2304,7 +3290,7 @@ pub struct SettlementNode {
 #[cfg(feature = "test-support")]
 impl Clone for SettlementNode {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             ordinal,
             identity,
@@ -2345,7 +3331,7 @@ pub struct ResolvedCommandJournalEntry {
 #[cfg(feature = "test-support")]
 impl Clone for ResolvedCommandJournalEntry {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             ordinal,
             node,
@@ -2388,7 +3374,7 @@ pub struct ProducedManaUnit {
 #[cfg(feature = "test-support")]
 impl Clone for ProducedManaUnit {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self { unit, producer } = self;
         Self {
             unit: unit.clone(),
@@ -2420,7 +3406,7 @@ pub struct SpentManaUnit {
 #[cfg(feature = "test-support")]
 impl Clone for SpentManaUnit {
     fn clone(&self) -> Self {
-        crate::game::perf_counters::record_history_entry_copied();
+        crate::game::perf_counters::record_history_entry_copied(self);
         let Self {
             unit,
             producer,
@@ -2481,15 +3467,46 @@ impl std::fmt::Display for ResolvedRulesJournalError {
 impl std::error::Error for ResolvedRulesJournalError {}
 
 /// Persistent resolved rules journal.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ResolvedRulesJournal {
     next_command_ordinal: u64,
     next_settlement_node_ordinal: u64,
-    entries: im::Vector<ResolvedCommandJournalEntry>,
+    entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     nodes: im::Vector<SettlementNode>,
     produced_mana: im::Vector<ProducedManaUnit>,
     spent_mana: im::Vector<SpentManaUnit>,
+    /// The command ordinal at each layer settlement the performed path ran between commands.
+    settles: im::Vector<ResolvedCommandOrdinal>,
     index: JournalIndex,
+}
+
+// An entry's `==` is reflexive, so an entry shared by pointer is equal without a walk; the entry
+// type is not `Eq`, so neither `Arc` nor `im::Vector` takes that shortcut.
+impl PartialEq for ResolvedRulesJournal {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            next_command_ordinal,
+            next_settlement_node_ordinal,
+            entries,
+            nodes,
+            produced_mana,
+            spent_mana,
+            settles,
+            index,
+        } = self;
+        *next_command_ordinal == other.next_command_ordinal
+            && *next_settlement_node_ordinal == other.next_settlement_node_ordinal
+            && entries.len() == other.entries.len()
+            && entries
+                .iter()
+                .zip(&other.entries)
+                .all(|(entry, other)| Arc::ptr_eq(entry, other) || entry == other)
+            && *nodes == other.nodes
+            && *produced_mana == other.produced_mana
+            && *spent_mana == other.spent_mana
+            && *settles == other.settles
+            && *index == other.index
+    }
 }
 
 /// Where each keyed record sits in the journal's vectors. A function of those vectors, kept by the
@@ -2534,9 +3551,12 @@ impl JournalIndex {
     fn forget_delayed_installs_from(
         &mut self,
         start: usize,
-        entries: &im::Vector<ResolvedCommandJournalEntry>,
+        entries: &im::Vector<Arc<ResolvedCommandJournalEntry>>,
     ) {
-        for origin in entries.iter().filter_map(delayed_install_origin) {
+        for origin in entries
+            .iter()
+            .filter_map(|entry| delayed_install_origin(entry))
+        {
             forget_positions_from(&mut self.delayed_by_token, origin.token, start);
             forget_positions_from(&mut self.delayed_by_instance, origin.instance, start);
         }
@@ -2598,13 +3618,15 @@ struct ResolvedRulesJournalWire {
     next_command_ordinal: u64,
     next_settlement_node_ordinal: u64,
     #[serde(default)]
-    entries: im::Vector<ResolvedCommandJournalEntry>,
+    entries: im::Vector<Arc<ResolvedCommandJournalEntry>>,
     #[serde(default)]
     nodes: im::Vector<SettlementNode>,
     #[serde(default)]
     produced_mana: im::Vector<ProducedManaUnit>,
     #[serde(default)]
     spent_mana: im::Vector<SpentManaUnit>,
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    settles: im::Vector<ResolvedCommandOrdinal>,
 }
 
 impl Serialize for ResolvedRulesJournal {
@@ -2619,6 +3641,7 @@ impl Serialize for ResolvedRulesJournal {
             nodes: self.nodes.clone(),
             produced_mana: self.produced_mana.clone(),
             spent_mana: self.spent_mana.clone(),
+            settles: self.settles.clone(),
         }
         .serialize(serializer)
     }
@@ -2637,6 +3660,7 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
             nodes: wire.nodes,
             produced_mana: wire.produced_mana,
             spent_mana: wire.spent_mana,
+            settles: wire.settles,
             index: JournalIndex::default(),
         };
         journal.rebuild_index();
@@ -2648,7 +3672,49 @@ impl<'de> Deserialize<'de> for ResolvedRulesJournal {
 }
 
 impl ResolvedRulesJournal {
-    pub fn entries(&self) -> &im::Vector<ResolvedCommandJournalEntry> {
+    /// CR 601.2 + CR 733.1: keeps, in a serialized journal, only the records below its
+    /// allocators, so a rewound cast drops what was recorded after the point it returns to.
+    pub(crate) fn retain_allocated_serialized(
+        value: &mut serde_json::Value,
+    ) -> Result<(), serde_json::Error> {
+        let mut wire = ResolvedRulesJournalWire::deserialize(value.take())?;
+        let next = ResolvedCommandOrdinal(wire.next_command_ordinal);
+        let next_node = SettlementNodeOrdinal(wire.next_settlement_node_ordinal);
+        wire.entries.retain(|entry| entry.ordinal < next);
+        wire.nodes.retain(|node| node.ordinal < next_node);
+        for node in wire.nodes.iter_mut() {
+            node.journal_ordinals.retain(|ordinal| *ordinal < next);
+        }
+        wire.settles.retain(|settle| *settle <= next);
+        *value = serde_json::to_value(wire)?;
+        Ok(())
+    }
+
+    /// True when `other` holds every serialized part of this journal in the
+    /// same storage. An empty vector holds no storage to compare and
+    /// serializes identically.
+    pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
+        fn same<A: Clone>(this: &im::Vector<A>, other: &im::Vector<A>) -> bool {
+            this.ptr_eq(other) || (this.is_empty() && other.is_empty())
+        }
+        self.next_command_ordinal == other.next_command_ordinal
+            && self.next_settlement_node_ordinal == other.next_settlement_node_ordinal
+            // An inline `im::Vector` is never `ptr_eq` to a copy, so the entries are compared by
+            // pointer.
+            && self.entries.len() == other.entries.len()
+            && (same(&self.entries, &other.entries)
+                || self
+                    .entries
+                    .iter()
+                    .zip(&other.entries)
+                    .all(|(entry, other)| Arc::ptr_eq(entry, other)))
+            && same(&self.nodes, &other.nodes)
+            && same(&self.produced_mana, &other.produced_mana)
+            && same(&self.spent_mana, &other.spent_mana)
+            && same(&self.settles, &other.settles)
+    }
+
+    pub fn entries(&self) -> &im::Vector<Arc<ResolvedCommandJournalEntry>> {
         &self.entries
     }
 
@@ -2664,9 +3730,21 @@ impl ResolvedRulesJournal {
         &self.spent_mana
     }
 
+    pub fn settles(&self) -> &im::Vector<ResolvedCommandOrdinal> {
+        &self.settles
+    }
+
+    /// CR 613.1: records that derived characteristics were settled before the next command.
+    pub fn record_settle(&mut self) {
+        let next = self.next_command_ordinal();
+        if self.settles.last() != Some(&next) {
+            self.settles.push_back(next);
+        }
+    }
+
     /// The entries from `start` on; empty when `start` is past the end, as it is once a turn
     /// boundary has truncated the journal under a caller's earlier length.
-    pub fn entries_since(&self, start: usize) -> im::Vector<ResolvedCommandJournalEntry> {
+    pub fn entries_since(&self, start: usize) -> im::Vector<Arc<ResolvedCommandJournalEntry>> {
         self.entries.skip(start.min(self.entries.len()))
     }
 
@@ -2746,11 +3824,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = RulesExecutionNodeRef::Proposal(command);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -2782,11 +3861,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = RulesExecutionNodeRef::PlayerLeave(command);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -2979,12 +4059,12 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::PlayerEdit(command))
     }
 
-    /// Records one exact object-status transition under its causal node.
-    pub fn record_object_status(
+    /// Records one exact in-place object edit under its causal node.
+    pub fn record_object_edit(
         &mut self,
-        command: ResolvedObjectStatusCommand,
+        command: ResolvedObjectEditCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.append_command(command.cause, ResolvedRulesCommand::ObjectStatus(command))
+        self.append_command(command.cause, ResolvedRulesCommand::ObjectEdit(command))
     }
 
     /// Records one final object-counter delivery under its causal node.
@@ -3017,6 +4097,14 @@ impl ResolvedRulesJournal {
         command: ResolvedLibraryShuffleCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
         self.append_command(command.cause, ResolvedRulesCommand::LibraryShuffle(command))
+    }
+
+    /// Records one coin flip or die roll plus its already-consumed entropy span.
+    pub fn record_random_draw(
+        &mut self,
+        command: ResolvedRandomDrawCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::RandomDraw(command))
     }
 
     /// Records one exact zone-container transition under its causal node.
@@ -3060,28 +4148,14 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// Records one exact CR 611.2a continuous-effect install under its causal node.
-    pub fn record_continuous_effect_install(
+    /// Records one exact continuous-effect-family edit under its causal node.
+    pub fn record_continuous_effect_edit(
         &mut self,
-        command: ResolvedContinuousEffectCommand,
+        edit: ResolvedContinuousEffectEdit,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
         self.append_command(
-            command.cause,
-            ResolvedRulesCommand::ContinuousEffect(Box::new(
-                ResolvedContinuousEffectEdit::Install(command),
-            )),
-        )
-    }
-    /// Records one exact settled CR 611.2b retirement under its causal node.
-    pub fn record_continuous_effect_retirement(
-        &mut self,
-        command: ResolvedContinuousEffectRetirementCommand,
-    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
-        self.append_command(
-            command.cause,
-            ResolvedRulesCommand::ContinuousEffect(Box::new(ResolvedContinuousEffectEdit::Retire(
-                command,
-            ))),
+            edit.cause(),
+            ResolvedRulesCommand::ContinuousEffect(Box::new(edit)),
         )
     }
 
@@ -3108,15 +4182,56 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// Records one exact CR 603.6a entry-provenance stamp under its causal node.
-    pub fn record_entry_provenance(
+    /// Records one exact provenance stamp under its causal node.
+    pub fn record_object_provenance(
         &mut self,
-        command: ResolvedEntryProvenanceCommand,
+        command: ResolvedObjectProvenanceCommand,
     ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
         self.append_command(
             command.cause,
-            ResolvedRulesCommand::EntryProvenance(command),
+            ResolvedRulesCommand::ObjectProvenance(command),
         )
+    }
+
+    /// Records one exact zone-ledger edit under its causal node.
+    pub fn record_zone_record(
+        &mut self,
+        command: ResolvedZoneRecordCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::ZoneRecord(Box::new(command)),
+        )
+    }
+
+    /// Records one exact copy birth under its causal node.
+    pub fn record_copy_creation(
+        &mut self,
+        command: ResolvedCopyCreationCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::CopyCreation(Box::new(command)),
+        )
+    }
+
+    /// Records one exact library arrangement under its causal node.
+    pub fn record_library_arrangement(
+        &mut self,
+        command: ResolvedLibraryArrangementCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::LibraryArrangement(command),
+        )
+    }
+
+    /// Records one exact non-payment pool edit under its causal node.
+    pub fn record_mana_pool_edit(
+        &mut self,
+        command: ResolvedManaPoolEditCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::ManaPoolEdit(command))
     }
 
     /// Records one exact CR 704.5d cease-to-exist removal under its causal node.
@@ -3143,6 +4258,17 @@ impl ResolvedRulesJournal {
         self.append_command(
             command.cause,
             ResolvedRulesCommand::TokenCreation(Box::new(command)),
+        )
+    }
+
+    /// Records one exact prompt transition under its causal node.
+    pub fn record_prompt_transition(
+        &mut self,
+        command: ResolvedPromptTransitionCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::PromptTransition(Arc::new(command)),
         )
     }
 
@@ -3201,6 +4327,17 @@ impl ResolvedRulesJournal {
         )
     }
 
+    /// Records one exact in-place stack-entry edit under its cause.
+    pub fn record_stack_entry_edit(
+        &mut self,
+        command: ResolvedStackEntryEditCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::StackEntryEdit(Box::new(command)),
+        )
+    }
+
     /// Records one exact CR 405.2 top-of-stack removal under its cause.
     pub fn record_stack_removal(
         &mut self,
@@ -3212,46 +4349,109 @@ impl ResolvedRulesJournal {
         )
     }
 
-    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`.
+    /// CR 732.1b: retires the [`JournalRetention::Action`] entries at and after `start`, and each
+    /// proposal node opened there that they leave holding only its opening slot.
     ///
     /// The shortcut rules settle how many times a loop's actions repeat without the players
-    /// performing each one, so each committed repetition of a taken shortcut keeps only the
-    /// entries read after its action; the board it leaves is its result. Kept entries keep their
-    /// ordinals and nodes, so the ordinals from `start` on may skip, and each retired ordinal
-    /// leaves its node's metadata with it.
+    /// performing each one, so each committed repetition of a taken shortcut keeps only the entries
+    /// read after its action; the board it leaves is its result. Kept entries keep their ordinals
+    /// and nodes, so command ordinals from `start` on may skip, and each retired ordinal leaves its
+    /// node's metadata with it. A proposal node goes with its opening slot unless it records mana
+    /// or a later node names it, so node ordinals may skip too.
     pub fn retire_action_scoped_since(&mut self, start: usize) {
         if start >= self.entries.len() {
             return;
         }
+        let start_ordinal = self.entries[start].ordinal;
         let tail = self.entries.split_off(start);
         self.index.forget_delayed_installs_from(start, &tail);
+        let mut turn_entries = Vec::new();
         let mut retired: HashMap<RulesExecutionNodeRef, Vec<ResolvedCommandOrdinal>> =
             HashMap::new();
         for entry in tail {
             match entry.retention() {
-                JournalRetention::Turn => {
-                    self.index.record_entry(self.entries.len(), &entry);
-                    self.entries.push_back(entry);
-                }
+                JournalRetention::Turn => turn_entries.push(entry),
                 JournalRetention::Action => {
                     retired.entry(entry.node).or_default().push(entry.ordinal);
                 }
             }
         }
+        let mut emptied = Vec::new();
         for (node, ordinals) in retired {
             let node_index = self
                 .node_index(node)
                 .expect("a recorded entry's node is recorded");
+            let settlement = &mut self.nodes[node_index];
             // Ordinals ascend in both lists, so only the node's tail from the first retired
             // ordinal can hold one.
-            let journal_ordinals = &mut self.nodes[node_index].journal_ordinals;
+            let journal_ordinals = &mut settlement.journal_ordinals;
             let first = journal_ordinals.partition_point(|ordinal| *ordinal < ordinals[0]);
             let kept: Vec<_> = journal_ordinals
                 .drain(first..)
                 .filter(|ordinal| ordinals.binary_search(ordinal).is_err())
                 .collect();
             journal_ordinals.extend(kept);
+            if matches!(settlement.kind, RulesExecutionNodeKind::Proposal)
+                && settlement.produced_pips.is_empty()
+                && settlement.spent_pips.is_empty()
+                && matches!(
+                    settlement.journal_ordinals.as_slice(),
+                    [opening] if *opening >= start_ordinal
+                )
+            {
+                emptied.push(node_index);
+            }
         }
+        let removed = self.remove_unnamed_nodes(emptied);
+        for entry in turn_entries {
+            if entry.command.is_none() && removed.contains(&entry.node) {
+                continue;
+            }
+            self.index.record_entry(self.entries.len(), &entry);
+            self.entries.push_back(entry);
+        }
+    }
+
+    /// Removes the nodes at `positions` that no later node names and returns their identities;
+    /// only the nodes after the first removed one are re-pushed.
+    fn remove_unnamed_nodes(
+        &mut self,
+        mut positions: Vec<usize>,
+    ) -> HashSet<RulesExecutionNodeRef> {
+        positions.sort_unstable();
+        let Some(&first) = positions.first() else {
+            return HashSet::new();
+        };
+        // A node names only nodes before it.
+        let named: HashSet<RulesExecutionNodeRef> = self
+            .nodes
+            .iter()
+            .skip(first + 1)
+            .flat_map(|node| {
+                node.caused_by
+                    .iter()
+                    .chain(&node.depends_on)
+                    .chain(&node.bundle_parent)
+            })
+            .copied()
+            .collect();
+        positions.retain(|&position| !named.contains(&self.nodes[position].identity));
+        let Some(&lowest) = positions.first() else {
+            return HashSet::new();
+        };
+        let removed: HashSet<_> = positions
+            .iter()
+            .map(|&position| self.nodes[position].identity)
+            .collect();
+        for node in self.nodes.split_off(lowest) {
+            if removed.contains(&node.identity) {
+                self.index.nodes.remove(&node.identity);
+            } else {
+                self.index.nodes.insert(node.identity, self.nodes.len());
+                self.nodes.push_back(node);
+            }
+        }
+        removed
     }
 
     fn begin_settlement(
@@ -3269,11 +4469,12 @@ impl ResolvedRulesJournal {
         let command = self.allocate_command();
         let ordinal = self.allocate_node();
         let identity = identity_for(ordinal);
-        self.entries.push_back(ResolvedCommandJournalEntry {
-            ordinal: command,
-            node: identity,
-            command: None,
-        });
+        self.entries
+            .push_back(Arc::new(ResolvedCommandJournalEntry {
+                ordinal: command,
+                node: identity,
+                command: None,
+            }));
         self.push_node(SettlementNode {
             ordinal,
             identity,
@@ -3302,7 +4503,7 @@ impl ResolvedRulesJournal {
             command: Some(command),
         };
         self.index.record_entry(self.entries.len(), &entry);
-        self.entries.push_back(entry);
+        self.entries.push_back(Arc::new(entry));
         self.nodes[node_index].journal_ordinals.push(ordinal);
         Ok(ordinal)
     }
@@ -3398,12 +4599,16 @@ impl ResolvedRulesJournal {
     }
 
     fn validate_serialized_authority(&self) -> Result<(), ResolvedRulesJournalError> {
-        // CR 732.1b: command ordinals ascend below their allocator but may skip, where a taken
-        // shortcut's repetition retired an action-scoped entry (`retire_action_scoped_since`).
-        // Nodes are never retired, so their ordinals stay contiguous with their allocator.
-        if self.next_settlement_node_ordinal != self.nodes.len() as u64 {
+        // CR 732.1b: command and node ordinals ascend below their allocators but may skip, where
+        // a taken shortcut's repetition retired an action-scoped entry or a proposal node it left
+        // holding only its opening slot (`retire_action_scoped_since`).
+        if self
+            .nodes
+            .back()
+            .is_some_and(|node| node.ordinal.0 >= self.next_settlement_node_ordinal)
+        {
             return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                "node allocator is not contiguous with its nodes".to_string(),
+                "node allocator is behind its nodes".to_string(),
             ));
         }
         if self
@@ -3425,8 +4630,24 @@ impl ResolvedRulesJournal {
                 "command entries are duplicate or nonmonotonic".to_string(),
             ));
         }
+        if self
+            .settles
+            .iter()
+            .zip(self.settles.iter().skip(1))
+            .any(|(a, b)| a > b)
+            || self
+                .settles
+                .last()
+                .is_some_and(|last| last.0 > self.next_command_ordinal)
+        {
+            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                "settle points are decreasing or past the next command".to_string(),
+            ));
+        }
         for (expected, node) in self.nodes.iter().enumerate() {
-            if node.ordinal != SettlementNodeOrdinal(expected as u64)
+            if expected
+                .checked_sub(1)
+                .is_some_and(|previous| self.nodes[previous].ordinal >= node.ordinal)
                 || !identity_matches_kind(node.identity, &node.kind)
             {
                 return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
@@ -3497,7 +4718,7 @@ impl ResolvedRulesJournal {
                     }
                 }
                 ResolvedRulesCommand::PlayerEdit(_)
-                | ResolvedRulesCommand::ObjectStatus(_)
+                | ResolvedRulesCommand::ObjectEdit(_)
                 | ResolvedRulesCommand::ObjectCounter(_)
                 | ResolvedRulesCommand::ObjectTransform(_)
                 | ResolvedRulesCommand::Attachment(_)
@@ -3505,20 +4726,27 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::ContinuousEffect(_)
                 | ResolvedRulesCommand::CombatMembership(_)
                 | ResolvedRulesCommand::ControllerOverride(_)
-                | ResolvedRulesCommand::EntryProvenance(_)
+                | ResolvedRulesCommand::ObjectProvenance(_)
                 | ResolvedRulesCommand::ObjectCease(_)
                 | ResolvedRulesCommand::PlayerLeave(_)
                 | ResolvedRulesCommand::TokenCreation(_)
                 | ResolvedRulesCommand::Information(_)
                 | ResolvedRulesCommand::LedgerEdit(_)
                 | ResolvedRulesCommand::LibraryShuffle(_)
+                | ResolvedRulesCommand::RandomDraw(_)
                 | ResolvedRulesCommand::ZoneChange(_)
                 | ResolvedRulesCommand::FrameTransition(_)
+                | ResolvedRulesCommand::PromptTransition(_)
                 | ResolvedRulesCommand::TriggerCollection(_)
                 | ResolvedRulesCommand::StackPush(_)
                 | ResolvedRulesCommand::StackEntryFinalize(_)
                 | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-                | ResolvedRulesCommand::StackRemoval(_) => {}
+                | ResolvedRulesCommand::StackRemoval(_)
+                | ResolvedRulesCommand::StackEntryEdit(_)
+                | ResolvedRulesCommand::ZoneRecord(_)
+                | ResolvedRulesCommand::ManaPoolEdit(_)
+                | ResolvedRulesCommand::CopyCreation(_)
+                | ResolvedRulesCommand::LibraryArrangement(_) => {}
             }
         }
         for node in &self.nodes {
@@ -3695,11 +4923,10 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::ObjectStatus(command) => {
-                if entry.node != command.cause || command.expected_old == command.new {
+            ResolvedRulesCommand::ObjectEdit(command) => {
+                if entry.node != command.cause || command.edit.is_no_op() {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "object-status command has a no-op transition or unrelated cause"
-                            .to_string(),
+                        "object-edit command has a no-op transition or unrelated cause".to_string(),
                     ));
                 }
             }
@@ -3741,12 +4968,50 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
+            ResolvedRulesCommand::CopyCreation(command) => {
+                // CR 707.10: the copy's id lies below the high-water its draw set.
+                if entry.node != command.cause
+                    || command.body.id.0 >= command.resulting_next_object_id
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "copy-creation command has an impossible id high-water, or an \
+                         unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::LibraryArrangement(command) => {
+                let mut sorted_old = command.precondition_order.clone();
+                let mut sorted_new = command.resulting_order.clone();
+                sorted_old.sort();
+                sorted_new.sort();
+                if entry.node != command.cause
+                    || sorted_old != sorted_new
+                    || command
+                        .retired_reveals
+                        .iter()
+                        .any(|occurrence| occurrence.incarnation == LEGACY_INCARNATION)
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "library arrangement is not a permutation, retires a legacy identity, \
+                         or has an unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
             ResolvedRulesCommand::LibraryShuffle(command) => {
                 if entry.node != command.cause || validate_library_shuffle_receipt(command).is_err()
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "library shuffle command has an invalid receipt or unrelated cause"
                             .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::RandomDraw(command) => {
+                if entry.node != command.cause || validate_random_draw_receipt(command).is_err() {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "random draw command has an invalid receipt or unrelated cause".to_string(),
                     ));
                 }
             }
@@ -3797,45 +5062,92 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
-                ResolvedContinuousEffectEdit::Install(command) => {
-                    // CR 613.7b: the effect's timestamp was drawn when it was
-                    // created, so it — the effect id drawn alongside it, and any CR
-                    // 116.2c termination-group identity — must lie strictly below
-                    // the high-water the draw left behind, or the receipt describes
-                    // an allocation that never happened.
-                    let end_group_above_high_water = command
-                        .effect
-                        .end_permission
-                        .as_ref()
-                        .is_some_and(|permission| {
-                            permission.group.0 >= command.resulting_next_end_effect_group_id
-                        });
-                    if entry.node != command.cause
-                        || command.effect.id >= command.resulting_next_continuous_effect_id
-                        || command.effect.timestamp >= command.resulting_next_timestamp
-                        || end_group_above_high_water
-                    {
-                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "continuous-effect install command has an impossible allocator receipt, \
-                         or an unrelated cause"
-                            .to_string(),
+            ResolvedRulesCommand::ContinuousEffect(edit) => {
+                if entry.node != edit.cause() {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "continuous-effect command has an unrelated cause".to_string(),
                     ));
-                    }
                 }
-                ResolvedContinuousEffectEdit::Retire(command) => {
-                    if entry.node != command.cause {
-                        return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                            "continuous-effect retirement command has an unrelated cause"
+                match edit.as_ref() {
+                    ResolvedContinuousEffectEdit::Install(command) => {
+                        // CR 613.7b: the effect's timestamp was drawn when it was
+                        // created, so it — the effect id drawn alongside it, and any CR
+                        // 116.2c termination-group identity — must lie strictly below
+                        // the high-water the draw left behind, or the receipt describes
+                        // an allocation that never happened.
+                        let end_group_above_high_water = command
+                            .effect
+                            .end_permission
+                            .as_ref()
+                            .is_some_and(|permission| {
+                                permission.group.0 >= command.resulting_next_end_effect_group_id
+                            });
+                        if command.effect.id >= command.resulting_next_continuous_effect_id
+                            || command.effect.timestamp >= command.resulting_next_timestamp
+                            || end_group_above_high_water
+                        {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                            "continuous-effect install command has an impossible allocator receipt"
                                 .to_string(),
                         ));
+                        }
                     }
-                    ResolvedContinuousEffectRetirementCommand::validate_effects(&command.effects)
+                    ResolvedContinuousEffectEdit::Retire(command) => {
+                        ResolvedContinuousEffectRetirementCommand::validate_effects(
+                            &command.effects,
+                        )
                         .map_err(|error| {
-                        ResolvedRulesJournalError::InvalidSerializedAuthority(error.to_string())
-                    })?;
+                            ResolvedRulesJournalError::InvalidSerializedAuthority(error.to_string())
+                        })?;
+                    }
+                    // CR 613.7b: a rewrite keeps the effect's identity and the timestamp it was
+                    // created with.
+                    ResolvedContinuousEffectEdit::Rewrite(ResolvedCausedEdit {
+                        edit: rewrite,
+                        ..
+                    }) => {
+                        if rewrite.expected_old.id != rewrite.resulting.id
+                            || rewrite.expected_old.timestamp != rewrite.resulting.timestamp
+                        {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "continuous-effect rewrite changes the effect's id or timestamp"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::Restriction(ResolvedCausedEdit {
+                        edit, ..
+                    }) => {
+                        if row_edit_is_invalid(edit) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "restriction edit withdraws no row or is malformed".to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::Shield(ResolvedCausedEdit { edit, .. }) => {
+                        if row_edit_is_invalid(edit) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "shield edit withdraws no row or is malformed".to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::SingleUsePlay(ResolvedCausedEdit {
+                        edit: ResolvedKeyEdit::Release(groups),
+                        ..
+                    }) => {
+                        if groups.is_empty() || groups.windows(2).any(|pair| pair[0] >= pair[1]) {
+                            return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                                "single-use play release is empty or not strictly ascending"
+                                    .to_string(),
+                            ));
+                        }
+                    }
+                    ResolvedContinuousEffectEdit::SingleUsePlay(ResolvedCausedEdit {
+                        edit: ResolvedKeyEdit::Consume(_),
+                        ..
+                    }) => {}
                 }
-            },
+            }
             ResolvedRulesCommand::CombatMembership(command) => {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
@@ -3987,15 +5299,42 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
-            ResolvedRulesCommand::EntryProvenance(command) => {
-                // CR 603.6a: a stamp that names the source the object was already
-                // stamped with recorded nothing.
+            ResolvedRulesCommand::ObjectProvenance(command) => {
+                // A stamp that leaves every value as it was recorded nothing.
                 if entry.node != command.cause
-                    || command.expected_old_source == Some(command.resulting_source)
+                    || command.object.incarnation == LEGACY_INCARNATION
+                    || command.edit.changes_nothing()
                 {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
-                        "entry-provenance command re-stamps the same source, or has an unrelated \
-                         cause"
+                        "object-provenance command changes nothing, has a legacy identity, or \
+                         has an unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::ZoneRecord(command) => {
+                if entry.node != command.cause || zone_record_edit_is_invalid(&command.edit) {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "zone-record command has an impossible edit or unrelated cause".to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::ManaPoolEdit(command) => {
+                let mut pips = HashSet::new();
+                // CR 106.4: each named unit is one stamped pip, changed exactly once.
+                if entry.node != command.cause
+                    || command.units.is_empty()
+                    || command.units.iter().any(|unit| {
+                        unit.old.pip_id.0 == 0
+                            || !pips.insert(unit.old.pip_id)
+                            || matches!(&unit.edit, PoolUnitEdit::Reshaped(new)
+                                if new.pip_id != unit.old.pip_id
+                                    || exact_mana_unit_eq(new, &unit.old))
+                    })
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "mana-pool edit is empty, repeats or misstamps a pip, reshapes to the \
+                         same unit, or has an unrelated cause"
                             .to_string(),
                     ));
                 }
@@ -4042,6 +5381,13 @@ impl ResolvedRulesJournal {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "frame-transition command has an unrelated cause".to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::PromptTransition(command) => {
+                if entry.node != command.cause {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "prompt-transition command has an unrelated cause".to_string(),
                     ));
                 }
             }
@@ -4172,6 +5518,22 @@ impl ResolvedRulesJournal {
                     ));
                 }
             }
+            ResolvedRulesCommand::StackEntryEdit(command) => {
+                // An edit keeps the entry's identity and changes it; position and
+                // the exact predecessor are checked by
+                // `stack::apply_resolved_stack_entry_edit`.
+                if entry.node != command.cause
+                    || command.expected_old.id != command.object
+                    || command.resulting.id != command.object
+                    || position_eq(command.expected_old.as_ref(), command.resulting.as_ref())
+                {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "stack-entry edit changes nothing, changes the entry's identity, or has \
+                         an unrelated cause"
+                            .to_string(),
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -4197,6 +5559,20 @@ fn identity_matches_kind(identity: RulesExecutionNodeRef, kind: &RulesExecutionN
             RulesExecutionNodeKind::PlayerLeave
         )
     )
+}
+
+fn row_edit_is_invalid<T>(edit: &ResolvedRowEdit<T>) -> bool {
+    match edit {
+        ResolvedRowEdit::Withdraw(withdrawal) => {
+            withdrawal.positions.is_empty()
+                || withdrawal.positions.len() != withdrawal.removed.len()
+                || withdrawal
+                    .positions
+                    .windows(2)
+                    .any(|pair| pair[0] >= pair[1])
+        }
+        ResolvedRowEdit::Append { .. } | ResolvedRowEdit::Rewrite(_) => false,
+    }
 }
 
 fn has_duplicate_values<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
@@ -4250,20 +5626,23 @@ fn zone_change_command_is_invalid(command: &ResolvedZoneChangeCommand) -> bool {
         || (command.to == Zone::Battlefield
             && record.entered_incarnation != Some(command.resulting_incarnation))
         || (command.to != Zone::Battlefield && record.entered_incarnation.is_some())
-        || command.rebound_from.is_some_and(|previous| {
-            // The rebind changes the owner and is a Hand entry out of one of the
-            // two zones a format can share, or a land play (CR 305.1) from a zone
-            // a land can be played from.
-            previous == command.owner
-                || !matches!(
-                    (command.from, command.to),
-                    (Zone::Library | Zone::Graveyard, Zone::Hand)
-                        | (
-                            Zone::Library | Zone::Graveyard | Zone::Exile,
-                            Zone::Battlefield
-                        )
-                )
-        })
+        || command
+            .rebound_from
+            .is_some_and(|previous| previous == command.owner || !rebinds(command.from, command.to))
+}
+
+/// The moves `zone_pipeline::entry_receiver` rebinds to a non-owner: a Hand
+/// entry out of a zone a format can share; any cast (CR 601.2a: the card moves
+/// "from where it is to the stack"); and a land play (CR 305.1) from wherever a
+/// land can be played.
+fn rebinds(from: Zone, to: Zone) -> bool {
+    match (from, to) {
+        (Zone::Library | Zone::Graveyard, Zone::Hand) => true,
+        (Zone::Stack, Zone::Stack) => false,
+        (_, Zone::Stack) => true,
+        (Zone::Library | Zone::Graveyard | Zone::Exile | Zone::Hand, Zone::Battlefield) => true,
+        _ => false,
+    }
 }
 
 pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
@@ -4364,8 +5743,76 @@ pub(crate) fn ledger_edit_is_invalid(edit: &ResolvedLedgerEdit) -> bool {
             edit: ResolvedTriggerLedgerEdit::MaxTimesPerTurn { expected_old, .. },
             ..
         } => *expected_old == u32::MAX,
+        ResolvedLedgerEdit::TriggerFired {
+            edit:
+                ResolvedTriggerLedgerEdit::BatchedZoneChanges {
+                    turn_zone_change_keys,
+                },
+            ..
+        } => turn_zone_change_keys.is_empty() || has_duplicate_values(turn_zone_change_keys),
+        ResolvedLedgerEdit::LoopDecisionTallied { expected_old, .. } => *expected_old == u64::MAX,
+        ResolvedLedgerEdit::TurnTally {
+            expected_old, by, ..
+        } => *by == 0 || expected_old.checked_add(*by).is_none(),
+        ResolvedLedgerEdit::PlayerActionRecorded { expected_len, .. }
+        | ResolvedLedgerEdit::DamageDealt { expected_len, .. } => *expected_len == u32::MAX,
         ResolvedLedgerEdit::TriggerFired { .. }
-        | ResolvedLedgerEdit::OncePerTurnPermission { .. } => false,
+        | ResolvedLedgerEdit::OncePerTurnPermission { .. }
+        | ResolvedLedgerEdit::CreatureFought { .. }
+        | ResolvedLedgerEdit::CommanderZoneReturnDeclined { .. } => false,
+        ResolvedLedgerEdit::TrackedSet {
+            expected_old,
+            resulting,
+            ..
+        } => expected_old == resulting,
+        ResolvedLedgerEdit::CoinFlip {
+            edit: ResolvedCoinFlipLedgerEdit::SetBegun { .. },
+        } => false,
+        ResolvedLedgerEdit::CoinFlip {
+            edit:
+                ResolvedCoinFlipLedgerEdit::Result {
+                    expected_old,
+                    resulting,
+                },
+        } => expected_old == resulting,
+        ResolvedLedgerEdit::DecisionTemplateKey {
+            expected_old,
+            resulting,
+        } => match (expected_old, resulting) {
+            (None, None) => true,
+            (Some(old), Some(new)) => old.owner != new.owner || old.key != new.key,
+            (Some(_), None) | (None, Some(_)) => false,
+        },
+    }
+}
+
+fn zone_record_edit_is_invalid(edit: &ResolvedZoneRecordEdit) -> bool {
+    match edit {
+        ResolvedZoneRecordEdit::Append {
+            record,
+            battlefield_entry,
+            expected_index,
+        } => {
+            record.turn_zone_change_index != *expected_index
+                || (battlefield_entry.is_some() && record.to_zone != Zone::Battlefield)
+        }
+        ResolvedZoneRecordEdit::Sacrificed { expected_len, .. } => *expected_len == u32::MAX,
+        ResolvedZoneRecordEdit::ObservationSettled { .. } => false,
+        ResolvedZoneRecordEdit::IncarnationAdvanced { object, step } => {
+            *step == 0 || object.incarnation == LEGACY_INCARNATION
+        }
+        ResolvedZoneRecordEdit::Rewrite {
+            zone_change,
+            battlefield_entry,
+        } => {
+            (zone_change.is_none() && battlefield_entry.is_none())
+                || zone_change
+                    .as_ref()
+                    .is_some_and(|row| position_eq(&row.expected_old, &row.resulting))
+                || battlefield_entry
+                    .as_ref()
+                    .is_some_and(|row| row.expected_old == row.resulting)
+        }
     }
 }
 
@@ -4379,7 +5826,9 @@ fn ledger_edit_has_legacy_object_identity(edit: &ResolvedLedgerEdit) -> bool {
         ResolvedLedgerEdit::CardsDrawn {
             drawn_object: Some(object),
             ..
-        } if object.incarnation == LEGACY_INCARNATION
+        } | ResolvedLedgerEdit::CreatureFought { fighter: object }
+            | ResolvedLedgerEdit::CommanderZoneReturnDeclined { commander: object }
+            if object.incarnation == LEGACY_INCARNATION
     )
 }
 
@@ -4444,6 +5893,27 @@ pub(crate) fn validate_library_shuffle_receipt(
     Ok(())
 }
 
+/// Validates the closed operands of a coin-flip or die-roll entropy receipt: every draw consumes
+/// at least one word, and a die's natural is one of its faces (CR 706.1).
+pub(crate) fn validate_random_draw_receipt(
+    command: &ResolvedRandomDrawCommand,
+) -> Result<(), ResolvedRandomDrawReplayInvariantError> {
+    let (pre, post) = (command.pre_word_pos, command.post_word_pos);
+    if post < pre {
+        return Err(ResolvedRandomDrawReplayInvariantError::EntropyReceiptRegression { pre, post });
+    }
+    if post == pre {
+        return Err(ResolvedRandomDrawReplayInvariantError::EmptyEntropySpan { position: pre });
+    }
+    match command.drawn {
+        DrawnResult::Coin(_) => Ok(()),
+        DrawnResult::Die { sides, natural } if (1..=sides).contains(&natural) => Ok(()),
+        DrawnResult::Die { sides, natural } => {
+            Err(ResolvedRandomDrawReplayInvariantError::DieResultOutOfRange { sides, natural })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4462,6 +5932,58 @@ mod tests {
             grants: Vec::new(),
             expiry: None,
         }
+    }
+
+    /// A clone shares the journal's storage, empty vectors included; a write
+    /// to any serialized vector, with the ordinals unchanged, ends the sharing.
+    #[test]
+    fn a_journal_shares_storage_only_with_an_unwritten_clone() {
+        let empty = ResolvedRulesJournal::default();
+        assert!(
+            empty.shares_storage_with(&empty.clone()),
+            "reach-guard: two empty vectors count as shared"
+        );
+        let mut journal = ResolvedRulesJournal::default();
+        journal.begin_proposal().unwrap();
+        assert!(journal.shares_storage_with(&journal.clone()));
+
+        let mut settled = journal.clone();
+        settled.record_settle();
+        assert_eq!(settled.next_command_ordinal, journal.next_command_ordinal);
+        assert!(!journal.shares_storage_with(&settled));
+
+        let mut appended = journal.clone();
+        let entry = appended.entries[0].clone();
+        appended.entries.push_back(entry);
+        assert_eq!(appended.next_command_ordinal, journal.next_command_ordinal);
+        assert!(!journal.shares_storage_with(&appended));
+    }
+
+    /// Journal equality takes a shared entry as equal and compares an unshared one by value.
+    #[test]
+    fn journal_equality_compares_unshared_entries_by_value() {
+        let mut base = ResolvedRulesJournal::default();
+        let cause = base.begin_proposal().unwrap();
+        let drawn = |natural: u8| {
+            let mut journal = base.clone();
+            journal
+                .record_random_draw(ResolvedRandomDrawCommand {
+                    drawn: DrawnResult::Die { sides: 6, natural },
+                    pre_word_pos: 3,
+                    post_word_pos: 4,
+                    cause,
+                })
+                .unwrap();
+            journal
+        };
+        let (one, other) = (drawn(2), drawn(2));
+        assert!(
+            !Arc::ptr_eq(one.entries.back().unwrap(), other.entries.back().unwrap()),
+            "reach: the receipts are separate allocations"
+        );
+        assert_eq!(one, other);
+        assert_ne!(one, drawn(5));
+        assert_eq!(one, one.clone());
     }
 
     #[test]
@@ -4617,7 +6139,9 @@ mod tests {
 
         let mut mismatched_insert = journal.clone();
         let Some(ResolvedRulesCommand::ManaInsert(command)) =
-            mismatched_insert.entries[1].command.as_mut()
+            Arc::make_mut(&mut mismatched_insert.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the insert command");
         };
@@ -4628,9 +6152,9 @@ mod tests {
         .is_err());
 
         let mut duplicate_spend = journal.clone();
-        let mut duplicate_entry = duplicate_spend.entries[3].clone();
+        let mut duplicate_entry = (*duplicate_spend.entries[3]).clone();
         duplicate_entry.ordinal = ResolvedCommandOrdinal(4);
-        duplicate_spend.entries.push_back(duplicate_entry);
+        duplicate_spend.entries.push_back(Arc::new(duplicate_entry));
         duplicate_spend.nodes[1]
             .journal_ordinals
             .push(ResolvedCommandOrdinal(4));
@@ -4653,11 +6177,23 @@ mod tests {
             })
             .unwrap();
         journal
-            .record_object_status(ResolvedObjectStatusCommand {
+            .record_object_edit(ResolvedObjectEditCommand {
                 object: ObjectIncarnationRef::of(ObjectId(9), 0),
-                status: ResolvedObjectStatus::Tapped,
-                expected_old: false,
-                new: true,
+                edit: ResolvedObjectEdit::Status {
+                    status: ResolvedObjectStatus::Tapped,
+                    expected_old: false,
+                    new: true,
+                },
+                cause,
+            })
+            .unwrap();
+        journal
+            .record_object_edit(ResolvedObjectEditCommand {
+                object: ObjectIncarnationRef::of(ObjectId(9), 0),
+                edit: ResolvedObjectEdit::MarkedDamage {
+                    expected_old: 1,
+                    new: 3,
+                },
                 cause,
             })
             .unwrap();
@@ -4669,7 +6205,9 @@ mod tests {
 
         let mut empty_player_edit = journal.clone();
         let Some(ResolvedRulesCommand::PlayerEdit(command)) =
-            empty_player_edit.entries[1].command.as_mut()
+            Arc::make_mut(&mut empty_player_edit.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the player edit");
         };
@@ -4679,21 +6217,40 @@ mod tests {
         )
         .is_err());
 
-        let mut no_op_status = journal.clone();
-        let Some(ResolvedRulesCommand::ObjectStatus(command)) =
-            no_op_status.entries[2].command.as_mut()
-        else {
-            panic!("entry 2 must be the object-status edit");
-        };
-        command.new = false;
-        assert!(serde_json::from_value::<ResolvedRulesJournal>(
-            serde_json::to_value(no_op_status).unwrap()
-        )
-        .is_err());
+        for (index, no_op) in [
+            ResolvedObjectEdit::Status {
+                status: ResolvedObjectStatus::Tapped,
+                expected_old: false,
+                new: false,
+            },
+            ResolvedObjectEdit::MarkedDamage {
+                expected_old: 1,
+                new: 1,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut no_op_edit = journal.clone();
+            let Some(ResolvedRulesCommand::ObjectEdit(command)) =
+                Arc::make_mut(&mut no_op_edit.entries[2 + index])
+                    .command
+                    .as_mut()
+            else {
+                panic!("entries 2 and 3 must be the object edits");
+            };
+            command.edit = no_op;
+            assert!(serde_json::from_value::<ResolvedRulesJournal>(
+                serde_json::to_value(no_op_edit).unwrap()
+            )
+            .is_err());
+        }
 
         let mut unrelated_cause = journal.clone();
         let Some(ResolvedRulesCommand::PlayerEdit(command)) =
-            unrelated_cause.entries[1].command.as_mut()
+            Arc::make_mut(&mut unrelated_cause.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the player edit");
         };
@@ -4702,6 +6259,38 @@ mod tests {
             serde_json::to_value(unrelated_cause).unwrap()
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_saved_object_status_entry_loads_as_a_status_edit() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let object = ObjectIncarnationRef::of(ObjectId(9), 0);
+        journal
+            .record_object_edit(ResolvedObjectEditCommand {
+                object,
+                edit: ResolvedObjectEdit::Status {
+                    status: ResolvedObjectStatus::Exerted,
+                    expected_old: false,
+                    new: true,
+                },
+                cause,
+            })
+            .unwrap();
+        let mut saved = serde_json::to_value(&journal).unwrap();
+        saved["entries"][1]["command"] = serde_json::json!({
+            "ObjectStatus": {
+                "object": object,
+                "status": "Exerted",
+                "expected_old": false,
+                "new": true,
+                "cause": cause,
+            }
+        });
+        let loaded = serde_json::from_value::<ResolvedRulesJournal>(saved).unwrap();
+        assert_eq!(loaded, journal);
+        let current = serde_json::to_value(&loaded).unwrap();
+        assert!(current["entries"][1]["command"]["ObjectEdit"]["edit"]["Status"].is_object());
     }
 
     #[test]
@@ -4799,7 +6388,9 @@ mod tests {
 
         let mut duplicate_card = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            duplicate_card.entries[1].command.as_mut()
+            Arc::make_mut(&mut duplicate_card.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -4811,7 +6402,9 @@ mod tests {
 
         let mut backwards_entropy = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            backwards_entropy.entries[1].command.as_mut()
+            Arc::make_mut(&mut backwards_entropy.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -4825,7 +6418,9 @@ mod tests {
         // not have come from a real shuffle and must be rejected.
         let mut zero_span_multi_card = journal.clone();
         let Some(ResolvedRulesCommand::LibraryShuffle(command)) =
-            zero_span_multi_card.entries[1].command.as_mut()
+            Arc::make_mut(&mut zero_span_multi_card.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the library shuffle");
         };
@@ -4866,7 +6461,8 @@ mod tests {
         );
 
         let mut empty = journal.clone();
-        let Some(ResolvedRulesCommand::Information(command)) = empty.entries[1].command.as_mut()
+        let Some(ResolvedRulesCommand::Information(command)) =
+            Arc::make_mut(&mut empty.entries[1]).command.as_mut()
         else {
             panic!("entry 1 must be the controller information command");
         };
@@ -4878,7 +6474,9 @@ mod tests {
 
         let mut invalid_lifetime = journal.clone();
         let Some(ResolvedRulesCommand::Information(command)) =
-            invalid_lifetime.entries[2].command.as_mut()
+            Arc::make_mut(&mut invalid_lifetime.entries[2])
+                .command
+                .as_mut()
         else {
             panic!("entry 2 must be the public information command");
         };
@@ -4890,7 +6488,9 @@ mod tests {
 
         let mut legacy_occurrence = journal.clone();
         let Some(ResolvedRulesCommand::Information(command)) =
-            legacy_occurrence.entries[1].command.as_mut()
+            Arc::make_mut(&mut legacy_occurrence.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the controller information command");
         };
@@ -4965,7 +6565,9 @@ mod tests {
 
         let mut empty_counter = journal.clone();
         let Some(ResolvedRulesCommand::ObjectCounter(command)) =
-            empty_counter.entries[1].command.as_mut()
+            Arc::make_mut(&mut empty_counter.entries[1])
+                .command
+                .as_mut()
         else {
             panic!("entry 1 must be the counter command");
         };
@@ -4992,7 +6594,9 @@ mod tests {
 
         let mut impossible_ledger = journal.clone();
         let Some(ResolvedRulesCommand::LedgerEdit(command)) =
-            impossible_ledger.entries[2].command.as_mut()
+            Arc::make_mut(&mut impossible_ledger.entries[2])
+                .command
+                .as_mut()
         else {
             panic!("entry 2 must be the ledger command");
         };
@@ -5182,7 +6786,7 @@ mod tests {
         let installs: Vec<DelayedTriggerOrigin> = journal
             .entries()
             .iter()
-            .filter_map(delayed_install_origin)
+            .filter_map(|entry| delayed_install_origin(entry))
             .collect();
         for origin in &installs {
             assert_eq!(
@@ -5320,6 +6924,38 @@ mod tests {
         assert!(!ResolvedRulesJournal::default().records_player_leave_move(&key(0)));
     }
 
+    #[test]
+    fn settle_points_load_only_nondecreasing_and_within_the_ordinals() {
+        let mut journal = ResolvedRulesJournal::default();
+        journal.record_settle();
+        journal.begin_proposal().unwrap();
+        journal.record_settle();
+        journal.record_settle();
+        journal.begin_proposal().unwrap();
+        journal.record_settle();
+        assert_eq!(
+            journal.settles().iter().map(|o| o.0).collect::<Vec<_>>(),
+            [0, 1, 2]
+        );
+        let reload = |journal: &ResolvedRulesJournal| {
+            serde_json::from_value::<ResolvedRulesJournal>(serde_json::to_value(journal).unwrap())
+        };
+        assert_eq!(reload(&journal).unwrap(), journal);
+
+        for settles in [[1, 0], [0, 3]] {
+            let mut bad = journal.clone();
+            bad.settles = settles.into_iter().map(ResolvedCommandOrdinal).collect();
+            assert!(
+                matches!(
+                    bad.validate_serialized_authority(),
+                    Err(ResolvedRulesJournalError::InvalidSerializedAuthority(_))
+                ),
+                "{settles:?}"
+            );
+            assert!(reload(&bad).is_err(), "{settles:?}");
+        }
+    }
+
     /// Each node's metadata names exactly the entries recorded under it, in order.
     fn assert_nodes_name_their_entries(label: &str, journal: &ResolvedRulesJournal) {
         for node in journal.nodes() {
@@ -5338,9 +6974,10 @@ mod tests {
     }
 
     /// CR 732.1b: retiring the action-scoped entries from a position keeps every entry read after
-    /// its action — node slots, mana, a delayed install, a player leave's sweep — and the
-    /// earlier entries untouched, prunes each retired ordinal from its node, keeps the index the
-    /// one a reload derives, and reloads through the load validator with its ordinal gaps.
+    /// its action — mana, a delayed install, a player leave's sweep — and the earlier entries
+    /// untouched, drops each proposal node opened there that it leaves holding only its opening
+    /// slot, with that slot, prunes each retired ordinal from its node, keeps the index the one a
+    /// reload derives, and reloads through the load validator with its ordinal gaps.
     #[test]
     fn retiring_action_scoped_entries_keeps_the_turn_record() {
         use crate::game::scenario::{GameScenario, P0};
@@ -5391,6 +7028,52 @@ mod tests {
 
         journal.retire_action_scoped_since(START);
 
+        let opened_before = before
+            .nodes()
+            .iter()
+            .take_while(|node| node.journal_ordinals[0] < tail[0].ordinal)
+            .count();
+        let holds_turn_command = |node: &SettlementNode| {
+            tail.iter().any(|entry| {
+                entry.node == node.identity
+                    && entry.command.is_some()
+                    && entry.retention() == JournalRetention::Turn
+            })
+        };
+        let (kept_nodes, dropped_nodes): (Vec<_>, Vec<_>) =
+            before.nodes().iter().skip(opened_before).partition(|node| {
+                !matches!(node.kind, RulesExecutionNodeKind::Proposal) || holds_turn_command(node)
+            });
+        let kept_nodes: Vec<_> = kept_nodes.iter().map(|node| node.identity).collect();
+        let dropped_nodes: HashSet<_> = dropped_nodes.iter().map(|node| node.identity).collect();
+        let kinds_kept = |kind: fn(&RulesExecutionNodeKind) -> bool| {
+            before
+                .nodes()
+                .iter()
+                .any(|node| kept_nodes.contains(&node.identity) && kind(&node.kind))
+        };
+        assert!(
+            opened_before > 0
+                && kept_nodes.contains(&leave)
+                && dropped_nodes.contains(&proposal)
+                && kinds_kept(|kind| {
+                    matches!(kind, RulesExecutionNodeKind::ActivatedMana { .. })
+                })
+                && kinds_kept(|kind| matches!(kind, RulesExecutionNodeKind::Payment { .. }))
+                && kinds_kept(|kind| matches!(kind, RulesExecutionNodeKind::Proposal)),
+            "reach: a node opened before the start, tail nodes of each kept kind, and one to drop"
+        );
+        assert_eq!(
+            journal
+                .nodes()
+                .iter()
+                .skip(opened_before)
+                .map(|node| node.identity)
+                .collect::<Vec<_>>(),
+            kept_nodes,
+            "the tail keeps its non-proposal nodes and the proposal nodes holding a kept command"
+        );
+        assert!(!journal.contains_node(proposal));
         assert_eq!(
             journal.entries().take(START),
             before.entries().take(START),
@@ -5399,17 +7082,25 @@ mod tests {
         assert_eq!(
             journal.entries().skip(START),
             tail.iter()
-                .filter(|entry| entry.retention() == JournalRetention::Turn)
+                .filter(|entry| entry.retention() == JournalRetention::Turn
+                    && !(entry.command.is_none() && dropped_nodes.contains(&entry.node)))
                 .cloned()
                 .collect::<im::Vector<_>>(),
-            "the tail keeps exactly its turn-retained entries, in order"
+            "the tail keeps its turn-retained entries less the dropped nodes' opening slots, in \
+             order"
         );
-        assert_eq!(journal.entries().len(), before.entries().len() - retired);
+        assert_eq!(
+            journal.entries().len(),
+            before.entries().len() - retired - dropped_nodes.len()
+        );
         assert_eq!(
             journal.next_command_ordinal(),
             before.next_command_ordinal()
         );
-        assert_eq!(journal.nodes().len(), before.nodes().len());
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            before.next_settlement_node_ordinal()
+        );
         assert_eq!(journal.produced_mana(), before.produced_mana());
         assert_eq!(journal.spent_mana(), before.spent_mana());
         assert_nodes_name_their_entries("retired", &journal);
@@ -5449,5 +7140,768 @@ mod tests {
             serde_json::from_value::<ResolvedRulesJournal>(nonmonotonic).is_err(),
             "a repeated ordinal is still refused"
         );
+    }
+
+    /// CR 732.1b + CR 601.2i: a tracked-set rewrite is read only inside its action, so retiring
+    /// from a position drops it, while a spell-cast edit, which a later finalize's load check
+    /// names, is kept.
+    #[test]
+    fn retiring_drops_a_tracked_set_rewrite_and_keeps_a_spell_cast_edit() {
+        use crate::types::game_state::GameState;
+        use crate::types::zones::Zone;
+        let mut state = GameState::new_two_player(7);
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        let record = crate::game::restrictions::spell_cast_record_for(
+            &object,
+            Zone::Hand,
+            crate::types::game_state::CastingVariant::Normal,
+            false,
+        );
+        crate::game::ledger::rewrite_tracked_set(&mut state, TrackedSetId(1), |row| {
+            row.members = Some(vec![ObjectId(9)]);
+        });
+        crate::game::ledger::record_spell_cast(&mut state, PlayerId(0), record)
+            .expect("the cast records");
+        let edits = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => Some(match command.edit {
+                        ResolvedLedgerEdit::TrackedSet { .. } => "tracked set",
+                        ResolvedLedgerEdit::SpellCast { .. } => "spell cast",
+                        _ => "other",
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut journal = state.resolved_rules_journal.clone();
+        assert_eq!(
+            edits(&journal),
+            ["tracked set", "spell cast"],
+            "reach: both edits are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(edits(&journal), ["spell cast"]);
+    }
+
+    fn prompt_transition(cause: RulesExecutionNodeRef) -> ResolvedPromptTransitionCommand {
+        ResolvedPromptTransitionCommand {
+            transition: ResolvedPromptTransition::Prompt {
+                expected_old: WaitingFor::Priority {
+                    player: PlayerId(0),
+                },
+                resulting: WaitingFor::Priority {
+                    player: PlayerId(1),
+                },
+            },
+            cause,
+        }
+    }
+
+    /// CR 732.1b: a prompt transition is read only by its action's repetition measurement and
+    /// replay, so retiring drops it, while a spell-cast edit is kept.
+    #[test]
+    fn retiring_drops_a_prompt_transition_and_keeps_a_spell_cast_edit() {
+        use crate::types::game_state::GameState;
+        use crate::types::zones::Zone;
+        let mut state = GameState::new_two_player(7);
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        let record = crate::game::restrictions::spell_cast_record_for(
+            &object,
+            Zone::Hand,
+            crate::types::game_state::CastingVariant::Normal,
+            false,
+        );
+        crate::game::ledger::record_spell_cast(&mut state, PlayerId(0), record)
+            .expect("the cast records");
+        let cause = state.current_or_begin_rules_execution_node();
+        state
+            .resolved_rules_journal
+            .record_prompt_transition(prompt_transition(cause))
+            .expect("the prompt transition records");
+        let kinds = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => {
+                        matches!(command.edit, ResolvedLedgerEdit::SpellCast { .. })
+                            .then_some("spell cast")
+                    }
+                    Some(ResolvedRulesCommand::PromptTransition(_)) => Some("prompt"),
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut journal = state.resolved_rules_journal.clone();
+        assert_eq!(
+            kinds(&journal),
+            ["spell cast", "prompt"],
+            "reach: both commands are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(kinds(&journal), ["spell cast"]);
+    }
+
+    fn spell_cast_edit() -> ResolvedLedgerEdit {
+        use crate::types::zones::Zone;
+        let object = GameObject::new(
+            ObjectId(71),
+            crate::types::CardId(71),
+            PlayerId(0),
+            "Retention Test".to_string(),
+            Zone::Stack,
+        );
+        ResolvedLedgerEdit::SpellCast {
+            player: PlayerId(0),
+            record: crate::game::restrictions::spell_cast_record_for(
+                &object,
+                Zone::Hand,
+                crate::types::game_state::CastingVariant::Normal,
+                false,
+            ),
+            expected_turn_count: 0,
+            expected_game_count: 0,
+            expected_turn_history_len: 0,
+            expected_game_history_len: 0,
+        }
+    }
+
+    fn record_edit(
+        journal: &mut ResolvedRulesJournal,
+        cause: RulesExecutionNodeRef,
+        edit: ResolvedLedgerEdit,
+    ) {
+        journal
+            .record_ledger_edit(ResolvedLedgerEditCommand { edit, cause })
+            .unwrap();
+    }
+
+    /// CR 732.1b: a turn tally and a loop-decision tally live on the state, so retiring drops
+    /// their edits, while a spell-cast edit is kept.
+    #[test]
+    fn retiring_drops_the_tallies_and_keeps_a_spell_cast_edit() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        for edit in [
+            ResolvedLedgerEdit::TurnTally {
+                tally: ResolvedTurnTally::ObjectTapped {
+                    object: ObjectId(3),
+                },
+                expected_old: 0,
+                by: 1,
+            },
+            ResolvedLedgerEdit::LoopDecisionTallied {
+                counter: ResolvedLoopDecisionCounter::Optional,
+                expected_old: 0,
+            },
+            spell_cast_edit(),
+        ] {
+            record_edit(&mut journal, cause, edit);
+        }
+        let edits = |journal: &ResolvedRulesJournal| -> Vec<&'static str> {
+            journal
+                .entries()
+                .iter()
+                .filter_map(|entry| match &entry.command {
+                    Some(ResolvedRulesCommand::LedgerEdit(command)) => Some(match command.edit {
+                        ResolvedLedgerEdit::TurnTally { .. } => "turn tally",
+                        ResolvedLedgerEdit::LoopDecisionTallied { .. } => "loop decision",
+                        ResolvedLedgerEdit::SpellCast { .. } => "spell cast",
+                        _ => "other",
+                    }),
+                    _ => None,
+                })
+                .collect()
+        };
+        assert_eq!(
+            edits(&journal),
+            ["turn tally", "loop decision", "spell cast"],
+            "reach: the three edits are journaled"
+        );
+        journal.retire_action_scoped_since(0);
+        assert_eq!(edits(&journal), ["spell cast"]);
+    }
+
+    /// Proposal nodes opened from `start`: `a` and `g` hold one action-scoped command each, `b`
+    /// one and a spell-cast edit, `c` one and a later activation's cause, `e` one and a produced
+    /// pip, `f` none; `earlier`, opened before `start`, holds one there.
+    struct RetirementBoard {
+        journal: ResolvedRulesJournal,
+        start: usize,
+        earlier: RulesExecutionNodeRef,
+        a: RulesExecutionNodeRef,
+        b: RulesExecutionNodeRef,
+        c: RulesExecutionNodeRef,
+        e: RulesExecutionNodeRef,
+        f: RulesExecutionNodeRef,
+        g: RulesExecutionNodeRef,
+        payment: RulesExecutionNodeRef,
+    }
+
+    fn retirement_board() -> RetirementBoard {
+        let mut journal = ResolvedRulesJournal::default();
+        let earlier = journal.begin_proposal().unwrap();
+        let start = journal.entries().len();
+        let proposal = |journal: &mut ResolvedRulesJournal| {
+            let node = journal.begin_proposal().unwrap();
+            journal
+                .record_prompt_transition(prompt_transition(node))
+                .unwrap();
+            node
+        };
+        let a = proposal(&mut journal);
+        journal
+            .record_prompt_transition(prompt_transition(earlier))
+            .unwrap();
+        let b = proposal(&mut journal);
+        record_edit(&mut journal, b, spell_cast_edit());
+        let g = proposal(&mut journal);
+        let c = proposal(&mut journal);
+        let activation = journal
+            .begin_activated_mana(ObjectIncarnationRef::of(ObjectId(1), 2), Some(c))
+            .unwrap();
+        journal.record_produced_mana(activation, unit(2)).unwrap();
+        let e = proposal(&mut journal);
+        journal.record_produced_mana(e, unit(1)).unwrap();
+        let payment = journal
+            .record_spent_mana(
+                PlayerId(0),
+                ManaPaymentRecipient::Object(ObjectIncarnationRef::of(ObjectId(4), 5)),
+                &[unit(2)],
+            )
+            .unwrap()
+            .unwrap();
+        let f = journal.begin_proposal().unwrap();
+        RetirementBoard {
+            journal,
+            start,
+            earlier,
+            a,
+            b,
+            c,
+            e,
+            f,
+            g,
+            payment,
+        }
+    }
+
+    /// CR 732.1b: retiring drops, with its opening slot, each proposal node opened at or after the
+    /// start that it leaves holding only that slot, and keeps one holding a kept command, one a
+    /// later node names, one that produced mana, one that never held a command and one opened
+    /// before the start; the index stays the one a reload derives.
+    #[test]
+    fn retiring_drops_the_proposal_nodes_it_empties_unless_named() {
+        let RetirementBoard {
+            mut journal,
+            start,
+            earlier,
+            a,
+            b,
+            c,
+            e,
+            f,
+            g,
+            ..
+        } = retirement_board();
+        let before = journal.clone();
+        assert!(
+            [earlier, a, b, c, e, f, g]
+                .iter()
+                .all(|node| journal.contains_node(*node)),
+            "reach: every node is recorded before the retirement"
+        );
+
+        journal.retire_action_scoped_since(start);
+
+        for (node, kept) in [
+            (earlier, true),
+            (a, false),
+            (b, true),
+            (c, true),
+            (e, true),
+            (f, true),
+            (g, false),
+        ] {
+            assert_eq!(journal.contains_node(node), kept, "{node:?}");
+        }
+        assert!(
+            !journal.entries().iter().any(|entry| entry.node == a
+                || entry.node == g
+                || ((entry.node == earlier || entry.node == c) && entry.command.is_some())),
+            "the dropped nodes' opening slots go with them, and `earlier` and `c` keep only theirs"
+        );
+        assert_eq!(journal.nodes().len(), before.nodes().len() - 2);
+        assert_eq!(
+            journal.next_settlement_node_ordinal(),
+            before.next_settlement_node_ordinal()
+        );
+        assert_nodes_name_their_entries("retired", &journal);
+        assert_index_answers_as_the_scan("retired", &journal);
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serde_json::to_value(&journal).unwrap())
+                .expect("the load validator admits the skipped node ordinals");
+        assert_eq!(reloaded, journal);
+    }
+
+    /// CR 732.1b: a journal whose node ordinals skip where a retirement dropped nodes loads, and
+    /// the load validator still refuses each reference to a missing node and each misordered or
+    /// overrun node ordinal.
+    #[test]
+    fn a_journal_with_skipped_node_ordinals_loads_and_its_references_are_checked() {
+        let RetirementBoard {
+            mut journal,
+            start,
+            earlier,
+            a,
+            e,
+            f,
+            payment,
+            ..
+        } = retirement_board();
+        let before = serde_json::to_value(&journal).unwrap();
+        let a_slot = serde_json::to_value(
+            journal
+                .entries()
+                .iter()
+                .find(|entry| entry.node == a && entry.command.is_none())
+                .unwrap()
+                .as_ref(),
+        )
+        .unwrap();
+        journal.retire_action_scoped_since(start);
+        assert!(!journal.contains_node(a), "reach: `a` is dropped");
+        let retired = serde_json::to_value(&journal).unwrap();
+        let load = |value: serde_json::Value| {
+            serde_json::from_value::<ResolvedRulesJournal>(value).map_err(|error| error.to_string())
+        };
+        let refused = |value: serde_json::Value, message: &str| {
+            assert_eq!(
+                load(value).map(|_| ()),
+                Err(format!("invalid resolved-rules journal: {message}"))
+            );
+        };
+        let position_of = |value: &serde_json::Value, node: RulesExecutionNodeRef| {
+            let node = serde_json::to_value(node).unwrap();
+            value["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|candidate| candidate["identity"] == node)
+                .unwrap()
+        };
+        let without = |node: RulesExecutionNodeRef| {
+            let mut value = retired.clone();
+            let identity = serde_json::to_value(node).unwrap();
+            let position = position_of(&value, node);
+            value["nodes"].as_array_mut().unwrap().remove(position);
+            value["entries"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|entry| entry["node"] != identity);
+            value
+        };
+
+        assert_eq!(load(retired.clone()).unwrap(), journal, "control");
+
+        let mut slot_kept = retired.clone();
+        let after_earlier = 1 + slot_kept["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|entry| entry["node"] == serde_json::to_value(earlier).unwrap())
+            .unwrap();
+        slot_kept["entries"]
+            .as_array_mut()
+            .unwrap()
+            .insert(after_earlier, a_slot);
+        refused(slot_kept, "command entry references an unknown node");
+
+        for field in ["caused_by", "depends_on"] {
+            let name = |mut value: serde_json::Value| {
+                let named = match field {
+                    "caused_by" => serde_json::to_value(a).unwrap(),
+                    _ => serde_json::to_value([a]).unwrap(),
+                };
+                let last = position_of(&value, f);
+                value["nodes"][last][field] = named;
+                value
+            };
+            assert!(load(name(before.clone())).is_ok(), "{field}: control");
+            refused(
+                name(retired.clone()),
+                "node references an unknown dependency",
+            );
+        }
+
+        refused(without(payment), "spent mana references unknown payment");
+        refused(without(e), "produced mana references unknown node");
+
+        let mut swapped = retired.clone();
+        swapped["nodes"].as_array_mut().unwrap().swap(0, 1);
+        refused(
+            swapped,
+            "settlement node identity is duplicate, nonmonotonic, or mismatched",
+        );
+        let mut repeated = retired.clone();
+        repeated["nodes"][1]["ordinal"] = repeated["nodes"][0]["ordinal"].clone();
+        refused(
+            repeated,
+            "settlement node identity is duplicate, nonmonotonic, or mismatched",
+        );
+
+        let mut behind = retired.clone();
+        behind["next_settlement_node_ordinal"] = journal.nodes().back().unwrap().ordinal.0.into();
+        refused(behind, "node allocator is behind its nodes");
+    }
+
+    /// A journaled prompt transition reloads as it was saved, and one whose cause is not its
+    /// entry's node is refused at load.
+    #[test]
+    fn a_prompt_transition_reloads_and_its_cause_is_checked() {
+        let mut journal = ResolvedRulesJournal::default();
+        let cause = journal.begin_proposal().unwrap();
+        let other = journal.begin_proposal().unwrap();
+        journal
+            .record_prompt_transition(prompt_transition(cause))
+            .unwrap();
+        let serialized = serde_json::to_value(&journal).unwrap();
+        let reloaded: ResolvedRulesJournal =
+            serde_json::from_value(serialized.clone()).expect("the journal reloads");
+        assert_eq!(reloaded, journal);
+
+        let mut unrelated = serialized;
+        let last = journal.entries().len() - 1;
+        let recorded = &mut unrelated["entries"][last]["command"]["PromptTransition"]["cause"];
+        assert_eq!(*recorded, serde_json::to_value(cause).unwrap(), "reach");
+        *recorded = serde_json::to_value(other).unwrap();
+        assert!(
+            serde_json::from_value::<ResolvedRulesJournal>(unrelated).is_err(),
+            "a prompt transition attributed to another node is refused"
+        );
+    }
+
+    /// CR 601.2 + CR 733.1: with a journal's allocators written back over its later records,
+    /// retaining the allocated records restores that journal, and leaves an unextended one as is.
+    #[test]
+    fn retaining_the_allocated_records_restores_the_journal_its_allocators_name() {
+        let mut journal = ResolvedRulesJournal::default();
+        let held = journal.begin_proposal().unwrap();
+        journal
+            .record_prompt_transition(prompt_transition(held))
+            .unwrap();
+        journal.record_settle();
+        assert_eq!(
+            journal.settles().last(),
+            Some(&journal.next_command_ordinal()),
+            "reach: the last settle sits at the command allocator"
+        );
+        let serialized = serde_json::to_value(&journal).unwrap();
+
+        let mut later = journal.clone();
+        later
+            .record_prompt_transition(prompt_transition(held))
+            .unwrap();
+        later.begin_proposal().unwrap();
+        later.record_settle();
+        let mut extended = serde_json::to_value(&later).unwrap();
+        extended["next_command_ordinal"] = serialized["next_command_ordinal"].clone();
+        extended["next_settlement_node_ordinal"] =
+            serialized["next_settlement_node_ordinal"].clone();
+        assert_ne!(extended, serialized, "reach: the later records are present");
+        ResolvedRulesJournal::retain_allocated_serialized(&mut extended).unwrap();
+        assert_eq!(extended, serialized);
+
+        let mut unextended = serialized.clone();
+        ResolvedRulesJournal::retain_allocated_serialized(&mut unextended).unwrap();
+        assert_eq!(unextended, serialized);
+    }
+
+    use crate::types::game_state::GameState;
+
+    fn commands(state: &GameState, pick: fn(&ResolvedRulesCommand) -> bool) -> usize {
+        state
+            .resolved_rules_journal
+            .entries()
+            .iter()
+            .filter(|entry| entry.command.as_ref().is_some_and(pick))
+            .count()
+    }
+
+    fn a_cause(state: &GameState) -> RulesExecutionNodeRef {
+        state
+            .resolved_rules_journal
+            .entries()
+            .back()
+            .expect("the board's play is journaled")
+            .node
+    }
+
+    /// An edit confined to a field `ResolvedAbility`'s `PartialEq` skips is recorded,
+    /// and a replayed edit, finalize or removal whose recorded entry differs from the live one only
+    /// there is refused, on Zulaport Cutthroat's trigger and Elixir of Immortality's activation.
+    #[test]
+    fn the_stack_checks_decide_on_what_an_entry_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::altar_sacrificed;
+        use crate::game::stack::{
+            apply_resolved_stack_entry_edit, apply_resolved_stack_entry_finalize,
+            apply_resolved_stack_removal, edit_stack_entry,
+        };
+        use crate::types::game_state::AbilityUsageKey;
+        let (state, _) = altar_sacrificed();
+        let position = state.stack.len() - 1;
+        let entry = state.stack[position].clone();
+        assert!(entry
+            .ability()
+            .is_some_and(|ability| ability.trigger_source.is_some()));
+        let key = Some(Box::new(AbilityUsageKey {
+            source: entry.source_id,
+            provenance: None,
+            description: None,
+            fingerprint: "Zulaport Cutthroat".to_string(),
+            grant_chain: Vec::new(),
+        }));
+        let mut keyed = entry.clone();
+        keyed.ability_mut().unwrap().announced_usage_key = key.clone();
+        assert_eq!(entry, keyed);
+
+        let is_edit = |command: &ResolvedRulesCommand| {
+            matches!(command, ResolvedRulesCommand::StackEntryEdit(_))
+        };
+        let mut recorded = state.clone();
+        edit_stack_entry(&mut recorded, entry.id, |live| {
+            live.ability_mut().unwrap().announced_usage_key = key.clone()
+        });
+        assert_eq!(commands(&recorded, is_edit), commands(&state, is_edit) + 1);
+        assert_eq!(recorded.stack[position], keyed);
+        recorded
+            .resolved_rules_journal
+            .validate_serialized_authority()
+            .expect("the recorded edit validates");
+
+        let cause = a_cause(&state);
+        let edit = |expected_old: &StackEntry| ResolvedStackEntryEditCommand {
+            object: entry.id,
+            entry_position: position,
+            expected_old: Box::new(expected_old.clone()),
+            resulting: Box::new(keyed.clone()),
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&entry)),
+            Ok(())
+        );
+        assert_eq!(
+            apply_resolved_stack_entry_edit(&mut state.clone(), &edit(&keyed)),
+            Err(ResolvedStackEntryEditReplayInvariantError::ExpectedOldMismatch(position))
+        );
+
+        // CR 601.2i + CR 602.2b: a finalize settles a spell or an activated ability, so its check
+        // runs on Elixir of Immortality's activation.
+        let activated = crate::analysis::repetition_delta::position_eq_tests::elixir_activated();
+        let activation_position = activated.stack.len() - 1;
+        let activation = activated.stack[activation_position].clone();
+        let mut keyed_activation = activation.clone();
+        keyed_activation.ability_mut().unwrap().announced_usage_key = key.clone();
+        assert_eq!(activation, keyed_activation);
+        let activation_cause = a_cause(&activated);
+        let finalize = |expected_old: &StackEntry| ResolvedStackEntryFinalizeCommand {
+            object: activation.id,
+            entry_position: activation_position,
+            expected_old_kind: Box::new(expected_old.kind.clone()),
+            resulting_kind: Box::new(activation.kind.clone()),
+            expected_old_paid_facts: None,
+            resulting_paid_facts: None,
+            expected_old_cast_occurrence: None,
+            resulting_cast_occurrence: None,
+            resulting_cycling_occurrence: None,
+            interrupted_actors: Vec::new(),
+            cause: activation_cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(&mut activated.clone(), &finalize(&activation)),
+            Ok(())
+        );
+        assert_eq!(
+            apply_resolved_stack_entry_finalize(
+                &mut activated.clone(),
+                &finalize(&keyed_activation)
+            ),
+            Err(
+                ResolvedStackEntryFinalizeReplayInvariantError::EntryKindMismatch(
+                    activation_position
+                )
+            )
+        );
+
+        let removal = |removed: &StackEntry| ResolvedStackRemovalCommand {
+            entry: Box::new(removed.clone()),
+            index: position,
+            resulting_depth: position,
+            cause,
+        };
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state.clone(), &removal(&entry)),
+            Ok(())
+        );
+        assert_eq!(
+            apply_resolved_stack_removal(&mut state.clone(), &removal(&keyed)),
+            Err(ResolvedStackRemovalReplayInvariantError::RemovedEntryMismatch)
+        );
+    }
+
+    /// CR 603.3: the trigger queue's withdrawal and rewrite refuse a recorded context that
+    /// differs from the queued one only in the life total its event reports, and a rewrite of
+    /// only that reading is recorded.
+    #[test]
+    fn the_trigger_queue_checks_decide_on_what_a_context_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::play_with_fire_paused;
+        use crate::types::events::{GameEvent, LifeTotalReading};
+        let state = play_with_fire_paused();
+        let reread = |context: &mut PendingTriggerContext| {
+            for event in &mut context.trigger_events {
+                if let GameEvent::LifeChanged {
+                    new_total: LifeTotalReading(Some(total)),
+                    ..
+                } = event
+                {
+                    total.total += 1;
+                }
+            }
+        };
+        let queued = state.deferred_triggers[0].clone();
+        let mut stale = queued.clone();
+        reread(&mut stale);
+        assert_eq!(queued, stale);
+
+        let withdrawal = |removed: &PendingTriggerContext| PositionalWithdrawal {
+            positions: vec![0],
+            removed: vec![removed.clone()],
+        };
+        assert_eq!(
+            withdrawal(&queued).apply_to(&mut state.deferred_triggers.to_vec()),
+            Ok(())
+        );
+        assert_eq!(
+            withdrawal(&stale).apply_to(&mut state.deferred_triggers.to_vec()),
+            Err(ResolvedRowEditInvariantError::WithdrawMismatch { position: 0 })
+        );
+        let rewrite = |expected_old: &PendingTriggerContext| ResolvedRowRewrite {
+            index: 0,
+            expected_old: expected_old.clone(),
+            resulting: stale.clone(),
+        };
+        assert_eq!(
+            apply_row_rewrites(&mut state.deferred_triggers.to_vec(), &[rewrite(&queued)]),
+            Ok(())
+        );
+        assert_eq!(
+            apply_row_rewrites(&mut state.deferred_triggers.to_vec(), &[rewrite(&stale)]),
+            Err(ResolvedRowEditInvariantError::RewriteMismatch { index: 0 })
+        );
+
+        let is_rewrite = |command: &ResolvedRulesCommand| {
+            matches!(
+                command,
+                ResolvedRulesCommand::TriggerCollection(ResolvedTriggerCollectionCommand {
+                    collection: ResolvedTriggerCollection::Rewrite(rows),
+                    ..
+                }) if rows.len() == 1
+            )
+        };
+        let mut rewritten = state.clone();
+        crate::game::triggers::rewrite_deferred(&mut rewritten, 0.., |_, context| reread(context));
+        assert_eq!(
+            commands(&rewritten, is_rewrite),
+            commands(&state, is_rewrite) + 1
+        );
+    }
+
+    /// CR 400.7: the zone-record checks agree with the rendering of a record's source context,
+    /// which omits `subject_scope` and writes `mana_cost`, on Gravecrawler's record of its
+    /// sacrifice to Phyrexian Altar.
+    #[test]
+    fn the_zone_record_checks_decide_on_what_a_record_renders() {
+        use crate::analysis::repetition_delta::position_eq_tests::altar_sacrificed;
+        use crate::analysis::repetition_delta::rendered_eq;
+        use crate::game::zones::{apply_resolved_zone_record_edit, rewrite_zone_rows, row_rewrite};
+        use crate::types::game_state::SubjectIncarnationScope;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+        use crate::types::zones::Zone;
+        let (state, gravecrawler) = altar_sacrificed();
+        let rows = &state.zone_changes_this_turn;
+        let index = rows
+            .iter()
+            .position(|row| {
+                row.object_id == gravecrawler
+                    && row.from_zone == Some(Zone::Battlefield)
+                    && row.to_zone == Zone::Graveyard
+            })
+            .expect("Gravecrawler's sacrifice is recorded");
+        let record = rows[index].clone();
+        assert!(matches!(
+            &record.trigger_source_context,
+            Some(context) if context.mana_cost == ManaCost::Cost { shards: vec![ManaCostShard::Black], generic: 0 }
+        ));
+        let scope = |row: &mut ZoneChangeRecord| {
+            row.trigger_source_context.as_mut().unwrap().subject_scope =
+                SubjectIncarnationScope::DepartureWindow
+        };
+        let mut scoped = record.clone();
+        scope(&mut scoped);
+        assert!(record != scoped && rendered_eq(&record, &scoped));
+
+        assert!(row_rewrite(rows, index, |row| row.power = Some(9)).is_some());
+        assert!(row_rewrite(rows, index, scope).is_none());
+        let is_zone_record =
+            |command: &ResolvedRulesCommand| matches!(command, ResolvedRulesCommand::ZoneRecord(_));
+        let mut costed = state.clone();
+        let row = row_rewrite(rows, index, |row| {
+            row.trigger_source_context.as_mut().unwrap().mana_cost = ManaCost::zero()
+        });
+        assert!(row.is_some());
+        rewrite_zone_rows(&mut costed, row, None);
+        assert_eq!(
+            commands(&costed, is_zone_record),
+            commands(&state, is_zone_record) + 1
+        );
+
+        let rewrite = |expected_old: &ZoneChangeRecord, resulting: &ZoneChangeRecord| {
+            ResolvedZoneRecordEdit::Rewrite {
+                zone_change: Some(Box::new(ResolvedRowRewrite {
+                    index,
+                    expected_old: expected_old.clone(),
+                    resulting: resulting.clone(),
+                })),
+                battlefield_entry: None,
+            }
+        };
+        let mut powered = record.clone();
+        powered.power = Some(9);
+        let replay = ResolvedZoneRecordCommand {
+            edit: rewrite(&scoped, &powered),
+            cause: a_cause(&state),
+        };
+        assert_eq!(
+            apply_resolved_zone_record_edit(&mut state.clone(), &replay),
+            Ok(())
+        );
+        assert!(!zone_record_edit_is_invalid(&rewrite(&record, &powered)));
+        assert!(zone_record_edit_is_invalid(&rewrite(&record, &scoped)));
     }
 }

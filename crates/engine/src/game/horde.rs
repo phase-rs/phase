@@ -253,7 +253,7 @@ pub(crate) fn mill_from_loss(
         // Fully prevented: the redirect changed nothing. Settled.
         ReplacementResult::Prevented => MillFromLossOutcome::Settled,
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             MillFromLossOutcome::Paused
         }
     }
@@ -834,7 +834,7 @@ fn reveal_and_resolve_top_card(
                     revealed_rarity,
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return RevealOutcome::Pause(Box::new(state.waiting_for.clone()));
         }
         // Non-battlefield destination: no Aura attachment choice can arise.
@@ -999,7 +999,7 @@ fn resolve_revealed_event(
                     fired: fired.clone(),
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             return crate::game::boss::HeroEventProgress::Prompted;
         }
         // Non-battlefield destination: no Aura attachment choice can arise.
@@ -1225,7 +1225,7 @@ fn reveal_library_token(
                     revealed_name,
                 },
             ));
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             RevealOutcome::Pause(Box::new(state.waiting_for.clone()))
         }
     }

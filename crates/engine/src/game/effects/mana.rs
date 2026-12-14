@@ -300,11 +300,11 @@ pub fn resolve(
         let Some(prompt_player) = prompt_recipient else {
             return Ok(());
         };
-        state.waiting_for = WaitingFor::ChooseManaColor {
+        state.set_waiting_for(WaitingFor::ChooseManaColor {
             player: prompt_player,
             choice,
             context: ManaChoiceContext::ResolvingEffect(Box::new(ability.clone())),
-        };
+        });
         return Ok(());
     }
 
@@ -600,9 +600,9 @@ pub fn handle_choose_mana_effect(
     // player receiving mana does not thereby gain priority). Kept as prior
     // behavior rather than migrated to the active player (CR 117.3b) to stay
     // scoped to the mana-recipient fix.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: ability.controller,
-    };
+    });
     state.priority_player = ability.controller;
     super::drain_pending_continuation(state, events);
     Ok(state.waiting_for.clone())
