@@ -25,7 +25,7 @@ use engine::types::interaction::{
     ViewerInteraction,
 };
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
-use engine::types::phase::Phase;
+use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::json;
@@ -421,6 +421,23 @@ fn commit_p1_blocks(runner: &mut GameRunner, assignments: &[(ObjectId, ObjectId)
     assert_eq!(result.waiting_for, WaitingFor::Priority { player: P0 });
 }
 
+fn set_declare_blockers_stop(runner: &mut GameRunner, player: PlayerId, held: bool) {
+    let stops = if held {
+        vec![PhaseStop {
+            phase: Phase::DeclareBlockers,
+            scope: PhaseStopScope::AllTurns,
+        }]
+    } else {
+        vec![]
+    };
+    apply(
+        runner.state_mut(),
+        player,
+        GameAction::SetPhaseStops { stops },
+    )
+    .expect("the declare blockers stop is accepted");
+}
+
 #[test]
 fn concession_removes_the_second_block_from_a_stolen_high_ground() {
     let mut scenario = GameScenario::new_n_player(3, 42);
@@ -564,6 +581,7 @@ fn concession_republishes_empty_blocker_prompt_after_state_based_actions() {
         .with_damage_marked(1)
         .id();
     let mut runner = scenario.build();
+    set_declare_blockers_stop(&mut runner, P1, true);
     attack_p1(&mut runner, &[attacker]);
     assert_p1_block_row(&runner.state().waiting_for, blocker, &[attacker], 1, &[1]);
     assert!(!runner.state().players[p3.0 as usize].is_eliminated);
@@ -592,7 +610,7 @@ fn concession_republishes_empty_blocker_prompt_after_state_based_actions() {
 }
 
 #[test]
-fn concession_leaves_an_emptied_blocker_prompt_for_its_player_to_confirm() {
+fn pass_turn_submits_an_emptied_blocker_prompt_with_the_departure_trigger_first() {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     let mage = scenario
@@ -611,6 +629,7 @@ fn concession_leaves_an_emptied_blocker_prompt_for_its_player_to_confirm() {
     let attacker = scenario.add_vanilla(P0, 1, 1);
     let mut runner = scenario.build();
     runner.state_mut().objects.get_mut(&mage).unwrap().tapped = true;
+    set_declare_blockers_stop(&mut runner, P1, true);
     attack_p1(&mut runner, &[attacker]);
     assert_p1_block_row(&runner.state().waiting_for, blocker, &[attacker], 1, &[1]);
 
@@ -623,12 +642,12 @@ fn concession_leaves_an_emptied_blocker_prompt_for_its_player_to_confirm() {
         ..
     } = &result.waiting_for
     else {
-        panic!("P1 still declares blockers, got {:?}", result.waiting_for);
+        panic!("P1's stop holds the prompt, got {:?}", result.waiting_for);
     };
     assert!(valid_blocker_ids.is_empty());
     assert!(runner.state().stack.is_empty());
 
-    // Pass turn does not submit the emptied prompt for P1.
+    set_declare_blockers_stop(&mut runner, P1, false);
     let armed = runner
         .act(GameAction::SetAutoPass {
             mode: AutoPassRequest::UntilTurnBoundary {
@@ -636,18 +655,47 @@ fn concession_leaves_an_emptied_blocker_prompt_for_its_player_to_confirm() {
                 first_pass: FirstPass::Unconditional,
             },
         })
-        .expect("P1 arms Pass turn at the blocker prompt");
-    assert!(matches!(
-        armed.waiting_for,
-        WaitingFor::DeclareBlockers { player: P1, .. }
-    ));
-
-    // P1's own empty declaration places the departure's trigger before
-    // P0 receives priority.
-    commit_p1_blocks(&mut runner, &[]);
+        .expect("P1 passes the turn");
+    assert!(armed.events.iter().any(|event| matches!(
+        event, GameEvent::BlockersDeclared { assignments, .. } if assignments.is_empty()
+    )));
     assert!(runner.state().stack.back().is_some_and(|entry| {
         entry.source_id == mage && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
     }));
+}
+
+#[test]
+fn concession_before_combat_leaves_a_later_empty_block_automatic() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let attacker = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes before combat");
+    set_declare_blockers_stop(&mut runner, P1, true);
+    attack_p1(&mut runner, &[attacker]);
+    set_declare_blockers_stop(&mut runner, P1, false);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, .. }
+    ));
+
+    let armed = runner
+        .act(GameAction::SetAutoPass {
+            mode: AutoPassRequest::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+                first_pass: FirstPass::Unconditional,
+            },
+        })
+        .expect("P1 passes the turn");
+    assert!(armed.events.iter().any(|event| matches!(
+        event, GameEvent::BlockersDeclared { assignments, .. } if assignments.is_empty()
+    )));
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { .. }
+    ));
 }
 
 /// The rooms table for one published capacity: entry `n` is how many more

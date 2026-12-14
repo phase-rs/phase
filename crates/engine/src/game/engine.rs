@@ -12466,14 +12466,11 @@ fn plan_shared_window_beat(
     beat
 }
 
-/// CR 800.4a: whether a departure leaves an open combat declaration for its own
-/// player to submit, so their submission settles state-based actions and
-/// triggers the usual way (CR 704.3 + CR 603.3b).
-///
-/// An attack prompt is held only across the action in which a player left, since
-/// a later Pass turn still declares no attack. A block prompt its player already
-/// held is kept once anyone has left the game, even with nothing left to block
-/// with and after Pass turn, while attackers remain.
+/// CR 800.4a: whether a player left while another player's attack declaration
+/// was open. The rebuilt prompt stays theirs to submit, even with no attacker
+/// left, for that one action; a later Pass turn still declares no attack. An
+/// emptied blocker prompt submits itself and settles (see
+/// `settle_submitted_blocks`).
 fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> bool {
     let departed = |state: &GameState| state.players.iter().filter(|p| p.is_eliminated).count();
     match (&before.waiting_for, &after.waiting_for) {
@@ -12481,12 +12478,42 @@ fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> boo
             WaitingFor::DeclareAttackers { player: was, .. },
             WaitingFor::DeclareAttackers { player: is, .. },
         ) => was == is && departed(after) > departed(before),
-        (
-            WaitingFor::DeclareBlockers { player: was, .. },
-            WaitingFor::DeclareBlockers { player: is, .. },
-        ) => was == is && departed(after) > 0 && super::combat::has_attackers_in_play(after),
         _ => false,
     }
+}
+
+/// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player
+/// settles before anyone receives priority, so state-based actions and waiting
+/// triggered abilities, such as what a departure left owed (CR 800.4a), are
+/// dealt with. The declaration's own triggers were already scanned by its
+/// handler, so the pipeline does not scan them again. CR 117.3a + CR 509.2: the
+/// active player is owed that priority, including after another player's
+/// trigger asks for a target or an order first. Such a prompt can come from the
+/// declaration's handler too, when placing a declaration trigger drains the
+/// waiting ones (CR 509.2a).
+fn settle_submitted_blocks(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    waiting_for: WaitingFor,
+) -> Result<WaitingFor, EngineError> {
+    sync_waiting_for(state, &waiting_for);
+    let owed = Some(state.active_player);
+    if !matches!(waiting_for, WaitingFor::Priority { .. }) {
+        // A no-op for any prompt that is not building a trigger, such as the
+        // next defender's declaration.
+        engine_priority::persist_carried_recipient_across_prompt(state, owed, None);
+        return Ok(waiting_for);
+    }
+    let settled = engine_priority::run_post_action_pipeline_after_ordinary_action(
+        state,
+        events,
+        &waiting_for,
+        true,
+        false,
+        owed,
+    )?;
+    sync_waiting_for(state, &settled);
+    Ok(settled)
 }
 
 /// Auto-pass loop: when a player has an auto-pass flag and receives priority,
@@ -12795,7 +12822,7 @@ fn run_auto_pass_loop_with_event_limit(
                 match engine_combat::handle_empty_blockers(state, *player, &mut events) {
                     Ok(wf) => {
                         advanced = true;
-                        sync_waiting_for(state, &wf);
+                        let wf = settle_submitted_blocks(state, &mut events, wf)?;
                         result.events.extend(events);
                         result.waiting_for = wf;
                     }
