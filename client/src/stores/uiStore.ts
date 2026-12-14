@@ -825,8 +825,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         if (get().altHeld) return;
         // While a finger holds a card, a pointer leaving something else (a second input
         // dragging another card) takes away neither its view nor a later deliberate one.
-        // The shown card's own leave still closes it.
-        if (heldAtLeave && get().previewSticky && !leftShownCard) {
+        // Another shown card's own leave still closes it; the held card's waits for the lift.
+        const { touchHoldObjectId, inspectedObjectId, previewSticky } = get();
+        const showsHeld = touchHoldObjectId != null && inspectedObjectId === touchHoldObjectId;
+        if (heldAtLeave && previewSticky && (!leftShownCard || showsHeld)) {
           cancelPendingShow();
           return;
         }

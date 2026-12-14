@@ -217,6 +217,8 @@ test.describe("touch tablet", () => {
       const wingId = await wingCard.getAttribute("data-object-id");
       await wingCard.tap();
       await expect(page.locator(`[data-stack-entry="${wingId}"]`)).toHaveCount(1);
+      // The cast is paid, not stalled at its announcement: priority is back.
+      await expect(page.getByRole("button", { name: "Resolve", exact: true })).toBeEnabled();
     }
   });
 });

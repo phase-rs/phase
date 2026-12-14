@@ -279,6 +279,18 @@ describe("slim hand drag band", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(shown);
   });
 
+  it("keeps the held card's view when a mouse leaves that same card", () => {
+    setHand();
+    vi.useFakeTimers();
+    useUiStore.getState().inspectObjectSticky(HAND[1], undefined, "cursor", undefined, "playerHand", hoverOwner(HAND[1]));
+    useUiStore.getState().beginTouchHold(HAND[1]);
+
+    useUiStore.getState().leaveInspect(HAND[1]);
+    vi.advanceTimersByTime(200);
+
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+  });
+
   it("still ends the dragged card's own touch hold", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);
