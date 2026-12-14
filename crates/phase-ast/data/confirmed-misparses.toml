@@ -2413,6 +2413,7 @@ face = [
   { key = "war cadence", class = "wrong_player", clauses = ["{X}{R}: This turn, creatures can't block unless their controller pays {X} for each blocking creature they control."] },
   { key = "war of the spark", class = "dropped_qualifier", clauses = ["I — Each player may put a planeswalker or Zombie card from War of the Spark from their hand or graveyard onto the battlefield."] },
   { key = "war tax", class = "wrong_player", clauses = ["{X}{U}: This turn, creatures can't attack unless their controller pays {X} for each attacking creature they control."] },
+  { key = "warbriar blessing", class = "target_wrong", clauses = ["When this Aura enters, enchanted creature fights up to one target creature you don't control."] },
   { key = "warbringer", class = "cost_wrong", clauses = ["Dash costs you pay cost {2} less"] },
   { key = "wardscale dragon", class = "missing_effect", clauses = ["As long as this creature is attacking, defending player can't cast spells."] },
   { key = "wargling", class = "wrong_object", clauses = ["Ferocious — Whenever this creature attacks while you control a creature with power 4 or greater, until end of turn, this creature gets +1/+0 and creatures you control gain trample."] },

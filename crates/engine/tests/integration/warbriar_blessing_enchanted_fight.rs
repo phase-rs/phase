@@ -24,14 +24,16 @@ use engine::game::game_object::AttachTarget;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
-use engine::game::zones::move_to_zone;
-use engine::types::ability::{Effect, EffectKind, ResolvedAbility, TargetRef};
+use engine::types::ability::{Effect, EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
-use engine::types::confirmed_misparse::ConfirmedMisparses;
+use engine::types::confirmed_misparse::{ConfirmedMisparses, MisparseClass};
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    StackEntryKind, TargetSelectionProgress, TargetSelectionSlot, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -48,6 +50,7 @@ const CARTOUCHE_OF_STRENGTH: &str = "Enchant creature you control\nWhen this Aur
 const NOVEL_NUNCHAKU: &str = "When this Equipment enters, attach it to target creature you control. When you do, equipped creature fights up to one target creature an opponent controls. (Each deals damage equal to its power to the other.)\nEquipped creature gets +1/+1 and has trample.\nEquip {3} ({3}: Attach to target creature you control. Equip only as a sorcery.)";
 const FOE_RAZER_REGENT: &str = "Flying\nWhen this creature enters, you may have it fight target creature you don't control.\nWhenever a creature you control fights, put two +1/+1 counters on it at the beginning of the next end step.";
 const NATURALIZE: &str = "Destroy target artifact or enchantment.";
+const SLIP_OUT_THE_BACK: &str = "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)";
 const AURA_FINESSE: &str = "Attach target Aura you control to target creature.\nDraw a card.";
 const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const CLOUDSHIFT: &str =
@@ -137,23 +140,16 @@ impl Watch {
     }
 }
 
-fn current_slot_legal_targets(runner: &GameRunner) -> Vec<TargetRef> {
-    match &runner.state().waiting_for {
-        WaitingFor::TriggerTargetSelection {
-            target_slots,
-            selection,
-            ..
-        }
-        | WaitingFor::TargetSelection {
-            target_slots,
-            selection,
-            ..
-        } => target_slots
-            .get(selection.current_slot)
-            .map(|slot| slot.legal_targets.clone())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
+/// The legal targets of the slot a target prompt's selection cursor is on.
+fn slot_legal_targets(
+    target_slots: &[TargetSelectionSlot],
+    selection: &TargetSelectionProgress,
+) -> Vec<TargetRef> {
+    target_slots
+        .get(selection.current_slot)
+        .expect("the selection cursor names a declared target slot")
+        .legal_targets
+        .clone()
 }
 
 /// True when the top of the stack is a fight triggered by `source`.
@@ -199,8 +195,17 @@ fn cast_to_fight_trigger(
             WaitingFor::OrderTriggers { .. } => {
                 drain_order_triggers_with_identity(runner.state_mut());
             }
-            WaitingFor::TriggerTargetSelection { .. } | WaitingFor::TargetSelection { .. } => {
-                let legal = current_slot_legal_targets(runner);
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            }
+            | WaitingFor::TargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                let legal = slot_legal_targets(&target_slots, &selection);
                 let pick = picks
                     .iter()
                     .map(|id| TargetRef::Object(*id))
@@ -299,25 +304,14 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn attached_to(runner: &GameRunner, id: ObjectId) -> Option<ObjectId> {
-    match runner.state().objects[&id].attached_to {
-        Some(AttachTarget::Object(host)) => Some(host),
-        _ => None,
-    }
+    runner.state().objects[&id]
+        .attached_to
+        .as_ref()
+        .and_then(AttachTarget::as_object)
 }
 
 fn incarnation(runner: &GameRunner, id: ObjectId) -> u64 {
     runner.state().objects[&id].incarnation
-}
-
-/// Direct attachment for a staged board (the resolver rows).
-fn attach(runner: &mut GameRunner, attachment: ObjectId, host: ObjectId) {
-    let state = runner.state_mut();
-    state.objects.get_mut(&attachment).unwrap().attached_to = Some(AttachTarget::Object(host));
-    let host_obj = state.objects.get_mut(&host).unwrap();
-    if !host_obj.attachments.contains(&attachment) {
-        host_obj.attachments.push(attachment);
-    }
-    state.layers_dirty.mark_full();
 }
 
 /// A Warbriar Blessing board: P0's host and Foe-Razer Regent, P1's creature.
@@ -524,6 +518,74 @@ fn warbriar_blessing_destroyed_in_response_last_enchanted_creature_fights() {
     );
     assert_eq!(damage(&b.runner, b.host), 2);
     b.assert_fought("R3");
+}
+
+/// R3i (CR 701.14b + CR 702.26b): Naturalize destroys the Aura with its trigger on
+/// the stack, then Slip Out the Back phases the creature it last enchanted out. A
+/// phased-out permanent is treated as though it does not exist, so neither creature
+/// fights: no fight damage, no Fight event, and Foe-Razer Regent ("Whenever a
+/// creature you control fights") does not trigger. R3 is the same board without
+/// Slip Out the Back, where the last-enchanted creature fights.
+#[test]
+fn warbriar_blessing_departed_aura_phased_out_host_fights_nothing() {
+    // The host and the opposing creature are vanilla bodies; nearest printed card: Grizzly Bears.
+    let (mut naturalize, mut slip) = (ObjectId(0), ObjectId(0));
+    let mut b = board("Warbriar Blessing", WARBRIAR_BLESSING, (3, 3), 5, |sc| {
+        naturalize = real(sc, P0, "Naturalize", NATURALIZE, Zone::Hand);
+        slip = real(sc, P0, "Slip Out the Back", SLIP_OUT_THE_BACK, Zone::Hand);
+    });
+    b.cast_aura(Some(b.theirs));
+    let (aura, host, theirs) = (b.aura, b.host, b.theirs);
+    b.respond(P0, naturalize, &[aura]);
+    b.respond(P0, slip, &[host]);
+
+    // Reach guards: the Aura left, its last host is phased out on the battlefield,
+    // and the opposing target is still a legal, phased-in creature.
+    assert_eq!(
+        zone(&b.runner, aura),
+        Zone::Graveyard,
+        "the Aura left first"
+    );
+    let host_obj = &b.runner.state().objects[&host];
+    assert_eq!(
+        host_obj.zone,
+        Zone::Battlefield,
+        "the host is on the battlefield"
+    );
+    assert!(
+        host_obj.card_types.core_types.contains(&CoreType::Creature),
+        "the host is still a creature"
+    );
+    assert!(!host_obj.is_phased_in(), "the host phased out");
+    assert_eq!(
+        host_obj.counters.get(&CounterType::Plus1Plus1),
+        Some(&1),
+        "Slip Out the Back resolved: the host has its +1/+1 counter"
+    );
+    assert!(
+        b.watch.offered[0].contains(&TargetRef::Object(theirs)),
+        "the fight slot offered P1's creature"
+    );
+    let theirs_obj = &b.runner.state().objects[&theirs];
+    assert_eq!(
+        theirs_obj.zone,
+        Zone::Battlefield,
+        "the target is still legal"
+    );
+    assert_eq!(theirs_obj.controller, P1, "P1 still controls the target");
+    assert!(theirs_obj.is_phased_in(), "the target is phased in");
+    assert_eq!(damage(&b.runner, theirs), 0, "the target is undamaged");
+    b.assert_trigger_pending();
+
+    b.settle(true);
+    assert_eq!(b.watch.may_prompts, 0, "no optional prompt was raised");
+    assert_eq!(
+        damage(&b.runner, host),
+        0,
+        "the phased-out host took no damage"
+    );
+    assert_eq!(damage(&b.runner, theirs), 0, "the target took no damage");
+    b.assert_no_fight("R3i", &[host, theirs]);
 }
 
 /// R3d (ruling 1): the opponent destroys the Aura; the result is the same.
@@ -745,8 +807,12 @@ fn warbriar_blessing_returned_as_new_object_its_last_enchanted_creature_fights()
                     },
                 );
             }
-            WaitingFor::TriggerTargetSelection { .. } => {
-                let legal = current_slot_legal_targets(&b.runner);
+            WaitingFor::TriggerTargetSelection {
+                target_slots,
+                selection,
+                ..
+            } => {
+                let legal = slot_legal_targets(&target_slots, &selection);
                 b.watch.offered.push(legal);
                 act(
                     &mut b.runner,
@@ -1007,133 +1073,32 @@ fn novel_nunchaku_destroyed_before_its_reflexive_fight_the_last_equipped_creatur
     );
 }
 
-/// The result of resolving a Warbriar Blessing fight directly.
-#[derive(Debug, PartialEq)]
-struct Resolution {
-    ok: bool,
-    fight_events: usize,
-    host_damage: u32,
-    theirs_damage: u32,
-}
-
-/// R4c (CR 701.14b): the enchanted permanent is on the battlefield but is not a
-/// creature. The fight resolver's ineligible arm decides, identically whether the
-/// Aura is still on the battlefield (i) or has left it (ii).
+/// V-C: Warbriar Blessing keeps its `target_wrong` hold: "up to one target creature
+/// you don't control" lowers to opponents' creatures, so a teammate's creature is
+/// not offered (CR 102.3, issue #12141). The attachment-fight cards that share the
+/// "enchanted/equipped creature fights" clause, and Foe-Razer Regent, are supported
+/// with no gap in the same stamped report, so the hold is not a blanket.
 #[test]
-fn warbriar_blessing_noncreature_host_same_for_live_and_departed_aura() {
-    let resolve = |aura_departs: bool| -> Resolution {
-        let mut sc = table();
-        let land = sc.add_land(P0, "Host Land").id();
-        let theirs = sc.add_creature(P1, "Theirs", 2, 5).id();
-        let aura = real(
-            &mut sc,
-            P0,
-            "Warbriar Blessing",
-            WARBRIAR_BLESSING,
-            Zone::Hand,
-        );
-        let mut runner = sc.build();
-        let mut events = Vec::new();
-        move_to_zone(runner.state_mut(), aura, Zone::Battlefield, &mut events);
-        attach(&mut runner, aura, land);
-        let face = db().get_face_by_name("Warbriar Blessing").unwrap();
-        let effect = face.triggers[0]
-            .execute
-            .as_ref()
-            .expect("the enters trigger executes")
-            .effect
-            .as_ref()
-            .clone();
-        assert!(matches!(effect, Effect::Fight { .. }), "the trigger fights");
-        let mut ability = ResolvedAbility::new(effect, vec![TargetRef::Object(theirs)], aura, P0);
-        // CR 400.7: the ability's source is this battlefield incarnation of the Aura,
-        // as a real trigger stamps it.
-        let stamped = incarnation(&runner, aura);
-        ability.source_incarnation = Some(stamped);
-        if aura_departs {
-            move_to_zone(runner.state_mut(), aura, Zone::Graveyard, &mut events);
-            assert_eq!(zone(&runner, aura), Zone::Graveyard);
-            assert_ne!(
-                incarnation(&runner, aura),
-                stamped,
-                "the Aura is a new object"
-            );
-        }
-        let host = &runner.state().objects[&land];
-        assert_eq!(
-            host.zone,
-            Zone::Battlefield,
-            "the host is on the battlefield"
-        );
-        assert!(
-            !host.card_types.core_types.contains(&CoreType::Creature),
-            "the host is not a creature"
-        );
-        assert_eq!(
-            zone(&runner, theirs),
-            Zone::Battlefield,
-            "the target can fight"
-        );
-        let mut fight_events = Vec::new();
-        let ok =
-            engine::game::effects::fight::resolve(runner.state_mut(), &ability, &mut fight_events)
-                .is_ok();
-        Resolution {
-            ok,
-            fight_events: fight_events
-                .iter()
-                .filter(|e| {
-                    matches!(
-                        e,
-                        GameEvent::EffectResolved {
-                            kind: EffectKind::Fight,
-                            ..
-                        }
-                    )
-                })
-                .count(),
-            host_damage: damage(&runner, land),
-            theirs_damage: damage(&runner, theirs),
-        }
-    };
-    let live = resolve(false);
-    assert_eq!(
-        live,
-        Resolution {
-            ok: true,
-            fight_events: 1,
-            host_damage: 0,
-            theirs_damage: 0,
-        },
-        "(i) live Aura: no damage (CR 701.14b); the Fight event here is the ineligible arm's pre-existing emission (D1c follow-up), measured, not claimed correct, and this resolver-level board is one SBAs (CR 704.5m) would not leave standing"
-    );
-    assert_eq!(
-        resolve(true),
-        live,
-        "(ii) departed Aura: the same arm decides"
-    );
-}
-
-/// V-C: the `warbriar blessing` hold row is retired, and the printed card is
-/// supported with no gap once the committed registry is stamped; a still-held row
-/// keeps its hold.
-#[test]
-fn warbriar_blessing_coverage_supported_after_hold_row_retired() {
+fn warbriar_blessing_stays_held_while_attachment_fight_cards_are_supported() {
     let committed = ConfirmedMisparses::committed();
-    assert!(
-        committed.get("warbriar blessing").is_none(),
-        "hold row retired"
+    let held = "warbriar blessing";
+    assert_eq!(
+        committed.class_of(held),
+        Some(MisparseClass::TargetWrong),
+        "the hold row is committed"
     );
-    let held = "armor of thorns";
-    assert!(
-        committed.get(held).is_some(),
-        "positive control row is held"
-    );
+    let supported = [
+        "pitiless fists",
+        "meltstrider's resolve",
+        "cartouche of strength",
+        "novel nunchaku",
+        "foe-razer regent",
+    ];
 
     let json = engine::database::integration_fixture::json().unwrap();
     let raw: Map<String, Value> = serde_json::from_str(&json).unwrap();
-    let mut faces: Vec<(&str, CardFace)> = ["warbriar blessing", held]
-        .into_iter()
+    let mut faces: Vec<(&str, CardFace)> = std::iter::once(held)
+        .chain(supported)
         .map(|key| (key, serde_json::from_value(raw[key].clone()).unwrap()))
         .collect();
     committed.stamp_all(faces.iter_mut().map(|(key, face)| (*key, face)));
@@ -1169,17 +1134,19 @@ fn warbriar_blessing_coverage_supported_after_hold_row_retired() {
             .find(|c| c.card_face_key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("{key} is in the report"))
     };
-    let warbriar = card("warbriar blessing");
-    assert!(warbriar.supported, "Warbriar Blessing is supported");
-    assert_eq!(warbriar.gap_count, 0, "{:?}", warbriar.gap_details);
-    let control = card(held);
-    assert!(!control.supported, "the held row stays unsupported");
+    let warbriar = card(held);
+    assert!(!warbriar.supported, "Warbriar Blessing stays held");
     assert!(
-        control
+        warbriar
             .gap_details
             .iter()
-            .any(|gap| gap.handler.starts_with("Misparse:")),
-        "the held row is reported as a confirmed misparse: {:?}",
-        control.gap_details
+            .any(|gap| gap.handler == MisparseClass::TargetWrong.handler()),
+        "the held row is reported as a target_wrong misparse: {:?}",
+        warbriar.gap_details
     );
+    for key in supported {
+        let sibling = card(key);
+        assert!(sibling.supported, "{key} is supported");
+        assert_eq!(sibling.gap_count, 0, "{key}: {:?}", sibling.gap_details);
+    }
 }
