@@ -607,32 +607,42 @@ for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, 
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.
-// Abrade cast with two Mountains against Grizzly Bears, so the engine raises its own mode prompt.
 const fixtureCard = (key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
-    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: unknown };
+    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: { mode_descriptions: string[] } };
   }).card;
-const abradeModes = (() => {
-  const abrade = fixtureCard("abrade");
+
+/** The start of a printed mode, short of any symbol the row draws as an icon. */
+const modeStart = (description: string) => description.replace(/^~ /, "").slice(0, 24);
+
+/** A modal spell cast with basic lands, Grizzly Bears across the table, so the engine raises its own mode prompt. */
+function modalCast(key: string, name: string, color: string[], lands: Array<"Plains" | "Mountain" | "Wastes">) {
+  const card = fixtureCard(key);
   const spell = {
-    ...gameObjectFactory.instant().inHand().ownedBy(0).named("Abrade").withId(301).build(),
-    card_id: 301, base_name: "Abrade", card_types: abrade.card_type, base_card_types: abrade.card_type,
-    mana_cost: abrade.mana_cost, base_mana_cost: abrade.mana_cost, color: ["Red"], base_color: ["Red"],
-    abilities: abrade.abilities, base_abilities: abrade.abilities, modal: abrade.modal,
+    ...gameObjectFactory.instant().inHand().ownedBy(0).named(name).withId(301).build(),
+    card_id: 301, base_name: name, card_types: card.card_type, base_card_types: card.card_type,
+    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, color, base_color: color,
+    abilities: card.abilities, base_abilities: card.abilities, modal: card.modal,
   };
-  const mountains = [302, 303].map((id) => gameObjectFactory.land().onBattlefield().ownedBy(0).named("Mountain").withId(id).params({
-    card_id: id, card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Mountain"] },
-  }).build());
+  const sources = lands.map((land, index) => {
+    const id = 310 + index;
+    const object = gameObjectFactory.land().onBattlefield().ownedBy(0).named(land).withId(id).params({
+      card_id: id, card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: land === "Wastes" ? [] : [land] },
+    }).build();
+    // Wastes has no land type, so its mana ability is its own.
+    const abilities = land === "Wastes" ? fixtureCard("wastes").abilities : null;
+    return abilities ? { ...object, abilities, base_abilities: abilities } : object;
+  });
   const bears = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(1).named("Grizzly Bears").withId(304)
     .params({ card_id: 304, card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] } })
     .build();
   return {
     ...named4,
-    database: { ...basicCards, abrade, "grizzly bears": fixtureCard("grizzly bears") },
+    database: { ...basicCards, wastes: fixtureCard("wastes"), [key]: card, "grizzly bears": fixtureCard("grizzly bears") },
     save: JSON.stringify({
       ...envelope.data.state,
       ...gameStateFactory.withPlayers({ id: 0, hand: [301] }, 1)
-        .withObjects(spell as never, ...mountains, bears)
+        .withObjects(spell as never, ...(sources as never[]), bears)
         .build(),
     }),
     open: async (page: Page) => {
@@ -641,17 +651,46 @@ const abradeModes = (() => {
       await page.setViewportSize({ width: 1280, height: 800 });
       // The engine starts and restores the save before the board shows.
       await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
-      const card = page.locator('[data-hand-card][data-object-id="301"]');
-      const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
+      const held = page.locator('[data-hand-card][data-object-id="301"]');
+      const mode = page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(card.modal.mode_descriptions[0]!) });
       // A play the board receives before it settles is dropped, so play again until the prompt is up.
       await expect(async () => {
-        if (!await mode.isVisible()) await card.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
+        if (!await mode.isVisible()) await held.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
         await expect(mode).toBeVisible({ timeout: 3_000 });
       }).toPass({ timeout: 30_000 });
       await page.setViewportSize(size);
     },
   } satisfies Scene;
-})();
+}
+
+const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountain"]);
+const borosModes = modalCast("boros charm", "Boros Charm", ["Red", "White"], ["Mountain", "Plains"]);
+const kozilekModes = modalCast("kozilek's command", "Kozilek's Command", [], ["Wastes", "Wastes", "Wastes"]);
+
+// The mode rows are narrower on a touch screen: long printed modes still show all their text there.
+for (const viewport of [{ width: 1024, height: 1366 }, { width: 1366, height: 1024 }]) {
+  for (const [key, scene] of [["boros charm", borosModes], ["kozilek's command", kozilekModes]] as const) {
+    test.describe(`coarse tablet ${viewport.width}x${viewport.height} ${key} modes`, () => {
+      test.use({ viewport, hasTouch: true });
+
+      test("every mode shows its whole text", async ({ page }) => {
+        const panics = await load(page, scene);
+        for (const description of fixtureCard(key).modal.mode_descriptions) {
+          const row = page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(description) });
+          await row.scrollIntoViewIfNeeded();
+          await expect(row, description).toBeInViewport({ ratio: 1 });
+          expect(await row.evaluate((node) => {
+            const right = node.getBoundingClientRect().right;
+            return [node, ...Array.from(node.querySelectorAll("*"))].every((part) => getComputedStyle(part).textOverflow !== "ellipsis"
+              && part.getBoundingClientRect().right <= right + 0.5
+              && (part.clientWidth === 0 || part.scrollWidth <= part.clientWidth + 1));
+          }), `nothing cut off: ${description}`).toBe(true);
+        }
+        expect(panics, "the engine accepts the scene's state").toEqual([]);
+      });
+    });
+  }
+}
 
 // The second run has a larger browser default font, which moves every `rem` breakpoint but not the
 // width at which the tab turns into the narrow screen's square.
