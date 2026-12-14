@@ -294,7 +294,9 @@ test.describe("iPad landscape, touch hold", () => {
     await expect.poll(() => handPoint(page)).not.toBeNull();
     const at = await handPoint(page);
     // Where the held card stands before the finger touches it.
-    const origin = await page.locator("[data-hand-card]").nth(at!.idx).evaluate((card) => {
+    // The card under the finger: a tilted neighbour can cover handPoint's card.
+    const under = await page.evaluateHandle(([x, y]) => document.elementFromPoint(x, y)!.closest("[data-hand-card]")!, [at!.x, at!.y]);
+    const origin = await under.evaluate((card) => {
       const rect = card.getBoundingClientRect();
       const log = getComputedStyle(card).getPropertyValue("--game-log-width").trim();
       const logPx = (Number.parseFloat(log) || 0)
