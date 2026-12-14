@@ -27,7 +27,7 @@ import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand } from "../../animation/attackLunge.ts";
-import { attackSlidePx, attackStepPx, freeAttackRoom, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
+import { attackSlidePx, attackRoomPx, attackStepPx, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -794,7 +794,7 @@ export const PermanentCard = memo(function PermanentCard({
       // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
       // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
       const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
-      const room = freeAttackRoom(cardRef.current, direction, turn, seatNow(cardRef.current));
+      const room = attackRoomPx(cardRef.current, direction, turn, seatNow(cardRef.current));
       const half = turnedHalfHeight(cardRef.current, turn);
       const intent = { band, direction, from: currentTranslateY(cardRef.current), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
       const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));
@@ -923,9 +923,10 @@ export const PermanentCard = memo(function PermanentCard({
     const left = record && remainingLunge(record, performance.now());
     if (!record?.intent || !left) return;
     const shaped = shapeLunge(record.intent, attackRoom, attackHalf, attackSlidePx(isCompactHeight));
-    // Compared by value, to the grain the room is measured in: an equal shape set again would never settle.
-    const same = (a: number[], b: number[], grain: number) => a.every((value, index) => Math.abs(value - b[index]) < grain);
-    if (same(shaped.yKeyframes, lunge.yKeyframes, 0.5) && same(shaped.scaleKeyframes, lunge.scaleKeyframes, 0.005)) return;
+    // Compared by value: an equal shape set again would never settle. Any difference is played, however small: each frame is held
+    // to the room on its own, and a near-equal older one could reach past it.
+    const same = (a: number[], b: number[]) => a.every((value, index) => value === b[index]);
+    if (same(shaped.yKeyframes, lunge.yKeyframes) && same(shaped.scaleKeyframes, lunge.scaleKeyframes)) return;
     setLunge({ ...shaped, elapsedMs: left.elapsedMs });
   }, [lunge, attackRoom, attackHalf, isCompactHeight, objectId, sessionGeneration]);
 
@@ -1427,7 +1428,7 @@ export const PermanentCard = memo(function PermanentCard({
           <div className="relative z-10 rounded-lg overflow-hidden">
             <CardImage cardName={imgName} faceIndex={imgFace} oracleId={imgOracleId} faceName={imgFaceName} ownerPrinting={ownerPrinting} foilObjectId={objectId} foilHidden={isVeiledByAnimation || flightHidden} size="small" unimplementedMechanics={obj.unimplemented_mechanics} colors={displayColors} isToken={obj.display_source === "Token"} tokenFilters={obj.display_source === "Token" ? tokenFiltersForObject(obj) : undefined} tokenImageRef={obj.token_image_ref} oracleText={obj.display_source === "Token" ? obj.token_rules_text : undefined} sleeve={sleeve} faceDown={renderCardBack} faceDownCause={obj.face_down ? obj.face_down_cause : undefined} />
             {/* Inside the face's layer, so the P/T, loyalty and counter badges beside it stay on top. */}
-            {isAttacking && <AttackArrow upward={attackDirection < 0} />}
+            {isAttacking && <AttackArrow upward={attackDirection < 0} fullCard />}
             {/* CR 702.26: phased-out tint overlay — sky-blue mix-blend-screen
                 matches the player-area treatment (PlayerArea.tsx 4d6cfb506). */}
             {isPhasedOut && (
@@ -1818,7 +1819,7 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
 /** Two sharp chevrons inside the attacking card's leading half, pointing the way it attacks: upward ones start under the title bar,
  * so the card's name stays readable. Nothing of them reaches past the card: a front-row card sits against the line between the
  * seats. They are drawn inside the face's own layer, so the card's power and toughness, loyalty and counters stay on top of them. */
-function AttackArrow({ upward }: { upward: boolean }) {
+function AttackArrow({ upward, fullCard = false }: { upward: boolean; fullCard?: boolean }) {
   const gradientId = `attack-arrow-${useId()}`;
   const reduceMotion = useReducedMotion();
   const quality = usePreferencesStore((s) => s.vfxQuality);
@@ -1827,7 +1828,7 @@ function AttackArrow({ upward }: { upward: boolean }) {
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? "top-[max(23%,12px)] h-[20%]" : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] ${fullCard ? "top-[max(23%,min(28px,36%))]" : "top-[max(23%,12px)]"}` : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}

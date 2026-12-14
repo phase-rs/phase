@@ -122,6 +122,16 @@ describe("a lunge shaped for the room there is", () => {
     expect(Math.max(...none.scaleKeyframes)).toBe(1);
   });
 
+  it("holds every frame inside the room for a card picked again while still forward", () => {
+    // The 9-power band hangs in its wind-up, which starts from where the card stands: 30 px forward.
+    const forward = { ...intent, band: ATTACK_LUNGE_BANDS[3], from: -30 };
+    const held = shapeLunge(forward, 3, 22, 30);
+    expect(reach(held, 22)).toBeLessThanOrEqual(3 + 1e-9);
+    // The pull back past the slot is not moved by it.
+    const back = shapeLunge({ ...forward, from: 0 }, 3, 22, 30);
+    expect(Math.max(...back.yKeyframes)).toBeCloseTo(30 * ATTACK_LUNGE_BANDS[3].windUp, 5);
+  });
+
   it("owes nothing to the shape before it: a smaller card in the same room strikes to the room again", () => {
     expect(reach(shapeLunge(intent, 35, 75, 30), 75)).toBeCloseTo(35, 5);
     expect(reach(shapeLunge(intent, 35, 22, 30), 22)).toBeCloseTo(35, 5);

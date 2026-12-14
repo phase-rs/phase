@@ -1808,6 +1808,29 @@ test("1920x1080: a running lunge and its chevrons leave the other cards unread",
   expect(reads.slice(0, 3), `${reads.length} reads of other cards from 160 ms to 960 ms`).toEqual([]);
 });
 
+// A full card without art names itself in its own heading, lower than a printed title bar: the upward chevrons start under it.
+for (const [width, height] of [[1920, 1080], [1366, 1024], [390, 844]] as const) {
+  test(`${width}x${height}: upward chevrons on full cards without art leave the name readable`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 0 });
+    const area = page.getByTestId("player-area-0");
+    await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+    await page.waitForTimeout(2000);
+    const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]"), (arrow) => {
+      const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+      const name = card.querySelector<HTMLElement>('[data-testid="card-art-fallback"] [role="img"]')!;
+      // In the card's own layout, so the card's tilt is not mistaken for overlap.
+      const downFrom = (element: HTMLElement) => {
+        let y = 0;
+        for (let node: HTMLElement | null = element; node; node = node.offsetParent as HTMLElement | null) y += node.offsetTop;
+        return y;
+      };
+      return { over: Math.max(0, downFrom(name) + name.offsetHeight - downFrom(arrow) - 1), past: Math.max(0, downFrom(arrow) + arrow.offsetHeight - downFrom(card) - card.offsetHeight - 1) };
+    }));
+    expect(seen).toEqual(Array.from({ length: 3 }, () => ({ over: 0, past: 0 })));
+  });
+}
+
 // An opponent's chevrons point down, over the corner their power and toughness sit in: the numbers are painted on top.
 for (const [width, height] of [[1920, 1080], [390, 844]] as const) {
   test(`${width}x${height}: an attacker's power and toughness are painted over its chevrons`, async ({ page }) => {

@@ -48,8 +48,9 @@ const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
 /**
  * The run of an attack in the geometry there is now: `room` toward the line, the card's `half` height as turned and the `full`
  * resting step. Nothing of an earlier shape is carried over, so room that comes back, or a card that changes size, is used in full.
- * At every frame the leading edge, the card's travel plus what its scale grows it by, stays within `room`; the pull back (away from
- * the line) keeps its full length, so a card with little room still reads as striking forward.
+ * At every frame the leading edge, the card's travel plus what its scale grows it by, stays within `room`, the frames that start
+ * forward of the card's slot included (a re-picked attacker). The pull back (away from the line) keeps its full length, so a card
+ * with little room still reads as striking forward.
  */
 export function shapeLunge(intent: LungeIntent, room: number, half: number, full: number): CardLunge {
   const { band, direction, from, durationMs } = intent;
@@ -60,7 +61,7 @@ export function shapeLunge(intent: LungeIntent, room: number, half: number, full
   const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
   // The run ends on the very step the card rests at afterwards.
   const rest = direction * attackStepPx(room, full);
-  return {
+  const run: CardLunge = {
     ...(band.hang > 0
       ? {
         // A hanging band repeats the wind-up frame with explicit times, then snaps to the thrust over a short, accelerating segment.
@@ -73,6 +74,12 @@ export function shapeLunge(intent: LungeIntent, room: number, half: number, full
     durationMs,
     elapsedMs: 0,
   };
+  // Only forward travel is held: a frame pulled back past the slot is left where it is.
+  const yKeyframes = run.yKeyframes.map((y, index) => {
+    const limit = Math.max(0, room - Math.max(0, run.scaleKeyframes[index] - 1) * half);
+    return y * direction <= limit ? y : direction * limit;
+  });
+  return { ...run, yKeyframes };
 }
 
 /** A card of a seat as laid out: its painted box, and what its own transform moves and grows it by. */
@@ -109,6 +116,12 @@ export function seatNow(card: Element | null): SeatCard[] | undefined {
   const cards = readSeat(area);
   readings.set(area, cards);
   return cards;
+}
+
+/** The room as it is acted on: to a tenth of the card's own pixel, so a lunge shaped when it is picked and one shaped from a later
+ * reading of the same layout are the same run. */
+export function attackRoomPx(card: HTMLElement | null, direction: 1 | -1, turnedDeg: number, seat?: SeatCard[]): number {
+  return Math.floor(freeAttackRoom(card, direction, turnedDeg, seat) * 10 + 0.01) / 10;
 }
 
 /**
@@ -233,7 +246,7 @@ function watchSeat(area: Element, card: Element, listener: (cards: SeatCard[]) =
 export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boolean, direction: 1 | -1, turnedDeg: number): { room: number; half: number } {
   const [measured, setMeasured] = useState({ room: Infinity, half: 0 });
   const measure = useCallback((cards?: SeatCard[]) => {
-    const room = Math.floor(freeAttackRoom(card.current, direction, turnedDeg, cards) * 10 + 0.01) / 10;
+    const room = attackRoomPx(card.current, direction, turnedDeg, cards);
     const half = turnedHalfHeight(card.current, turnedDeg);
     setMeasured((was) => (was.room === room && was.half === half ? was : { room, half }));
   }, [card, direction, turnedDeg]);

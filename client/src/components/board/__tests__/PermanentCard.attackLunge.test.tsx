@@ -619,6 +619,48 @@ describe("PermanentCard committed-attacker lunge", () => {
     }
   });
 
+  it("holds to the room when it shrinks by less than a pixel", async () => {
+    const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const [left, top, width, height] = JSON.parse(this.dataset.box ?? (this.dataset.permanentCard !== undefined ? "[350,300,100,80]" : "[0,0,800,600]"));
+      return new DOMRect(left, top, width, height);
+    });
+    // The card's layout size: 150 px tall, then 44 once its row has wrapped. Its painted centre stays at 340.
+    const tall = 150;
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(() => tall);
+    let now = 1000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const ahead = document.createElement("div");
+    ahead.dataset.permanentCard = "";
+    const leave = async (room: number) => {
+      await act(async () => {
+        ahead.dataset.box = JSON.stringify([350, 300 - tall / 2 - room, 100, 40]);
+        ahead.className = `room-${room}-${tall}`;
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+    };
+    const strike = () => {
+      const scale = frames(lastCard().animate?.scale);
+      return Math.max(...frames(lastCard().animate?.y).map((y, index) => -y + Math.max(0, scale[index] - 1) * tall / 2));
+    };
+    const seat = (committed: number[]) => <div data-testid="player-area-0">{view(committed)}</div>;
+    try {
+      setPower(9);
+      const { rerender, container } = render(seat([]));
+      container.querySelector('[data-testid="player-area-0"]')!.append(ahead);
+      await leave(10.9);
+      rerender(seat([OBJECT]));
+      now = 1150;
+      await leave(10.2);
+      expect(strike()).toBeLessThanOrEqual(10.2 + 1e-9);
+    } finally {
+      rect.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
   it("reads another card once when an attacker is picked", () => {
     const seat = <div data-testid="player-area-0">{view([])}</div>;
     const { container } = render(seat);
