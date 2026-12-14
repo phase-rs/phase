@@ -4860,9 +4860,9 @@ fn resolve_keyword_action(
             });
         }
         // CR 702.184a + CR 702.184c: place exactly the snapshotted contribution
-        // (the tapped creature's power plus any static-ability delta), read at
-        // announcement, so this holds even if the paid creature has since left
-        // the battlefield.
+        // (the tapped creature's power, or the characteristic a static ability
+        // names, plus any static-ability delta), read at announcement, so this
+        // holds even if the paid creature has since left the battlefield.
         KeywordAction::Station {
             spacecraft_id,
             paid_creature_id,

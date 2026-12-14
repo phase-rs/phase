@@ -4547,8 +4547,10 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
     }
 }
 
-/// CR 107.1 + CR 107.1b: an ability's quantity as an amount: the exact
-/// total, or 0 if it is negative.
+/// CR 107.1 + CR 107.1b: an ability's quantity as an amount. `Sum` terms and
+/// the property Sum aggregates add exactly; every other operator is its i32
+/// reading (`exact_quantity`). The result saturates at u32::MAX, and a
+/// negative total is 0.
 pub(crate) fn resolve_amount_with_targets(
     state: &GameState,
     expr: &QuantityExpr,
