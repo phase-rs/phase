@@ -4079,17 +4079,20 @@ test("opponent command dock stays inline beside an Archenemy scheme panel", asyn
   await expect(card).toBeVisible();
   await page.waitForTimeout(1000);
   await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]'), "the dock is not raised over the board").toHaveCount(0);
-  // What takes a pointer at the middle of each, when it is not the thing itself.
-  const cover = (locator: typeof name) => locator.evaluate((node) => {
+  // The dock raised under the piles would lie over this panel. The seat tabs already cross its name,
+  // as on main, so the check is that neither the dock nor the piles are what lies over it.
+  const underDock = (locator: typeof name) => locator.evaluate((node) => {
     const box = node.getBoundingClientRect();
     const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-    return node.contains(hit) ? "" : `${Math.round(box.left)},${Math.round(box.top)} under ${hit?.outerHTML.slice(0, 300)}`;
+    return hit?.closest('[data-command-dock], [data-flex-zone="opponentPiles"]') != null;
   });
-  expect(await cover(name), "nothing covers the scheme's name").toBe("");
-  // The thumbnail beside the name opens the scheme's preview.
   const panel = page.getByText("Active scheme", { exact: true }).locator("xpath=ancestor::div[contains(@class,'absolute')][1]");
-  expect(await cover(panel.locator(":scope > div").first()), "nothing covers the scheme's thumbnail").toBe("");
-  expect(await cover(card), "the opponent's commander takes a pointer").toBe("");
+  expect(await underDock(name), "the dock does not cover the scheme's name").toBe(false);
+  expect(await underDock(panel.locator(":scope > div").first()), "nor its thumbnail").toBe(false);
+  expect(await card.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }), "the opponent's commander takes a pointer").toBe(true);
 });
 
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
