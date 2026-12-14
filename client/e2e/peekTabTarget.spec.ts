@@ -365,7 +365,7 @@ test.describe("coarse 812x375 game menu over the restore tab", () => {
     await menuButton.tap();
     await expect(restore, "it yields to the open menu").toBeHidden();
     await expect(restore).toHaveCount(1);
-    const onMenu = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("[data-game-menu-list]"), spot);
+    const onMenu = await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest("[data-peek-yields]"), spot);
     expect(onMenu, "the menu takes the touch where the tab was").toBe(true);
     await menuButton.tap();
     await expect(restore).toBeVisible();

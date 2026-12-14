@@ -70,6 +70,8 @@ export function UnActionsMenu() {
             exit={{ opacity: 0, y: 12, scale: 0.95 }}
             role="menu"
             aria-label={t("unActions.menu.title")}
+            // A moved-aside dialog's restore tab yields while this is open (`PEEK_RESTORE_TAB`).
+            data-peek-yields=""
           >
             <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-[0.2em] text-fuchsia-200">
               {t("unActions.menu.title")}
