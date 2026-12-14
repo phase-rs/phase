@@ -1786,11 +1786,11 @@ pub(crate) fn eliminate_players(
         } = state.waiting_for
         {
             if let Some(costs) = state.live_optional_payment_options(player, source_id) {
-                state.waiting_for = WaitingFor::ResolutionOptionalPaymentChoice {
+                state.set_waiting_for(WaitingFor::ResolutionOptionalPaymentChoice {
                     player,
                     source_id,
                     costs,
-                };
+                });
             }
         }
 
