@@ -3118,6 +3118,110 @@ fn declining_replaced_chosen_discard_sacrifices_solitary_confinement() {
     solitary_confinement_upkeep_with_two_replacements(false);
 }
 
+/// CR 104.3a + CR 800.4a: a concession at Gemrazer's mutate side choice, by its owner or by the
+/// player who took control of it, reapplies from the journal to the live prompt and chooser.
+#[test]
+fn a_concession_at_the_mutate_choice_reapplies_from_its_journal() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::period_batch::apply_slice;
+    let concede_and_reapply = |r: &mut GameRunner, seat: PlayerId| {
+        let from = r.state().clone();
+        engine::game::engine::apply(r.state_mut(), seat, GameAction::Concede { player_id: seat })
+            .unwrap();
+        let slice = slice_between(&from, r.state()).expect("the concession extends the journal");
+        let mut applied = from;
+        assert_eq!(apply_slice(&mut applied, &slice), Ok(()));
+        assert_eq!(applied.waiting_for, r.state().waiting_for);
+        assert_eq!(
+            applied
+                .active_mutate_merge_frame()
+                .map(|frame| frame.controller),
+            r.state()
+                .active_mutate_merge_frame()
+                .map(|frame| frame.controller)
+        );
+    };
+
+    let (mut r, _, _) = gemrazer_merge_offer();
+    concede_and_reapply(&mut r, P0);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let elves = s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db());
+    let spell = s.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let snatch = s.add_real_card(P1, "Aethersnatch", Zone::Hand, db());
+    s.with_mana_pool(P0, mana(3, ManaType::Green));
+    s.with_mana_pool(P1, mana(6, ManaType::Blue));
+    let mut r = s.build();
+    r.cast(spell)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .casting_variant(CastingVariant::Mutate)
+        .target_object(elves)
+        .commit();
+    pass_to_caster(&mut r, P1);
+    r.cast(snatch)
+        .target_object(spell)
+        .commit()
+        .stop_at_optional()
+        .try_resolve()
+        .unwrap();
+    r.act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    pass_to_mutate_choice(&mut r, P1, spell, elves);
+    concede_and_reapply(&mut r, P1);
+    assert_mutate_choice(r.state(), P0, spell, elves);
+    assert_eq!(
+        r.state()
+            .active_mutate_merge_frame()
+            .map(|frame| frame.controller),
+        Some(P0)
+    );
+}
+
+/// CR 118.12a: Solitary Confinement's upkeep payment, paid or declined, and the Rest in Peace
+/// answer after it reapply from the journal: the payment's held report travels with its prompt.
+#[test]
+fn solitary_confinement_payment_reapplies_from_its_journal() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::period_batch::apply_slice;
+    let reapplies = |from: &GameState, to: &GameState, pay: bool| {
+        let slice = slice_between(from, to).expect("one turn's journal extends the other");
+        let mut applied = from.clone();
+        assert_eq!(apply_slice(&mut applied, &slice), Ok(()), "pay = {pay}");
+        assert_eq!(applied.waiting_for, to.waiting_for, "pay = {pay}");
+    };
+    for pay in [false, true] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::Untap);
+        s.add_real_card(P0, "Solitary Confinement", Zone::Battlefield, db());
+        for _ in 0..2 {
+            s.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+        }
+        let card = s.add_real_card(P0, "Forest", Zone::Hand, db());
+        s.add_real_card(P0, "Island", Zone::Hand, db());
+        let mut r = s.build();
+        r.advance_to_phase_collecting_events(Phase::Upkeep);
+        let from = r.state().clone();
+        for _ in 0..2 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::UnlessPayment { player: P0, .. }
+        ));
+        reapplies(&from, r.state(), pay);
+        r.act(GameAction::PayUnlessCost { pay }).unwrap();
+        if pay {
+            r.act(GameAction::SelectCards { cards: vec![card] })
+                .unwrap();
+        }
+        r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        reapplies(&from, r.state(), pay);
+    }
+}
+
 /// CR 702.24a: paying cumulative upkeep chooses one discard per age counter.
 #[test]
 fn vexing_sphinx_finishes_after_both_chosen_discards_are_replaced() {

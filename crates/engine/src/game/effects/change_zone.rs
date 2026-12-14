@@ -8,8 +8,8 @@ use crate::game::zones;
 use crate::types::ability::{
     AbilityCondition, ControllerRef, Duration, Effect, EffectError, EffectKind,
     EffectResolutionResult, FilterProp, LibraryPosition, LibraryShuffleMode, OpponentMayScope,
-    QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter, TargetRef,
-    TargetSelectionMode, TypeFilter, TypedFilter,
+    ParentTargetMissingReason, QuantityExpr, ResolvedAbility, TargetChoiceTiming, TargetFilter,
+    TargetRef, TargetSelectionMode, TypeFilter, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{EffectScope, TapStateChange};
@@ -1045,6 +1045,114 @@ pub(crate) fn optional_exact_graveyard_exile_is_infeasible(
     candidates.is_empty()
 }
 
+/// CR 118.12 + CR 118.3 + CR 608.2d: whether an optional counted untargeted
+/// zone pick ("you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard") cannot be performed from the zone it reads. `multi_target`
+/// carries the printed count and [`resolution_pick_required_min`] resolves its
+/// minimum; an unresolved dynamic count, a zero minimum, an `up_to` pick, a
+/// repeated step, and a pick that announces targets are all outside the proof
+/// (a zero-card or partial selection is legal for those).
+pub(crate) fn optional_counted_zone_pick_is_infeasible(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> bool {
+    let Effect::ChangeZone {
+        origin: Some(origin),
+        destination,
+        target: target @ TargetFilter::Typed(_),
+        up_to: false,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    // CR 608.2c + CR 608.2f: the printed joint action is "exile this spell
+    // and N cards"; only that shape — a counted pick whose committed
+    // source-exile continuation is the next step — is judged here. An ordinary
+    // counted pick or an "any player may" offer is left to its own resolution
+    // or to the per-seat authority (CR 608.2d answers for the player choosing,
+    // not for the controller).
+    if !ability.optional
+        || ability.optional_for.is_some()
+        || ability.repeat_for.is_some()
+        || !ability.targets.is_empty()
+        || !ability
+            .sub_ability
+            .as_deref()
+            .is_some_and(is_committed_source_exile_continuation)
+    {
+        return false;
+    }
+    // CR 608.2d: only an exact fixed count is a single committed selection.
+    // An un-counted pick resolves its own empty pool by short-circuiting (the
+    // controller is still offered the option), and a dynamic count is not
+    // known until resolution, so neither is declined here.
+    let Some(spec) = ability.multi_target.as_ref() else {
+        return false;
+    };
+    let (QuantityExpr::Fixed { value: required }, Some(QuantityExpr::Fixed { value: max })) =
+        (&spec.min, &spec.max)
+    else {
+        return false;
+    };
+    if required != max {
+        return false;
+    }
+    let Ok(required) = usize::try_from(*required) else {
+        return false;
+    };
+    if required == 0 {
+        return false;
+    }
+    let filter_controller =
+        crate::game::effects::controller_for_relative_filter(state, ability, target);
+    let UntargetedZonePool { eligible, .. } = untargeted_zone_pool(
+        state,
+        ability,
+        target,
+        Some(*origin),
+        *destination,
+        filter_controller,
+        false,
+    );
+    eligible.len() < required
+}
+
+/// CR 608.2c + CR 603.2c: the committed source-exile continuation of a counted
+/// zone pick — "you may exile this spell and four cards named Sphinx's Approach
+/// from your graveyard" (Sphinx's Approach, Dragon's Approach). The printed pair
+/// is ONE simultaneous action (CR 608.2f); the pick owns the instruction and
+/// gathers the selection first, and its replacement-aware delivery also carries
+/// the source so both halves settle as one logical zone-change event
+/// (CR 603.2c). Returns the source object to include in the pick's batch.
+///
+/// The paused continuation carries the NEXT instruction, so the detection reads
+/// the chain root: a `ContinuationStep` self-exile to exile with no condition,
+/// no cardinality and no optionality of its own. A follow-up sentence would be
+/// a `SequentialSibling` and is therefore never absorbed.
+pub(crate) fn absorbed_self_move_member(ability: &ResolvedAbility) -> Option<ObjectId> {
+    is_committed_source_exile_continuation(ability).then_some(ability.source_id)
+}
+
+/// CR 608.2c + CR 118.12: a `ContinuationStep` self-exile with no condition and
+/// no optionality of its own is part of the optional instruction above it, so
+/// accepting that instruction commits it. Shared by the pick-resume absorption
+/// and the conjunction head that revalidates the source at acceptance.
+pub(crate) fn is_committed_source_exile_continuation(ability: &ResolvedAbility) -> bool {
+    let Effect::ChangeZone {
+        destination: Zone::Exile,
+        target: TargetFilter::SelfRef,
+        ..
+    } = &ability.effect
+    else {
+        return false;
+    };
+    ability.multi_target.is_none()
+        && ability.condition.is_none()
+        && !ability.optional
+        && ability.sub_link == crate::types::ability::SubAbilityLink::ContinuationStep
+}
+
 // PLAN §7 Phase A: the zone-change pipeline (result enums, delivery tail,
 // `execute_zone_move`, `deliver_replaced_zone_change`) now lives in
 // `crate::game::zone_pipeline`. These shims keep every existing
@@ -1647,14 +1755,17 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
 /// `resolve`.
 pub(crate) fn migrate_restored_look_and_split_exile(state: &mut GameState) {
     for owner in state.live_pending_cast_owners() {
-        if let Some(pending) = state.pending_cast_at_mut(owner) {
+        state.edit_pending_cast_at(owner, |pending| {
             migrate_look_and_split_exile_chain(&mut pending.ability);
-        }
+        });
     }
-    for entry in state.stack.iter_mut() {
-        if let Some(ability) = entry.ability_mut() {
-            migrate_look_and_split_exile_chain(ability);
-        }
+    let entries: Vec<ObjectId> = state.stack.iter().map(|entry| entry.id).collect();
+    for id in entries {
+        crate::game::stack::edit_stack_entry(state, id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                migrate_look_and_split_exile_chain(ability);
+            }
+        });
     }
     for frame in state.resolution_stack.ability_continuations_mut() {
         migrate_look_and_split_exile_chain(&mut frame.pending.chain);
@@ -1987,8 +2098,32 @@ pub(super) fn resolve_with_arrivals(
     // before `resolved_targets`, whose unresolved-`ParentTarget` fallback would
     // otherwise bind the ability's own source — an empty-library Tainted Pact
     // would put itself into its controller's hand.
-    if matches!(target_filter, TargetFilter::ParentTarget)
-        && ability.parent_target_missing_reason.is_some()
+    // CR 701.23b + CR 609.3: a search that found nothing leaves its put step no card to move;
+    // the step's inherited targets stay for later controller and owner reads.
+    let empty_search_put = ability.parent_target_missing_reason
+        == Some(ParentTargetMissingReason::SearchLibrary)
+        && ability
+            .targets
+            .iter()
+            .any(|target| matches!(target, TargetRef::Object(_)))
+        && match target_filter {
+            TargetFilter::Any => matches!(origin, None | Some(Zone::Library)),
+            TargetFilter::TrackedSet { .. } => true,
+            _ => false,
+        };
+    // CR 608.2c: the instruction that inherits the put's targets names the same missing card.
+    if empty_search_put
+        && !ability.forward_result
+        && ability
+            .sub_ability
+            .as_ref()
+            .is_some_and(|sub| sub.targets.is_empty() && !sub.has_authoritative_empty_binding())
+    {
+        state.last_parent_target_missing_reason = ability.parent_target_missing_reason;
+    }
+    if empty_search_put
+        || (matches!(target_filter, TargetFilter::ParentTarget)
+            && ability.parent_target_missing_reason.is_some())
     {
         state.last_effect_count = Some(0);
         events.push(GameEvent::EffectResolved {
@@ -2468,7 +2603,7 @@ pub(super) fn resolve_with_arrivals(
             .iter()
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
             player: filter_controller,
             cards: eligible,
             count: choice_count,
@@ -2520,7 +2655,7 @@ pub(super) fn resolve_with_arrivals(
             // the single-candidate and random shortcuts above do.
             performed_by: Some(performer),
             privacy_zones,
-        };
+        });
         // EffectResolved is emitted by the EffectZoneChoice handler after the player chooses
         // (matching the DiscardChoice pattern — single authority for the event).
         return Ok(None);
@@ -4014,13 +4149,13 @@ pub(crate) fn open_owner_library_arrangement(
         return;
     }
     state.pending_mass_library_order_choice = has_queued_batches.then_some(pending);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         first,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
 }
 
 /// CR 101.1 + CR 800.4g: the arranger this batch's instruction named, when that
@@ -4059,13 +4194,13 @@ fn open_arranger_election(
         .clone();
     let election = crate::game::players::substitute_chooser_election(state, entry);
     pending.arranger_election = Some(batch);
-    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
         prior_choices: Default::default(),
         player: election.elector,
         candidates: election.candidates,
         ability: Box::new(ability),
         purpose: ZoneOpponentChooserPurpose::SubstituteArranger,
-    };
+    });
     state.pending_mass_library_order_choice = Some(pending);
     election.elector
 }
@@ -4112,13 +4247,13 @@ pub(crate) fn answer_substitute_arranger(
         .expect("the awaiting carrier holds its election batch");
     // CR 800.4g: the elected player makes that choice.
     batch.arranger = Some(elected);
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = (!pending.remaining_batches.is_empty()
         || !pending.arranged_batches.is_empty())
     .then_some(pending);
@@ -4155,13 +4290,13 @@ fn open_next_owner_library_order(
         return open_arranger_election(state, batch, pending);
     }
     let chooser = batch.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         batch,
         pending.source_id,
         pending.library_position.clone(),
         pending.track_exiled_by_source,
         pending.duration.clone(),
-    );
+    ));
     state.pending_mass_library_order_choice = Some(pending);
     chooser
 }
@@ -4300,13 +4435,13 @@ pub(crate) fn reconcile_owner_library_arrangement(
         if live == current {
             return OwnerLibraryArrangementReconciliation::Unchanged;
         }
-        state.waiting_for = mass_library_order_effect_zone_choice(
+        state.set_waiting_for(mass_library_order_effect_zone_choice(
             live,
             source_id,
             library_position,
             track_exiled_by_source,
             duration,
-        );
+        ));
         return OwnerLibraryArrangementReconciliation::Prompted(chooser);
     }
 
@@ -4400,13 +4535,13 @@ fn reconcile_emptied_owner_batch(
                 .map(|member| member.identity.object_id)
                 .collect();
             state.pending_mass_library_order_choice = Some(pending);
-            state.waiting_for = mass_library_order_effect_zone_choice(
+            state.set_waiting_for(mass_library_order_effect_zone_choice(
                 last,
                 source_id,
                 library_position,
                 track_exiled_by_source,
                 duration,
-            );
+            ));
             return OwnerLibraryArrangementReconciliation::Settle { chooser, cards };
         }
     }
@@ -4417,13 +4552,13 @@ fn reconcile_emptied_owner_batch(
     // the resolution goes on to its remaining instructions before any player
     // receives priority (CR 117.2e).
     let chooser = live.chooser();
-    state.waiting_for = mass_library_order_effect_zone_choice(
+    state.set_waiting_for(mass_library_order_effect_zone_choice(
         live,
         source_id,
         library_position,
         track_exiled_by_source,
         duration,
-    );
+    ));
     OwnerLibraryArrangementReconciliation::Settle {
         chooser,
         cards: Vec::new(),
@@ -4506,6 +4641,19 @@ pub(crate) fn selected_owner_move_objects(
             )))
         }
     }
+}
+
+/// CR 608.2f + CR 108.4a: a mass move's members are processed in APNAP order of each
+/// member's controller (its owner when it has none), then in id order, the engine's default
+/// for the resolving controller's choice among one player's objects.
+pub(crate) fn sort_mass_move_members(state: &GameState, members: &mut [ObjectId]) {
+    members.sort_by_cached_key(|id| {
+        let player = state.objects[id].controller_or_owner();
+        (
+            crate::game::triggers::trigger_apnap_rank(state, player),
+            *id,
+        )
+    });
 }
 
 /// Move all objects matching the filter from `Origin` zone to `Destination` zone.
@@ -4815,6 +4963,10 @@ pub(super) fn resolve_all_with_arrivals(
             .map(|(id, _)| *id)
             .collect()
     };
+    // CR 608.2f: a scanned population, unlike a selected one, has no order of its own.
+    if !selected_object_population {
+        sort_mass_move_members(state, &mut matching);
+    }
     // CR 730.2: absorbed cards represent one permanent, not additional
     // permanents that a battlefield-origin mass instruction can select.
     matching.retain(|id| !state.is_absorbed_merge_component(*id));
@@ -4866,11 +5018,10 @@ pub(super) fn resolve_all_with_arrivals(
 
     // Clean up consumed tracked set after scanning.
     if let TargetFilter::TrackedSet { id } = &effective_filter {
-        state.tracked_object_sets.remove(id);
         // CR 608.2c: drop the consumed set's member-cause provenance in lockstep.
-        state.tracked_set_member_causes.remove(id);
-        state.tracked_set_participants.remove(id);
-        state.tracked_set_member_origins.remove(id);
+        crate::game::ledger::rewrite_tracked_set(state, *id, |row| {
+            *row = crate::types::resolved_commands::TrackedSetRow::default();
+        });
     }
 
     // CR 614.12 + CR 614.1c: the same snapshot also serves population-counting
@@ -16240,13 +16391,12 @@ mod tests {
         resolve_all(&mut state, &ability, &mut events).unwrap();
 
         // CR 101.4c: the sweep consulted both matches, so P0 holds both
-        // decisions and chooses the order; announcement order (shock_b is on
-        // top of the library) keeps the original sequence.
+        // decisions and chooses the order.
         assert!(
             staged_change_zone(&state).is_some(),
             "resolve_all must stash remaining library matches on NeedsChoice"
         );
-        answer_decision_order(&mut state, PlayerId(0), &[shock_b, shock_a], shock_b);
+        answer_decision_order(&mut state, PlayerId(0), &[shock_a, shock_b], shock_b);
         assert!(
             matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }),
             "expected first ReplacementChoice, got {:?}",
@@ -16698,6 +16848,144 @@ mod tests {
             Some(PlayerId(1)),
             "the subject of a random pick is the exiling player"
         );
+    }
+
+    /// CR 701.23b + CR 609.3 + CR 608.2c: after a search that found nothing, an inherited
+    /// object's put step (`Any` from no zone or the library, `TrackedSet`) moves nothing and
+    /// hands the miss on only to a targetless, not-illegal sub of a put without
+    /// `forward_result`; every other filter, origin, reason or binding moves its object.
+    #[test]
+    fn empty_search_put_moves_nothing_and_hands_the_miss_to_its_own_continuation() {
+        use crate::types::ability::TargetReadOrigin;
+        use ParentTargetMissingReason as R;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Sub {
+            None,
+            Targetless,
+            Own,
+            Illegal,
+        }
+        for (filter, slot) in [
+            (TargetFilter::Any, false),
+            (
+                TargetFilter::TrackedSet {
+                    id: TrackedSetId(0),
+                },
+                false,
+            ),
+            (TargetFilter::Typed(TypedFilter::default()), true),
+        ] {
+            let effect = performer_test_pick_exile(
+                None,
+                filter,
+                PlayerId(0),
+                LibraryInstructionActor::Controller,
+            )
+            .effect;
+            assert_eq!(
+                crate::types::ability::extract_target_filter_from_effect(&effect).is_some(),
+                slot
+            );
+        }
+        let tracked = TargetFilter::TrackedSet {
+            id: TrackedSetId(0),
+        };
+        let s = Some(R::SearchLibrary);
+        // (filter, origin, reason, inherited object bound, the object moves)
+        let cases = [
+            (TargetFilter::Any, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Library), s, true, false),
+            (tracked.clone(), None, s, true, false),
+            (TargetFilter::ParentTarget, None, s, true, false),
+            (TargetFilter::Any, Some(Zone::Hand), s, true, true),
+            (TargetFilter::Any, Some(Zone::Battlefield), s, true, true),
+            (TargetFilter::Any, None, None, true, true),
+            (TargetFilter::Any, Some(Zone::Library), None, true, true),
+            (TargetFilter::Any, None, Some(R::Dig), true, true),
+            (TargetFilter::Any, None, Some(R::ChooseFromZone), true, true),
+            (TargetFilter::Any, None, Some(R::ExileTop), true, true),
+            (TargetFilter::Any, None, Some(R::RevealUntil), true, true),
+            (
+                TargetFilter::Any,
+                None,
+                Some(R::RevealHandChoice),
+                true,
+                true,
+            ),
+            (tracked.clone(), None, Some(R::Dig), true, true),
+            (tracked.clone(), None, None, true, true),
+            (tracked.clone(), None, s, false, true),
+            (TargetFilter::ParentTarget, None, None, true, true),
+        ];
+        for (filter, origin, reason, bound, moves) in cases {
+            for (sub, forward) in [
+                (Sub::None, false),
+                (Sub::Targetless, false),
+                (Sub::Targetless, true),
+                (Sub::Own, false),
+                (Sub::Illegal, false),
+            ] {
+                let mut state = GameState::new_two_player(42);
+                let card = create_object(
+                    &mut state,
+                    CardId(9750),
+                    PlayerId(0),
+                    "Bound".to_string(),
+                    origin.unwrap_or(Zone::Graveyard),
+                );
+                let set = TrackedSetId(state.next_tracked_set_id);
+                state.next_tracked_set_id += 1;
+                state
+                    .tracked_object_sets
+                    .insert(set, if bound { vec![] } else { vec![card] });
+                state.chain_tracked_set_id = Some(set);
+                let mut ability = performer_test_pick_exile(
+                    origin,
+                    filter.clone(),
+                    PlayerId(0),
+                    LibraryInstructionActor::Controller,
+                );
+                ability.targets = if bound {
+                    vec![TargetRef::Object(card)]
+                } else {
+                    vec![]
+                };
+                ability.parent_target_missing_reason = reason;
+                ability.forward_result = forward;
+                if sub != Sub::None {
+                    let targets = if sub == Sub::Own {
+                        vec![TargetRef::Player(PlayerId(1))]
+                    } else {
+                        vec![]
+                    };
+                    let mut child =
+                        ResolvedAbility::new(Effect::NoOp, targets, ObjectId(9701), PlayerId(0));
+                    if sub == Sub::Illegal {
+                        child.parent_target_missing_reason = Some(R::IllegalAnnouncement {
+                            origin: TargetReadOrigin::OwnAnnouncement,
+                        });
+                        assert!(child.has_authoritative_empty_binding());
+                    }
+                    ability.sub_ability = Some(Box::new(child));
+                }
+                resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                let ctx =
+                    format!("{filter:?} {origin:?} {reason:?} bound={bound} {sub:?} fwd={forward}");
+                assert_eq!(state.objects[&card].zone == Zone::Exile, moves, "{ctx}");
+                let handed_on = sub == Sub::Targetless
+                    && !forward
+                    && !moves
+                    && filter != TargetFilter::ParentTarget;
+                assert_eq!(
+                    state.last_parent_target_missing_reason,
+                    handed_on.then_some(R::SearchLibrary),
+                    "{ctx}"
+                );
+                if !moves {
+                    assert_eq!(state.last_effect_count, Some(0), "{ctx}");
+                }
+            }
+        }
     }
 
     /// CR 608.2c + CR 108.3: an `actor` naming the parent target's owner ("its

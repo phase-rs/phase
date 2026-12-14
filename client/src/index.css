@@ -151,8 +151,9 @@
     display: none;
   }
 
-  /* 152px rails fit one button per row at a readable size. */
-  @media (width < 64rem) and (orientation: portrait) {
+  /* 152px tablet rails fit one button per row at a readable size. Phones keep the two secondaries
+     side by side: a third row would cover more of the hand. */
+  @media (width >= 40rem) and (width < 64rem) and (orientation: portrait) {
     flex-direction: column;
   }
 }
@@ -2131,4 +2132,29 @@ select.select-dark option {
 }
 [data-play-drag-over]:not([data-play-surface]) {
   filter: drop-shadow(0 0 8px rgb(34 211 238 / 0.7));
+}
+
+/* In a battlefield row narrowed for the action rail (useRailFootprintReserve), the support column
+   keeps the width its cards need and the lands column gives way, instead of the cards wrapping.
+   The split's ratio still applies wherever both fit. */
+[data-rail-padded]:not([data-rail-crowded]) [data-flex-zone="support-col"] {
+  min-width: fit-content;
+}
+
+/* Creatures shrunk under a finger's width beside the action rail still take taps across 44px each
+   (BattlefieldRow spaces them for it). */
+@media (pointer: coarse) {
+  [data-rail-targets] [data-permanent-card] {
+    z-index: 20;
+  }
+
+  [data-rail-targets] [data-permanent-card]::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: max(100%, 2.75rem);
+    height: max(100%, 2.75rem);
+    translate: -50% -50%;
+  }
 }

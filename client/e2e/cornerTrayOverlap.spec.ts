@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 
 interface SavedCard {
   id: number;
@@ -31,7 +31,10 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
   abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [],
 }]));
 
-function boardState(seats: number, oneRow = false) {
+const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
+for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
+
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -43,8 +46,20 @@ function boardState(seats: number, oneRow = false) {
   const seatOrder = Array.from({ length: seats }, (_, seat) => seat);
   const players = seatOrder.map((seat) => {
     add(bears, seat, "Battlefield");
+    for (const name of CREATURE_NAMES.slice(0, creatures - 1)) add({ ...bears, name, base_name: name } as SavedCard, seat, "Battlefield");
+    // Two more Grizzly Bears, so the first creature is a pile of three.
+    if (bearPile) { add(bears, seat, "Battlefield"); add(bears, seat, "Battlefield"); }
+    // One oversized face in the row: a melded creature is drawn 1.4 times a card's size.
+    if (melded) add({ ...bears, name: "Brisela, Voice of Nightmares", base_name: "Brisela, Voice of Nightmares", merge_kind: "Meld", merged_components: [] } as SavedCard, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
+    // Piles like a mid-game board: eight lands and four copies of the artifact.
+    if (piles) {
+      for (let i = 0; i < 7; i++) add(forest, seat, "Battlefield");
+      for (let i = 0; i < 3; i++) add(needle, seat, "Battlefield");
+    }
+    // Distinct names, so they stay separate cards instead of one group.
+    for (let extra = 0; extra < crowded; extra++) add({ ...needle, name: `${needle.name} ${extra}`, base_name: `${needle.name} ${extra}` } as SavedCard, seat, "Battlefield");
     if (!oneRow) {
       if (seat === 0) add(sorin, seat, "Battlefield");
       add(commander, seat, "Command");
@@ -67,30 +82,30 @@ function boardState(seats: number, oneRow = false) {
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1 } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(({ layout, display, railScale }) => {
+  await page.addInitScript(({ layout, display, railScale, collapseSupport, supportLeft }) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
         boardBackground: "none", battlefieldCardDisplay: display, cardSize: "medium",
-        commandZoneDisplay: "inline", multiplayerBoardLayout: layout,
+        commandZoneDisplay: "inline", collapseSupport, multiplayerBoardLayout: layout,
         multiplayerSplitLayoutNudgeDismissed: true, priorityPassingMode: "FullControl",
         logPanelLastChoice: "closed", dismissedFlowHelpNudge: true,
         dismissedSandboxToolsNudge: true, dismissedReportCardNudge: true,
-        ...(railScale === 1 ? {} : { flexLayout: {
-          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale },
+        ...(railScale === 1 && !supportLeft ? {} : { flexLayout: {
+          activePreset: "custom", widgets: {}, opponentHudByTableSize: {}, scales: { actionRail: railScale }, cellAlign: supportLeft ? { support: "left" } : {},
         } }),
       },
     }));
-  }, { layout: seats === 2 ? "focused" : "split", display, railScale });
+  }, { layout: seats === 2 ? "focused" : "split", display, railScale, collapseSupport, supportLeft });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -162,6 +177,11 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     // the bottom action buttons. The phase tray must clear the hand too.
     trayHandOverlaps: overlaps(trays, hand),
     actionHandOverlaps: overlaps(controls, hand),
+    // The viewer's plate and phase chips float over the rows.
+    plateOverlaps: overlaps(visible("[data-player-hud-anchor] :is(button, [data-hud-plate])"), cards),
+    // Everything the rail draws, not just its buttons: status line, hand badge and panel.
+    railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
+      "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
   };
 }, traySelector));
 
@@ -276,7 +296,219 @@ for (const [width, height, display = "full_card"] of [
   });
 }
 
+// The player's battlefield lays out beside the rail at every size where the rail is a column.
+for (const [width, height] of [
+  [568, 320], [844, 390], [900, 740], [1024, 768], [1024, 1366], [1180, 820], [1280, 480], [1366, 768], [1366, 1024], [1920, 1080],
+] as const) {
+  test.describe(`${width}x${height} rail footprint`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+    test("nothing in the action rail covers the player's cards", async ({ page }) => {
+      await loadBoard(page, 2, "art_crop");
+      await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+      for (const log of width < 1024 ? ["closed"] : ["closed", "open"]) {
+        if (log === "open") await openLog(page);
+        // Premise: the cards are on the board to be covered.
+        await expect.poll(async () => (await geometry(page)).cards.length, log).toBeGreaterThan(3);
+        await expect.poll(async () => (await geometry(page)).railOverlaps, log).toEqual([]);
+        // On the narrowest screen the plate has to sit over a support card.
+        if (width > 568) await expect.poll(async () => (await geometry(page)).plateOverlaps, log).toEqual([]);
+      }
+      // Something in the rail restyling itself every frame costs no re-measurement of the rows.
+      await page.waitForTimeout(1500);
+      // And at rest the reservation holds still: nothing it moves changes what it measured.
+      expect(await page.evaluate(async () => {
+        const seen = new Set<string>();
+        for (let step = 0; step < 30; step += 1) {
+          await new Promise(requestAnimationFrame);
+          seen.add(Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] :is([data-rail-yield], [data-player-hud-anchor])"),
+            (element) => element.getAttribute("style")).join("|"));
+        }
+        return seen.size;
+      })).toBe(1);
+      expect(await page.evaluate(async () => {
+        const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] [data-rail-yield]"));
+        let measured = 0;
+        for (const row of rows) {
+          const read = row.getBoundingClientRect.bind(row);
+          row.getBoundingClientRect = () => (measured += 1, read());
+        }
+        const button = document.querySelector<HTMLElement>("[data-mobile-action-right] button")!;
+        for (let step = 0; step < 30; step += 1) {
+          button.style.opacity = String(1 - step / 100);
+          await new Promise(requestAnimationFrame);
+        }
+        return { rows: rows.length > 0, measured };
+      })).toEqual({ rows: true, measured: 0 });
+    });
+  });
+}
+
+// Narrowed beside the rail, a full row of creatures shrinks: none scrolls out of sight or under the rail.
+for (const [width, height] of [[568, 320], [844, 390]] as const) {
+  test(`six different creatures at ${width}x${height} all stay in view beside the rail`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop", { creatures: 6 });
+    await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+    // All four corners of a 44px square on each card reach that card: none is hidden, scrolled away
+    // or sharing its target with a neighbour.
+    await expect.poll(() => page.evaluate(() => Array.from(document.querySelectorAll<HTMLElement>(
+      "[data-testid='player-area-0'] [data-battlefield-row='creatures'] [data-permanent-card]")).filter((card) => {
+      const box = card.getBoundingClientRect();
+      const x = box.left + box.width / 2, y = box.top + box.height / 2;
+      return [[-21, -21], [21, -21], [-21, 21], [21, 21]].every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
+    }).length)).toBe(6);
+    // Once the cards have finished sliding, real taps at those corners reach that card and no other.
+    await page.waitForTimeout(1500);
+    const taps = await page.evaluate(() => {
+      const hit: string[] = [];
+      (window as unknown as { hit: string[] }).hit = hit;
+      // Read where each tap lands and stop it there, so no tap opens anything over the next card.
+      for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) window.addEventListener(type, (event) => {
+        if (type === "pointerdown") hit.push((event.target as Element).closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard ?? "none");
+        event.stopImmediatePropagation();
+      }, true);
+      return Array.from(document.querySelectorAll<HTMLElement>("[data-testid='player-area-0'] [data-battlefield-row='creatures'] [data-permanent-card]"), (card) => {
+        const box = card.getBoundingClientRect();
+        return { id: card.dataset.permanentCard!, x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      });
+    });
+    for (const { id, x, y } of taps) {
+      for (const [dx, dy] of [[-16, -18], [16, 18]] as const) {
+        await page.evaluate(() => (window as unknown as { hit: string[] }).hit.splice(0));
+        await page.touchscreen.tap(x + dx, y + dy);
+        expect(await page.evaluate(() => (window as unknown as { hit: string[] }).hit[0]), `${id} ${dx},${dy}`).toBe(id);
+      }
+    }
+  });
+}
+
+for (const [name, width, height, options] of [
+  ["a saved 2× rail on a short landscape screen", 844, 390, { railScale: 2 }],
+  ["a crowded support row", 1024, 768, { crowded: 20, collapseSupport: "off" }],
+] as const) {
+  test(`${name}: nothing in the action rail covers the player's cards`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 2, "art_crop", options);
+    await expect(page.locator("[data-mobile-action-right] button").filter({ visible: true }).first()).toBeVisible({ timeout: 30_000 });
+    await expect.poll(async () => (await geometry(page)).cards.length).toBeGreaterThan(3);
+    // Premise: with collapsing off, the support cards are on the board one by one.
+    if ("crowded" in options) {
+      await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]")).toHaveCount(22);
+      // ... and too wide for the narrowed row, so they wrap inside it instead of pushing its end back under the rail.
+      await expect(page.locator("[data-rail-yield][data-rail-crowded]")).toHaveCount(1);
+      await expect.poll(() => page.locator("[data-rail-yield] [data-debug-label='Middle Row']")
+        .evaluate((row) => row.scrollWidth - row.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  });
+}
+
 test.use({ hasTouch: true });
+
+test("a rail dragged off its dock is cleared where it is, and a card beside it keeps its place", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await openLog(page);
+  const drag = async (dx: number, dy: number) => {
+    await page.keyboard.press("Control+Shift+L");
+    const box = (await page.locator("[data-mobile-action-right] .corner-action-panel").boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + dx, box.y + 12 + dy, { steps: 8 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+  };
+  for (const [dx, dy] of [[-120, -110], [-60, -220]] as const) {
+    await drag(dx, dy);
+    // Premise: the first move leaves it painted enlarged.
+    if (dx === -120) expect(await page.locator("[data-flex-zone='actionRail']").evaluate((rail) => rail.getBoundingClientRect().width / (rail as HTMLElement).offsetWidth)).toBeGreaterThan(1.1);
+    await expect.poll(async () => (await geometry(page)).railOverlaps, `${dx},${dy}`).toEqual([]);
+  }
+});
+
+test("a rail dragged clear of every card leaves the rows as they are", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop");
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  const rows = () => page.evaluate(() => ({
+    padding: document.querySelector<HTMLElement>("[data-rail-yield]:has([data-flex-zone='support-col'])")!.style.paddingRight,
+    support: Math.round(document.querySelector<HTMLElement>("[data-flex-zone='support-col'] [data-permanent-card]")!.getBoundingClientRect().left),
+  }));
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  // Into the empty board between the creatures and the support cards at their right.
+  await page.keyboard.press("Control+Shift+L");
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const box = (await panel.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 480, box.y + 12, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  const right = await panel.boundingBox().then((at) => at!.x + at!.width);
+  // Premise: the support cards now lie wholly to the right of the panel.
+  await expect.poll(async () => (await rows()).support).toBeGreaterThan(right);
+  // Their row gives the panel no room.
+  await expect.poll(async () => (await rows()).padding).toBe("");
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+});
+
+test("the commander and a collapsed support tile are cleared like any card", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop", { crowded: 10, collapseSupport: "on" });
+  await expect(page.locator("[data-rail-yield] [data-zone-summary]").first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => {
+    const parts = Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"),
+      (part) => part.getBoundingClientRect()).filter((part) => part.width);
+    return Array.from(document.querySelectorAll("[data-rail-yield] :is([data-zone-summary], [data-command-dock] [data-object-id])"), (tile) => tile.getBoundingClientRect())
+      .filter((tile) => parts.some((part) => tile.left < part.right && tile.right > part.left && tile.top < part.bottom && tile.bottom > part.top)).length;
+  })).toBe(0);
+});
+
+/** What the viewer's plate and phase chips are over, read in one pass of the page. */
+const plateClearance = (page: Page) => page.evaluate(() => {
+    const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
+    const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
+    const on = (surfaces: string) => {
+      const under = Array.from(document.querySelectorAll(surfaces), (surface) => surface.getBoundingClientRect());
+      return drawn.filter((box) => under.some((card) => box.left < card.right - 0.5 && box.right > card.left + 0.5 && box.top < card.bottom - 0.5 && box.bottom > card.top + 0.5)).length;
+    };
+    return {
+      offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
+      onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
+      onHand: on("[data-hand-card]"),
+    };
+});
+
+// A split seat fitted to a small screen is zoomed (useFitSeatZoom): what the plate is moved by is in its pixels.
+for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
+  test(`the moved plate clears the cards in a fitted split seat at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
+    await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+    // Premise: the seat is zoomed, and the plate has been moved.
+    await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
+    // Once settled, read in one go: clear of the cards and the hand, and nothing it draws off the screen.
+    await expect.poll(() => plateClearance(page)).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
+  });
+}
+
+// The hand moved under the plate leaves no spot at its own height, so it has to lift clear.
+for (const [width, height] of [[640, 360], [667, 375]] as const) {
+  test(`a fitted seat's plate lifts over a hand it cannot pass at ${width}x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, 3, "art_crop", { piles: true, crowded: 1, collapseSupport: "off" });
+    await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")?.style.getPropertyValue("--rail-shift"))).toBeTruthy();
+    await page.addStyleTag({ content: "[data-player-hand] { transform: translate(-120px, -30px); }" });
+    // A resize places it again, against the hand where it now is.
+    await page.setViewportSize({ width: width - 1, height });
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => parseFloat(document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-drop")))).toBeLessThan(0);
+    await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
+    await expect.poll(() => plateClearance(page)).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
+  });
+}
 
 test("1024x768 with the log open: the enlarged rail fits, detaches and returns to its reserved track", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 768 });
@@ -334,6 +566,8 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   });
   await dragRail(-46, -65);
   await expect.poll(translation).toEqual([-46, -65]);
+  // The board makes room where the player put the rail.
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   await dragRail(46, 65);
   await expect.poll(translation).toEqual([0, 0]);
   await page.keyboard.press("Escape");
@@ -361,7 +595,10 @@ test("1366x1024 with the log open: moving support leaves the enlarged rail in it
     return { scale: a, moved: [e, f] };
   });
   // The editor moves the support card *inside* the field. No card position
-  // should change the reserved track or the scale that fits beside it.
+  // should change the reserved track or the scale that fits beside it: the
+  // rail's own reserved-track model (not upstream's board-clearing scale cap,
+  // superseded by this branch) never has to react to a surface moving, so a
+  // bare click (not a real drag) is enough to prove nothing else re-looks.
   const support = ownArea.locator("[data-flex-zone='support-col'] [data-permanent-card]");
   for (const side of ["left", "right", "left"]) {
     await ownArea.getByRole("button", { name: new RegExp(`align ${side}`, "i") }).last().click();
@@ -390,4 +627,142 @@ test.describe("action rail tooltips", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
     await expect(page.getByRole("tooltip")).toBeVisible();
   });
+});
+
+test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { supportLeft: true });
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await page.keyboard.press("Control+Shift+L");
+  const splitter = page.locator("[data-flex-splitter='lands-support']");
+  const drag = async (x: number) => {
+    const box = (await splitter.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+  };
+  const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
+  for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
+    await drag(x);
+    await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
+    await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
+  }
+});
+
+test("a rail dragged to the left half is cleared there, and a card to its right keeps its place", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await loadBoard(page, 2, "art_crop", { railScale: 2 });
+  await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  await openLog(page);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const forest = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] [data-permanent-card]").first();
+  const support = page.locator("[data-testid='player-area-0'] [data-flex-zone='support-col'] [data-permanent-card]").last();
+  const card = (await forest.boundingBox())!;
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const drag = async (x: number, y: number) => {
+    const from = (await panel.boundingBox())!;
+    await page.keyboard.press("Control+Shift+L");
+    await page.mouse.move(from.x + from.width / 2, from.y + 12);
+    await page.mouse.down();
+    await page.mouse.move(x, y - from.height / 2 + 12, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.press("Control+Shift+L");
+  };
+  // First out of everyone's way, up the board: where the support card sits with nothing to clear.
+  await drag(400, 200);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  await page.waitForTimeout(1500);
+  const supportAt = (await support.boundingBox())!;
+  // Then onto the Forest.
+  await drag(card.x + card.width / 2, card.y + card.height / 2);
+  // Premise: it moved to the left half.
+  const to = (await panel.boundingBox())!;
+  expect(to.x + to.width).toBeLessThan(1366 / 2);
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const after = (await support.boundingBox())!;
+  expect([Math.round(after.x), Math.round(after.y), Math.round(after.width)]).toEqual([Math.round(supportAt.x), Math.round(supportAt.y), Math.round(supportAt.width)]);
+});
+
+test("a pile's expand badge is cleared when the rail covers only the badge", async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await loadBoard(page, 2, "art_crop", { piles: true });
+  const badge = page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Expand'][aria-label$='group']").first();
+  await expect(badge).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  const at = (await badge.boundingBox())!;
+  const face = (await badge.locator("..").locator("[data-permanent-card]").boundingBox())!;
+  // Premise: the badge stands proud of the card it counts.
+  expect(at.y).toBeLessThan(face.y - 6);
+  const panel = page.locator("[data-mobile-action-right] .corner-action-panel");
+  const from = (await panel.boundingBox())!;
+  // The panel's lower left corner stops inside the badge, above the card's face and right of nothing else.
+  const bottom = face.y - 3;
+  await page.keyboard.press("Control+Shift+L");
+  await page.mouse.move(from.x + from.width / 2, from.y + 12);
+  await page.mouse.down();
+  await page.mouse.move(at.x + at.width - 8 + from.width / 2, from.y + 12 + (bottom - from.y - from.height), { steps: 12 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+  await expect.poll(() => badge.evaluate((button) => {
+    const box = button.getBoundingClientRect();
+    return Array.from(document.querySelectorAll("[data-mobile-action-right] button, .corner-action-panel, [data-testid='turn-status-line']"), (part) => part.getBoundingClientRect())
+      .filter((part) => part.width && part.left < box.right && part.right > box.left && part.top < box.bottom && part.bottom > box.top).length;
+  })).toBe(0);
+  await badge.click();
+  await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
+});
+
+/** A touch at each offset from each card's centre reaches that card and no other. */
+async function expectOwnTaps(page: Page, cards: Locator, offsets: [number, number][]) {
+  // Once the cards have finished sliding.
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const hit: string[] = [];
+    (window as unknown as { hit: string[] }).hit = hit;
+    // Read where each tap lands and stop it there, so no tap opens anything over the next card.
+    for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) window.addEventListener(type, (event) => {
+      if (type === "pointerdown") hit.push((event.target as Element).closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard ?? "none");
+      event.stopImmediatePropagation();
+    }, true);
+  });
+  for (let index = 0; index < await cards.count(); index++) {
+    await cards.nth(index).scrollIntoViewIfNeeded();
+    const id = await cards.nth(index).getAttribute("data-permanent-card");
+    const box = (await cards.nth(index).boundingBox())!;
+    for (const [dx, dy] of offsets) {
+      await page.evaluate(() => (window as unknown as { hit: string[] }).hit.splice(0));
+      await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+      expect(await page.evaluate(() => (window as unknown as { hit: string[] }).hit[0]), `card ${index} ${dx},${dy}`).toBe(id);
+    }
+  }
+}
+
+test("an open creature pile beside the rail keeps a finger's room for each card", async ({ browser }) => {
+  // Without the open pile ruling the small size out, this width draws its faces 42px apart.
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 516, height: 320 } });
+  const page = await context.newPage();
+  // Five cards: they would fit one line 44px apart, but the open pile's own cards stay 4px apart.
+  await loadBoard(page, 2, "art_crop", { creatures: 3, bearPile: true });
+  const row = page.locator("[data-rail-padded] [data-battlefield-row='creatures']");
+  await row.locator("button[aria-label^='Expand']").click({ timeout: 30_000 });
+  const cards = row.locator("[data-permanent-card]");
+  await expect(cards).toHaveCount(5);
+  // The pile's collapse and regroup buttons hold the top corners, as on a row of any size. Just past
+  // 20px out is where two 44px targets 42px apart would meet.
+  await expectOwnTaps(page, cards, [[-21, 18], [21, 18], [0, 0]]);
+  await context.close();
+});
+
+test("a melded creature's extra width is counted in the one-line size beside the rail", async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 568, height: 320 } });
+  const page = await context.newPage();
+  await loadBoard(page, 2, "art_crop", { creatures: 5, melded: true });
+  const cards = page.locator("[data-rail-padded] [data-battlefield-row='creatures'] [data-permanent-card]");
+  await expect(cards).toHaveCount(6, { timeout: 30_000 });
+  // At this size the row takes the floor: its lines scroll inside their own band.
+  const row = page.locator("[data-rail-padded] [data-battlefield-row='creatures']");
+  expect(await row.evaluate((r) => [getComputedStyle(r).overflowY, r.getBoundingClientRect().height <= r.parentElement!.getBoundingClientRect().height + 0.5])).toEqual(["auto", true]);
+  await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
+  await context.close();
 });

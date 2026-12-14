@@ -33,6 +33,7 @@ import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
 import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import { ART_CROP_AR, CREATURE_ROW_GAP_PX, FULL_CARD_AR, inlineGroupCapacity, MINI_CARD_H, ROW_GAP_PX } from "./boardSizing.ts";
+import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -506,6 +507,8 @@ export function PlayerArea({
     }).join(",") ?? "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds);
+  // The action rail docks over the viewer's board: its rows lay out beside it.
+  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
 
   if (!gameState) return null;
 
@@ -802,6 +805,14 @@ export function PlayerArea({
       className={`absolute left-1/2 z-20 -translate-x-1/2 ${isMirrored ? "top-0" : "bottom-0"}`}
       data-debug-label="HUD"
       {...(mode === "full" ? { "data-player-hud-anchor": "" } : {})}
+      // The local plate is centred on the hand, which reserves the corner
+      // column on its right and the pile cluster on its left, so the plate
+      // moves by half the difference. On a narrow board (the docked game log)
+      // it stops short of half, so the phase row stays inside the left edge.
+      // Opponent HUDs keep the board centre.
+      style={mode === "full"
+        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))", marginTop: "var(--rail-drop, 0px)" }
+        : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
           centering transform is never clobbered. */}
@@ -892,7 +903,7 @@ export function PlayerArea({
           </>
         ) : (
           <>
-            <div ref={creatureLane} className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures">
+            <div ref={creatureLane} className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined}>
               <BattlefieldZoneOverflow
                 groups={creatures}
                 zone="creatures"
@@ -902,9 +913,13 @@ export function PlayerArea({
             </div>
             <div
               data-tap-through={mode === "full" ? "" : undefined}
+              data-rail-yield={isOwnArea ? "" : undefined}
               className="relative flex min-h-0 flex-col"
               style={{ maxHeight: `${opponentRowsHeightFraction * 100}%` }}
             >
+              {/* One data-rail-yield on this wrapper (not nested per-row): it covers middleRow,
+                  the other row and hudBand together so useRailFootprintReserve pads this whole
+                  block as a unit, rather than double-counting a row inside an already-padded row. */}
               <SeatRowsScroller gap={areaGap}>
                 {middleRow}
                 {(partitioned?.other.length ?? 0) > 0 && <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />}

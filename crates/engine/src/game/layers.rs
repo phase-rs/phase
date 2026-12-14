@@ -344,7 +344,7 @@ pub(crate) fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
 
 /// CR 205.3: The subtype set a subtype belongs to. The fixed noncreature lists
 /// are authoritative; every other subtype is a creature type (CR 205.3m).
-fn subtype_set_of(subtype: &str) -> SubtypeSet {
+pub(super) fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
@@ -356,14 +356,18 @@ pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
         .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
 }
 
-/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+/// CR 702.73a + CR 604.3: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn defines_all_creature_types(def: &StaticDefinition) -> bool {
+    def.characteristic_defining
+        && matches!(def.affected, Some(TargetFilter::SelfRef))
+        && def
+            .modifications
+            .contains(&ContinuousModification::AddAllCreatureTypes)
+}
+
 pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
     obj.static_definitions.iter_all().any(|def| {
-        def.characteristic_defining
-            && matches!(def.affected, Some(TargetFilter::SelfRef))
-            && def
-                .modifications
-                .contains(&ContinuousModification::AddAllCreatureTypes)
+        defines_all_creature_types(def)
             && super::functioning_abilities::static_functions_in_zone(obj, def)
     })
 }
@@ -486,25 +490,13 @@ pub(crate) fn remove_subtype_set(
 /// Called during cleanup (end of turn) to prune `UntilEndOfTurn` effects.
 /// CR 514.2: End-of-turn continuous effects expire at cleanup.
 pub fn prune_end_of_turn_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfTurn);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfTurn);
 }
 
 /// Remove transient effects that expire at end of combat.
-/// Called during the EndCombat phase transition per CR 514.2.
+/// CR 511.2: effects that last "until end of combat" expire at the end of the combat phase.
 pub fn prune_end_of_combat_effects(state: &mut GameState) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| e.duration != Duration::UntilEndOfCombat);
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| e.duration == Duration::UntilEndOfCombat);
 }
 
 /// CR 508.1d + CR 511.3: Remove transient continuous effects whose
@@ -514,8 +506,7 @@ pub fn prune_end_of_combat_effects(state: &mut GameState) {
 /// This handles "attacks during its controller's next combat phase if able"
 /// (Trench Behemoth cycle) — the MustAttack static expires once that combat ends.
 pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if !matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -523,25 +514,18 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose combat phase is ending).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose combat phase is ending).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their combat yet)
-                !is_active_controlled
-            }
-            _ => true,
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
+            _ => false,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 513.1 + CR 611.2a: Remove transient continuous effects whose
@@ -552,8 +536,7 @@ pub fn prune_controller_end_combat_step_effects(state: &mut GameState, active_pl
 /// control change, etc.) is pruned by its scheduled step rather than
 /// outliving it.
 pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 513.1: "your next end step" (Rocco/Street Chef) — CONTROLLER-scoped.
         let controller_scoped = matches!(
             e.duration,
@@ -572,11 +555,8 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 503.1: "As a step or phase begins, if there are effects that
@@ -595,8 +575,7 @@ pub fn prune_until_next_end_step_effects(state: &mut GameState, active_player: P
 /// instead of outliving it. Both `PlayerScope` arms the grammar can produce are
 /// handled here, so no emitted shape is left unenforced.
 pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|_, e| {
         // CR 503.1: "your next upkeep" — CONTROLLER-scoped, so it expires only
         // at that controller's own upkeep step.
         let controller_scoped = matches!(
@@ -616,11 +595,8 @@ pub fn prune_until_next_upkeep_effects(state: &mut GameState, active_player: Pla
                 player: PlayerScope::AnyTurn
             }
         );
-        !(controller_scoped || turn_agnostic)
+        controller_scoped || turn_agnostic
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
 /// CR 500.4 + CR 514.2: the lifecycle seams at which a casting permission can
@@ -953,9 +929,7 @@ pub fn prune_end_of_turn_casting_permissions(state: &mut GameState) {
                 })
             })
             .collect();
-    state
-        .exile_play_single_use_consumed
-        .retain(|group| live_single_use_groups.contains(group));
+    state.release_single_use_plays(|group| !live_single_use_groups.contains(group));
 }
 
 /// CR 500.4 + CR 611.2a: the opening untap prunes casting permissions that
@@ -1058,8 +1032,9 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
     // cleanup-step prune (`prune_end_of_turn_effects`) ends them at THIS turn's
     // cleanup, persisting through the whole turn. They survive the creation
     // turn's own cleanup because that turn's untap step already passed before
-    // the effect was created, so this is the controller's *next* turn.
-    for e in state.transient_continuous_effects.iter_mut() {
+    // the effect was created, so this is the controller's *next* turn. CR 613.7b:
+    // the armed effect keeps the timestamp it was created with.
+    state.rewrite_continuous_effects(|e| {
         // CR 514.2 + CR 109.4: the player whose next turn ends this effect. The
         // `Controller` scope reads the effect's own controller ("until the end of
         // YOUR next turn"); `SpecificPlayer` is the resolution-time snapshot a
@@ -1078,20 +1053,16 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
         if armed_for == Some(active_player) {
             e.duration = Duration::UntilEndOfTurn;
         }
-    }
+    });
 
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
-        !(matches!(
+    state.retire_and_journal_continuous_effects(|_, e| {
+        matches!(
             e.duration,
             Duration::UntilNextTurnOf {
                 player: PlayerScope::Controller
             }
-        ) && e.controller == active_player)
+        ) && e.controller == active_player
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
     // for the active player on all battlefield objects.
@@ -1117,8 +1088,7 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// enforced, mirroring the two-scope handling in
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
-    let before = state.transient_continuous_effects.len();
-    state.transient_continuous_effects.retain(|e| {
+    state.retire_and_journal_continuous_effects(|state, e| {
         if matches!(
             e.duration,
             Duration::UntilNextStepOf {
@@ -1126,7 +1096,7 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::AnyTurn
             }
         ) {
-            return false;
+            return true;
         }
         if !matches!(
             e.duration,
@@ -1135,40 +1105,29 @@ pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player:
                 player: PlayerScope::Controller
             }
         ) {
-            return true;
+            return false;
         }
-        // The effect applies to specific objects — check if the affected object
-        // is controlled by the active player (whose untap step is happening).
+        // The effect applies to specific objects — it ends when the affected
+        // object is controlled by the active player (whose untap step is happening).
         match &e.affected {
-            TargetFilter::SpecificObject { id } => {
-                let is_active_controlled = state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player);
-                // Keep the effect if NOT controlled by active player (not their untap step yet)
-                !is_active_controlled
-            }
+            TargetFilter::SpecificObject { id } => state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.controller == active_player),
             // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
             // "Lands you control don't untap during your next untap step"
             // expires after the resolving spell controller's next untap.
-            _ => e.controller != active_player,
+            _ => e.controller == active_player,
         }
     });
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
 }
 
-/// Remove transient effects whose source has left the battlefield.
+/// CR 611.2b + CR 400.7: remove transient effects whose source has left the battlefield.
 /// Called when an object leaves the battlefield.
 pub fn prune_host_left_effects(state: &mut GameState, departed_id: ObjectId) {
-    let before = state.transient_continuous_effects.len();
-    state
-        .transient_continuous_effects
-        .retain(|e| !(e.duration.ends_when_host_leaves_play() && e.source_id == departed_id));
-    if state.transient_continuous_effects.len() != before {
-        state.layers_dirty.mark_full();
-    }
+    state.retire_and_journal_continuous_effects(|_, e| {
+        e.duration.ends_when_host_leaves_play() && e.source_id == departed_id
+    });
 }
 
 /// CR 611.2a + CR 400.7: revoke every casting permission whose lifetime was
@@ -1674,7 +1633,8 @@ thread_local! {
 /// keeps its own reads.
 fn record_step_reads(pass: impl FnOnce()) -> bool {
     let outer = STEP_READ.replace(false);
-    pass();
+    // CR 613.1: the layers recompute an extremum at every settle, so no recorded amount holds it.
+    super::extremum::without_extremum_reads(pass);
     let read = STEP_READ.get();
     STEP_READ.set(outer || read);
     read
@@ -3434,6 +3394,15 @@ fn evaluate_condition_inner(
             designation_player(state, player, controller, source_id, context)
                 .is_some_and(|player| eval_has_boon(state, player))
         }
+        // CR 122.1f + CR 102.3: "an opponent is poisoned" holds when any opponent is.
+        StaticCondition::PlayerIsPoisoned {
+            player:
+                PlayerScope::Opponent {
+                    aggregate: crate::types::ability::AggregateFunction::Max,
+                },
+        } => crate::game::players::opponents(state, controller)
+            .into_iter()
+            .any(|opponent| crate::game::players::team_poison_total(state, opponent) >= 1),
         // CR 122.1f + CR 810.10a: "player is poisoned" reads the scoped
         // player's poison total; in Two-Headed Giant a player is poisoned
         // through their team's shared total, matching every other poison read.
@@ -4955,9 +4924,12 @@ fn characteristic_source_reads_zone(source: &CardTypeSetSource, zone: Zone) -> b
 }
 
 /// CR 119 + CR 613.4a: Does a [`CardTypeSetSource`] population route a filter
-/// that reads a life total? Mirrors [`characteristic_source_reads_zone`]'s
+/// that reads `dimension`'s player state? Mirrors [`characteristic_source_reads_zone`]'s
 /// recursion over the same axis.
-fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
+fn characteristic_source_reads_player_state(
+    source: &CardTypeSetSource,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     let mut found = false;
     let complete =
         source.try_for_each_member(crate::types::ability::UNION_DEPTH_BUDGET, &mut |leaf| {
@@ -4965,13 +4937,15 @@ fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
                 return;
             }
             found = match leaf {
-                CardTypeSetSource::Objects { filter } => target_filter_reads_life_total(filter),
-                CardTypeSetSource::TurnJournal { filter, .. } => {
-                    filter.as_ref().is_some_and(target_filter_reads_life_total)
+                CardTypeSetSource::Objects { filter } => {
+                    target_filter_reads_player_state(filter, dimension)
                 }
-                CardTypeSetSource::TrackedSet { filter, .. } => {
-                    filter.as_ref().is_some_and(target_filter_reads_life_total)
-                }
+                CardTypeSetSource::TurnJournal { filter, .. } => filter
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
+                CardTypeSetSource::TrackedSet { filter, .. } => filter
+                    .as_ref()
+                    .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
                 // CR 608.2c + CR 115.1: a targeted-objects population reads a
                 // life total exactly when its canonical slot filter does — via
                 // the single `targeted_objects_filter` authority, never a
@@ -4979,8 +4953,9 @@ fn characteristic_source_reads_life_total(source: &CardTypeSetSource) -> bool {
                 CardTypeSetSource::Zone { .. }
                 | CardTypeSetSource::ExiledBySource
                 | CardTypeSetSource::AnyOf { .. } => false,
-                CardTypeSetSource::TargetedObjects { slot } => target_filter_reads_life_total(
+                CardTypeSetSource::TargetedObjects { slot } => target_filter_reads_player_state(
                     &CardTypeSetSource::targeted_objects_filter(slot),
+                    dimension,
                 ),
             };
         });
@@ -5013,7 +4988,7 @@ fn quantity_expr_reads_zone(expr: &QuantityExpr, zone: Zone) -> bool {
 }
 
 /// CR 404 + CR 611.3a: Does a `PlayerFilter` population/predicate depend on the
-/// membership of `zone`? Mirrors `player_filter_reads_life`'s recursion at the
+/// membership of `zone`? Mirrors `player_filter_reads_player_state`'s recursion at the
 /// zone axis — a `PlayerCount`/`EventContextPlayerCount` quantity wraps a
 /// `PlayerFilter`, and that filter's nested `TargetFilter` / `QuantityRef` /
 /// `QuantityExpr` payloads must be walked here or the wrapping quantity
@@ -5079,8 +5054,8 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         // `PlayerFilter` — `PlayerCount{PlayerAttribute{attr: GraveyardSize}}`
         // (Master's Councillors: "for each graveyard with seven or more cards
         // in it") reads `zone` exactly when the wrapped filter does. Mirrors
-        // `quantity_ref_reads_life`'s identical routing of these two variants
-        // through `player_filter_reads_life`.
+        // `quantity_ref_reads_player_state`'s identical routing of these two variants
+        // through `player_filter_reads_player_state`.
         QuantityRef::PlayerCount { filter } | QuantityRef::EventContextPlayerCount { filter } => {
             player_filter_reads_zone(filter, zone)
         }
@@ -5327,6 +5302,12 @@ pub(crate) enum LayerInvalidationDimension {
     /// CR 725.5: monarch-designation readers (designation-anchored
     /// modifications + `IsMonarch` / `NoMonarch` gates).
     Monarch,
+    /// CR 122.1 + CR 107.14: player-counter readers (poison, experience, rad, ticket, energy).
+    PlayerCounters,
+    /// CR 702.179: speed readers (max speed and speed values).
+    Speed,
+    /// CR 309.7: completed-dungeon readers.
+    DungeonCompletion,
 }
 
 /// CR 611.3a: single authority for guarded layer escalation. Forces a FULL
@@ -5341,7 +5322,12 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 ) {
     let live = match dimension {
         LayerInvalidationDimension::TopOfLibrary => any_active_static_reads_top_of_library(state),
-        LayerInvalidationDimension::LifeTotal => any_active_static_reads_life_total(state),
+        LayerInvalidationDimension::LifeTotal
+        | LayerInvalidationDimension::PlayerCounters
+        | LayerInvalidationDimension::Speed
+        | LayerInvalidationDimension::DungeonCompletion => {
+            any_active_static_reads_player_state(state, dimension)
+        }
         LayerInvalidationDimension::Monarch => any_active_static_reads_monarch(state),
     };
     if live {
@@ -5350,7 +5336,10 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 }
 
 // ===========================================================================
-// CR 119 + CR 611.3a: Life-reading continuous-static classifier family
+// CR 119 + CR 611.3a: Player-state continuous-static classifier family
+//
+// The `LifeTotal`, `PlayerCounters`, `Speed` and `DungeonCompletion`
+// dimensions share this walk, and each leaf answers only its own dimension.
 //
 // The four guarded life-mutation sites in `effects/life.rs` (life gain, life
 // loss, and their two post-replacement appliers) each change more than a
@@ -5379,33 +5368,44 @@ pub(crate) fn mark_layers_full_if_dimension_read_live(
 // A fourth dimension extends that enum — never a fourth bespoke guard.
 // ===========================================================================
 
-/// CR 119: Does a `QuantityExpr` read the life family? Expression-level walk,
+/// CR 119: Does a `QuantityExpr` read `dimension`'s player state? Expression-level walk,
 /// analog of `quantity_expr_reads_zone`; descends into `Ref(QuantityRef)` and
 /// every composite expression payload. Exhaustive, no wildcard.
-fn quantity_expr_reads_life(expr: &QuantityExpr) -> bool {
+fn quantity_expr_reads_player_state(
+    expr: &QuantityExpr,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match expr {
         QuantityExpr::Fixed { .. } => false,
-        QuantityExpr::Ref { qty } => quantity_ref_reads_life(qty),
+        QuantityExpr::Ref { qty } => quantity_ref_reads_player_state(qty, dimension),
         QuantityExpr::DivideRounded { inner, .. }
         | QuantityExpr::Offset { inner, .. }
         | QuantityExpr::ClampMin { inner, .. }
-        | QuantityExpr::Multiply { inner, .. } => quantity_expr_reads_life(inner),
-        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => {
-            exprs.iter().any(quantity_expr_reads_life)
+        | QuantityExpr::Multiply { inner, .. } => {
+            quantity_expr_reads_player_state(inner, dimension)
         }
-        QuantityExpr::UpTo { max } => quantity_expr_reads_life(max),
-        QuantityExpr::Power { exponent, .. } => quantity_expr_reads_life(exponent),
+        QuantityExpr::Sum { exprs } | QuantityExpr::Max { exprs } => exprs
+            .iter()
+            .any(|expr| quantity_expr_reads_player_state(expr, dimension)),
+        QuantityExpr::UpTo { max } => quantity_expr_reads_player_state(max, dimension),
+        QuantityExpr::Power { exponent, .. } => {
+            quantity_expr_reads_player_state(exponent, dimension)
+        }
         QuantityExpr::Difference { left, right } => {
-            quantity_expr_reads_life(left) || quantity_expr_reads_life(right)
+            quantity_expr_reads_player_state(left, dimension)
+                || quantity_expr_reads_player_state(right, dimension)
         }
     }
 }
 
-/// CR 119: Leaf classification for `quantity_expr_reads_life`. Modeled on
-/// `quantity_ref_reads_zone`, but the direct-leaf true-set is the life family
+/// CR 119: Leaf classification for `quantity_expr_reads_player_state`. Modeled on
+/// `quantity_ref_reads_zone`, but the direct-leaf true-set is `dimension`'s player state
 /// and every filter-bearing variant ROUTES its nested payload (universal
 /// routing rule). EXHAUSTIVE and wildcard-free.
-fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
+fn quantity_ref_reads_player_state(
+    qty: &QuantityRef,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     use crate::types::ability::CastManaSpentMetric;
     match qty {
         // CR 119.3 + CR 119.9: the direct-leaf life-family readers — the exact
@@ -5417,7 +5417,21 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         QuantityRef::LifeTotal { .. }
         | QuantityRef::LifeAboveStarting
         | QuantityRef::LifeLost { .. }
-        | QuantityRef::LifeGainedThisTurn { .. } => true,
+        | QuantityRef::LifeGainedThisTurn { .. } => {
+            dimension == LayerInvalidationDimension::LifeTotal
+        }
+        // CR 122.1 + CR 107.14: player counters, energy included, are player state.
+        QuantityRef::PlayerCounter { .. }
+        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::EnergyPaidOrLostThisTurn => {
+            dimension == LayerInvalidationDimension::PlayerCounters
+        }
+        // CR 702.179f: a player's speed.
+        QuantityRef::Speed { .. } => dimension == LayerInvalidationDimension::Speed,
+        // CR 309.7: the set of dungeons a player has completed.
+        QuantityRef::DungeonsCompleted => {
+            dimension == LayerInvalidationDimension::DungeonCompletion
+        }
         // `StartingLifeTotal` is a format constant (CR 119.1), NOT a live read —
         // a life change never moves it. Classified with the payload-free leaves
         // below.
@@ -5439,7 +5453,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::ZoneChangeAggregateThisTurn { filter, .. }
         | QuantityRef::CounterAddedThisTurn { target: filter, .. }
         | QuantityRef::TokensCreatedThisTurn { filter, .. } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
 
         // Boxed single-`TargetFilter` variants (deref coercion → &TargetFilter).
@@ -5449,7 +5463,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         }
         | QuantityRef::TargetObjectManaValue { filter }
         | QuantityRef::FilteredTrackedSetSize { filter, .. } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
 
         // Optional-`TargetFilter` variants route through the `Option`.
@@ -5457,19 +5471,20 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::SpellsCast { filter, .. }
         | QuantityRef::SpellsCastBeforeTriggeringSpell { filter, .. }
         | QuantityRef::SpellsCastThisGame { filter, .. }
-        | QuantityRef::AttackedThisTurn { filter, .. } => {
-            filter.as_ref().is_some_and(target_filter_reads_life_total)
-        }
+        | QuantityRef::AttackedThisTurn { filter, .. } => filter
+            .as_ref()
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
 
         // CR 120.1 + CR 120.9: damage-history read routes BOTH legs — the source
         // filter AND the recipient filter — never just one.
         QuantityRef::DamageDealtThisTurn { source, target, .. } => {
-            target_filter_reads_life_total(source) || target_filter_reads_life_total(target)
+            target_filter_reads_player_state(source, dimension)
+                || target_filter_reads_player_state(target, dimension)
         }
 
         // Player-count routes its `PlayerFilter`: `PlayerCount{OpponentLostLife}`
         // reads `life_lost_this_turn` per candidate.
-        QuantityRef::PlayerCount { filter } => player_filter_reads_life(filter),
+        QuantityRef::PlayerCount { filter } => player_filter_reads_player_state(filter, dimension),
 
         // Distinct card-type / subtype / colour counts route the filters their
         // population carries (`Objects { filter }` and the journal's optional
@@ -5478,10 +5493,10 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::SharedCardTypes { source }
         | QuantityRef::DistinctSubtypes { source, .. }
         | QuantityRef::DistinctColorsAmong { source } => {
-            characteristic_source_reads_life_total(source)
+            characteristic_source_reads_player_state(source, dimension)
         }
         QuantityRef::PropertyAggregate(aggregate) => {
-            characteristic_source_reads_life_total(aggregate.source())
+            characteristic_source_reads_player_state(aggregate.source(), dimension)
         }
 
         // CR 601.2h: `ManaSpentToCast` carries no direct `TargetFilter`, but its
@@ -5492,7 +5507,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         // stale board if one ever printed.
         QuantityRef::ManaSpentToCast { metric, .. } => match metric {
             CastManaSpentMetric::FromSource { source_filter } => {
-                target_filter_reads_life_total(source_filter)
+                target_filter_reads_player_state(source_filter, dimension)
             }
             CastManaSpentMetric::Total
             | CastManaSpentMetric::DistinctColors
@@ -5501,7 +5516,9 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
 
         // CR 603.2c: the trigger-event player set filters candidates through a
         // `PlayerFilter` (e.g. "each opponent dealt damage"); route it.
-        QuantityRef::EventContextPlayerCount { filter } => player_filter_reads_life(filter),
+        QuantityRef::EventContextPlayerCount { filter } => {
+            player_filter_reads_player_state(filter, dimension)
+        }
 
         // Payload-free leaves: player-scalar reads other than life, single-object
         // characteristics, battlefield-only populations, per-turn accumulators
@@ -5518,8 +5535,6 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::TriggeringScryLookCount
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
-        | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -5545,14 +5560,12 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
         | QuantityRef::UnspentMana { .. }
-        | QuantityRef::Speed { .. }
         | QuantityRef::EventContextAmount
         | QuantityRef::AttachmentsOnLeavingObject { .. }
         | QuantityRef::EventContextSourceCostX
         | QuantityRef::EventContextSourceModesChosen
         | QuantityRef::CrimesCommittedThisTurn
         | QuantityRef::RingTemptCount
-        | QuantityRef::EnergyPaidOrLostThisTurn
         | QuantityRef::BendTypesThisTurn
         | QuantityRef::CardsDrawnThisTurn { .. }
         | QuantityRef::CardsDrawnLastTurn { .. }
@@ -5567,7 +5580,6 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { .. }
         | QuantityRef::CardsDiscardedThisTurn { .. }
         | QuantityRef::PlayerActionsThisTurn { .. }
-        | QuantityRef::DungeonsCompleted
         | QuantityRef::CostXPaid
         | QuantityRef::KickerCount
         | QuantityRef::AdditionalCostPaymentCount
@@ -5581,39 +5593,54 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
     }
 }
 
-/// CR 119: Does a `PlayerFilter` read the life family per candidate player?
+/// CR 119: Does a `PlayerFilter` read `dimension`'s player state per candidate player?
 /// EXHAUSTIVE over `PlayerFilter`. True/recursive cases are named explicitly;
 /// every payload-bearing variant routes its nested filter / quantity.
-fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
+fn player_filter_reads_player_state(
+    pf: &PlayerFilter,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match pf {
         // CR 119.3 + CR 119.9: per-candidate life-history predicates ("each
         // opponent who lost / gained life this turn") read
         // `life_lost_this_turn` / `life_gained_this_turn` directly (119.3:
         // loss/gain adjusts the total; 119.9: gain events).
-        PlayerFilter::OpponentLostLife | PlayerFilter::OpponentGainedLife => true,
+        PlayerFilter::OpponentLostLife | PlayerFilter::OpponentGainedLife => {
+            dimension == LayerInvalidationDimension::LifeTotal
+        }
+        // CR 702.179f: compares each player's speed.
+        PlayerFilter::HighestSpeed => dimension == LayerInvalidationDimension::Speed,
         // CR 120.9: the damage-history player set can restrict by a source
         // `TargetFilter`; route it.
         PlayerFilter::OpponentDealtDamage { source, .. } => source
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // CR 608.2c: self-composing exclusion anchor — recurse on the exclude.
-        PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_life(exclude),
+        PlayerFilter::AllExcept { exclude, .. } => {
+            player_filter_reads_player_state(exclude, dimension)
+        }
         // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_reads_life),
+        PlayerFilter::AnyOf { filters } => filters
+            .iter()
+            .any(|pf| player_filter_reads_player_state(pf, dimension)),
         // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
         // comparison `count` expression.
         PlayerFilter::ControlsCount { filter, count, .. } => {
-            target_filter_reads_life_total(filter) || quantity_expr_reads_life(count)
+            target_filter_reads_player_state(filter, dimension)
+                || quantity_expr_reads_player_state(count, dimension)
         }
         // CR 119.1: per-candidate scalar attribute (`attr = LifeTotal` reads
         // life) compared against a controller-relative `value` expression
         // (Wolfcaller's Howl class). Route both.
         PlayerFilter::PlayerAttribute { attr, value, .. } => {
-            quantity_ref_reads_life(attr) || quantity_expr_reads_life(value)
+            quantity_ref_reads_player_state(attr, dimension)
+                || quantity_expr_reads_player_state(value, dimension)
         }
         // CR 608.2c + CR 109.4: the tracked-set possession predicate applies its
         // object `filter` to each member; route it like `ControlsCount`.
-        PlayerFilter::TrackedSetPossessor { filter, .. } => target_filter_reads_life_total(filter),
+        PlayerFilter::TrackedSetPossessor { filter, .. } => {
+            target_filter_reads_player_state(filter, dimension)
+        }
         // Payload-free player sets — none read the life family. Enumerated
         // explicitly (no wildcard).
         PlayerFilter::Controller
@@ -5623,7 +5650,6 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
         | PlayerFilter::All
-        | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -5642,44 +5668,53 @@ fn player_filter_reads_life(pf: &PlayerFilter) -> bool {
     }
 }
 
-/// CR 119: Does a single `FilterProp` read the life family? EXHAUSTIVE over
+/// CR 119: Does a single `FilterProp` read `dimension`'s player state? EXHAUSTIVE over
 /// `FilterProp`. Every prop carrying a nested filter, player, or quantity
 /// routes it, and the `AnyOf` and `Not` combinators recurse.
-fn filter_prop_reads_life(prop: &FilterProp) -> bool {
+fn filter_prop_reads_player_state(
+    prop: &FilterProp,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match prop {
         // CR 109.4 + CR 611.2c: the object's CONTROLLER is tested by a
         // `PlayerFilter` — route it (`ControllerMatches{OpponentLostLife}` anthem
         // flips its affected set at a life-loss site).
-        FilterProp::ControllerMatches { player } => player_filter_reads_life(player),
+        FilterProp::ControllerMatches { player } => {
+            player_filter_reads_player_state(player, dimension)
+        }
         // CR 109.4 + CR 120.1: the recipient scope is an `Option<PlayerFilter>`
         // that can nest a life-reading predicate, so it routes here rather than
         // counting as payload-free. `None` = any recipient, which reads nothing.
-        FilterProp::DealtDamageThisTurn { recipient, .. } => {
-            recipient.as_ref().is_some_and(player_filter_reads_life)
-        }
+        FilterProp::DealtDamageThisTurn { recipient, .. } => recipient
+            .as_ref()
+            .is_some_and(|pf| player_filter_reads_player_state(pf, dimension)),
         // The six TargetFilter-bearing props all route their nested filter
         // (deref coercion → &TargetFilter). Field names differ; unified here.
         FilterProp::CanEnchant { target: f }
         | FilterProp::DifferentNameFrom { filter: f }
         | FilterProp::DistinctFrom { reference: f }
         | FilterProp::TargetsOnly { filter: f }
-        | FilterProp::Targets { filter: f } => target_filter_reads_life_total(f),
+        | FilterProp::Targets { filter: f } => target_filter_reads_player_state(f, dimension),
         // CR 701.3a: the filter-matched host axis nests its own `TargetFilter`,
         // so a life-reading host predicate is routed the same way.
         FilterProp::AttachedTo {
             to: AttachmentReferent::Host { filter: f },
-        } => target_filter_reads_life_total(f),
+        } => target_filter_reads_player_state(f, dimension),
         // Multi-target group constraint carries an OPTIONAL reference filter.
         FilterProp::SharesQuality { reference, .. } => reference
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // Quantity-bearing props route their `QuantityExpr` threshold.
         FilterProp::Counters { count: value, .. }
         | FilterProp::Cmc { value, .. }
-        | FilterProp::PtComparison { value, .. } => quantity_expr_reads_life(value),
+        | FilterProp::PtComparison { value, .. } => {
+            quantity_expr_reads_player_state(value, dimension)
+        }
         // Recursive combinators.
-        FilterProp::AnyOf { props } => props.iter().any(filter_prop_reads_life),
-        FilterProp::Not { prop } => filter_prop_reads_life(prop),
+        FilterProp::AnyOf { props } => props
+            .iter()
+            .any(|prop| filter_prop_reads_player_state(prop, dimension)),
+        FilterProp::Not { prop } => filter_prop_reads_player_state(prop, dimension),
         // Payload-free props — none read the life family. Enumerated explicitly
         // (no wildcard) so a future life-reading prop is forced through this
         // classification.
@@ -5790,21 +5825,24 @@ fn filter_prop_reads_life(prop: &FilterProp) -> bool {
     }
 }
 
-/// CR 119 + CR 611.3a: Does a `TargetFilter` read the life family through any of
+/// CR 119 + CR 611.3a: Does a `TargetFilter` read `dimension`'s player state through any of
 /// its properties or nested sub-filters? Mirrors `target_filter_reads_zone`'s
 /// position but NOT its wildcards — EXHAUSTIVE, routing `Typed` properties
-/// through `filter_prop_reads_life` and every nested filter recursively.
-fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
+/// through `filter_prop_reads_player_state` and every nested filter recursively.
+fn target_filter_reads_player_state(
+    filter: &TargetFilter,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match filter {
-        TargetFilter::Typed(typed) => typed.properties.iter().any(filter_prop_reads_life),
-        TargetFilter::Not { filter } => target_filter_reads_life_total(filter),
+        TargetFilter::Typed(typed) => typed.properties.iter().any(|prop| filter_prop_reads_player_state(prop, dimension)),
+        TargetFilter::Not { filter } => target_filter_reads_player_state(filter, dimension),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
-            filters.iter().any(target_filter_reads_life_total)
+            filters.iter().any(|filter| target_filter_reads_player_state(filter, dimension))
         }
-        TargetFilter::TrackedSetFiltered { filter, .. } => target_filter_reads_life_total(filter),
+        TargetFilter::TrackedSetFiltered { filter, .. } => target_filter_reads_player_state(filter, dimension),
         TargetFilter::ChosenDamageSource { filter } => filter
             .as_deref()
-            .is_some_and(target_filter_reads_life_total),
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // CR 102.1 + CR 119 + CR 611.3a: the player-axis crossing. A
         // `PlayerAttribute { attr: LifeTotal, .. }` payload reads the life family
         // directly (Namor, Atlantean King's "a player who has more life than
@@ -5812,7 +5850,7 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
         // `FilterProp::ControllerMatches` uses. Grouping this with the
         // payload-free player references below would under-report the layer
         // dependency at a life-change site.
-        TargetFilter::PlayerMatching { player } => player_filter_reads_life(player),
+        TargetFilter::PlayerMatching { player } => player_filter_reads_player_state(player, dimension),
         // Payload-free / player-reference / stack-reference / anaphoric filters —
         // none carry a nested walked payload and none read the life family.
         // Enumerated explicitly (no wildcard).
@@ -5877,45 +5915,62 @@ fn target_filter_reads_life_total(filter: &TargetFilter) -> bool {
     }
 }
 
-/// CR 119 + CR 611.3a: Does a static-ability enabling CONDITION depend on the
-/// life family? Recurses `Not`/`And`/`Or`, routes `QuantityComparison` operands
-/// through `quantity_expr_reads_life`, and routes every nested `TargetFilter`
+/// CR 119 + CR 611.3a: Does a static-ability enabling CONDITION depend on
+/// `dimension`'s player state? Recurses `Not`/`And`/`Or`, routes `QuantityComparison` operands
+/// through `quantity_expr_reads_player_state`, and routes every nested `TargetFilter`
 /// condition surface. EXHAUSTIVE, no wildcard.
-fn static_condition_reads_life(condition: &StaticCondition) -> bool {
+fn static_condition_reads_player_state(
+    condition: &StaticCondition,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     match condition {
         // Presence gate: the filter is optional.
-        StaticCondition::IsPresent { filter } => {
-            filter.as_ref().is_some_and(target_filter_reads_life_total)
-        }
+        StaticCondition::IsPresent { filter } => filter
+            .as_ref()
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension)),
         // Count/threshold gate — either operand may read life
         // (Serra Ascendant class: "if you have 30 or more life").
         StaticCondition::QuantityComparison { lhs, rhs, .. } => {
-            quantity_expr_reads_life(lhs) || quantity_expr_reads_life(rhs)
+            quantity_expr_reads_player_state(lhs, dimension)
+                || quantity_expr_reads_player_state(rhs, dimension)
         }
         StaticCondition::QuantityQuality {
             quantity,
             quality: _,
-        } => quantity_expr_reads_life(quantity),
+        } => quantity_expr_reads_player_state(quantity, dimension),
         // Nested-filter condition surfaces (doc-comment conventions are not
         // type-enforced, so all are routed).
         StaticCondition::DefendingPlayerControls { filter }
         | StaticCondition::SourceMatchesFilter { filter }
         | StaticCondition::TopOfLibraryMatches { filter }
         | StaticCondition::RecipientMatchesFilter { filter } => {
-            target_filter_reads_life_total(filter)
+            target_filter_reads_player_state(filter, dimension)
         }
         // Recursive combinators.
-        StaticCondition::Not { condition } => static_condition_reads_life(condition),
-        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => {
-            conditions.iter().any(static_condition_reads_life)
+        StaticCondition::Not { condition } => {
+            static_condition_reads_player_state(condition, dimension)
+        }
+        StaticCondition::And { conditions } | StaticCondition::Or { conditions } => conditions
+            .iter()
+            .any(|condition| static_condition_reads_player_state(condition, dimension)),
+        // CR 122.1f: "poisoned" reads a player's poison counters.
+        StaticCondition::PlayerIsPoisoned { .. }
+        | StaticCondition::OpponentPoisonAtLeast { .. } => {
+            dimension == LayerInvalidationDimension::PlayerCounters
+        }
+        // CR 702.179e + CR 702.179f: max speed and speed thresholds read a player's speed.
+        StaticCondition::HasMaxSpeed | StaticCondition::SpeedGE { .. } => {
+            dimension == LayerInvalidationDimension::Speed
+        }
+        // CR 309.7: the set of dungeons a player has completed.
+        StaticCondition::CompletedADungeon => {
+            dimension == LayerInvalidationDimension::DungeonCompletion
         }
         // Payload-free conditions — none read the life family. Enumerated
         // explicitly (no wildcard).
         StaticCondition::DevotionGE { .. }
         | StaticCondition::ChosenColorIs { .. }
         | StaticCondition::ChosenLabelIs { .. }
-        | StaticCondition::HasMaxSpeed
-        | StaticCondition::SpeedGE { .. }
         | StaticCondition::DayNightIs { .. }
         | StaticCondition::HasCounters { .. }
         | StaticCondition::CastVariantPaid { .. }
@@ -5928,19 +5983,14 @@ fn static_condition_reads_life(condition: &StaticCondition) -> bool {
         | StaticCondition::IsMonarch { .. }
         | StaticCondition::IsDefendingPlayer { .. }
         | StaticCondition::HasBoon { .. }
-        // CR 122.1f: poison counters are player state, never a layer-writable
-        // object characteristic or a board population.
-        | StaticCondition::PlayerIsPoisoned { .. }
         | StaticCondition::IsInitiative
         | StaticCondition::NoMonarch
         | StaticCondition::HasCityBlessing
         | StaticCondition::HasEnduringStory
-        | StaticCondition::CompletedADungeon
         | StaticCondition::WasStartingPlayer { .. }
         | StaticCondition::PlayerAttackedPlayer { .. }
         | StaticCondition::SpellCastWithVariantThisTurn { .. }
         | StaticCondition::AnyPlayerAttackedYouLastTurn { .. }
-        | StaticCondition::OpponentPoisonAtLeast { .. }
         | StaticCondition::UnlessPay { .. }
         | StaticCondition::Unrecognized { .. }
         | StaticCondition::DuringYourTurn
@@ -5974,34 +6024,40 @@ fn static_condition_reads_life(condition: &StaticCondition) -> bool {
     }
 }
 
-/// CR 611.3a + CR 613.1: Does a CONTINUOUS static definition depend on the life
-/// family through its recipient filter, enabling condition, or a dynamic
+/// CR 611.3a + CR 613.1: Does a CONTINUOUS static definition depend on
+/// `dimension`'s player state through its recipient filter, enabling condition, or a dynamic
 /// modification quantity? All three surfaces participate (mirrors
 /// `static_definition_reads_zone_membership`). CR 604.3a / CR 613.4a (layer 7a
 /// CDA P/T) and CR 613.4c (layer 7c P/T modifiers) are the modification
 /// surfaces a life-keyed dynamic quantity feeds.
-fn static_definition_reads_life_total(def: &StaticDefinition) -> bool {
+fn static_definition_reads_player_state(
+    def: &StaticDefinition,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     def.mode == StaticMode::Continuous
         && (def
             .affected
             .as_ref()
-            .is_some_and(target_filter_reads_life_total)
+            .is_some_and(|filter| target_filter_reads_player_state(filter, dimension))
             || def
                 .condition
                 .as_ref()
-                .is_some_and(static_condition_reads_life)
+                .is_some_and(|condition| static_condition_reads_player_state(condition, dimension))
             || def.modifications.iter().any(|modification| {
                 continuous_modification_dynamic_quantity(modification)
-                    .is_some_and(quantity_expr_reads_life)
+                    .is_some_and(|expr| quantity_expr_reads_player_state(expr, dimension))
             }))
 }
 
-/// CR 611.3a: Is any functioning continuous static dependent on the life family?
+/// CR 611.3a: Is any functioning continuous static dependent on `dimension`'s player state?
 /// Scans live static sources (including currently-false gates — a life change
 /// may be exactly what flips one). Mirrors `any_active_static_reads_top_of_library`.
 /// NOT indexed into `StaticSourceIndex` bits by design: an off-zone generator arm
 /// is unindexed, so an indexed guard could under-include (unsound).
-fn any_active_static_reads_life_total(state: &GameState) -> bool {
+fn any_active_static_reads_player_state(
+    state: &GameState,
+    dimension: LayerInvalidationDimension,
+) -> bool {
     let mut found = false;
     for_each_static_effect_source(state, |_state, obj| {
         if found {
@@ -6010,7 +6066,7 @@ fn any_active_static_reads_life_total(state: &GameState) -> bool {
         if obj
             .static_definitions
             .iter_all()
-            .any(static_definition_reads_life_total)
+            .any(|definition| static_definition_reads_player_state(definition, dimension))
         {
             found = true;
         }
@@ -6019,7 +6075,7 @@ fn any_active_static_reads_life_total(state: &GameState) -> bool {
 }
 
 /// CR 611.3a + CR 613.1 + CR 725.5: Does a static condition read the monarch
-/// designation? Structural mirror of `static_condition_reads_life` with
+/// designation? Structural mirror of `static_condition_reads_player_state` with
 /// exactly two leaves flipped: `IsMonarch { .. }` (Dawnglade class — a monarch
 /// change flips the gate) and `NoMonarch` (vacancy flips on crowning and on
 /// elimination-succession). Every other leaf is monarch-free, enumerated
@@ -6113,7 +6169,7 @@ fn static_condition_reads_monarch(condition: &StaticCondition) -> bool {
 /// CR 611.3a + CR 613.1 + CR 725.5: Does a CONTINUOUS static definition depend
 /// on the monarch designation through its enabling condition or a
 /// designation-anchored modification? Two surfaces (mirrors
-/// `static_definition_reads_life_total` minus the affected-filter surface:
+/// `static_definition_reads_player_state` minus the affected-filter surface:
 /// no monarch-scoped filter variant exists, so there is nothing to route —
 /// see `static_condition_reads_monarch`; adding one later MUST extend this
 /// walk or the guard under-includes).
@@ -6134,7 +6190,7 @@ fn static_definition_reads_monarch(def: &StaticDefinition) -> bool {
 /// CR 611.3a: Is any functioning continuous static dependent on the monarch
 /// designation? Scans live static sources (including currently-false gates —
 /// a crowning may be exactly what flips one). Mirrors
-/// `any_active_static_reads_life_total`. NOT indexed into `StaticSourceIndex`
+/// `any_active_static_reads_player_state`. NOT indexed into `StaticSourceIndex`
 /// bits by design: an off-zone generator arm is unindexed, so an indexed
 /// guard could under-include (unsound).
 fn any_active_static_reads_monarch(state: &GameState) -> bool {
@@ -6245,6 +6301,14 @@ fn flush_layers_with_retirement_owner(
             super::perf_counters::record_layers_full_eval();
             evaluate_layers_with_retirement_owner(state, retirement_owner);
             super::public_state::mark_public_state_all_dirty(state);
+            record_settle_point(state, retirement_owner);
+        }
+        // CR 613.1: the first derivation of loaded or constructed content settles no write, so
+        // it records no settle point.
+        LayersDirty::Underived => {
+            super::perf_counters::record_layers_full_eval();
+            evaluate_layers_with_retirement_owner(state, retirement_owner);
+            super::public_state::mark_public_state_all_dirty(state);
         }
         LayersDirty::EnteredObjects(ids) => {
             if ids.is_empty() {
@@ -6255,7 +6319,20 @@ fn flush_layers_with_retirement_owner(
             // so its reads add to the record.
             let read = record_step_reads(|| flush_entered_objects(state, &ids, retirement_owner));
             state.layers_read_current_step |= read;
+            record_settle_point(state, retirement_owner);
         }
+    }
+}
+
+/// CR 613.1: journals where derived characteristics were settled between commands, after the
+/// settle, so every retirement it journaled precedes the point.
+fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    match retirement_owner {
+        StateDurationRetirementOwner::LayerSettlement => {
+            state.resolved_rules_journal.record_settle();
+        }
+        // Part of its attachment command: replaying the command re-runs this settle.
+        StateDurationRetirementOwner::AttachmentCommand => {}
     }
 }
 
@@ -10562,7 +10639,10 @@ fn retire_ended_effects(
         return false;
     }
     match retirement_owner {
-        StateDurationRetirementOwner::LayerSettlement => retire_and_journal(state, ended),
+        StateDurationRetirementOwner::LayerSettlement => {
+            let ids: HashSet<u64> = ended.iter().map(|effect| effect.id).collect();
+            state.retire_and_journal_continuous_effects(|_, effect| ids.contains(&effect.id));
+        }
         StateDurationRetirementOwner::AttachmentCommand => {
             state
                 .retire_exact_continuous_effects(&ended)
@@ -10572,37 +10652,13 @@ fn retire_ended_effects(
     true
 }
 
-/// Remove the exact stored records and journal that removal under the current
-/// execution node, so command replay removes them verbatim.
-fn retire_and_journal(state: &mut GameState, effects: Vec<TransientContinuousEffect>) {
-    let command = crate::types::resolved_commands::ResolvedContinuousEffectRetirementCommand {
-        effects,
-        cause: state.current_or_begin_rules_execution_node(),
-    };
-    state
-        .retire_exact_continuous_effects(&command.effects)
-        .expect("the retired selection must match its stored continuous effects");
-    state
-        .resolved_rules_journal
-        .record_continuous_effect_retirement(command)
-        .expect("continuous-effect retirement must have a live journal cause");
-}
-
 /// End the resolution-created effect `effect_id` whose single cast permission
 /// (CR 601.3) has just been used: its Oracle wording authorizes one cast ("you
 /// may cast a creature spell from your graveyard this turn"). Its stated duration
 /// has not run out — the cast it allowed ends it — so it is removed here, and
 /// journaled as the `prune_*` passes journal the effects whose durations end.
 pub(crate) fn retire_used_single_cast_grant(state: &mut GameState, effect_id: u64) {
-    let used: Vec<_> = state
-        .transient_continuous_effects
-        .iter()
-        .filter(|effect| effect.id == effect_id)
-        .cloned()
-        .collect();
-    if !used.is_empty() {
-        retire_and_journal(state, used);
-    }
+    state.retire_and_journal_continuous_effects(|_, effect| effect.id == effect_id);
 }
 
 /// CR 611.2b: end every duration the settled board shows has ended, one family
@@ -10621,6 +10677,7 @@ fn flush_lapsed_durations(state: &mut GameState, retirement_owner: StateDuration
         super::perf_counters::record_layers_full_eval();
         evaluate_layers_with_retirement_owner(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
+        record_settle_point(state, retirement_owner);
     }
 }
 
@@ -14942,10 +14999,30 @@ pub(crate) fn apply_type_or_color_modification(
     all_creature_types: &[String],
     characteristic_defining: bool,
 ) -> TypeColorModification {
+    apply_type_or_color_values(
+        &mut obj.card_types,
+        &mut obj.color,
+        modification,
+        chosen_subtype,
+        chosen_color,
+        all_creature_types,
+        characteristic_defining,
+    )
+}
+
+pub(super) fn apply_type_or_color_values(
+    card_types: &mut CardType,
+    card_colors: &mut Vec<crate::types::mana::ManaColor>,
+    modification: &ContinuousModification,
+    chosen_subtype: Option<&str>,
+    chosen_color: Option<crate::types::mana::ManaColor>,
+    all_creature_types: &[String],
+    characteristic_defining: bool,
+) -> TypeColorModification {
     match modification {
         ContinuousModification::AddType { core_type } => {
-            if !obj.card_types.core_types.contains(core_type) {
-                obj.card_types.core_types.push(*core_type);
+            if !card_types.core_types.contains(core_type) {
+                card_types.core_types.push(*core_type);
             }
         }
         // CR 205.1a: removing a card type also removes its correlated subtypes
@@ -14953,28 +15030,28 @@ pub(crate) fn apply_type_or_color_modification(
         // object that stops being a creature has no creature types while it
         // isn't one. A later `AddType` never resurrects them (CR 613.7).
         ContinuousModification::RemoveType { core_type } => {
-            remove_core_type(&mut obj.card_types, *core_type);
+            remove_core_type(card_types, *core_type);
         }
         ContinuousModification::SetColor { colors } => {
-            obj.color = colors.clone();
+            *card_colors = colors.clone();
         }
         ContinuousModification::AddColor { color } => {
-            if !obj.color.contains(color) {
-                obj.color.push(*color);
+            if !card_colors.contains(color) {
+                card_colors.push(*color);
             }
         }
         ContinuousModification::AddSubtype { subtype } => {
-            if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                obj.card_types.subtypes.push(subtype.clone());
+            if !card_types.subtypes.iter().any(|s| s == subtype) {
+                card_types.subtypes.push(subtype.clone());
             }
         }
         ContinuousModification::RemoveSubtype { subtype } => {
-            obj.card_types.subtypes.retain(|s| s != subtype);
+            card_types.subtypes.retain(|s| s != subtype);
         }
         // CR 205.1a + CR 613.1d: Replace the entire core card-type set.
         ContinuousModification::SetCardTypes { core_types } => {
-            obj.card_types.core_types = core_types.clone();
-            obj.card_types
+            card_types.core_types = core_types.clone();
+            card_types
                 .subtypes
                 .retain(|subtype| subtype_matches_core_types(subtype, core_types));
         }
@@ -14983,19 +15060,19 @@ pub(crate) fn apply_type_or_color_modification(
         // against the runtime-populated `state.all_creature_types` — the
         // same source `AddAllCreatureTypes` uses below.
         ContinuousModification::RemoveAllSubtypes { set } => {
-            remove_subtype_set(&mut obj.card_types.subtypes, *set, all_creature_types);
+            remove_subtype_set(&mut card_types.subtypes, *set, all_creature_types);
         }
         // CR 205.4 + CR 707.9d: "in addition to its other types" — append
         // the supertype if absent. Idempotent.
         ContinuousModification::AddSupertype { supertype } => {
-            if !obj.card_types.supertypes.contains(supertype) {
-                obj.card_types.supertypes.push(*supertype);
+            if !card_types.supertypes.contains(supertype) {
+                card_types.supertypes.push(*supertype);
             }
         }
         // CR 205.4 + CR 707.9b: "isn't legendary" / "isn't basic" copy
         // exception. Strip the supertype from the layered view.
         ContinuousModification::RemoveSupertype { supertype } => {
-            obj.card_types.supertypes.retain(|s| s != supertype);
+            card_types.supertypes.retain(|s| s != supertype);
         }
         // CR 205.3d: An object can't gain a subtype that doesn't correspond to
         // one of its types. Only add creature types if the object currently has
@@ -15008,10 +15085,10 @@ pub(crate) fn apply_type_or_color_modification(
         // defines the characteristic in all zones. The guard only applies to
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
-            if characteristic_defining || can_have_creature_subtypes(&obj.card_types) {
+            if characteristic_defining || can_have_creature_subtypes(card_types) {
                 for subtype in all_creature_types {
-                    if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                        obj.card_types.subtypes.push(subtype.clone());
+                    if !card_types.subtypes.iter().any(|s| s == subtype) {
+                        card_types.subtypes.push(subtype.clone());
                     }
                 }
             }
@@ -15020,8 +15097,8 @@ pub(crate) fn apply_type_or_color_modification(
         ContinuousModification::AddAllBasicLandTypes => {
             for land_type in BasicLandType::all() {
                 let subtype = land_type.as_subtype_str().to_string();
-                if !obj.card_types.subtypes.iter().any(|s| s == &subtype) {
-                    obj.card_types.subtypes.push(subtype);
+                if !card_types.subtypes.iter().any(|s| s == &subtype) {
+                    card_types.subtypes.push(subtype);
                 }
             }
         }
@@ -15032,15 +15109,15 @@ pub(crate) fn apply_type_or_color_modification(
         // automatically via `apply_intrinsic_basic_land_mana_abilities`.
         ContinuousModification::AddAllLandTypes => {
             for subtype in crate::types::card_type::LAND_SUBTYPES {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push((*subtype).to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push((*subtype).to_string());
                 }
             }
         }
         ContinuousModification::AddChosenSubtype { .. } => {
             if let Some(subtype) = chosen_subtype {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push(subtype.to_string());
                 }
             }
         }
@@ -15048,14 +15125,14 @@ pub(crate) fn apply_type_or_color_modification(
         // replaces prior colors; `Add` retains them (Painter's Servant
         // "in addition to their other colors").
         ContinuousModification::AddChosenColor { mode } => {
-            if let Some(color) = chosen_color {
+            if let Some(chosen) = chosen_color {
                 match mode {
                     crate::types::ability::ColorChangeMode::Set => {
-                        obj.color = vec![color];
+                        *card_colors = vec![chosen];
                     }
                     crate::types::ability::ColorChangeMode::Add => {
-                        if !obj.color.contains(&color) {
-                            obj.color.push(color);
+                        if !card_colors.contains(&chosen) {
+                            card_colors.push(chosen);
                         }
                     }
                 }
@@ -29402,7 +29479,7 @@ mod tests {
     /// CR 611.2a + CR 702.26d: the EVENT deadline ("until ~ leaves the
     /// battlefield") is deliberately skipped by the continuous lapse pass —
     /// nothing but the host's actual battlefield exit may end it. The exit
-    /// hook (`zones::apply_zone_exit_cleanup` →
+    /// hook (`zones::zone_exit_bookkeeping` →
     /// `prune_host_left_casting_permissions`) is therefore its ONLY authority,
     /// and this is the test that discriminates that wiring. The two
     /// `host_departure_*` integration tests do NOT: their
@@ -29437,7 +29514,7 @@ mod tests {
              pass may end an event deadline"
         );
 
-        crate::game::zones::apply_zone_exit_cleanup(
+        crate::game::zones::apply_raw_zone_exit_cleanup(
             &mut state,
             host,
             Zone::Battlefield,
@@ -32656,6 +32733,131 @@ mod tests {
         );
         let turn_gate = StaticDefinition::continuous().condition(C::DuringYourTurn);
         assert!(!static_definition_reads_monarch(&turn_gate));
+    }
+
+    /// CR 611.3a: each player-state leaf escalates its own dimension and no other.
+    #[test]
+    fn player_state_reader_classifier_matrix() {
+        use crate::types::ability::{Comparator, CountScope, PlayerRelation};
+        use crate::types::player::PlayerCounterKind;
+        use LayerInvalidationDimension as D;
+
+        let printed = |name: &str, oracle: &str| -> Vec<StaticDefinition> {
+            let statics: Vec<StaticDefinition> =
+                parse_oracle_text(oracle, name, &[], &["Creature".to_string()], &[])
+                    .statics
+                    .into_iter()
+                    .filter(|def| def.mode == StaticMode::Continuous)
+                    .collect();
+            assert!(!statics.is_empty(), "{name}: its continuous static parses");
+            statics
+        };
+        let at_least_one = |qty: QuantityRef| {
+            vec![
+                StaticDefinition::continuous().condition(StaticCondition::QuantityComparison {
+                    lhs: QuantityExpr::Ref { qty },
+                    comparator: Comparator::GE,
+                    rhs: QuantityExpr::Fixed { value: 1 },
+                }),
+            ]
+        };
+        let rows: Vec<(&str, Vec<StaticDefinition>, Option<D>)> = vec![
+            (
+                "Viridian Betrayers",
+                printed("Viridian Betrayers", "This creature has infect as long as an opponent is poisoned. (It deals damage to creatures in the form of -1/-1 counters and to players in the form of poison counters.)"),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Apostle of Invasion",
+                printed("Apostle of Invasion", "Flying\nCorrupted — As long as an opponent has three or more poison counters, this creature has double strike."),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Mycosynth Fiend",
+                printed("Mycosynth Fiend", "This creature gets +1/+1 for each poison counter your opponents have."),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "Gastal Raider",
+                printed("Gastal Raider", "Start your engines!\nWhen this creature enters, target opponent reveals their hand. You choose an instant or sorcery card from it. That player discards that card.\nMax speed — This creature gets +1/+1 and has menace."),
+                Some(D::Speed),
+            ),
+            (
+                "Gomif, Fast Racer",
+                printed("Gomif, Fast Racer", "Start your engines!\nGomif's power is equal to your speed.\nYour speed can increase beyond 4. (You're still at max speed at 4 or greater.)\nAt the beginning of your end step, if an opponent lost life this turn, you may draw cards equal to your speed. If you do, discard two cards."),
+                Some(D::Speed),
+            ),
+            (
+                "Cloister Gargoyle",
+                printed("Cloister Gargoyle", "When this creature enters, venture into the dungeon. (Enter the first room or advance to the next room.)\nAs long as you've completed a dungeon, this creature gets +3/+0 and has flying."),
+                Some(D::DungeonCompletion),
+            ),
+            (
+                "Serra Ascendant",
+                printed("Serra Ascendant", "Lifelink (Damage dealt by this creature also causes you to gain that much life.)\nAs long as you have 30 or more life, this creature gets +5/+5 and has flying."),
+                Some(D::LifeTotal),
+            ),
+            // No printed continuous static reads the shapes below; each is the nearest card's
+            // leaf reached through a different route of the walk.
+            (
+                "experience through PlayerAttribute (nearest: Kalemne, Disciple of Iroas)",
+                at_least_one(QuantityRef::PlayerCount {
+                    filter: PlayerFilter::PlayerAttribute {
+                        relation: PlayerRelation::Controller,
+                        attr: Box::new(QuantityRef::PlayerCounter {
+                            kind: PlayerCounterKind::Experience,
+                            scope: CountScope::Controller,
+                        }),
+                        comparator: Comparator::GE,
+                        value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                    },
+                }),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "energy paid or lost (nearest: Blaster Hulk's cost reduction)",
+                at_least_one(QuantityRef::EnergyPaidOrLostThisTurn),
+                Some(D::PlayerCounters),
+            ),
+            (
+                "highest speed (nearest: Gomif, Fast Racer)",
+                at_least_one(QuantityRef::PlayerCount {
+                    filter: PlayerFilter::HighestSpeed,
+                }),
+                Some(D::Speed),
+            ),
+            (
+                "dungeons completed (nearest: Cloister Gargoyle)",
+                at_least_one(QuantityRef::DungeonsCompleted),
+                Some(D::DungeonCompletion),
+            ),
+            (
+                "plain anthem",
+                vec![StaticDefinition::continuous()
+                    .modifications(vec![ContinuousModification::AddPower { value: 1 }])],
+                None,
+            ),
+        ];
+        for (label, statics, reads) in rows {
+            let mut state = setup();
+            let source = make_creature(&mut state, label, 1, 1, P0);
+            state.objects.get_mut(&source).unwrap().static_definitions = statics.into();
+            evaluate_layers(&mut state);
+            for dimension in [
+                D::LifeTotal,
+                D::PlayerCounters,
+                D::Speed,
+                D::DungeonCompletion,
+            ] {
+                state.layers_dirty = LayersDirty::Clean;
+                mark_layers_full_if_dimension_read_live(&mut state, dimension);
+                assert_eq!(
+                    matches!(state.layers_dirty, LayersDirty::Full),
+                    reads == Some(dimension),
+                    "{label} under {dimension:?}"
+                );
+            }
+        }
     }
 
     /// CR 611.3a + CR 725.5 (Matt M3): a live TRANSIENT
@@ -36279,29 +36481,50 @@ mod tests {
     #[test]
     fn quantity_ref_life_family_leaves_classified_directly() {
         // CR 119: the four life-family quantities every guarded site changes.
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeTotal {
-            player: PlayerScope::Controller
-        }));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeAboveStarting));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeLost {
-            player: PlayerScope::Controller,
-            window: TurnWindow::ThisTurn,
-        }));
-        assert!(quantity_ref_reads_life(&QuantityRef::LifeGainedThisTurn {
-            player: PlayerScope::Controller
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeTotal {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeAboveStarting,
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeLost {
+                player: PlayerScope::Controller,
+                window: TurnWindow::ThisTurn,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::LifeGainedThisTurn {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 119.1: a format constant, not a live read.
-        assert!(!quantity_ref_reads_life(&QuantityRef::StartingLifeTotal {
-            player: PlayerScope::Controller,
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::StartingLifeTotal {
+                player: PlayerScope::Controller,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // Starting deck size is a latched constant like StartingLifeTotal.
-        assert!(!quantity_ref_reads_life(&QuantityRef::StartingDeckSize {
-            player: PlayerScope::Controller,
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::StartingDeckSize {
+                player: PlayerScope::Controller,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A non-life player scalar.
-        assert!(!quantity_ref_reads_life(&QuantityRef::HandSize {
-            player: PlayerScope::Controller
-        }));
+        assert!(!quantity_ref_reads_player_state(
+            &QuantityRef::HandSize {
+                player: PlayerScope::Controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// Router-arm regression lock for the walks a wrong `=> false` would break
@@ -36322,72 +36545,98 @@ mod tests {
 
         // CR 120.10: both damage-record legs route — target leg life-reading
         // here while the source leg stays plain.
-        assert!(quantity_ref_reads_life(&QuantityRef::DamageDealtThisTurn {
-            source: Box::new(plain.clone()),
-            target: Box::new(life_filter.clone()),
-            aggregate: AggregateFunction::Sum,
-            group_by: None,
-            damage_kind: DamageKindFilter::Any,
-            channel: DamageChannel::Total,
-        }));
-        // CR 601.2h: the cast-mana metric's source filter routes.
-        assert!(quantity_ref_reads_life(&QuantityRef::ManaSpentToCast {
-            scope: CastManaObjectScope::SelfObject,
-            metric: CastManaSpentMetric::FromSource {
-                source_filter: life_filter.clone(),
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::DamageDealtThisTurn {
+                source: Box::new(plain.clone()),
+                target: Box::new(life_filter.clone()),
+                aggregate: AggregateFunction::Sum,
+                group_by: None,
+                damage_kind: DamageKindFilter::Any,
+                channel: DamageChannel::Total,
             },
-        }));
+            LayerInvalidationDimension::LifeTotal
+        ));
+        // CR 601.2h: the cast-mana metric's source filter routes.
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::ManaSpentToCast {
+                scope: CastManaObjectScope::SelfObject,
+                metric: CastManaSpentMetric::FromSource {
+                    source_filter: life_filter.clone(),
+                },
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 120.9: the damage-history source filter routes.
-        assert!(player_filter_reads_life(
+        assert!(player_filter_reads_player_state(
             &PlayerFilter::OpponentDealtDamage {
                 kind: DamageKindFilter::Any,
                 source: Some(Box::new(life_filter.clone())),
                 min_sources: 1,
                 relation: crate::types::ability::PlayerRelation::Opponent,
-            }
+            },
+            LayerInvalidationDimension::LifeTotal
         ));
         // CR 120.1: the damage-recipient scope routes through the same player
         // classifier, so a life-reading recipient must be reported. Grouping the
         // arm with the payload-free props would under-report the layer
         // dependency at a life-change site.
-        assert!(filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: Some(PlayerFilter::OpponentLostLife),
-        }));
+        assert!(filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: Some(PlayerFilter::OpponentLostLife),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // Negative controls: a recipient that reads no life, and no recipient at
         // all, so the positive above is not passing vacuously.
-        assert!(!filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: Some(PlayerFilter::Opponent),
-        }));
-        assert!(!filter_prop_reads_life(&FilterProp::DealtDamageThisTurn {
-            kind: DamageKindFilter::Any,
-            recipient: None,
-        }));
+        assert!(!filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: Some(PlayerFilter::Opponent),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(!filter_prop_reads_player_state(
+            &FilterProp::DealtDamageThisTurn {
+                kind: DamageKindFilter::Any,
+                recipient: None,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 608.2c: exclusion anchor recurses.
-        assert!(player_filter_reads_life(&PlayerFilter::AllExcept {
-            exclude: Box::new(PlayerFilter::OpponentGainedLife),
-            relation: crate::types::ability::PlayerRelation::All,
-        }));
+        assert!(player_filter_reads_player_state(
+            &PlayerFilter::AllExcept {
+                exclude: Box::new(PlayerFilter::OpponentGainedLife),
+                relation: crate::types::ability::PlayerRelation::All,
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // CR 109.4 + CR 109.5: controls-count routes its object filter.
-        assert!(player_filter_reads_life(&PlayerFilter::ControlsCount {
-            relation: PlayerRelation::Opponent,
-            filter: life_filter.clone(),
-            comparator: Comparator::GE,
-            count: Box::new(QuantityExpr::Fixed { value: 1 }),
-        }));
+        assert!(player_filter_reads_player_state(
+            &PlayerFilter::ControlsCount {
+                relation: PlayerRelation::Opponent,
+                filter: life_filter.clone(),
+                comparator: Comparator::GE,
+                count: Box::new(QuantityExpr::Fixed { value: 1 }),
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A TargetFilter-bearing FilterProp routes (one of the six the zone
         // template's wildcard drops).
-        assert!(target_filter_reads_life_total(&TargetFilter::Typed(
-            TypedFilter::creature().properties(vec![FilterProp::Targets {
-                filter: Box::new(life_filter.clone()),
-            }]),
-        )));
+        assert!(target_filter_reads_player_state(
+            &TargetFilter::Typed(
+                TypedFilter::creature().properties(vec![FilterProp::Targets {
+                    filter: Box::new(life_filter.clone()),
+                }]),
+            ),
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A nested-filter StaticCondition routes.
-        assert!(static_condition_reads_life(
+        assert!(static_condition_reads_player_state(
             &StaticCondition::SourceMatchesFilter {
                 filter: life_filter,
-            }
+            },
+            LayerInvalidationDimension::LifeTotal
         ));
     }
 
@@ -36416,7 +36665,10 @@ mod tests {
                 }),
             }),
         };
-        assert!(target_filter_reads_life_total(&reads));
+        assert!(target_filter_reads_player_state(
+            &reads,
+            LayerInvalidationDimension::LifeTotal
+        ));
 
         // Negative sibling: a life-free payload must stay `false`, so the
         // assertion above is about the ROUTING and not about the variant
@@ -36429,7 +36681,10 @@ mod tests {
                 count: Box::new(QuantityExpr::Fixed { value: 8 }),
             }),
         };
-        assert!(!target_filter_reads_life_total(&life_free));
+        assert!(!target_filter_reads_player_state(
+            &life_free,
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// Filter-routed reads: the classifier descends nested payloads on every
@@ -36443,20 +36698,33 @@ mod tests {
             },
         ]));
         // FilterProp::ControllerMatches routes into PlayerFilter::OpponentLostLife.
-        assert!(target_filter_reads_life_total(&lost_life_controller));
+        assert!(target_filter_reads_player_state(
+            &lost_life_controller,
+            LayerInvalidationDimension::LifeTotal
+        ));
         // PlayerCount routes its PlayerFilter (Gap-A quantity route).
-        assert!(quantity_ref_reads_life(&QuantityRef::PlayerCount {
-            filter: PlayerFilter::OpponentLostLife
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::PlayerCount {
+                filter: PlayerFilter::OpponentLostLife
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // ObjectCount routes its TargetFilter (the other Gap-A route).
-        assert!(quantity_ref_reads_life(&QuantityRef::ObjectCount {
-            filter: lost_life_controller
-        }));
+        assert!(quantity_ref_reads_player_state(
+            &QuantityRef::ObjectCount {
+                filter: lost_life_controller
+            },
+            LayerInvalidationDimension::LifeTotal
+        ));
         // A plain creature filter reads no life.
-        assert!(!target_filter_reads_life_total(&TargetFilter::Typed(
-            TypedFilter::creature()
-        )));
-        assert!(!player_filter_reads_life(&PlayerFilter::Controller));
+        assert!(!target_filter_reads_player_state(
+            &TargetFilter::Typed(TypedFilter::creature()),
+            LayerInvalidationDimension::LifeTotal
+        ));
+        assert!(!player_filter_reads_player_state(
+            &PlayerFilter::Controller,
+            LayerInvalidationDimension::LifeTotal
+        ));
     }
 
     /// CDA quantity surface — a live `AddDynamicPower{ LifeTotal }` CDA. The
@@ -36764,7 +37032,7 @@ mod tests {
     }
 
     /// `PlayerAttribute{ attr = LifeTotal }` filter (Wolfcaller's Howl class),
-    /// reached through `PlayerCount`. Routes attr → `quantity_ref_reads_life`.
+    /// reached through `PlayerCount`. Routes attr → `quantity_ref_reads_player_state`.
     #[test]
     fn player_attribute_life_filter_escalates() {
         let mut state = setup();
@@ -37821,7 +38089,11 @@ mod state_duration_retirement_recording_tests {
                 .filter_map(|entry| match entry.command.as_ref()? {
                     ResolvedRulesCommand::ContinuousEffect(edit) => match edit.as_ref() {
                         ResolvedContinuousEffectEdit::Retire(command) => Some(&command.effects),
-                        ResolvedContinuousEffectEdit::Install(_) => None,
+                        ResolvedContinuousEffectEdit::Install(_)
+                        | ResolvedContinuousEffectEdit::Rewrite(_)
+                        | ResolvedContinuousEffectEdit::Restriction(_)
+                        | ResolvedContinuousEffectEdit::Shield(_)
+                        | ResolvedContinuousEffectEdit::SingleUsePlay(_) => None,
                     },
                     _ => None,
                 })
@@ -37853,7 +38125,9 @@ mod state_duration_retirement_recording_tests {
                 runner.state().next_end_effect_group_id,
             );
             flush_layers(runner.state_mut());
-            assert_eq!(runner.state().resolved_rules_journal, before);
+            let journal = &runner.state().resolved_rules_journal;
+            assert_eq!(journal.entries(), before.entries());
+            assert_eq!(journal.nodes(), before.nodes());
             assert_eq!(
                 allocators,
                 (

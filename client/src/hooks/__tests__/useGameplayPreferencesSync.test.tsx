@@ -33,10 +33,9 @@ const modeSends = () =>
     action.type === "SetPriorityPassingMode" ? [action.data.mode] : [],
   );
 
-const frozen = (preferencesFrozen: boolean) =>
-  ({
-    waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen },
-  }) as ViewerInteraction;
+const shortcutOffer = {
+  waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" },
+} as ViewerInteraction;
 
 describe("useGameplayPreferencesSync", () => {
   beforeEach(() => {
@@ -221,26 +220,12 @@ describe("useGameplayPreferencesSync", () => {
     await waitFor(() => expect(modeSends()).toEqual(["Standard", "AutoPass", "FullControl", "Standard"]));
   });
 
-  it("holds a pick while preferences are frozen, and drops it for a new game", async () => {
-    useGameStore.setState({ viewerInteraction: frozen(true) });
+  it("sends a pick while a shortcut offer is open", async () => {
+    useGameStore.setState({ viewerInteraction: shortcutOffer });
     useGameStore.setState({ adapter, gameState: engineState(), engineCommitEpoch: 1 });
     renderHook(() => useGameplayPreferencesSync());
     act(() => selectPriorityMode("AutoPass"));
-    await act(async () => {});
-    expect(dispatchActionForGameSession).not.toHaveBeenCalled();
-
-    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 2 }));
     await waitFor(() => expect(modeSends()).toEqual(["Standard", "AutoPass"]));
-
-    act(() => useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: 3 }));
-    act(() => selectPriorityMode("AutoPass"));
-    act(() => useGameStore.setState({
-      gameSessionGeneration: nextGameSessionGeneration(),
-      viewerInteraction: frozen(false),
-      engineCommitEpoch: 4,
-    }));
-
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "AutoPass", "Standard"]));
     expect(useGameStore.getState().priorityModeRequest).toBeNull();
   });
 
@@ -418,28 +403,27 @@ describe("useGameplayPreferencesSync", () => {
     ]);
   });
 
-  it("holds preferences while the engine freezes them, and sends them once it stops", async () => {
+  it("sends preferences while a shortcut offer is open", async () => {
     const endStop = { phase: "End", scope: "AllTurns" } as const;
-    const offerOpen = (preferencesFrozen: boolean) =>
-      ({
-        waitingForKind: { simultaneous: null, terminal: false, code: "shortcut", preferencesFrozen },
-      }) as ViewerInteraction;
-    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1, viewerInteraction: offerOpen(true) });
+    const offerOpen = {
+      waitingForKind: { simultaneous: null, terminal: false, code: "shortcut" },
+    } as ViewerInteraction;
+    useGameStore.setState({ adapter, gameState, engineCommitEpoch: 1, viewerInteraction: offerOpen });
     renderHook(() => useGameplayPreferencesSync());
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
 
     act(() => usePreferencesStore.getState().setPhaseStops([endStop]));
     act(() => useGameStore.setState({ engineCommitEpoch: 2 }));
+    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(4));
     await act(async () => {});
-    expect(dispatchActionForGameSession).not.toHaveBeenCalled();
-
-    act(() => useGameStore.setState({ engineCommitEpoch: 3, viewerInteraction: offerOpen(false) }));
-    await waitFor(() => expect(dispatchActionForGameSession).toHaveBeenCalledTimes(3));
-    expect(dispatchActionForGameSession).toHaveBeenNthCalledWith(
-      1,
-      { type: "SetPhaseStops", data: { stops: [endStop] } },
-      adapter,
-      expect.any(Number),
-    );
+    const endStopSends = vi
+      .mocked(dispatchActionForGameSession)
+      .mock.calls.filter(
+        ([action]) => action.type === "SetPhaseStops" && action.data.stops.length === 1,
+      );
+    expect(endStopSends).toEqual([
+      [{ type: "SetPhaseStops", data: { stops: [endStop] } }, adapter, expect.any(Number)],
+    ]);
   });
 
   it("overrides the synced mode while Full Control is on, and restores it when off", async () => {
@@ -801,49 +785,18 @@ describe("useGameplayPreferencesSync", () => {
     expect(usePreferencesStore.getState().priorityPassingMode).toBe("FullControl");
   });
 
-  it("makes a Normal pick good once a shortcut offer that refused it closes", async () => {
+  it("makes a Normal pick good while a shortcut offer is open", async () => {
     await connect("Standard");
-    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
+    act(() => useGameStore.setState({
+      gameState: engineState({ 0: "AutoPass" }),
+      viewerInteraction: shortcutOffer,
+      engineCommitEpoch: 2,
+    }));
     await act(async () => {});
 
-    // The offer opens after the hand-off: the engine refuses the write.
-    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(async () => {
-      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: 3 });
-      return false;
-    });
     act(() => selectPriorityMode("Standard"));
     await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard"]));
-    await act(async () => {});
-    // Frozen: nothing more is sent while the offer is open.
-    expect(modeSends()).toEqual(["Standard", "Standard"]);
-
-    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 4 }));
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
-  });
-
-  it("keeps making a Normal pick good when a shortcut offer refuses the resend too", async () => {
-    await connect("Standard");
-    act(() => useGameStore.setState({ gameState: engineState({ 0: "AutoPass" }), engineCommitEpoch: 2 }));
-    await act(async () => {});
-
-    // An offer opens after each of the first two hand-offs and refuses the write.
-    const refusedByAnOffer = (epoch: number) => async () => {
-      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: epoch });
-      return false;
-    };
-    vi.mocked(dispatchActionForGameSession)
-      .mockImplementationOnce(refusedByAnOffer(3))
-      .mockImplementationOnce(refusedByAnOffer(5));
-    act(() => selectPriorityMode("Standard"));
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard"]));
-
-    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 4 }));
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
-    await act(async () => {});
-    expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]);
-
-    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 6 }));
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard", "Standard"]));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
   });
 
   it("makes a later Normal pick good although an earlier exit was taken in the same session", async () => {
@@ -862,15 +815,11 @@ describe("useGameplayPreferencesSync", () => {
     await act(async () => {});
     expect(modeSends()).toEqual(["Standard", "Standard"]);
 
-    // Leaving it with a new pick is refused by a shortcut offer that opens after the hand-off.
-    vi.mocked(dispatchActionForGameSession).mockImplementationOnce(async () => {
-      useGameStore.setState({ viewerInteraction: frozen(true), engineCommitEpoch: 4 });
-      return false;
-    });
+    // Leaving it with a new pick while a shortcut offer is open is sent once.
+    act(() => useGameStore.setState({ viewerInteraction: shortcutOffer, engineCommitEpoch: 4 }));
     act(() => selectPriorityMode("Standard"));
-    await waitFor(() => expect(modeSends()).toHaveLength(3));
-    act(() => useGameStore.setState({ viewerInteraction: frozen(false), engineCommitEpoch: 5 }));
-    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard", "Standard"]));
+    await waitFor(() => expect(modeSends()).toEqual(["Standard", "Standard", "Standard"]));
+    await waitFor(() => expect(useGameStore.getState().priorityModeRequest).toBeNull());
   });
 
   it("stops sending an unmet exit that the engine keeps refusing", async () => {
