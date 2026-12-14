@@ -25,30 +25,24 @@ function painted(card: Element): { left: number; right: number; top: number; bot
 /**
  * The rail's parts that can lie on the board, each where the player has put the rail. Docked, only
  * the parts on the right-hand side count (the portrait phone rail runs across the bottom); dragged
- * away, any part over the board does. Docked on the narrow rail they count at their unscaled size.
+ * away, any part over the board does.
  */
 function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   const box = rail.getBoundingClientRect();
   if (!rail.offsetWidth || !box.width) return [];
-  const scale = box.width / rail.offsetWidth;
-  // On the narrow rail the saved enlargement is limited by the cards' positions (GamePage), so
-  // reserving the enlarged box would push them away and let it grow again.
-  const column = rail.querySelector("[data-corner-controls]");
-  // A rail the player has dragged away counts as painted: its limit is measured from the dock
-  // (GamePage), which says nothing about where it now is.
+  // A rail the player has dragged away counts as painted wherever it now is.
+  // Docked, the saved enlargement is the reserved track's own width (plan.railScale,
+  // GamePage's own authority now) - never clamped by the cards' positions, so unlike
+  // the retired board-clearing scale cap this never has to unscale the footprint
+  // (Astra F5, 2026-12-14: that cap's CSS producer, --rail-clears-board, is gone).
   const { transform } = getComputedStyle(rail);
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   const docked = e === 0 && f === 0;
-  const limited = docked &&
-    column !== null && getComputedStyle(column).getPropertyValue("--rail-clears-board").trim() === "1";
-  const unscale = limited ? 1 / scale : 1;
-  const x = (at: number) => box.right - (box.right - at) * unscale;
-  const y = (at: number) => box.bottom - (box.bottom - at) * unscale;
   return Array.from(rail.querySelectorAll(RAIL_PARTS)).flatMap((part) => {
     const rect = part.getBoundingClientRect();
     // A first-run hint is transient: the board does not make room for it.
     if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];
-    const footprint = { left: x(rect.left), right: x(rect.right), top: y(rect.top), bottom: y(rect.bottom) };
+    const footprint = { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom };
     const centre = (footprint.left + footprint.right) / 2;
     const onBoard = docked
       ? centre > area.left + area.width / 2 && footprint.left > area.left

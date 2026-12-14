@@ -1632,10 +1632,16 @@ function GamePageContent({
     "--hand-fan-width-budget": `${plan.fanWidth}px`,
     "--hand-fan-tightening": `${plan.fanTightening}px`,
     "--hand-piles-reserve": `${plan.pileWidth}px`,
+    // PlayerArea's HUD margin clamp reads this against 50vw on a narrow board;
+    // its only writer was dropped in the same merge as --corner-hand-reserve's
+    // (Astra F1, 2026-12-14).
+    "--game-log-width": logPanelOpen ? "20rem" : "0px",
     // The HUD plate (PlayerArea) nets this against --hand-piles-reserve to stay centred
-    // between the two reserved corners. The rail's docked track reserves this much at its
-    // base width, grown by its own max scale (dragging it off-track does not change it).
-    "--corner-hand-reserve": `${rail.width * railMaxScale + railGap}px`,
+    // between the two reserved corners. rail.width (gameLayout.ts) already folds in
+    // railScale, so this must not multiply by it again (that double-scaled the
+    // reservation - Astra F1, 2026-12-14): it reserves the track's own width,
+    // dragging the rail off-track does not change it.
+    "--corner-hand-reserve": `${rail.width + railGap}px`,
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }

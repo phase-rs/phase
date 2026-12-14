@@ -515,6 +515,11 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   await loadBoard(page, 2, "art_crop");
   await openLog(page);
   await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
+  // Before the rail enlarges, so checkScaledDock can prove the reserved track
+  // never shrinks a card to make room (the upstream scale-cap test's own
+  // "notSmaller" check, carried over now that the cap itself is gone - Astra F4,
+  // 2026-12-14).
+  const before = await geometry(page);
   await page.keyboard.press("Control+Shift+L");
 
   const rail = page.locator("[data-flex-zone='actionRail']");
@@ -543,6 +548,11 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
         barFits: bar.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) >= 265,
       };
     })).toEqual({ enlarged: true, moved: [0, 0], clear: true, barFits: true });
+    await expect.poll(async () => {
+      const layout = await geometry(page);
+      return before.cards.every((prior) => layout.cards.some((card) => card.name === prior.name &&
+        card.width >= prior.width - 0.5 && card.height >= prior.height - 0.5));
+    }).toBe(true);
     await expect.poll(() => geometry(page)).toMatchObject({ ...expectedClearance, phaseStops: 0 });
     await checkDrawers(page);
   };

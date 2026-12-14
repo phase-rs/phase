@@ -811,7 +811,15 @@ export function PlayerArea({
       // it stops short of half, so the phase row stays inside the left edge.
       // Opponent HUDs keep the board centre.
       style={mode === "full"
-        ? { marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))", marginTop: "var(--rail-drop, 0px)" }
+        ? {
+          marginLeft: "calc(max(calc((var(--hand-piles-reserve, 0px) - var(--corner-hand-reserve, 0px)) / 2), min(0px, calc(14rem - 50vw + var(--game-log-width, 0px) / 2))) - var(--rail-shift, 0px))",
+          // This plate is always bottom-anchored (mode "full" implies !isMirrored):
+          // with top:auto, a marginTop here gets absorbed by the solved 'top' and
+          // never moves the box (Astra F3, 2026-12-14). Tailwind v4's own
+          // -translate-x-1/2 on this element compiles to the standalone `translate`
+          // property, so overriding it here must repeat the -50% centering too.
+          translate: "-50% var(--rail-drop, 0px)",
+        }
         : undefined}
     >
       {/* Inner node owns the drag offset so the outer `-translate-x-1/2`
