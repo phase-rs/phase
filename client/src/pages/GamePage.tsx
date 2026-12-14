@@ -1300,10 +1300,12 @@ function GamePageContent({
       .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
   // And where the seat strip cannot give up the dock's width (many seats on a narrow board).
   // The key is everything the dock is drawn from, so a narrower dock gets another look.
-  const dockPreferences = usePreferencesStore((s) => [s.commandZoneDisplay, s.cardSize, s.battlefieldCardDisplay].join());
+  // `showOwnerPrintings` splits or groups the emblem chips; `language` sets the labels' widths.
+  const dockPreferences = usePreferencesStore((s) =>
+    [s.commandZoneDisplay, s.cardSize, s.battlefieldCardDisplay, s.showOwnerPrintings, s.language].join());
   const stripRoom = useStripRoom([
     activeOpponentId, seatCount, gameState?.eliminated_players?.length, effectiveMultiplayerBoardLayout, slimBar,
-    dockPreferences, gameState?.command_zone?.join(), gameState?.commander_damage?.length,
+    dockPreferences, gameState?.command_zone?.join(), gameState?.commander_damage?.map((entry) => entry.damage).join(),
   ].join(":"));
   const opponentDockPlayerId =
     renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy && stripRoom.fits

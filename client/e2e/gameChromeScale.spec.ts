@@ -1130,6 +1130,75 @@ test("compact command dock: the fallback card name scales once, 9px at 1080p to 
   await expect.poll(async () => Math.round((await lineHeight()) / base * 10) / 10).toBe(2);
 });
 
+test("opponent command dock looks again when card-art grouping changes its emblem chips", async ({ page }) => {
+  // Two printings of Sorin, Lord of Innistrad's emblem (CR 114) are two chips while the owner's card art
+  // is shown and one otherwise. Every opponent has both, so the focused one does.
+  const sorin = (structuredClone(dockSave) as { state: { objects: Record<number, Record<string, unknown>> } }).state.objects[241]!;
+  const state = boardState(8) as unknown as { objects: Record<number, unknown>; command_zone: number[]; next_object_id: number };
+  for (let seat = 1; seat < 8; seat++) {
+    ["142", "142s"].forEach((collector_number, index) => {
+      const id = 900 + seat * 2 + index;
+      state.objects[id] = {
+        ...sorin, id, owner: seat, controller: seat,
+        emblem_source: {
+          name: "Sorin, Lord of Innistrad",
+          printed_ref: { oracle_id: "sorin-lord-of-innistrad", face_name: "Sorin, Lord of Innistrad" },
+          printing: { set_code: "dka", collector_number },
+        },
+      };
+      state.command_zone.push(id);
+      state.next_object_id = Math.max(state.next_object_id, id + 1);
+    });
+  }
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 8, layout: "focused", logPanelLastChoice: "open", restoredState: state });
+  const raised = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]');
+  const chips = page.locator("[data-command-dock='opponent'] [data-testid='emblem-card']");
+  const toggleOwnerArt = async () => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByRole("button", { name: "Visual", exact: true }).click();
+    await settings.getByRole("checkbox", { name: "Show chosen and varied card art" }).click();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  };
+  await expect(chips).toHaveCount(2);
+  await expect(raised).toHaveCount(1);
+  const twoChips = (await raised.boundingBox())!.width;
+  await toggleOwnerArt();
+  await expect(chips).toHaveCount(1);
+  const oneChip = (await raised.boundingBox())!.width;
+  expect(twoChips - oneChip, "the second chip widens the dock").toBeGreaterThan(16);
+  // Size the window so the strip leaves room for one chip and not for two, measured as `useStripRoom` does.
+  const spare = () => page.evaluate(() => {
+    const zone = document.querySelector<HTMLElement>('[data-flex-zone="opponentHud"]')!;
+    const strip = document.querySelector<HTMLElement>("[data-opponent-strip]")!;
+    const width = strip.style.width;
+    strip.style.width = "min-content";
+    const need = strip.getBoundingClientRect().width;
+    strip.style.width = width;
+    return zone.getBoundingClientRect().width - need - 8;
+  });
+  let width = 1144;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.waitForTimeout(700);
+    const room = await spare();
+    if (room > oneChip + 4 && room < twoChips - 4) break;
+    width += Math.round((oneChip + twoChips) / 2 - room);
+  }
+  expect(await spare(), "room for one chip").toBeGreaterThan(oneChip);
+  expect(await spare(), "no room for two").toBeLessThan(twoChips);
+  await expect(raised, "one grouped chip stands beside the strip").toHaveCount(1);
+  await toggleOwnerArt();
+  await expect(chips).toHaveCount(2);
+  await expect(raised, "two chips do not fit").toHaveCount(0);
+  await toggleOwnerArt();
+  await expect(chips).toHaveCount(1);
+  await expect(raised, "grouped again, the dock is raised again").toHaveCount(1);
+});
+
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
   await page.setViewportSize({ width: 3840, height: 2160 });
   await loadBoard(page, { seats: 2, scene: "dock-badges", commandZoneDisplay: "compact", dismissedHints: ["flow", "sandbox", "report"] });
