@@ -157,6 +157,23 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     const area = overlap(control, card);
     return area > 0.5 ? [{ control: control.name, card: card.name, area: +area.toFixed(2) }] : [];
   }));
+  // Every battlefield card against every other: two different cards (or
+  // groups - a pile's own cards share one painted stack by design) covering
+  // each other is never allowed, docked or detached (railOverlapGuard.spec.ts).
+  const cardOverlaps = cards.flatMap((a, i) => cards.slice(i + 1).flatMap((b) => {
+    if (a.group && a.group === b.group) return [];
+    const area = overlap(a, b);
+    return area > 0.5 ? [{ a: a.name, b: b.name, area: +area.toFixed(2) }] : [];
+  }));
+  // Fraction of each hand card's own area the rail happens to cover, so a
+  // floated rail over the hand can be judged by "still readable", not just
+  // "touches" (railOverlapGuard.spec.ts).
+  const railHandCoverage = visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
+    "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]")
+    .flatMap((control) => hand.flatMap((card) => {
+      const area = overlap(control, card);
+      return area > 0.5 ? [{ card: card.name, fraction: +(area / (card.width * card.height)).toFixed(3) }] : [];
+    }));
   return {
     boardWidth: board.width,
     boardHeight: board.height,
@@ -182,6 +199,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     // Everything the rail draws, not just its buttons: status line, hand badge and panel.
     railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
       "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
+    cardOverlaps,
+    railHandCoverage,
   };
 }, traySelector));
 
@@ -578,8 +597,17 @@ test("1024x768 with the log open: the enlarged rail fits, detaches and returns t
   await expect.poll(translation).toEqual([-46, -65]);
   // The board makes room where the player put the rail.
   await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
+  // Detached from its dock, the rail reserves nothing: the hand gets its
+  // corner back, same as it would floating over it (Howard's rule - docked
+  // is the default, not the only option). A reserve that stays non-zero here
+  // leaves a phantom hole where the rail no longer is (Astra F2, 2026-12-14).
+  const reserve = () => page.evaluate(() =>
+    parseFloat(getComputedStyle(document.querySelector("[data-game-board-column]")!).getPropertyValue("--corner-hand-reserve")));
+  await expect.poll(reserve).toBe(0);
   await dragRail(46, 65);
   await expect.poll(translation).toEqual([0, 0]);
+  // Redocking restores the reservation.
+  await expect.poll(reserve).toBeGreaterThan(0);
   await page.keyboard.press("Escape");
   await checkScaledDock();
 
@@ -776,3 +804,67 @@ test("a melded creature's extra width is counted in the one-line size beside the
   await expectOwnTaps(page, cards, [[-16, -18], [16, -18], [-16, 18], [16, 18]]);
   await context.close();
 });
+
+// Permanent guard for Howard's placement rule (2026-12-14): docked is the
+// default and never covers a battlefield card or the hand; detached (the
+// player dragged it off its dock) may cover the hand, as long as every hand
+// card stays readable (no more than ~25% of its own area), and still never a
+// battlefield card. Entries below are known pre-existing overlaps outside
+// this rule's own cause (not the rail's placement) - each is tied to its
+// LAYOUT-REWORK-REQUIREMENTS.md row so the rework deletes it as it fixes the
+// underlying issue, and a new, un-allowlisted overlap can't hide beside it.
+const KNOWN_CARD_OVERLAP_ALLOWLIST = [
+  // LAYOUT-REWORK-REQUIREMENTS.md "lands/support middle-row split is a fixed
+  // 50/50 ratio while card size depends on count only": a Forest (or other
+  // land) overflowing its shrunk lands-col onto the Support tile beside it.
+  // Reproduces on main 124ede3f57 under an equivalent drag or crowding, not
+  // introduced by this PR - see that row for both trees' numbers.
+  { match: (a: string | null, b: string | null) => [a, b].includes("Support") &&
+      [a, b].some((name) => name === "Forest" || name === "Pithing Needle" || name === "Sorin, Lord of Innistrad") },
+];
+
+async function dragActionRail(page: Page, dx: number, dy: number) {
+  const rail = page.locator("[data-flex-zone='actionRail']");
+  await page.keyboard.press("Control+Shift+L");
+  const box = (await rail.boundingBox())!;
+  await page.mouse.move(box.x + box.width - 4, box.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 4 + dx, box.y + 3 + dy, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.press("Control+Shift+L");
+}
+
+for (const [width, height] of [
+  [375, 812], [390, 844], [812, 375], [568, 320], [1366, 1024], [1024, 1366],
+  [1024, 768], [1440, 900], [1920, 1080], [3840, 2160],
+] as const) {
+  test.describe(`railOverlapGuard ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+    for (const seats of [2, 4, 6]) {
+      test(`${seats} seats: default placement never covers a battlefield card, docked never covers the hand`, async ({ page }) => {
+        await loadBoard(page, seats, "art_crop");
+        await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+        const check = async (label: string, docked: boolean) => {
+          const layout = await geometry(page);
+          const unexpected = layout.cardOverlaps.filter((pair) => !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b)));
+          expect(unexpected, `${label}: card-on-card overlap`).toEqual([]);
+          expect(layout.railOverlaps, `${label}: rail over a battlefield card`).toEqual([]);
+          if (docked) {
+            expect(layout.railHandCoverage, `${label}: docked rail touching the hand`).toEqual([]);
+          } else {
+            for (const hit of layout.railHandCoverage) {
+              expect(hit.fraction, `${label}: detached rail covering too much of ${hit.card}`).toBeLessThanOrEqual(0.25);
+            }
+          }
+        };
+        for (const log of ["closed", "open"] as const) {
+          if (log === "open") await openLog(page);
+          await check(`${log}, docked`, true);
+          await dragActionRail(page, -60, -50);
+          await check(`${log}, detached`, false);
+          await dragActionRail(page, 60, 50);
+        }
+      });
+    }
+  });
+}

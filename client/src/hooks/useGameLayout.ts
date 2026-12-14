@@ -11,6 +11,8 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const battlefield = useRef<HTMLDivElement>(null);
   const bands = usePreferencesStore((s) => s.flexLayout.gridBands);
   const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const actionRailOffset = usePreferencesStore((s) => s.flexLayout.widgets.actionRail);
+  const railDocked = !actionRailOffset || (actionRailOffset.dx === 0 && actionRailOffset.dy === 0);
   const pileScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
@@ -47,9 +49,9 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const heldReach = sizes.width === held.width && sizes.height === held.height ? held.reach : 0;
   const [previousSideDock, setPreviousSideDock] = useState(false);
   const plan = useMemo(() => resolveGameLayout({
-    ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock,
+    ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, railDocked,
     piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale,
-  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale]);
+  }), [sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth, hand, heldReach, previousSideDock, pileScale, railDocked]);
   // AnimatePresence keeps departing cards in the DOM. Grow immediately, but
   // release the old envelope only once the lift/layout/exit tween has settled.
   useLayoutEffect(() => {

@@ -24,6 +24,11 @@ export interface GameLayoutInputs extends Size {
   stackWidth: number;
   stackSide: "left" | "right";
   previousSideDock?: boolean;
+  /** Whether the action rail sits at its dock (the default) rather than
+   *  dragged elsewhere. Only the dock reserves hand/battlefield space; a
+   *  floated rail may overlap the hand instead (Howard's rule). Absent ⇒
+   *  docked, so callers and fixtures that predate dragging are unaffected. */
+  railDocked?: boolean;
 }
 
 export interface LayoutPlan {
@@ -32,6 +37,7 @@ export interface LayoutPlan {
   rail: LayoutRect;
   stack: LayoutRect;
   sideDock: boolean;
+  railDocked: boolean;
   railScale: number;
   railInline: number;
   railRunway: number;
@@ -73,7 +79,13 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const railScale = Math.min(input.railScale, portrait ? 1
     : Math.min(Math.max(1, spare / railInline), Math.max(0.5, railRoom / railInline)));
   const railWidth = portrait ? width : Math.ceil(railInline * railScale) + 2 * gap;
-  const handWidth = width - (portrait ? 0 : railWidth);
+  // The rail's own rect (below) always sits at this dock slot - dragging it
+  // elsewhere is a visual transform on top, not a change of its home. Only
+  // the space reserved AWAY from the hand/battlefield depends on whether it
+  // is actually there right now.
+  const railDocked = input.railDocked ?? true;
+  const dockedRailWidth = railDocked ? railWidth : 0;
+  const handWidth = width - (portrait ? 0 : dockedRailWidth);
   const pileWidth = Math.min(requestedPileWidth, Math.max(0, handWidth - FAN_GUTTER - MIN_FAN_WIDTH));
   const pileScale = pileWidth < requestedPileWidth ? pileWidth / piles.width : input.pileScale;
   const pileHeight = Math.ceil(piles.height * pileScale);
@@ -107,7 +119,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // beside it. Keep a small dead band so rounding cannot flip the choice.
   const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
   const sideDock = !portrait && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
-  const rightDock = sideDock ? railWidth : 0;
+  const rightDock = sideDock ? dockedRailWidth : 0;
   const stackSharesRail = stackOnRight && sideDock;
   // A short landscape phone can put the stack directly above the rail
   // without losing another column, even when the field is narrower than 320.
@@ -157,7 +169,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const railRunway = sideDock && (!stackSharesRail || !stackWidth) ? rail.y
     : portrait ? 0 : Math.max(0, rail.y - (frameHeight - bottom));
   return {
-    battlefield, stack, rail, sideDock, railScale, railInline, railRunway, frameHeight,
+    battlefield, stack, rail, sideDock, railDocked, railScale, railInline, railRunway, frameHeight,
     frameScroll: frameHeight > height,
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,

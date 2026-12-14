@@ -1638,10 +1638,14 @@ function GamePageContent({
     "--game-log-width": logPanelOpen ? "20rem" : "0px",
     // The HUD plate (PlayerArea) nets this against --hand-piles-reserve to stay centred
     // between the two reserved corners. rail.width (gameLayout.ts) already folds in
-    // railScale, so this must not multiply by it again (that double-scaled the
-    // reservation - Astra F1, 2026-12-14): it reserves the track's own width,
-    // dragging the rail off-track does not change it.
-    "--corner-hand-reserve": `${rail.width + railGap}px`,
+    // railScale AND its own 2*gap margin (railWidth = ceil(railInline*railScale) + 2*gap),
+    // so this must neither multiply by railScale again (that double-scaled the reservation)
+    // nor add another gap on top (that reserved a third one) - Astra F1, 2026-12-14.
+    // It reserves the track's own width only while docked - the rail docks by default and
+    // can float over the hand (Howard's rule); once the player drags it off its dock, main
+    // gives the hand its full width back, so this must too, or the hand keeps a phantom
+    // reserved hole where the rail no longer is (Astra F2, 2026-12-14).
+    "--corner-hand-reserve": plan.railDocked ? `${rail.width}px` : "0px",
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
     ? { "--card-w": "28px", "--card-h": "39px" }
