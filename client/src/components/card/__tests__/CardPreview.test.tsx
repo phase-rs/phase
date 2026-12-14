@@ -393,9 +393,10 @@ describe("CardPreview chosen attributes", () => {
     expect(preview).not.toBeNull();
     expect(preview?.style.bottom).toBe("0px");
     expect(preview).toHaveClass("pointer-events-none");
-    expect(screen.getByAltText("Pithing Needle").parentElement!).toHaveClass(
-      "w-[clamp(190px,18vw,300px)]",
-    );
+    const frame = screen.getByAltText("Pithing Needle").parentElement!;
+    // Wide short windows use the fitted frame (66% of the height); phones keep the clamp.
+    if (width < 1024) expect(frame).toHaveClass("w-[clamp(190px,18vw,300px)]");
+    else expect(Number.parseFloat(frame.parentElement!.style.width)).toBeCloseTo(0.66 * 440 * (488 / 680));
     source.remove();
   });
 

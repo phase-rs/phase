@@ -10,14 +10,12 @@ import { useCardImage } from "../../hooks/useCardImage.ts";
 import { useCardGesture } from "../../hooks/useCardGesture.ts";
 import { useCardCarry } from "../../animation/cardCarry.ts";
 import { CardCarrySurface } from "../animation/CardCarrySurface.tsx";
-import { useFanCardLayer } from "./handFanPresentation.ts";
 import { UNPLAYABLE_ROSE_EDGE } from "../../animation/unplayableCard.ts";
 import { useUnplayableNudge } from "../../hooks/useUnplayableNudge.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../game/dispatch.ts";
 import { decideCardRelease } from "../../game/cardGesture/release.ts";
 import type { ZoneTheme } from "../../viewmodel/zoneAffordance.ts";
-import { GAME_Z } from "../../constants/ui.ts";
 import { HandFanCardLayer } from "./HandFanCardLayer.tsx";
 import {
   handHoldPatchGeometry,

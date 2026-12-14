@@ -436,7 +436,7 @@ export function useHandScrubPreview(
     if (!container) return;
     const observer = new MutationObserver(() => {
       const card = activeCardRef.current;
-      if (card != null && !card.isConnected) finishScrub(false);
+      if (card != null && !card.isConnected) finishScrub("cancel");
     });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();

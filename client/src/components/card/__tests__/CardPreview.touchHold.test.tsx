@@ -114,7 +114,7 @@ describe("CardPreview touch hold", () => {
     // 56% of 844 is the LONG side (472.64), but 90vw of 390 (351) caps the width.
     const { face, width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(351, 5);
-    expect(face).toHaveClass("aspect-[7/5]");
+    expect(face.style.aspectRatio).toBe("680 / 488");
     expect(holdOffset(preview.style.top)).toBeCloseTo((351 * 5) / 7 / 2 + 1, 5);
   });
 
