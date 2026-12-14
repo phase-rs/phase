@@ -170,6 +170,8 @@ function heldCard(page: Page, x: number, y: number) {
       height: r.height,
       vw: innerWidth,
       vh: innerHeight,
+      // The whole preview, with the hint line under the face.
+      bottom: preview.getBoundingClientRect().bottom,
       previewPointerEvents: getComputedStyle(preview).pointerEvents,
       fingerTaken: document.elementFromPoint(px, py)?.closest("[data-card-preview]") != null,
     };
@@ -210,7 +212,7 @@ for (const screen of screens) {
       // Over the held card and on the screen's bottom edge (the safe-area insets
       // are zero in the test viewport).
       expect(Math.abs(held!.cx - at!.x)).toBeLessThanOrEqual(held!.width / 2);
-      expect(Math.abs(held!.cy + held!.height / 2 - held!.vh)).toBeLessThanOrEqual(2);
+      expect(Math.abs(held!.bottom - held!.vh)).toBeLessThanOrEqual(2);
       // The long edge is 85% of the viewport fraction; the short edge keeps the 5:7 card ratio.
       const long = held!.vh * screen.fraction * 0.85;
       expect(Math.abs(held!.height - long)).toBeLessThanOrEqual(2);

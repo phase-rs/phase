@@ -311,7 +311,9 @@ test.describe("iPad landscape, touch hold", () => {
       const face = document.querySelector("[data-card-preview] [data-preview-face]");
       if (!face) return null;
       const r = face.getBoundingClientRect();
-      return { left: r.left, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+      // The bottom edge is the whole preview's: a hint line sits under the face.
+      const bottom = face.closest("[data-card-preview]")!.getBoundingClientRect().bottom;
+      return { left: r.left, right: r.right, bottom, width: r.width, height: r.height };
     });
     expect(box).not.toBeNull();
     // On the screen's bottom edge, over the held card; 85% of 70% of the 768px
