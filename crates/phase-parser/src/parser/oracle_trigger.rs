@@ -874,7 +874,7 @@ fn cost_x_sibling_slot_still_unbound(def: &crate::types::ability::AbilityDefinit
     }
     for constraint in &def.target_constraints {
         match constraint {
-            TargetSelectionConstraint::TotalManaValue { value, .. } => {
+            TargetSelectionConstraint::Total { value, .. } => {
                 if value.contains_x() {
                     return true;
                 }
@@ -934,7 +934,7 @@ fn rewrite_cost_x_in_ability(def: &mut crate::types::ability::AbilityDefinition)
         });
     }
     for constraint in def.target_constraints.iter_mut() {
-        if let TargetSelectionConstraint::TotalManaValue { value, .. } = constraint {
+        if let TargetSelectionConstraint::Total { value, .. } = constraint {
             rewrite_variable_x_to_cost_x_paid(value);
         }
     }
@@ -4701,7 +4701,7 @@ fn rebind_parent_target_to_event_target_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -4890,7 +4890,7 @@ fn rebind_parent_target_controller_in_effect(effect: &mut Effect) {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }
@@ -5188,7 +5188,7 @@ fn effect_contains_event_target(effect: &Effect) -> bool {
         | Effect::ChangeZoneAll { target, .. }
         // CR 122.1 + CR 115.10a: mass counter removal's population filter.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All,
             target,
             ..
         }

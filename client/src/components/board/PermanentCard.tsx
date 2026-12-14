@@ -37,7 +37,7 @@ import {
 import { useGameStore } from "../../stores/gameStore.ts";
 import { renderDescription } from "../../utils/description.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
 import { ABILITY_BLOCK_REASON_KEY } from "../../viewmodel/abilityBlockReason.ts";
 import { buildGrantedKeywordSources, buildPTSources } from "../../viewmodel/attribution.ts";
 import { COUNTER_COLORS, computePTDisplay, counterIconClass, formatCounterType, toRoman } from "../../viewmodel/cardProps.ts";
@@ -494,6 +494,10 @@ export const PermanentCard = memo(function PermanentCard({
   // flips — not every PermanentCard on the board. O(1) per hover, not O(N).
   const isHovered = useUiStore((s) => s.hoveredObjectId === objectId);
   const isInspected = useUiStore((s) => s.inspectedObjectId === objectId);
+  const isRemovalRowHighlighted = useUiStore((s) =>
+    (s.hoveredRemovalObjectId ?? s.focusedRemovalObjectId) === objectId,
+  );
+  const isRemovalCandidate = useUiStore((s) => s.removalCandidateIds?.has(objectId) ?? false);
   // Lifting a host's attachments only applies to cards that HAVE attachments;
   // for the common (unattached) card this selector is a constant `false`, so it
   // never re-renders on hover. Attached cards re-render only when their lifted
@@ -568,12 +572,12 @@ export const PermanentCard = memo(function PermanentCard({
 
   const isUndoableTap = undoableTapObjectIds.has(objectId);
 
-  const setPreviewSticky = useUiStore((s) => s.setPreviewSticky);
+  const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
+  const leaveInspect = useUiStore((s) => s.leaveInspect);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback(() => {
-      inspectObject(objectId);
-      setPreviewSticky(true);
-    }, [inspectObject, setPreviewSticky, objectId]),
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
+    }, [inspectObjectSticky, objectId]),
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -617,8 +621,11 @@ export const PermanentCard = memo(function PermanentCard({
     if (isMobile || event.pointerType === "touch") return;
     const nextObjectId = objectIdFromRelatedTarget(event.relatedTarget);
     hoverObject(nextObjectId);
-    inspectObject(nextObjectId);
-  }, [cancelLongPress, hoverObject, inspectObject, isMobile]);
+    // Moving straight onto a neighbour still ends this card's own request: during a
+    // refusal the neighbour's hover is dropped, so nothing else would close it.
+    leaveInspect(objectId);
+    if (nextObjectId != null) inspectObject(nextObjectId);
+  }, [cancelLongPress, hoverObject, inspectObject, isMobile, leaveInspect, objectId]);
 
   const controllerIdentity = useGameStore(
     (s) => obj && s.gameState?.players?.find((p) => p.id === obj.controller)?.commander_color_identity,
@@ -1232,8 +1239,7 @@ export const PermanentCard = memo(function PermanentCard({
       selectObject(objectId);
       showAttachmentFan();
     } else if (isMobile) {
-      inspectObject(objectId);
-      setPreviewSticky(true);
+      inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId));
     } else {
       selectObject(isSelected ? null : objectId);
     }
@@ -1604,6 +1610,19 @@ export const PermanentCard = memo(function PermanentCard({
           data-card-affordance-highlight="true"
           className={`pointer-events-none absolute inset-0 z-30 ${highlightRadiusClass} ${glowClass}`}
         />
+      )}
+
+      {waitingFor?.type === "RemoveCountersChoice" && (isRemovalRowHighlighted || (renderCardBack && isRemovalCandidate)) && (
+        <div
+          data-removal-highlight={isRemovalRowHighlighted ? "" : undefined}
+          className={`pointer-events-none absolute inset-0 z-40 ${highlightRadiusClass} ${isRemovalRowHighlighted ? "border-2 border-white" : ""}`}
+        >
+          {renderCardBack && isRemovalCandidate && (
+            <span className="absolute bottom-1 left-1 rounded bg-gray-950 px-1.5 py-0.5 text-xs font-bold text-white">
+              {t("priorZoneChoices.object", { id: objectId })}
+            </span>
+          )}
+        </div>
       )}
 
       {isSelectableForBoardChoice && boardChoice && (

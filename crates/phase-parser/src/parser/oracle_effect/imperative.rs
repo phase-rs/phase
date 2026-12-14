@@ -1764,7 +1764,7 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
                 counter_type: Some(crate::types::counter::CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: delta.abs() },
                 target: TargetFilter::SelfRef,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
                 exact_selection: None,
                 multi_target: None,
             },
@@ -2304,6 +2304,35 @@ fn strip_fixed_return_mana_value_budget(
     ))
 }
 
+/// CR 201.2b + CR 608.2d: peel the group relation before parsing the
+/// individual cards and their origin zone.
+fn strip_return_choice_constraint(
+    text: &str,
+) -> Option<(String, crate::types::ability::ChooseFromZoneConstraint)> {
+    strip_fixed_return_mana_value_budget(text).or_else(|| {
+        let lower = text.to_ascii_lowercase();
+        let (before, quality, rest) = nom_primitives::scan_preceded(lower.as_str(), |input| {
+            preceded(
+                tag("with different "),
+                terminated(
+                    crate::parser::oracle_target::parse_shared_quality,
+                    peek(alt((value((), space1), value((), nom::combinator::eof)))),
+                ),
+            )
+            .parse(input)
+        })?;
+        let before = text[..before.len()].trim_end();
+        let after = text[lower.len() - rest.len()..].trim_start();
+        Some((
+            format!("{before} {after}").trim().to_string(),
+            crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities: vec![quality],
+                relation: crate::types::ability::SharedQualityRelation::DoesNotShare,
+            },
+        ))
+    })
+}
+
 /// CR 115.1d + CR 608.2d: a quantified descriptor return owns a resolution
 /// choice, not an announced target count. Keep its cardinality in the clause
 /// text until the return AST can bind it to the aggregate choice.
@@ -2319,10 +2348,10 @@ pub(super) fn aggregate_return_choice_cardinality(
     // Claim only the budgets the subset lowering enforces: a literal total, read
     // by the same parser the lowering uses, on a battlefield return. A dynamic
     // "total mana value X" budget stays on the shared target-constraint path
-    // (`lower::parse_total_mana_value_target_constraint`), whose resolution
+    // (`lower::parse_total_target_constraint`), whose resolution
     // refusal (`lower::refuse_unenforced_aggregate_resolution_selection`) owns
     // that class.
-    strip_fixed_return_mana_value_budget(target_text)?;
+    strip_return_choice_constraint(target_text)?;
     if destination?.zone != Zone::Battlefield {
         return None;
     }
@@ -2997,11 +3026,13 @@ pub(super) fn parse_targeted_action_ast(
         };
         // CR 608.2d + CR 202.3: peel set-level qualities before the object
         // parser can mistake the aggregate bound for an individual restriction.
-        let aggregate_return = strip_fixed_return_mana_value_budget(target_text);
+        let aggregate_return = strip_return_choice_constraint(target_text);
         let original_target_text = target_text;
         let target_text = aggregate_return
             .as_ref()
             .map_or(target_text, |(stripped, _)| stripped.as_str());
+        let stripped_total = super::lower::strip_total_target_phrase(target_text);
+        let target_text = stripped_total.as_deref().unwrap_or(target_text);
         let counted_return =
             parse_count_expr(target_text)
                 .ok()?
@@ -13666,7 +13697,10 @@ fn filter_targets_stack(filter: &TargetFilter) -> bool {
 /// connective, possessor, and zone phrase remains for `parse_target_with_ctx`,
 /// the target grammar's single authority. `"that many"` preserves the dynamic
 /// event-context amount; a number word becomes `Fixed`.
-fn parse_exile_count_prefix<'a>(text: &'a str, lower: &str) -> Option<(QuantityExpr, &'a str)> {
+pub(super) fn parse_exile_count_prefix<'a>(
+    text: &'a str,
+    lower: &str,
+) -> Option<(QuantityExpr, &'a str)> {
     nom_on_lower(text, lower, |input| {
         let (input, quantity) = alt((
             value(
@@ -14541,12 +14575,32 @@ pub(super) fn parse_exile_ast(
     // classes.
     if let Some((count, target_text)) = parse_exile_count_prefix(rest_text, rest_lower) {
         let (target, remainder) = parse_target_with_ctx(target_text, ctx);
+        // CR 107.1 + CR 404.1: the printed card set may carry its source suffix
+        // ("four cards named … from your graveyard"); the shared exile-source
+        // composer folds that suffix into the filter's zone and owner. It
+        // consumes the suffix only as the operand's complete remainder, so any
+        // other tail still declines to the generic path below.
+        let unfolded = target.clone();
+        let (origin, target) = super::compose_exile_graveyard_origin_and_target(
+            super::infer_origin_zone(rest_lower),
+            target,
+            target_text,
+            remainder,
+            ctx,
+            EffectScope::Single,
+        );
+        let folded = target != unfolded;
+        let origin = if folded {
+            origin
+        } else {
+            target.extract_in_zone()
+        };
         let is_card_filter = matches!(
             &target,
             TargetFilter::Typed(filter) if filter.type_filters == vec![TypeFilter::Card]
         );
-        if is_card_filter && terminal_punctuation_only(remainder) {
-            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = target.extract_in_zone() {
+        if is_card_filter && (folded || terminal_punctuation_only(remainder)) {
+            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = origin {
                 // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
                 // way" the filter doesn't bind must refuse, not sweep.
                 if super::target_span_dropped_this_way_anaphor(target_text, &target) {
@@ -16813,6 +16867,33 @@ pub(super) fn parse_become_monarch(input: &str) -> OracleResult<'_, ImperativeFa
         (alt((tag("becomes"), tag("become"))), tag(" the monarch")),
     )
     .parse(input)
+}
+
+/// CR 107.1 + CR 608.2c: lower a counted untargeted zone exile ("exile four
+/// cards named … from your graveyard") through the typed exile grammar and
+/// return the clause carrying the exact `MultiTargetSpec` the grammar built.
+/// The compound splitter calls this for a verbless counted card-zone conjunct
+/// so the printed count and zone filter come from one authority — never from a
+/// post-parse text re-derivation that could attach a count another verb's
+/// grammar accepted.
+pub(super) fn parse_counted_exile_clause(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let lower = text.to_lowercase();
+    let ast = parse_exile_ast(text, &lower, ctx)?;
+    if !matches!(
+        &ast,
+        ZoneCounterImperativeAst::Exile {
+            multi_target: Some(_),
+            ..
+        }
+    ) {
+        return None;
+    }
+    Some(lower_imperative_family_ast(
+        ImperativeFamilyAst::ZoneCounter(ast),
+    ))
 }
 
 pub(super) fn parse_imperative_family_ast(
@@ -19612,7 +19693,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         }) => {
             // "each of N" is a `Chosen` lead in `try_parse_remove_counter`, so a
             // fixed exact selection is never a mass removal.
-            debug_assert_eq!(scope, EffectScope::Single);
+            debug_assert_eq!(scope, crate::types::ability::CounterRemovalScope::Single);
             let removal = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RemoveCounter {
@@ -19621,7 +19702,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     target: TargetFilter::TrackedSet {
                         id: crate::types::identifiers::TrackedSetId(0),
                     },
-                    scope: EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             );
             let mut clause = parsed_clause(Effect::ChooseObjectsIntoTrackedSet {
@@ -19862,7 +19943,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     ..
                 } => {
                     // "each of N target" is a `Chosen` lead, never a mass removal.
-                    debug_assert_eq!(*scope, EffectScope::Single);
+                    debug_assert_eq!(*scope, crate::types::ability::CounterRemovalScope::Single);
                     multi_target.clone()
                 }
                 _ => None,
@@ -20419,7 +20500,11 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 unreachable!()
             };
             let zone = origin.expect("matched explicit origin");
-            let filter = std::mem::replace(target, TargetFilter::ParentTarget);
+            // CR 400.3 + CR 404.1: a graveyard scope refers to its owner.
+            let filter = super::search::owner_scope_non_battlefield_zones(std::mem::replace(
+                target,
+                TargetFilter::ParentTarget,
+            ));
             let constraint = choice_constraint.take();
             let cardinality = choice_cardinality.take().expect("matched cardinality");
             let count = match cardinality.max {
@@ -37339,7 +37424,7 @@ mod loyalty_symbol_effect_tests {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             } if *value == count
         )
     }

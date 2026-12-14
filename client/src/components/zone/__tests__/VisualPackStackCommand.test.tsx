@@ -53,7 +53,6 @@ vi.mock("../../../hooks/useSeatColor.ts", () => ({ useSeatColor: () => "#fff" })
 vi.mock("../../../hooks/useCardHover.ts", () => ({
   useCardHover: () => ({ handlers: {}, firedRef: { current: false } }),
 }));
-vi.mock("../../../hooks/useDragToCast.ts", () => ({ useDragToCast: () => () => false }));
 
 function seed(objects: GameObject[], options: { commandZone?: number[]; stack?: unknown[] } = {}) {
   const gameState = buildGameState({

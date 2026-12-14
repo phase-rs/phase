@@ -8,6 +8,13 @@ import type {
   WaitingFor,
 } from "../../adapter/types";
 import {
+  counterRemovalInteraction,
+  counterRemovalInteractionId,
+  declineCounterChoice,
+  firstCounterChoice,
+  secondCounterChoice,
+} from "../../test/factories/counterRemovalInteractionFixture";
+import {
   buildGameObject,
   buildGameObjectWithCoreTypes,
   buildObjectMap,
@@ -35,6 +42,7 @@ import {
   getBattlefieldSacrificeChoice,
   getBoardChoiceView,
   getAllOpponentIds,
+  getAmountAssignmentView,
   getOpponentIds,
   getPlayerZoneIds,
   getSeatCount,
@@ -1823,5 +1831,20 @@ describe("isTeammateSeat", () => {
     });
     expect(isTeammateSeat(duel, 0, 1)).toBe(false);
     expect(isTeammateSeat(null, 0, 1)).toBe(false);
+  });
+});
+
+
+describe("getAmountAssignmentView", () => {
+  it("keeps a separate row per object and carries the engine bounds and decline ID", () => {
+    expect(getAmountAssignmentView(counterRemovalInteraction(true))).toMatchObject({
+      interactionId: counterRemovalInteractionId,
+      maxTotal: 2,
+      declineChoice: declineCounterChoice,
+      rows: [
+        { choiceId: firstCounterChoice, max: 1, object: { reference: "7" }, counter: { counterType: "P1P1" } },
+        { choiceId: secondCounterChoice, max: 2, object: { reference: "9" }, counter: { counterType: "P1P1" } },
+      ],
+    });
   });
 });

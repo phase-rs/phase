@@ -3524,6 +3524,7 @@ fn record_lingering_permissions(
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: EtbTapState::Unspecified,
+                    play_window: None,
                 };
 
                 if !obj.casting_permissions.contains(&play_permission) {

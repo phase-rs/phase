@@ -114,7 +114,9 @@ use crate::types::ability::{
 };
 #[cfg(test)]
 use crate::types::ability::{AttackRelationReading, CoAttackerScope};
-use crate::types::ability::{GameRestriction, ProhibitedActivity, RestrictionPlayerScope};
+use crate::types::ability::{
+    GameRestriction, PlayWindow, ProhibitedActivity, RestrictionPlayerScope,
+};
 use crate::types::game_state::TargetSelectionConstraint;
 use crate::types::keywords::{
     BestowCost, BuybackCost, CyclingCost, DisguiseCost, EchoCost, EmbalmCost, EscapeCost,
@@ -650,7 +652,7 @@ fn modal_constraint_history(c: &ModalSelectionConstraint, mode: ScanMode) -> His
     }
 }
 
-/// CR 115.1 / CR 601.2c: cross-target legality constraints. Only `TotalManaValue`
+/// CR 115.1 / CR 601.2c: cross-target legality constraints. `Total`
 /// carries a read — its `value` is a `QuantityExpr` documented to hold the where-X
 /// `EventContextAmount` (axis 1); the `Different*` variants are pure structural
 /// predicates over the chosen set with no dynamic read.
@@ -659,10 +661,19 @@ fn scan_target_selection_constraint(c: &TargetSelectionConstraint, mode: ScanMod
         TargetSelectionConstraint::DifferentTargetPlayers => Axes::NONE,
         TargetSelectionConstraint::ObjectControllers { relation: _ } => Axes::NONE,
         TargetSelectionConstraint::SameZoneOwner { zone: _ } => Axes::NONE,
-        TargetSelectionConstraint::TotalManaValue {
+        TargetSelectionConstraint::Total {
+            property,
             value,
             comparator: _,
-        } => scan_quantity_expr(value, mode),
+        } => {
+            let bound = scan_quantity_expr(value, mode);
+            match property {
+                crate::types::ability::ObjectProperty::Power
+                | crate::types::ability::ObjectProperty::Toughness => bound.or(Axes::CONSERVATIVE),
+                crate::types::ability::ObjectProperty::ManaValue
+                | crate::types::ability::ObjectProperty::ManaSymbolCount(_) => bound,
+            }
+        }
     }
 }
 
@@ -2479,6 +2490,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             filter,
             candidate_source,
             reciprocal_role,
+            constraint,
             // `..` covers `gather_role`: it names only the tracked set the pick
             // is published into; the pool is read via `candidate_source`, and
             // neither role reads the set.
@@ -2491,6 +2503,17 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_zone_owner(*zone_owner));
             acc = acc.or(scan_zone_choice_candidate_source(*candidate_source, *zone));
             acc = acc.or(scan_reciprocal_zone_choice_role(*reciprocal_role));
+            if matches!(constraint, Some(crate::types::ability::ChooseFromZoneConstraint::SharesQualities {
+                qualities, relation: _,
+            }) if qualities.iter().any(|quality| matches!(
+                    quality,
+                    crate::types::ability::SharedQuality::Power
+                    | crate::types::ability::SharedQuality::Toughness
+                    | crate::types::ability::SharedQuality::TotalPowerToughness
+                )))
+            {
+                acc = acc.or(Axes::CONSERVATIVE);
+            }
             acc
         }
         // CR 608.2c: `target` is a SINGLE-OBJECT slot — the one recorded card
@@ -3109,6 +3132,7 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             without_paying_mana_cost: _,
             land_enter_tapped: _,
             invalidation: _,
+            play_window,
             provenance: _,
         } => {
             let mut acc = scan_duration(duration, mode).or(Axes {
@@ -3133,6 +3157,15 @@ fn casting_permission_axes(permission: &CastingPermission, mode: ScanMode) -> Ax
             }
             if let Some(zone) = graveyard_replacement {
                 acc = acc.or(scan_spell_graveyard_replacement(zone, mode));
+            }
+            // CR 601.3: the play window's condition reads game history at play
+            // time. The latched incarnation is scalar provenance.
+            if let Some(PlayWindow {
+                condition,
+                source_incarnation: _,
+            }) = play_window
+            {
+                acc = acc.or(scan_static_condition(condition, mode));
             }
             acc
         }
@@ -3789,7 +3822,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             channel: _,
             aggregate: _,
         } => Axes::NONE,
-        QuantityRef::PreviousEffectCount => Axes::NONE,
+        QuantityRef::InstructionResultAmount { producer: _ } | QuantityRef::PreviousEffectCount => {
+            Axes::NONE
+        }
         // `window` is bound and ignored on purpose: both windows read the same
         // per-player journal class (the this-turn counter or its turn-boundary
         // snapshot), so neither changes an axis. A new field forces a decision.
@@ -9674,6 +9709,7 @@ fn return_result_read_axes(
     } = match spec {
         InstructionResultRead::ZoneChanges(spec) => spec,
         InstructionResultRead::Choice { side: _ } => return Axes::CONSERVATIVE,
+        InstructionResultRead::Amount => return Axes::NONE,
     };
     Axes::CONSERVATIVE
         .or(scan_target_filter(
@@ -9741,6 +9777,7 @@ pub(crate) fn transient_effect_history(
         bound_actor: _,
         timestamp: _,
         affected_recipient: _,
+        fixed_affected_set: _,
         duration_subject: _,
         duration_event_source: _,
         end_permission: _,
@@ -9877,9 +9914,9 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // (`target_filter()`==None; `counters::counter_removal_targets` enumerates the
         // phased-in battlefield through `resolved_battlefield_population_ids`) ⇒ census,
         // the removal twin of PutCounterAll. scope:Single is a single announced or
-        // anaphoric target, relaxed in the single-object group below. Exhaustive over
-        // EffectScope = {Single, All}.
-        | Effect::RemoveCounter { scope: EffectScope::All, .. }
+        // anaphoric target, relaxed in the single-object group below. Among
+        // reads the same battlefield population as All.
+        | Effect::RemoveCounter { scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
         // all phased-in/-out permanents) and applies the effect to EVERY matching
@@ -9982,7 +10019,7 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::Counter { .. }
         | Effect::Token { .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             ..
         }
         | Effect::PutChosenCounter { .. }
@@ -10334,7 +10371,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         // phased-in battlefield population; parity with the effect_target_ctx
         // LiveBoardCensus member. scope:Single relaxes below.
         | Effect::RemoveCounter {
-            scope: EffectScope::All,
+            scope: crate::types::ability::CounterRemovalScope::All | crate::types::ability::CounterRemovalScope::Among,
             ..
         } => CensusRole::Census,
 
@@ -10428,7 +10465,7 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::Counter { .. }
         | Effect::Token { .. }
         | Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
             ..
         }
         | Effect::PutChosenCounter { .. }
@@ -13573,8 +13610,14 @@ mod tests {
             target: f(),
             scope,
         };
-        census(&removal(EffectScope::All), true);
-        census(&removal(EffectScope::Single), false);
+        census(
+            &removal(crate::types::ability::CounterRemovalScope::All),
+            true,
+        );
+        census(
+            &removal(crate::types::ability::CounterRemovalScope::Single),
+            false,
+        );
         assert_eq!(
             effect_census_role(&Effect::Transform {
                 target: f(),
@@ -14286,7 +14329,8 @@ mod tests {
         // The ONLY read is the TotalManaValue where-X bound (EventContextAmount).
         // Revert-fail: drop the `target_constraints` traversal ⇒ this flips to inert.
         let mut a = fixed_drain();
-        a.target_constraints = vec![TargetSelectionConstraint::TotalManaValue {
+        a.target_constraints = vec![TargetSelectionConstraint::Total {
+            property: crate::types::ability::ObjectProperty::ManaValue,
             comparator: Comparator::LE,
             value: QuantityExpr::Ref {
                 qty: QuantityRef::EventContextAmount,

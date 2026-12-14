@@ -32,7 +32,7 @@ describe("P2PDraftHost public draft code", () => {
     globalThis.fetch = vi.fn(async () => new Response("{}", { status: 200 })) as typeof fetch;
     // Distinct, ordered draws so both values are known. Under the defect the
     // two collapse to ONE draw and the code becomes the seed in hex.
-    draws = [0xaaaaaaaa, 0xbbbbbbbb];
+    draws = [0xbbbbbbbb, 0xaaaaaaaa];
     drawIndex = 0;
     vi.spyOn(globalThis.crypto, "getRandomValues").mockImplementation(((array: Uint32Array) => {
       array[0] = draws[Math.min(drawIndex, draws.length - 1)]!;
@@ -95,7 +95,7 @@ describe("P2PDraftHost public draft code", () => {
     // inequality below on two coincidentally-different constants.
     expect(seed).toBe(0xaaaaaaaa);
     expect(draftCode).toMatch(/^[A-Z0-9]{6}$/);
-    // Pinned to the second draw (0xbbbbbbbb) reduced modulo 36^6, base 36.
+    // Pinned to the first draw (0xbbbbbbbb) reduced modulo 36^6, base 36.
     expect(draftCode).toBe((0xbbbbbbbb % 36 ** 6).toString(36).toUpperCase().padStart(6, "0"));
     // Literal shared with the server contract test
     // `p2p_backup_store_accepts_client_draft_code_and_rejects_legacy_shape`.

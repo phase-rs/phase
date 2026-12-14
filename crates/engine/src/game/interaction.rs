@@ -29,12 +29,13 @@ use crate::types::actions::{
     UnlessCostBranch,
 };
 use crate::types::card_type::CoreType;
-use crate::types::counter::{CounterMatch, CounterType};
+use crate::types::counter::CounterType;
 use crate::types::game_state::{
     ActionResult, AutoMayChoice, CastPaymentMode, CastingVariant, CombatDamageAssignmentMode,
-    ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemoveChoice, GameState, ManaChoice,
-    ManaChoiceContext, ManaChoicePrompt, MayTriggerAutoChoiceScope, OutsideGameChoiceSource,
-    PayCostKind, PileSide, PtDirection, ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
+    ConvokeMode, CounterCostChoice, CounterMoveChoice, CounterRemovalBudget,
+    CounterRemovalResponse, GameState, ManaChoice, ManaChoiceContext, ManaChoicePrompt,
+    MayTriggerAutoChoiceScope, OutsideGameChoiceSource, PayCostKind, PileSide, PtDirection,
+    ShardChoice, ShardOptions, TargetEffectDetail, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{
@@ -79,6 +80,7 @@ use super::engine::{
 };
 use super::game_object::{AttachTarget, RoomDoor};
 use super::merge::MergeSide;
+use super::play_trace::AnswerOptionality;
 use super::{mana_sources, turn_control, visibility};
 
 pub const MAX_INTERACTION_STRING_LEN: usize = 256;
@@ -1420,6 +1422,7 @@ enum AssignmentCandidateKind {
         counter_type: CounterType,
     },
     CounterRemove {
+        object_id: ObjectId,
         counter_type: CounterType,
     },
 }
@@ -1435,7 +1438,7 @@ enum AmountAssignmentAction {
     BlockerDamage,
     DistributeAmong,
     MoveCounters,
-    RemoveCounters,
+    RemoveCounters { optionality: AnswerOptionality },
 }
 
 #[derive(Debug, Clone)]
@@ -3024,32 +3027,33 @@ fn amount_assignment_projection(
         }
         WaitingFor::RemoveCountersChoice {
             available,
-            max_total: cap,
+            max_total,
+            optionality,
             ..
         } => {
             let available_total = available
                 .iter()
-                .try_fold(0u32, |total, (_, count)| total.checked_add(*count))
-                .ok_or(InteractionReasonCode::PayloadTooLarge)?;
-            // CR 608.2d: a capped "remove up to N counters" prompt publishes its
-            // engine-computed total bound; "any number" is bounded only by the
-            // counters available (CR 107.1c).
-            let max_total = cap.unwrap_or(available_total);
+                .flat_map(|budget| &budget.counters)
+                .fold(0u32, |total, (_, count)| total.saturating_add(*count));
             AmountAssignmentProjection {
                 candidates: available
                     .iter()
-                    .map(|(counter_type, count)| AssignmentCandidate {
+                    .flat_map(CounterRemovalBudget::rows)
+                    .map(|row| AssignmentCandidate {
                         kind: AssignmentCandidateKind::CounterRemove {
-                            counter_type: counter_type.clone(),
+                            object_id: row.object_id,
+                            counter_type: row.counter_type.clone(),
                         },
-                        available: *count,
+                        available: row.count,
                     })
                     .collect(),
                 min_total: 0,
-                max_total,
+                max_total: max_total.unwrap_or(available_total),
                 exact_total: None,
                 require_all: false,
-                action: AmountAssignmentAction::RemoveCounters,
+                action: AmountAssignmentAction::RemoveCounters {
+                    optionality: *optionality,
+                },
             }
         }
         _ => return Ok(None),
@@ -4777,7 +4781,8 @@ fn chosen_set_selection_constraint(
             }
         }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { .. })
-        | Some(ChooseFromZoneConstraint::TotalManaValue { .. }) => {
+        | Some(ChooseFromZoneConstraint::TotalManaValue { .. })
+        | Some(ChooseFromZoneConstraint::SharesQualities { .. }) => {
             SelectionConstraint::EngineValidatedCount {
                 min: min.min(u32::MAX as usize) as u32,
                 max: max.min(u32::MAX as usize) as u32,
@@ -5765,52 +5770,23 @@ fn counter_distribution_projection(
         return Err(InteractionReasonCode::PayloadTooLarge);
     }
 
-    let mut candidates = Vec::new();
-    for object_id in choices {
-        let Some(object) = state.objects.get(object_id) else {
-            continue;
-        };
-        let remaining = MAX_INTERACTION_LIST_LEN - candidates.len();
-        let available_counter_kinds = match counter_type {
-            CounterMatch::Any => object
-                .counters
-                .values()
-                .filter(|available| **available > 0)
-                .take(remaining + 1)
-                .count(),
-            CounterMatch::OfType(expected) => usize::from(
-                object
-                    .counters
-                    .get(expected)
-                    .is_some_and(|available| *available > 0),
-            ),
-        };
-        if available_counter_kinds > remaining {
-            return Err(InteractionReasonCode::PayloadTooLarge);
-        }
-        let mut counters: Vec<_> = match counter_type {
-            CounterMatch::Any => object
-                .counters
-                .iter()
-                .filter(|(_, available)| **available > 0)
-                .map(|(counter_type, available)| (counter_type.clone(), *available))
-                .collect(),
-            CounterMatch::OfType(expected) => object
-                .counters
-                .get(expected)
-                .copied()
-                .filter(|available| *available > 0)
-                .map(|available| vec![(expected.clone(), available)])
-                .unwrap_or_default(),
-        };
-        counters.sort_by(|a, b| a.0.cmp(&b.0));
-        candidates.extend(counters.into_iter().map(|(counter_type, available)| {
-            CounterAssignmentCandidate {
-                object_id: *object_id,
-                counter_type,
-                available,
-            }
-        }));
+    let budgets = super::effects::counters::counter_removal_budgets(
+        state,
+        choices.iter().copied(),
+        counter_type,
+    );
+    let candidates: Vec<_> = budgets
+        .iter()
+        .flat_map(CounterRemovalBudget::rows)
+        .take(MAX_INTERACTION_LIST_LEN + 1)
+        .map(|row| CounterAssignmentCandidate {
+            object_id: row.object_id,
+            counter_type: row.counter_type,
+            available: row.count,
+        })
+        .collect();
+    if candidates.len() > MAX_INTERACTION_LIST_LEN {
+        return Err(InteractionReasonCode::PayloadTooLarge);
     }
     Ok(Some(CounterDistributionProjection {
         candidates,
@@ -5981,16 +5957,19 @@ fn object_surface(
     object_id: ObjectId,
     role: impl Into<SurfaceRole>,
 ) -> Option<InteractionPresentationSurface> {
-    if !visibility::interaction_object_identity_is_visible(state, object_id) {
+    let object = state.objects.get(&object_id)?;
+    let identity_visible = visibility::interaction_object_identity_is_visible(state, object_id);
+    // CR 708.5 + CR 708.6: preserve the public battlefield reference so the
+    // chooser can distinguish face-down permanents while their faces stay hidden.
+    if !(identity_visible || (object.zone == Zone::Battlefield && object.face_down)) {
         return None;
     }
-    let object = state.objects.get(&object_id)?;
     let role = role.into();
     Some(InteractionPresentationSurface::Object {
         role: role.code,
         index: role.index,
         reference: object_id.0.to_string(),
-        name: Some(object.name.clone()),
+        name: identity_visible.then(|| object.name.clone()),
         zone: Some(zone_code(object.zone)),
         controller: Some(object.controller.0),
         power: object.power,
@@ -7235,8 +7214,22 @@ fn project_action_payload(
                 );
             }
         }
-        GameAction::ChooseCountersToRemove { selections } => {
+        GameAction::ChooseCountersToRemove { response } => {
+            let selections = match response {
+                CounterRemovalResponse::Decline => {
+                    push_value_surface(surfaces, InteractionRoleCode::Option, "decline");
+                    return;
+                }
+
+                CounterRemovalResponse::Remove(rows) => rows,
+            };
             for (index, selection) in selections.iter().enumerate() {
+                push_object_surface(
+                    surfaces,
+                    state,
+                    selection.object_id,
+                    SurfaceRole::indexed(InteractionRoleCode::Source, index),
+                );
                 push_value_surface(
                     surfaces,
                     SurfaceRole::indexed(InteractionRoleCode::CounterType, index),
@@ -8059,7 +8052,16 @@ fn amount_assignment_choices(
                         available: candidate.available,
                     });
                 }
-                AssignmentCandidateKind::CounterRemove { counter_type } => {
+                AssignmentCandidateKind::CounterRemove {
+                    object_id,
+                    counter_type,
+                } => {
+                    push_object_surface(
+                        &mut surfaces,
+                        filtered_state,
+                        *object_id,
+                        InteractionRoleCode::Source,
+                    );
                     surfaces.push(InteractionPresentationSurface::Counter {
                         counter_type: counter_type.as_str().into_owned(),
                         available: candidate.available,
@@ -9641,6 +9643,7 @@ fn opportunity_for_slot(
                             min_total: projection.total,
                             max_total: projection.total,
                             exact_total: Some(projection.total),
+                            decline_choice: None,
                         },
                         candidates: counter_assignment_choices(
                             &slot.interaction_id,
@@ -9675,12 +9678,10 @@ fn opportunity_for_slot(
                 | WaitingFor::MoveCountersDistribution {
                     source_id: blocker_id,
                     ..
-                }
-                | WaitingFor::RemoveCountersChoice {
-                    source_id: blocker_id,
-                    ..
                 } => object_surface(filtered_state, *blocker_id, InteractionRoleCode::Source),
-                WaitingFor::DistributeAmong { .. } => None,
+                WaitingFor::DistributeAmong { .. } | WaitingFor::RemoveCountersChoice { .. } => {
+                    None
+                }
                 _ => unreachable!("amount model matched the wrong waiting state"),
             };
             (
@@ -9691,6 +9692,10 @@ fn opportunity_for_slot(
                             min_total: projection.min_total,
                             max_total: projection.max_total,
                             exact_total: projection.exact_total,
+                            decline_choice: amount_assignment_decline_choice(
+                                &slot.interaction_id,
+                                projection.action,
+                            ),
                         },
                         candidates: amount_assignment_choices(
                             &slot.interaction_id,
@@ -10704,8 +10709,12 @@ fn bound_outbound_spec(
                 budget.list(element.allocation.len())?;
             }
         }
+        InteractionResponseSpec::AssignAmounts { decline_choice, .. } => {
+            if let Some(choice) = decline_choice {
+                budget.string(choice.as_str())?;
+            }
+        }
         InteractionResponseSpec::Select { .. }
-        | InteractionResponseSpec::AssignAmounts { .. }
         | InteractionResponseSpec::Text { .. }
         | InteractionResponseSpec::DeckPartition { .. }
         | InteractionResponseSpec::Number { .. } => {}
@@ -12151,11 +12160,101 @@ fn decoded_total(decoded: &[(usize, u32)]) -> Result<u32, InteractionReasonCode>
         .ok_or(InteractionReasonCode::PayloadTooLarge)
 }
 
+fn amount_assignment_capacity(
+    amounts: impl IntoIterator<Item = u32>,
+    max_total: u32,
+) -> Result<(u32, u32), InteractionReasonCode> {
+    let total = crate::game::ability_utils::checked_division_total(amounts)
+        .ok_or(InteractionReasonCode::PayloadTooLarge)?;
+    let remaining = max_total
+        .checked_sub(total)
+        .ok_or(InteractionReasonCode::ConstraintUnsatisfied)?;
+    Ok((total, remaining))
+}
+
+/// Control state for an amount editor with a zero minimum and optional shared cap.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentControls {
+    pub remaining: Option<u32>,
+    pub confirmable: bool,
+    pub rows: Vec<AmountAssignmentRowControls>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AmountAssignmentRowControls {
+    pub can_increment: bool,
+    pub can_decrement: bool,
+}
+
+/// Project the controls against the published row limits and shared cap.
+/// Both the opaque amount interaction and the raw removal prompt carry these
+/// bounds. This stateless projection never submits or mutates a game action.
+pub fn project_amount_assignment_controls(
+    rows: &[(u32, u32)],
+    max_total: Option<u32>,
+) -> AmountAssignmentControls {
+    let capacity = amount_assignment_capacity(
+        rows.iter().map(|(_, amount)| *amount),
+        max_total.unwrap_or(u32::MAX),
+    )
+    .ok()
+    .map(|(_, remaining)| remaining);
+    let confirmable = capacity.is_some() && rows.iter().all(|(max, amount)| amount <= max);
+    AmountAssignmentControls {
+        remaining: max_total.and(capacity),
+        confirmable,
+        rows: rows
+            .iter()
+            .map(|(max, amount)| AmountAssignmentRowControls {
+                can_increment: confirmable && *amount < *max && capacity.is_some_and(|n| n > 0),
+                can_decrement: *amount > 0,
+            })
+            .collect(),
+    }
+}
+
+fn amount_assignment_decline_choice(
+    interaction_id: &InteractionId,
+    action: AmountAssignmentAction,
+) -> Option<InteractionChoiceId> {
+    match action {
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Optional,
+        } => Some(interaction_choice_id(interaction_id, 'd', 0)),
+        AmountAssignmentAction::RemoveCounters {
+            optionality: AnswerOptionality::Mandatory,
+        }
+        | AmountAssignmentAction::BlockerDamage
+        | AmountAssignmentAction::DistributeAmong
+        | AmountAssignmentAction::MoveCounters => None,
+    }
+}
+
 fn materialize_amount_assignment_response(
     interaction_id: &InteractionId,
     projection: &AmountAssignmentProjection,
     response: &InteractionResponse,
 ) -> Result<(GameAction, InteractionProgress), InteractionReasonCode> {
+    if let InteractionResponse::Choose { choice_id } = response {
+        if amount_assignment_decline_choice(interaction_id, projection.action).as_ref()
+            == Some(choice_id)
+        {
+            return Ok((
+                GameAction::ChooseCountersToRemove {
+                    response: CounterRemovalResponse::Decline,
+                },
+                InteractionProgress {
+                    selected: 0,
+                    minimum: 0,
+                    maximum: Some(projection.max_total),
+                    aggregate: Some(0),
+                    confirmable: true,
+                },
+            ));
+        }
+    }
     let InteractionResponse::AssignAmounts { assignments } = response else {
         return Err(InteractionReasonCode::MalformedResponse);
     };
@@ -12163,11 +12262,11 @@ fn materialize_amount_assignment_response(
     if projection.require_all && decoded.len() != projection.candidates.len() {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
-    let total = decoded_total(&decoded)?;
-    if total < projection.min_total
-        || total > projection.max_total
-        || projection.exact_total.is_some_and(|exact| total != exact)
-    {
+    let (total, _) = amount_assignment_capacity(
+        decoded.iter().map(|(_, amount)| *amount),
+        projection.max_total,
+    )?;
+    if total < projection.min_total || projection.exact_total.is_some_and(|exact| total != exact) {
         return Err(InteractionReasonCode::ConstraintUnsatisfied);
     }
     let action = match projection.action {
@@ -12209,21 +12308,29 @@ fn materialize_amount_assignment_response(
                 )
                 .collect::<Result<_, _>>()?,
         },
-        AmountAssignmentAction::RemoveCounters => GameAction::ChooseCountersToRemove {
-            selections: decoded
-                .iter()
-                .map(
-                    |(index, amount)| match &projection.candidates[*index].kind {
-                        AssignmentCandidateKind::CounterRemove { counter_type } => {
-                            Ok(CounterRemoveChoice {
+        AmountAssignmentAction::RemoveCounters { .. } => GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(
+                decoded
+                    .iter()
+                    .map(
+                        |(index, amount)| match &projection.candidates[*index].kind {
+                            AssignmentCandidateKind::CounterRemove {
+                                object_id,
+                                counter_type,
+                            } => Ok(CounterCostChoice {
+                                object_id: *object_id,
                                 counter_type: counter_type.clone(),
                                 count: *amount,
-                            })
-                        }
-                        _ => Err(InteractionReasonCode::MalformedResponse),
-                    },
-                )
-                .collect::<Result<_, _>>()?,
+                            }),
+                            AssignmentCandidateKind::Object(_)
+                            | AssignmentCandidateKind::Target(_)
+                            | AssignmentCandidateKind::CounterMove { .. } => {
+                                Err(InteractionReasonCode::MalformedResponse)
+                            }
+                        },
+                    )
+                    .collect::<Result<_, _>>()?,
+            ),
         },
     };
     Ok((
@@ -13931,6 +14038,7 @@ mod continuity_tests {
             GameAction::SetPhaseStops { stops: Vec::new() },
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
             GameAction::SetPriorityYield {
                 op: PriorityYieldOp::ClearAll,
@@ -14144,6 +14252,127 @@ mod continuity_tests {
         assert_eq!(
             action_interaction_continuity(&priority, &GameAction::ReorderHand { order: vec![] }),
             InteractionContinuity::SameWindow
+        );
+    }
+}
+
+#[cfg(test)]
+mod counter_removal_projection_tests {
+    use super::*;
+    use crate::game::zones::create_object;
+    use crate::types::ability::{Effect, ResolvedAbility};
+    use crate::types::identifiers::CardId;
+    use crate::types::zones::Zone;
+
+    #[test]
+    fn counter_removal_same_kind_on_two_objects_round_trips() {
+        let mut state = GameState::new_two_player(1);
+        let rows = [(40, "First creature"), (41, "Second creature")].map(|(card, name)| {
+            let object_id = create_object(
+                &mut state,
+                CardId(card),
+                PlayerId(0),
+                name.into(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&object_id)
+                .unwrap()
+                .counters
+                .insert(CounterType::Plus1Plus1, 2);
+            CounterCostChoice {
+                object_id,
+                counter_type: CounterType::Plus1Plus1,
+                count: 2,
+            }
+        });
+        state.waiting_for = WaitingFor::RemoveCountersChoice {
+            player: PlayerId(0),
+            available: rows
+                .iter()
+                .map(|row| CounterRemovalBudget {
+                    object_id: row.object_id,
+                    counters: vec![(row.counter_type.clone(), row.count)],
+                })
+                .collect(),
+            max_total: Some(3),
+            optionality: Default::default(),
+            result_producer: None,
+            pending_effect: Box::new(ResolvedAbility::new(
+                Effect::NoOp,
+                Vec::new(),
+                ObjectId(1),
+                PlayerId(0),
+            )),
+        };
+        let viewer = PlayerId(0);
+        bind_interaction_authority(&mut state, InteractionSessionId("counter-removal".into()))
+            .unwrap();
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+        let view = derive_viewer_interaction(&state, &filtered, viewer);
+        let [opportunity] = view.opportunities.as_slice() else {
+            panic!("expected one counter removal opportunity");
+        };
+        let InteractionOpportunityResponse::Schema {
+            spec: InteractionResponseSpec::AssignAmounts { .. },
+            candidates: choices,
+        } = &opportunity.response
+        else {
+            panic!("expected the amount assignment schema");
+        };
+        assert_eq!(choices.len(), 2);
+        assert_ne!(choices[0].id, choices[1].id);
+        for (choice, name) in choices.iter().zip(["First creature", "Second creature"]) {
+            assert!(choice.surfaces.iter().any(|surface| matches!(
+                surface,
+                InteractionPresentationSurface::Object {
+                    role: InteractionRoleCode::Source,
+                    name: Some(source),
+                    ..
+                } if source == name
+            )));
+        }
+        let response = InteractionResponse::AssignAmounts {
+            assignments: vec![
+                AmountAssignment {
+                    choice_id: choices[0].id.clone(),
+                    amount: 1,
+                },
+                AmountAssignment {
+                    choice_id: choices[1].id.clone(),
+                    amount: 2,
+                },
+            ],
+        };
+        let applied = submit_interaction(
+            &mut state,
+            viewer,
+            InteractionSubmission {
+                interaction_id: opportunity.interaction_id.clone(),
+                response,
+            },
+        )
+        .unwrap();
+        let [mut left, right] = rows;
+        left.count = 1;
+        assert_eq!(
+            applied.action,
+            GameAction::ChooseCountersToRemove {
+                response: CounterRemovalResponse::Remove(vec![left.clone(), right.clone()]),
+            }
+        );
+        assert_eq!(
+            state.objects[&left.object_id]
+                .counters
+                .get(&left.counter_type),
+            Some(&1)
+        );
+        assert_eq!(
+            state.objects[&right.object_id]
+                .counters
+                .get(&right.counter_type),
+            None
         );
     }
 }

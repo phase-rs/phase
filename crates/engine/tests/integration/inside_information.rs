@@ -384,6 +384,7 @@ fn overlapping_exile_grant_pays_the_selected_permissions_cost_not_a_sibling_gran
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             },
         );
         // The Inside Information cast (X=3) fully drained P0's pool. Top it

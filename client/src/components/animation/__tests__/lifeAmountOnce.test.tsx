@@ -7,6 +7,7 @@ import type { GameEvent } from "../../../adapter/types.ts";
 import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { director } from "../../../animation/director.ts";
 import { HIT_LANDING_TIMEOUT_MS } from "../../../animation/stepLandings.ts";
+import type { AnimationStep } from "../../../animation/types.ts";
 import {
   CARD_SLAM_FLIGHT_MS,
   defaultPacingMultipliers,
@@ -726,6 +727,67 @@ describe("a grouped lifelink attack shows its gain once, at its impact", () => {
         expect(paints[1].at).toBeGreaterThanOrEqual(steps[0].duration);
         expect(totals).toEqual([22, 24]);
       });
+
+      // Vampire Nighthawk ("Flying, deathtouch, lifelink", 11) and Child of Night ("Lifelink",
+      // 12), both seat 0's, fight: the two hits land at one impact, then the two named gains.
+      it("one seat's two lifelinkers fighting each other show one +4 and publish 22 then 24", () => {
+        const fight: GameEvent[] = [
+          { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: false } },
+          { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 2, is_combat: false } },
+          lifelinkGain(2, 22, 11),
+          lifelinkGain(2, 24, 12),
+        ];
+        const { steps, paints, totals } = recordPublished(fight, ["+4", "+2"], true, 0);
+        // Reach-guard: one exchange step holds both hits and both gains.
+        expect(steps).toHaveLength(1);
+        expect(paints.map(({ amount }) => amount)).toEqual(["+4"]);
+        expect(paints[0].total).toBe(24);
+        expect(totals).toEqual([22, 24]);
+      });
+
+      // Whip of Erebos ("Creatures you control have lifelink") in a three-player game: seat 0
+      // attacks seat 1 and seat 2 with twelve unblocked Scute Swarm copies each (1/1, ids 20-31 and
+      // 40-51). CR 702.15e: each of the 24 sources causes its own gain event. The engine reports
+      // every hit first, then all 24 gains (21 -> 44), then the two per-player aggregates (the
+      // combat drain settles the gains, then appends the aggregates).
+      it("with two flurries, each flurry's twelve gains show as one +12 at that flurry's impact", () => {
+        useGameStore.setState({ gameState: gameStateFactory.withPlayers(0, 1, 2).build() });
+        const first = Array.from({ length: 12 }, (_, i) => 20 + i);
+        const second = Array.from({ length: 12 }, (_, i) => 40 + i);
+        const hitsOn = (defender: number, sources: number[]): GameEvent[] => sources.flatMap((source, i): GameEvent[] => [
+          { type: "LifeChanged", data: { player_id: defender, amount: -1, new_total: { total: 19 - i }, damage_source: source } },
+          { type: "DamageDealt", data: { source_id: source, target: { Player: defender }, amount: 1, is_combat: true } },
+        ]);
+        const aggregateOn = (defender: number, sources: number[]): GameEvent => ({
+          type: "CombatDamageDealtToPlayer",
+          data: {
+            player_id: defender,
+            source_amounts: sources.map((source): [number, number] => [source, 1]),
+            total_damage: 12,
+          },
+        });
+        const gains = [...first, ...second].map((source, i): GameEvent => ({
+          type: "LifeChanged",
+          data: { player_id: 0, amount: 1, new_total: { total: 21 + i }, damage_source: source },
+        }));
+        const { steps, paints, totals } = recordPublished([
+          ...hitsOn(1, first), ...hitsOn(2, second), ...gains, aggregateOn(1, first), aggregateOn(2, second),
+        ], ["+12", "+1"], true, 0);
+        const gainSources = (step: AnimationStep) => step.effects.flatMap(({ event }) =>
+          event.type === "LifeChanged" && event.data.amount > 0 ? [event.data.damage_source] : []);
+        // Each flurry's step holds its own twelve gains; no life-only step follows either flurry.
+        expect(steps).toHaveLength(2);
+        expect(gainSources(steps[0])).toEqual(first);
+        expect(gainSources(steps[1])).toEqual(second);
+        // One +12 per flurry, at that flurry's impact, with each engine reading published once.
+        expect(paints.map(({ amount }) => amount)).toEqual(["+12", "+12"]);
+        expect(paints[0].at).toBeGreaterThanOrEqual(GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+        expect(paints[0].at).toBeLessThan(steps[0].duration);
+        expect(paints[1].at).toBeGreaterThanOrEqual(steps[0].duration + GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS);
+        expect(paints[1].at).toBeLessThanOrEqual(steps[0].duration + GROUPED_DAMAGE_FLURRY_IMPACT_DELAY_MS + 40);
+        expect(paints.map(({ total }) => total)).toEqual([32, 44]);
+        expect(totals).toEqual(Array.from({ length: 24 }, (_, i) => 21 + i));
+      });
     });
   }
 });
@@ -831,6 +893,47 @@ describe("presenter-reported landing through the mounted overlay and HUD", () =>
     expect(useAnimationStore.getState().activeStep).toBeNull();
     act(() => { for (const frame of frames.splice(0)) frame(300); });
     expect(painted("-2")).toEqual({ floats: 1, pops: 0 });
+  });
+
+  // A fight deals no hit to a player, so the single +4 shows as a float or a pop
+  // depending on the readout; the test is that it shows exactly once.
+  const shown = (amount: string) => { const { floats, pops } = painted(amount); return floats + pops; };
+
+  // Vampire Nighthawk (11) and Child of Night (12), both lifelink and both seat 0's, fight: one
+  // exchange, so the two named gains are one run that waits on the slam's impact.
+  function lateFight() {
+    mountCard(11);
+    mountCard(12);
+    const published: number[] = [];
+    const stop = useAnimationStore.subscribe((state) => {
+      const total = state.displayedLife?.totals.get(0)?.total;
+      if (total !== undefined && total !== published[published.length - 1]) published.push(total);
+    });
+    play([
+      { type: "DamageDealt", data: { source_id: 11, target: { Object: 12 }, amount: 2, is_combat: false } },
+      { type: "DamageDealt", data: { source_id: 12, target: { Object: 11 }, amount: 2, is_combat: false } },
+      lifelinkGain(2, 22, 11),
+      lifelinkGain(2, 24, 12),
+    ], true, false, 0, 0, instant);
+    act(() => { vi.advanceTimersByTime(CARD_SLAM_FLIGHT_MS + 40); });
+    // Reach-guard: the impact has not reported, so nothing is shown or published yet.
+    expect(shown("+4")).toBe(0);
+    expect(published).toEqual([]);
+    return { published, stop };
+  }
+
+  it("the watchdog publishes two gains of one run in order, announcing one +4, and a late impact adds nothing", () => {
+    const { published, stop } = lateFight();
+    act(() => { vi.advanceTimersByTime(HIT_LANDING_TIMEOUT_MS + 1); });
+    expect(published).toEqual([22, 24]);
+    expect(shown("+4")).toBe(1);
+    expect(painted("+2")).toEqual({ floats: 0, pops: 0 });
+    expect(screen.getByText("24")).toBeInTheDocument();
+    act(() => { for (const frame of frames.splice(0)) frame(300); vi.advanceTimersByTime(1); });
+    stop();
+    expect(published).toEqual([22, 24]);
+    expect(shown("+4")).toBe(1);
+    expect(painted("+2")).toEqual({ floats: 0, pops: 0 });
   });
 
   it.each(["block", "all", "abandon", "hidden", "cancelled"] as const)(
