@@ -20205,6 +20205,12 @@ impl StaticCondition {
         })
     }
 
+    /// CR 120.2a + CR 120.2b: true when some leaf of this condition reads whether its source has
+    /// dealt damage, of any kind (`SourceHasDealtDamage`).
+    pub fn reads_dealt_damage(&self) -> bool {
+        self.any_leaf(|leaf| matches!(leaf, StaticCondition::SourceHasDealtDamage { .. }))
+    }
+
     /// True when any LEAF of this condition tree satisfies `predicate`.
     /// Short-circuiting projection of [`Self::walk_leaves`]; combinator nodes
     /// are never passed to `predicate`.
@@ -34003,18 +34009,27 @@ impl TargetFilter {
         &mut self,
         concrete: crate::types::identifiers::TrackedSetId,
     ) {
+        self.rebind_tracked_set(crate::types::identifiers::TrackedSetId(0), concrete);
+    }
+
+    /// CR 608.2c: every tracked-set reference naming `from` names `to` instead.
+    pub fn rebind_tracked_set(
+        &mut self,
+        from: crate::types::identifiers::TrackedSetId,
+        to: crate::types::identifiers::TrackedSetId,
+    ) {
         match self {
             TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }
-                if *id == crate::types::identifiers::TrackedSetId(0) =>
+                if *id == from =>
             {
-                *id = concrete;
+                *id = to;
             }
             TargetFilter::Or { filters } | TargetFilter::And { filters } => {
                 for f in filters {
-                    f.rebind_tracked_set_sentinel(concrete);
+                    f.rebind_tracked_set(from, to);
                 }
             }
-            TargetFilter::Not { filter } => filter.rebind_tracked_set_sentinel(concrete),
+            TargetFilter::Not { filter } => filter.rebind_tracked_set(from, to),
             _ => {}
         }
     }

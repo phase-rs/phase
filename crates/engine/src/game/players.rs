@@ -884,8 +884,8 @@ where
         seen.insert(key).then(|| team_life_sum(state, pid))
     });
     let exact = match aggregate {
-        AggregateFunction::Max => team_sums.max().unwrap_or(0),
-        AggregateFunction::Min => team_sums.min().unwrap_or(0),
+        AggregateFunction::Max => super::extremum::greatest(team_sums).unwrap_or(0),
+        AggregateFunction::Min => super::extremum::least(team_sums).unwrap_or(0),
         AggregateFunction::Sum => team_sums.sum(),
     };
     super::arithmetic::i64_to_i32_saturating(exact)

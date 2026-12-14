@@ -673,7 +673,6 @@ fn waiting_for_kind(waiting_for: &WaitingFor) -> InteractionWaitingForKind {
         simultaneous: classification.simultaneous,
         terminal: classification.slot_kind.is_none(),
         code: classification.code,
-        preferences_frozen: super::engine::shortcut_window_open(waiting_for),
     }
 }
 
@@ -717,6 +716,10 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
         // special action when their team has priority. The priority window is
         // parked on the team's representative, but every living member needs
         // their own interaction slot so each teammate can submit.
+        // CR 805.10b: the combined attack declaration is likewise
+        // team-owned — derive its slots from the shared decision-owner
+        // authority so the ally is not published `can_submit: false`
+        // while the reducer accepts their submission.
         _ => {
             if let WaitingFor::Priority { player } = &state.waiting_for {
                 if super::topology::side_takes_shared_turn(state, *player) {
@@ -725,6 +728,12 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
                         .map(|member| (member, slot_kind))
                         .collect();
                 }
+            }
+            if matches!(&state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                return turn_control::decision_owners(state)
+                    .into_iter()
+                    .map(|owner| (owner, slot_kind))
+                    .collect();
             }
             state
                 .waiting_for
@@ -826,7 +835,7 @@ pub(crate) fn scry_prompt_id_for_viewer(
         .map(|slot| slot.interaction_id.clone())
 }
 
-fn increment_decimal(value: &str) -> Option<String> {
+pub(crate) fn increment_decimal(value: &str) -> Option<String> {
     if !interaction_serial_is_valid(value) {
         return None;
     }
@@ -1617,7 +1626,7 @@ struct DeclaredSequence {
     segments: Vec<Vec<u32>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum LoopShortcutCandidateValue {
     Target(TargetRef),
     ConvokeObject(ObjectId),
@@ -1649,8 +1658,9 @@ struct LoopShortcutProjection {
     per_cycle: Option<crate::analysis::resource::PeriodSignature>,
     points: Vec<LoopShortcutPointProjection>,
     candidates: Vec<LoopShortcutCandidateValue>,
-    /// The offer's `ShortcutDecisionSchema::suggested_declaration`, which every published count
-    /// and an empty-pin completion are stated from when present.
+    /// The offer's `ShortcutDecisionSchema::suggestion` — the declaration a `template: None`
+    /// declare resolves to — which every published count and an empty-pin completion are stated
+    /// from when present.
     suggestion: Option<crate::analysis::decision_template::DecisionTemplate>,
     /// The offer's `ShortcutDecisionSchema::leading_aims`.
     leading_aims: Vec<(crate::analysis::decision_template::DecisionSlot, PlayerId)>,
@@ -2272,6 +2282,7 @@ fn mode_sequence_projection(
             modal.max_choices.min(indices.len())
         }
     } else if modal.allow_repeat_modes {
+        #[expect(clippy::disallowed_methods, reason = "printed pawprint weights")]
         let minimum_weight = indices
             .iter()
             .map(|index| modal.mode_pawprints[*index] as usize)
@@ -3402,22 +3413,20 @@ fn shortcut_preview_counts(count: &InteractionShortcutCountSpec) -> Vec<u32> {
 /// CR 732.2a + CR 601.2c: the allocation the offer's SUGGESTION states at `count` — its prefix
 /// over repetitions `1..=count`, segment by segment: segment `k` of the suggestion's `Piecewise`
 /// pin on the domain point's slot takes `min(count, start_{k+1}) - start_k` of them (none below),
-/// on the choice id of its seat, and a zero segment is dropped. `None` — the caller falls back to
-/// [`canonical_allocation`] — with no suggestion, no such pin, or a segment whose seat has no
-/// choice id on the point.
+/// on the choice id of its subject among the point's `candidates`, and a zero segment is dropped.
+/// `None` — the caller falls back to [`canonical_allocation`] — with no suggestion, no such pin,
+/// or a segment whose subject has no choice id on the point.
 ///
 /// Every count's prefix is admitted at that count: the departures that precede a landing inside
 /// the prefix are produced by the repetitions before it, which the prefix and the whole schedule
 /// share, so a prefix violating the aim conjunct would make the whole suggestion violate it.
 fn suggested_allocation(
     domain: &ShortcutAllocationDomain<'_>,
+    candidates: &[LoopShortcutCandidateValue],
     suggestion: Option<&crate::analysis::decision_template::DecisionTemplate>,
     count: u32,
 ) -> Option<Vec<AmountAssignment>> {
-    use crate::analysis::decision_template::{
-        AnnouncementSubject, PinnedDecision, TargetPin, TargetSchedule,
-    };
-    let seats = domain.seats.as_ref()?;
+    use crate::analysis::decision_template::{PinnedDecision, TargetPin, TargetSchedule};
     let pins = suggestion?
         .decisions
         .iter()
@@ -3442,11 +3451,9 @@ fn suggested_allocation(
         if amount == 0 {
             continue;
         }
-        let seat = match ranking.head() {
-            AnnouncementSubject::Seat(seat) => seat,
-            AnnouncementSubject::Object(_) => return None,
-        };
-        let index = seats.iter().position(|candidate| candidate == seat)?;
+        let value = subject_candidate(ranking.head())?;
+        let index = (domain.point.candidate_indices.iter())
+            .position(|&at| candidates.get(at) == Some(&value))?;
         allocation.push(AmountAssignment {
             choice_id: domain.ids.get(index)?.clone(),
             amount,
@@ -3610,8 +3617,31 @@ impl VictimSplit {
     }
 }
 
-/// CR 601.2c: the announced-target point the allocation is stated over — the FIRST one in
-/// published order.
+/// The wire kind of a point whose answer is a list of targets, by the choice its slot names.
+fn targets_point_kind(
+    slot: &crate::analysis::decision_template::DecisionSlot,
+) -> InteractionShortcutPointKind {
+    use crate::analysis::decision_template::ChoicePoint;
+    match slot.point {
+        // CR 508.1b + CR 115.1: a defender is chosen, not targeted.
+        ChoicePoint::AttackTarget => InteractionShortcutPointKind::Defender,
+        ChoicePoint::AnnouncedTarget
+        | ChoicePoint::MayGate
+        | ChoicePoint::TriggerOrder
+        | ChoicePoint::TapCost
+        | ChoicePoint::ProliferateSet
+        | ChoicePoint::ResolutionSet
+        | ChoicePoint::ManaColor
+        | ChoicePoint::ConvokeTaps
+        | ChoicePoint::Mode
+        | ChoicePoint::UnlessBreak
+        | ChoicePoint::ReplacementOrder
+        | ChoicePoint::CleanupDiscard => InteractionShortcutPointKind::Targets,
+    }
+}
+
+/// CR 601.2c + CR 508.1b: the announced-target or defender point the allocation is stated over —
+/// the FIRST one in published order.
 ///
 /// "First" rather than "the": nothing forbids an offer publishing two `Targets` points, and
 /// a per-point allocation carrier is a separate design. A candidate-less first point is NOT
@@ -3625,10 +3655,12 @@ impl VictimSplit {
 fn allocation_point<'a>(
     points: impl IntoIterator<Item = &'a LoopShortcutPointProjection>,
 ) -> Option<(u32, &'a LoopShortcutPointProjection)> {
-    let (index, point) = points
-        .into_iter()
-        .enumerate()
-        .find(|(_, point)| point.kind == InteractionShortcutPointKind::Targets)?;
+    let (index, point) = points.into_iter().enumerate().find(|(_, point)| {
+        matches!(
+            point.kind,
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender
+        )
+    })?;
     Some((u32::try_from(index).ok()?, point))
 }
 
@@ -3809,7 +3841,12 @@ fn loop_shortcut_preview(
         .map(|count| {
             let allocation = shortcut_allocation_domain(interaction_id, projection)
                 .and_then(|domain| {
-                    suggested_allocation(&domain, projection.suggestion.as_ref(), count)
+                    suggested_allocation(
+                        &domain,
+                        &projection.candidates,
+                        projection.suggestion.as_ref(),
+                        count,
+                    )
                 })
                 .unwrap_or_else(|| canonical_allocation(&basis.ids, count));
             shortcut_preview_element(Some(&basis), count, allocation)
@@ -3896,8 +3933,13 @@ fn completed_shortcut_declaration(
     if !pin.choice_ids.is_empty() || !pin.amounts.is_empty() {
         return None;
     }
-    let allocation = suggested_allocation(&domain, projection.suggestion.as_ref(), count)
-        .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
+    let allocation = suggested_allocation(
+        &domain,
+        &projection.candidates,
+        projection.suggestion.as_ref(),
+        count,
+    )
+    .unwrap_or_else(|| canonical_allocation(&domain.ids, count));
     if allocation.is_empty() {
         return None;
     }
@@ -4086,17 +4128,26 @@ fn declared_targets_statement(
     };
     let values = subjects
         .iter()
-        .map(|subject| match subject {
-            // CR 115.10a vs CR 601.2c: the two seat classes are two legality questions, and this
-            // publishes neither. A seat surface states who was NAMED, never whether they are
-            // still a legal target.
-            AnnouncementSubject::Seat(seat) => {
-                Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
-            }
-            AnnouncementSubject::Object(source) => declared_object_candidate(source),
-        })
+        .map(subject_candidate)
         .collect::<Option<Vec<_>>>()?;
     Some((values, declared_segments(&starts, declared_count)?))
+}
+
+/// The candidate value an announcement subject names; `None` for a card identity naming no live
+/// object.
+fn subject_candidate(
+    subject: &crate::analysis::decision_template::AnnouncementSubject,
+) -> Option<LoopShortcutCandidateValue> {
+    use crate::analysis::decision_template::AnnouncementSubject;
+    match subject {
+        // CR 601.2c vs CR 508.1b + CR 115.1: a seat is a target or a chosen defender by the point
+        // its slot answers, and this publishes neither legality question. A seat surface states who
+        // was NAMED, never whether they are still a legal target or defender.
+        AnnouncementSubject::Seat(seat) => {
+            Some(LoopShortcutCandidateValue::Target(TargetRef::Player(*seat)))
+        }
+        AnnouncementSubject::Object(source) => declared_object_candidate(source),
+    }
 }
 
 /// CR 616.1: the replacement effects one order names, in the order the affected player applies
@@ -4191,7 +4242,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
                 published.push((
                     LoopShortcutPointProjection {
                         slot: slot.clone(),
-                        kind: InteractionShortcutPointKind::Targets,
+                        kind: targets_point_kind(slot),
                         min: 0,
                         max: 0,
                         unique: true,
@@ -4250,7 +4301,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             PinnedDecision::ManaColor { .. } => {}
             // Its own doc records that the concrete creatures are re-bound LIVE each iteration
             // and no per-iteration creature is latched, so the pin states no answer to publish.
-            PinnedDecision::ConvokeTaps { .. } => {}
+            PinnedDecision::ConvokeTaps { .. } | PinnedDecision::CleanupDiscard { .. } => {}
             // CR 616.1 + CR 732.2b: the order a declaration names for a replacement prompt is
             // stated to every responder, chooser or not, once, at place 0.
             PinnedDecision::Order { slot, pos: 0 }
@@ -4418,6 +4469,7 @@ fn loop_shortcut_projection(
         schema,
         certificate,
         period,
+        declaration,
         ..
     } = waiting_for
     else {
@@ -4536,7 +4588,7 @@ fn loop_shortcut_projection(
                         .map(LoopShortcutCandidateValue::Target),
                 );
                 (
-                    InteractionShortcutPointKind::Targets,
+                    targets_point_kind(&point.slot),
                     *min_targets,
                     *max_targets,
                     false,
@@ -4654,6 +4706,16 @@ fn loop_shortcut_projection(
                 }
                 (InteractionShortcutPointKind::Order, 0, 0, true, true, true)
             }
+            // CR 514.1 + CR 401.2: stated read-only, with no candidate, since its cards are
+            // chosen live.
+            DecisionPointKind::CleanupDiscard => (
+                InteractionShortcutPointKind::CleanupDiscard,
+                0,
+                0,
+                true,
+                false,
+                true,
+            ),
         };
         if candidates.len() > MAX_INTERACTION_LIST_LEN {
             return Err(InteractionReasonCode::PayloadTooLarge);
@@ -4675,7 +4737,7 @@ fn loop_shortcut_projection(
         per_cycle,
         points,
         candidates,
-        suggestion: schema.suggested_declaration.clone(),
+        suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
     })
@@ -11790,6 +11852,11 @@ fn materialize_loop_shortcut_response(
                         slot: point.slot.clone(),
                     });
                 }
+                InteractionShortcutPointKind::CleanupDiscard => {
+                    decisions.push(PinnedDecision::CleanupDiscard {
+                        slot: point.slot.clone(),
+                    });
+                }
                 InteractionShortcutPointKind::ManaColor => {
                     let [candidate_index] = point.candidate_indices.as_slice() else {
                         return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11825,6 +11892,7 @@ fn materialize_loop_shortcut_response(
                     decisions.push(answer.clone());
                 }
                 InteractionShortcutPointKind::Targets
+                | InteractionShortcutPointKind::Defender
                 | InteractionShortcutPointKind::Mode
                 | InteractionShortcutPointKind::UnlessBreak => {
                     return Err(InteractionReasonCode::InvalidAuthorityState);
@@ -11846,11 +11914,10 @@ fn materialize_loop_shortcut_response(
         // can only be a `Fixed` partition" in the type instead of in a comment.
         let sequenced_partition: Option<u32> = if sequenced {
             match (&count, &point.kind) {
-                (IterationCount::Fixed(declared), InteractionShortcutPointKind::Targets)
-                    if point.max == 1 =>
-                {
-                    Some(*declared)
-                }
+                (
+                    IterationCount::Fixed(declared),
+                    InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender,
+                ) if point.max == 1 => Some(*declared),
                 _ => return Err(InteractionReasonCode::ConstraintUnsatisfied),
             }
         } else {
@@ -11883,7 +11950,7 @@ fn materialize_loop_shortcut_response(
             })
             .collect::<Result<Vec<_>, _>>()?;
         match point.kind {
-            InteractionShortcutPointKind::Targets => {
+            InteractionShortcutPointKind::Targets | InteractionShortcutPointKind::Defender => {
                 let subjects = candidate_indices
                     .iter()
                     .map(|index| {
@@ -11957,7 +12024,8 @@ fn materialize_loop_shortcut_response(
             InteractionShortcutPointKind::ConvokeTaps
             | InteractionShortcutPointKind::ManaColor
             | InteractionShortcutPointKind::MayChoice
-            | InteractionShortcutPointKind::Order => {
+            | InteractionShortcutPointKind::Order
+            | InteractionShortcutPointKind::CleanupDiscard => {
                 return Err(InteractionReasonCode::InvalidAuthorityState);
             }
         }
@@ -12050,16 +12118,18 @@ fn materialize_loop_shortcut_response(
     ))
 }
 
-/// CR 601.2c: the announcement subject one `Targets`-point candidate names.
+/// CR 601.2c + CR 508.1b: the announcement subject one `Targets`- or `Defender`-point candidate
+/// names.
 ///
 /// THE ONE PLACE THIS MODULE NAMES AN ANNOUNCEMENT SUBJECT. The per-position pin and the
 /// sequenced pin both speak through it, so one announcement cannot acquire two spellings
-/// depending on which shape carried it. A candidate on a `Targets` point is an announced
-/// TARGET, so a seat takes the TARGET class — judged by `targeting::player_is_legal_target`
-/// (CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection) — and never the
-/// CR 115.10a CHOICE class `TargetPin::Player`, whose authority is existence alone. Emitting
-/// that spelling here would select the authority by WHO SUBMITTED the answer rather than by
-/// WHAT IT IS.
+/// depending on which shape carried it. A seat always takes the `AnnouncementSubject::Seat`
+/// spelling, and the slot's point selects its authority: on a `Targets` point it is an announced
+/// TARGET, judged by `targeting::player_is_legal_target` (CR 702.11c hexproof / CR 702.18a shroud
+/// / CR 702.16b protection); on a `Defender` point it is a defender the attacking player chose
+/// (CR 115.1), judged by existence alone. It is never the choice-class `TargetPin::Player`:
+/// emitting that spelling here would select the authority by WHO SUBMITTED the answer rather than
+/// by WHAT IT IS.
 fn shortcut_announcement_subject(
     candidate: &LoopShortcutCandidateValue,
     state: &GameState,
@@ -13666,6 +13736,82 @@ mod tests {
     ///
     /// REVERT-PROBE: key ⓒ's arm on `is_bounded()` instead of on the variant ⇒ ⓒ publishes a
     /// finite ceiling and FAILS.
+    /// CR 805.10b: on a shared attack declaration parked on the
+    /// representative, every living teammate gets a typed interaction slot
+    /// with the attack opportunity — while opponents get neither
+    /// `can_submit` nor an opportunity. Pre-fix the slots fell back to the
+    /// holder alone, so the ally was published `can_submit: false` even
+    /// though the reducer accepts their submission.
+    #[test]
+    fn shared_attack_declaration_slots_cover_the_whole_team() {
+        use crate::game::zones::create_object;
+        use crate::types::card_type::CoreType;
+        use crate::types::format::FormatConfig;
+        use crate::types::game_state::{GameState, WaitingFor};
+        use crate::types::identifiers::CardId;
+        use crate::types::phase::Phase;
+        use crate::types::player::PlayerId;
+        use crate::types::zones::Zone;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let foe = PlayerId(2);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::DeclareAttackers;
+        state.active_player = rep;
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            rep,
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&bear).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.power = Some(2);
+        obj.toughness = Some(2);
+        obj.summoning_sick = false;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![bear],
+            valid_attack_targets: vec![crate::game::combat::AttackTarget::Player(foe)],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+        bind_interaction_authority(&mut state, InteractionSessionId("team-attack".into()))
+            .expect("a valid interaction authority binding");
+
+        for (name, viewer) in [("representative", rep), ("ally", ally)] {
+            let filtered = crate::game::visibility::filter_state_for_viewer(&state, viewer);
+            let view = derive_viewer_interaction(&state, &filtered, viewer);
+            assert!(
+                view.can_submit,
+                "teammate {name} must be able to submit the shared declaration"
+            );
+            assert!(
+                view.opportunities.iter().any(|opportunity| matches!(
+                    opportunity.response,
+                    InteractionOpportunityResponse::Schema {
+                        spec: InteractionResponseSpec::Relations { .. },
+                        ..
+                    }
+                )),
+                "teammate {name} must receive the attack opportunity"
+            );
+        }
+
+        let filtered = crate::game::visibility::filter_state_for_viewer(&state, foe);
+        let view = derive_viewer_interaction(&state, &filtered, foe);
+        assert!(
+            !view.can_submit,
+            "an opponent must not submit the team's declaration"
+        );
+        assert!(
+            view.opportunities.is_empty(),
+            "an opponent must receive no attack opportunity"
+        );
+    }
+
     #[test]
     fn the_picker_publishes_the_deliverable_capacity_and_never_the_measured_threshold() {
         use crate::analysis::decision_template::{RepetitionBound, ShortcutDecisionSchema};

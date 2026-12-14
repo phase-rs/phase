@@ -1,4 +1,4 @@
-use crate::parser::oracle_nom::error::{OracleError, OracleResult};
+use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
 use nom::character::complete::space1;
@@ -19,7 +19,7 @@ use super::super::oracle_target::{
     parse_type_phrase_folding, parse_type_phrase_folding_with_ctx, parse_zone_word,
 };
 use super::super::oracle_util::{
-    contains_possessive, infer_core_type_for_subtype, split_around, strip_after,
+    infer_core_type_for_subtype, split_around, strip_after, strip_possessive,
 };
 use super::sequence::{parse_choice_partition_destination, parse_rest_cards_reference};
 use super::{capitalize, scan_contains_phrase, ParseContext};
@@ -2870,6 +2870,8 @@ pub(super) fn is_zone_pair_search_split_clause(lower: &str) -> bool {
     scan_preceded(lower, "put ", parse_zone_pair_search_split).is_some()
 }
 
+/// CR 701.23a + CR 608.2c: a search puts its card where the first destination phrase in
+/// `lower` says; later phrases belong to later instructions (an "instead" override).
 pub(super) fn parse_search_destination(lower: &str) -> Zone {
     parse_stated_search_destination(lower).unwrap_or(Zone::Hand)
 }
@@ -2881,23 +2883,35 @@ pub(super) fn parse_search_destination(lower: &str) -> Zone {
 /// found card stays where it is (Grim Reminder: "Search your library for a nonland
 /// card and reveal it. … Then shuffle.").
 pub(super) fn parse_stated_search_destination(lower: &str) -> Option<Zone> {
-    if scan_contains_phrase(lower, "onto the battlefield") {
-        Some(Zone::Battlefield)
-    } else if scan_contains_phrase(lower, "exile it")
-        || scan_contains_phrase(lower, "exile them")
-        || scan_contains_phrase(lower, "exile that card")
-        || scan_contains_phrase(lower, "exile the card")
-    {
-        Some(Zone::Exile)
-    } else if contains_possessive(lower, "into", "hand") {
-        Some(Zone::Hand)
-    } else if contains_possessive(lower, "on top of", "library") {
-        Some(Zone::Library)
-    } else if contains_possessive(lower, "into", "graveyard") {
-        Some(Zone::Graveyard)
-    } else {
-        None
+    fn possessive(i: &str) -> OracleResult<'_, ()> {
+        strip_possessive(i)
+            .map(|(_, rest)| (rest, ()))
+            .ok_or_else(|| oracle_err(i))
     }
+    nom_primitives::scan_at_word_boundaries(lower, |i: &str| {
+        alt((
+            value(Zone::Battlefield, tag("onto the battlefield")),
+            value(
+                Zone::Exile,
+                alt((
+                    tag("exile it"),
+                    tag("exile them"),
+                    tag("exile that card"),
+                    tag("exile the card"),
+                )),
+            ),
+            value(Zone::Hand, (tag("into "), possessive, tag("hand"))),
+            value(
+                Zone::Library,
+                (tag("on top of "), possessive, tag("library")),
+            ),
+            value(
+                Zone::Graveyard,
+                (tag("into "), possessive, tag("graveyard")),
+            ),
+        ))
+        .parse(i)
+    })
 }
 
 #[cfg(test)]
