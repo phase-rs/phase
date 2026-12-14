@@ -692,6 +692,35 @@ test.describe("desktop with the game log docked beside the board", () => {
   });
 });
 
+test.describe("desktop with a pile widget moved over the docked log", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("the log keeps its pointer hits from a board widget during a carry", async ({ page }) => {
+    await loadHand(page, 2);
+    const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(panel).toBeVisible();
+    const log = (await panel.boundingBox())!;
+    // A player can drag the pile widgets past the board's edge; nothing bounds their offset to it.
+    const piles = page.locator('[data-flex-zone="opponentPiles"]');
+    const at = (await piles.boundingBox())!;
+    await piles.evaluate((el, dx) => { (el as HTMLElement).style.translate = `${dx}px 0`; }, log.x + 8 - at.x);
+    const probe = { x: log.x + 30, y: at.y + at.height / 2 };
+    const logOwnsProbe = () => page.evaluate(({ x, y }) =>
+      document.querySelector('[role="region"][aria-label="Game log panel"]')!.contains(document.elementFromPoint(x, y)), probe);
+    expect(await logOwnsProbe()).toBe(true);
+
+    const card = (await shownHand(page))[2];
+    await restingBox(page, card);
+    const from = await pointOn(page, card);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 200, { steps: 8 });
+    await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+    expect(await logOwnsProbe()).toBe(true);
+    await page.mouse.up();
+  });
+});
+
 test.describe("desktop armed drag", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
