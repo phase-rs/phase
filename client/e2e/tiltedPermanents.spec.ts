@@ -1587,7 +1587,11 @@ for (const [seats, layout, width, height] of [[2, "focused", 1920, 1080], [2, "f
           let zoom = 1;
           for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
           const lead = ((own.top + own.bottom) / 2 - (at.top + at.bottom) / 2) * (arrow.dataset.attackArrow === "up" ? 1 : -1);
-          if (lead < 0.3 * card.offsetHeight * zoom) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${(card.offsetHeight * zoom).toFixed(0)}px card`);
+          // Upward ones start under the title bar, so they lead by less.
+          const up = arrow.dataset.attackArrow === "up";
+          const title = card.querySelector<HTMLElement>("span.truncate");
+          if (up && title && at.top < title.getBoundingClientRect().bottom - 0.5) strays.push(`up chevrons: ${(title.getBoundingClientRect().bottom - at.top).toFixed(1)}px over the card's name`);
+          if (lead < (up ? 0.1 : 0.3) * card.offsetHeight * zoom) strays.push(`${arrow.dataset.attackArrow} chevrons: ${lead.toFixed(1)}px from the middle of a ${(card.offsetHeight * zoom).toFixed(0)}px card`);
         }
         // A card that stepped never lands on any other card of its seat, in front of it or behind: painted boxes, turned corners included.
         const cards = Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).filter((card) => card.getBoundingClientRect().width > 0);
