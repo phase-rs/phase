@@ -40475,15 +40475,35 @@ fn inject_subject_target(effect: &mut Effect, subject: &SubjectPhraseAst, origin
         // the subject as the recipient and keep the original target intact.
         // This covers Khârn the Betrayer's damage replacement and any other
         // "opponent/player gains control of [target]" oracle text.
+        // CR 115.1 vs CR 115.10a: a DECLARED subject ("target opponent", whose
+        // `subject.target` is set) keeps its verbatim filter — it names a
+        // CR 115.1 target the announcement gate claims. An UNTARGETED subject
+        // ("an opponent", `subject.target` unset) with the
+        // typeless-propertyless opponent shape normalizes to bare
+        // `TargetFilter::Opponent`, the CR 115.10a population it denotes, so
+        // the gate does not mistake it for a declared target; every other
+        // untargeted shape passes through identity.
         Effect::GainControl { target }
             if !matches!(
                 subject_filter,
                 TargetFilter::Controller | TargetFilter::SelfRef
             ) =>
         {
+            let recipient = if subject.target.is_none()
+                && matches!(
+                    &subject_filter,
+                    TargetFilter::Typed(tf)
+                        if tf.type_filters.is_empty()
+                            && tf.properties.is_empty()
+                            && matches!(tf.controller, Some(ControllerRef::Opponent))
+                ) {
+                TargetFilter::Opponent
+            } else {
+                subject_filter
+            };
             *effect = Effect::GiveControl {
                 target: target.clone(),
-                recipient: subject_filter,
+                recipient,
             };
         }
         // Object-targeting effects: inject subject filter only when the sentinel

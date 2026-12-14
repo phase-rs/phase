@@ -998,33 +998,8 @@ fn reverend_mother_jessica_uses_attack_incarnation_after_blink() {
 // NOTE — why there is no `GiveControl` RUNTIME witness here.
 //
 // `GiveControl`'s count is pinned at parse level (`give_control_keeps_up_to_three`)
-// but cannot be pinned at runtime yet, and the reason is NOT this PR's defect: the
-// RECIPIENT slot is missing. `ability_needs_companion_target_player_slot` defers to
-// `effect_references_target_player`, which inspects only the effect's target FILTER
-// (`effect_bound_filter_matches`) and never `GiveControl`'s separate `recipient`
-// field. So "target player gains control of …" surfaces its creature slots but no
-// player slot, the recipient never resolves, and `gain_control::resolve_give`
-// installs no `ChangeController` effect at all.
-//
-// Measured, not assumed. Building the target slots for the same ability with and
-// without `multi_target` gives 3 creature slots vs 1 creature slot — and NO player
-// slot in either case. That proves two things: the missing recipient slot is
-// pre-existing rather than introduced here, and the count this PR restores does
-// reach real slot generation. A runtime witness fails identically with and without
-// the "nonattacking" clause, which rules out the target filter as the cause.
-//
-// (Separately: "nonattacking" parses to `Subtype("Attacking")` — no such creature
-// subtype exists, so Domineering Will has a second, independent filter gap on top
-// of the recipient one. Also out of scope here.)
-//
-// It is deliberately not fixed here. `GiveControl`'s `recipient` is not always a
-// chosen target — "an opponent gains control of that creature" and the
-// `ScopedPlayer` / `SpecificPlayer` recipients resolve at resolution time via
-// `unique_recipient_from_filter`. So teaching the companion-slot check to fire on
-// any `GiveControl` would manufacture a spurious player slot for that whole
-// non-targeted class, which is the same hazard the `Sacrifice`,
-// `Bounce { AtResolution }` and `UnattachAll` carve-outs in
-// `extract_target_filter_from_effect` exist to prevent. Doing it correctly means
-// discriminating a TARGETED recipient from a resolution-time one — a separate
-// design change, tracked as follow-up work rather than smuggled into a parser
-// count fix.
+// and the recipient announces as a player slot since #8057 — but a runtime
+// witness still fails on the second gap: "nonattacking" parses to
+// `Subtype("Attacking")`, and no such creature subtype exists, so Domineering
+// Will's object filter matches nothing. That filter gap is independent of the
+// recipient machinery and out of scope here.

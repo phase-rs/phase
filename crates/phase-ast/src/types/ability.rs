@@ -30303,6 +30303,7 @@ pub fn effect_stack_target_declaration_matching(
         || (effect_needs_parent_target_combat_relation_slot(effect)
             && predicate(&parent_target_combat_relation_slot_filter()))
         || become_copy_recipient_slot_filter(effect).is_some_and(predicate)
+        || give_control_recipient_slot_filter(effect).is_some_and(predicate)
         || (!effect_target_filter_references_chosen_player(effect)
             && extract_target_filter_from_effect(effect).is_some_and(predicate))
 }
@@ -30330,6 +30331,124 @@ pub fn become_copy_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilte
     match effect {
         Effect::BecomeCopy { recipient, .. } => recipient.announced_filter(),
         _ => None,
+    }
+}
+
+/// CR 115.1 + CR 601.2c: the `Effect::GiveControl` RECIPIENT filter that must be
+/// announced as its own target slot, or `None` when the recipient needs no
+/// announcement (an untargeted CR 115.10a population, a resolution-time choice,
+/// or an event-context anaphor).
+///
+/// **Single authority.** Every site that asks "does this recipient claim a slot"
+/// delegates here and never re-derives the shape: `collect_target_slots_inner`,
+/// `collect_target_slot_specs`, `assign_targets_recursive`,
+/// `assign_selected_slots_recursive`, `node_has_target_sink`,
+/// `minimum_targets_in_chain`, `node_slot_filters` (Arm 9),
+/// `validate_targets_in_chain_inner`, `give_control_recipient` (the resolver
+/// guard), `give_control_recipient_is_unbound` (the coverage gap predicate),
+/// and `effect_stack_target_declaration_matching` below.
+///
+/// The recipient is declared FIRST (before the object) because it is printed
+/// first in all 30 gate-reached wordings ("Target opponent gains control of
+/// target permanent you control"), and CR 601.2c declares targets in the order
+/// written.
+///
+/// Fires only for `Player` ("target player", the Donate class) and the
+/// typeless+propertyless `Typed{controller: Some(Opponent)}` ("target
+/// opponent", the Harmless Offering class). Bare `TargetFilter::Opponent`
+/// ("an opponent", Vislor/Khârn post-normalization) and every other shape —
+/// `ChoiceAssignment`, `ScopedPlayer`, `Triggering*`, `PlayerMatching`,
+/// `Neighbor`, `SpecificPlayer`, `ParentTarget*`, `DefendingPlayer` — resolve
+/// at resolution time and claim no slot.
+///
+/// Named neighbor, distinguished: `payer_is_declared_target` below shares the
+/// `Typed{typeless,propertyless,None|Opponent}` structural shape test, but
+/// there `Player` is anaphoric ("they pay") while here it is a declared
+/// target. Corpus surveys (re-run queries in the #8057 plan):
+/// `optional_targeting=true` on zero GiveControl nodes, and no
+/// untargeted-`Player` producer exists — so every gate-shaped node announces at
+/// Stack timing. The Vislor trap: untargeted "an opponent" parses to the same
+/// `Typed{Opponent}` shape as declared "target opponent" until the parser
+/// normalizes it to bare `Opponent`; the gate must never fire on the bare form.
+pub fn give_control_recipient_slot_filter(effect: &Effect) -> Option<&TargetFilter> {
+    match effect {
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Player,
+            ..
+        } => Some(recipient),
+        Effect::GiveControl {
+            recipient: recipient @ TargetFilter::Typed(tf),
+            ..
+        } if tf.type_filters.is_empty()
+            && tf.properties.is_empty()
+            && matches!(tf.controller, Some(ControllerRef::Opponent)) =>
+        {
+            Some(recipient)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod give_control_recipient_slot_authority_tests {
+    use super::*;
+
+    fn gate(recipient: TargetFilter) -> Option<TargetFilter> {
+        let effect = Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient,
+        };
+        give_control_recipient_slot_filter(&effect).cloned()
+    }
+
+    fn untyped(controller: Option<ControllerRef>) -> TargetFilter {
+        TargetFilter::Typed(TypedFilter {
+            type_filters: vec![],
+            controller,
+            properties: vec![],
+        })
+    }
+
+    /// CR 115.1: declared recipients claim a slot — the positive rows are the
+    /// reach-guards for the negative rows below.
+    #[test]
+    fn declared_recipients_claim_a_slot() {
+        assert_eq!(gate(TargetFilter::Player), Some(TargetFilter::Player));
+        let opponent = untyped(Some(ControllerRef::Opponent));
+        assert_eq!(gate(opponent.clone()), Some(opponent));
+    }
+
+    /// CR 115.10a + CR 608.2d: untargeted, chosen, scoped, event-context, and
+    /// anaphoric recipients claim no slot.
+    #[test]
+    fn untargeted_and_contextual_recipients_claim_no_slot() {
+        for recipient in [
+            TargetFilter::Opponent,
+            TargetFilter::ChoiceAssignment {
+                side: ChoiceAssignmentSide::PlayerForObject,
+            },
+            TargetFilter::ScopedPlayer,
+            TargetFilter::TriggeringPlayer,
+            TargetFilter::TriggeringSourceController,
+            TargetFilter::TriggeringSpellController,
+            // Risky Move node 2 (no bare `ChosenPlayer` filter exists).
+            untyped(Some(ControllerRef::ChosenPlayer { index: 0 })),
+            TargetFilter::PlayerMatching {
+                player: Box::new(PlayerFilter::Controller),
+            },
+            TargetFilter::Neighbor {
+                direction: SeatDirection::Right,
+            },
+            TargetFilter::SpecificPlayer { id: PlayerId(1) },
+            TargetFilter::ParentTargetController,
+            TargetFilter::ParentTarget,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            untyped(Some(ControllerRef::You)),
+        ] {
+            assert_eq!(gate(recipient.clone()), None, "no slot for {recipient:?}");
+        }
     }
 }
 

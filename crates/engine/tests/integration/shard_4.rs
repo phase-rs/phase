@@ -156,6 +156,7 @@ mod issue_7929_blowfly_infestation_commander_dies;
 mod issue_7930_zygon_infiltrator_retap;
 mod issue_7945_free_grant_face_down;
 mod issue_8056_reveal_visibility;
+mod issue_8057_iroh_tea_master_multiplayer_donate;
 mod issue_8077_heart_shaped_herb_return_target;
 mod issue_8079_past_in_flames_flashback;
 mod issue_8089_copy_effect_incarnation;

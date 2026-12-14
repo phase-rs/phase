@@ -8,10 +8,10 @@ use crate::types::ability::{
     effect_references_target_player, effect_stack_target_declaration_matching,
     effect_target_filter_references_chosen_player, effect_target_slot_filter,
     extract_target_filter_from_effect, fight_declared_slot_filters,
-    fight_subject_needs_target_slot, filter_references_target_opponent, is_any_target_filter,
-    mass_all_target_filter, move_counter_stack_target_filters,
-    one_sided_fight_source_supplies_quantity_creature, paired_subject_filters,
-    paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
+    fight_subject_needs_target_slot, filter_references_target_opponent,
+    give_control_recipient_slot_filter, is_any_target_filter, mass_all_target_filter,
+    move_counter_stack_target_filters, one_sided_fight_source_supplies_quantity_creature,
+    paired_subject_filters, paired_subject_slot_filters, parent_target_combat_relation_slot_filter,
     payer_is_declared_target, quantity_slot_filter_selects_players, relative_controller_kind,
     target_filter_binds_prior_target, AbilityCondition, AbilityDefinition, AbilityKind,
     AdditionalCost, AttachSelection, AttachmentReferent, ChosenTargetSlots, Comparator,
@@ -5259,6 +5259,10 @@ fn occurrence_binds_prior(
             .get(position)
             .is_some_and(target_filter_binds_prior_target),
         NodeSlotFilters::UniformRun(filter) => target_filter_binds_prior_target(filter),
+        NodeSlotFilters::LeadPlusRun { lead, run } => {
+            let filter = lead.get(position).unwrap_or(run);
+            target_filter_binds_prior_target(filter)
+        }
         NodeSlotFilters::None => false,
         NodeSlotFilters::NotDerivable => match &node.effect {
             Effect::Fight { subject, target } => fight_declared_slot_filters(subject, target)
@@ -5682,6 +5686,32 @@ fn validate_targets_in_chain_inner(
         // If a card ever needs both, the fix is to stop having the resolver
         // consume positionally from a flat list — not to re-add this tail.
         // (The unclaimed tail is `Dropped`.)
+        NodeValidation::Verdicts(verdicts)
+    } else if give_control_recipient_slot_filter(&validated.effect).is_some() {
+        // CR 608.2b: the announced recipient (position 0) and each object
+        // occurrence (positions 1+) are judged against their OWN filter — the
+        // recipient filter at 0, the object filter for the rest. Covers
+        // Iroh-shape (recipient+object) AND Humble-shape (recipient-only, whose
+        // terminal `None` arm would otherwise `PassThrough` an illegal
+        // recipient — the departed-opponent hole) AND Jon-shape runs.
+        // Gate-`None` nodes (Blim, Assault Suit) fall through to the generic
+        // arm exactly as today. The unclaimed tail is `Dropped` per the paired
+        // precedent — structurally safe: both assigners consume exactly the
+        // claimed slots.
+        let recipient_filter =
+            give_control_recipient_slot_filter(&validated.effect).expect("gate fired");
+        let object_filter = extract_target_filter_from_effect(&validated.effect);
+        let mut verdicts = vec![OccurrenceVerdict::Dropped; occurrence_count];
+        for (position, verdict) in verdicts.iter_mut().enumerate() {
+            let filter = if position == 0 {
+                Some(recipient_filter)
+            } else {
+                object_filter
+            };
+            *verdict = legal_or_dropped(filter.is_some_and(|filter| {
+                occurrence_is_legal(view, state, position, filter, &validated)
+            }));
+        }
         NodeValidation::Verdicts(verdicts)
     } else if let Some(role) = mana_multi_role(&validated.effect) {
         // CR 608.2b: THREE properties, all required.
@@ -7262,6 +7292,37 @@ fn collect_target_slots_inner(
                     TargetSelectionSlot {
                         legal_targets,
                         optional: ability.targeting_is_optional(),
+                        chooser: None,
+                        effect_kind: acc.current_effect_kind,
+                        effect_detail: acc.current_effect_detail,
+                    },
+                );
+            }
+        }
+        // CR 115.1 + CR 601.2c: a `GiveControl` whose RECIPIENT is itself a
+        // declared target ("Target opponent gains control of target permanent
+        // you control" — Harmless Offering; "Target player ..." — Donate)
+        // declares that recipient BEFORE the object, matching printed order.
+        // Surfaced here, ahead of the generic object slot below, so the two
+        // slots land in declaration order.
+        // The recipient is required UNCONDITIONALLY (`optional: false`): all
+        // gate-fired recipients are required (Jon min0/max1, Coveted
+        // min0/max-null, Domineering min0/max3 — the up-to lives in the object
+        // run, never the recipient), so the BecomeCopy
+        // `targeting_is_optional()` formula is NOT mirrored and an empty legal
+        // set is always an error.
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let legal_targets =
+                    legal_targets_for_ability_filter(state, ability, filter, acc.built());
+                if legal_targets.is_empty() {
+                    return Err(no_legal_target_slots());
+                }
+                acc.push(
+                    filter,
+                    TargetSelectionSlot {
+                        legal_targets,
+                        optional: false,
                         chooser: None,
                         effect_kind: acc.current_effect_kind,
                         effect_detail: acc.current_effect_detail,
@@ -9507,6 +9568,33 @@ fn collect_target_slot_specs(
                     filter: filter.clone(),
                     // CR 115.6: same skip authority as the slot builder's arm.
                     optional: ability.targeting_is_optional(),
+                    instance: id,
+                    group: ability.declares_chosen_group,
+                    path: Vec::new(),
+                });
+            }
+        }
+        // CR 115.1 + CR 601.2c: EXACT MIRROR of the `GiveControl` recipient slot
+        // in `collect_target_slots_inner` — same gate, same position ahead of
+        // the generic object slot below. NO assertion links spec order to
+        // slot order, so a divergence here fails silently as misaligned
+        // `TargetInstanceId`s.
+        //
+        // CR 115.3: the recipient gets its OWN `TargetInstanceId` because it is
+        // a SEPARATE instance of the word "target" ("Target opponent gains
+        // control of target permanent you control").
+        //
+        // CR 115.6: the recipient is required unconditionally — same skip
+        // authority as the slot builder's arm (`optional: false`, never the
+        // `targeting_is_optional()` formula).
+        if ability.target_choice_timing == TargetChoiceTiming::Stack {
+            if let Some(filter) = give_control_recipient_slot_filter(&ability.effect) {
+                let id = TargetInstanceId::Ordinary(*next_instance);
+                *next_instance += 1;
+                specs.push(TargetSlotSpec {
+                    shared_qualities: Vec::new(),
+                    filter: filter.clone(),
+                    optional: false,
                     instance: id,
                     group: ability.declares_chosen_group,
                     path: Vec::new(),
@@ -13133,6 +13221,27 @@ fn assign_targets_recursive(
             ));
         }
     }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot pushed by
+    // `collect_target_slots`, at the SAME position in this ladder — after the
+    // companion/quantity/combat-relation slots and immediately before the
+    // generic object consumption below. Position parity is what makes
+    // `targets[0]` the recipient and `targets[1..]` the objects.
+    // The recipient is required unconditionally: a missing target is always an
+    // error (no `targeting_is_optional` escape — a Jon 0-object announcement
+    // is `[Some(P2), None]`, and the `None` belongs to the object run's own
+    // min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        if let Some(target) = targets.get(*next_target) {
+            ability.push_chosen_target(target.clone());
+            *next_target += 1;
+        } else {
+            return Err(EngineError::InvalidAction(
+                "Missing required target".to_string(),
+            ));
+        }
+    }
     if ability.target_choice_timing == TargetChoiceTiming::Stack
         && extract_target_filter_from_effect(&ability.effect).is_some()
     {
@@ -13563,6 +13672,34 @@ fn assign_selected_slots_recursive(
         match selected_slot {
             Some(target) => ability.push_chosen_target(target.clone()),
             None if ability.targeting_is_optional() => {}
+            None => {
+                return Err(EngineError::InvalidAction(
+                    "Missing required target".to_string(),
+                ));
+            }
+        }
+        *next_slot += 1;
+    }
+    // CR 115.1 + CR 601.2c: Mirror the `GiveControl` recipient slot for the
+    // ONE-SLOT-AT-A-TIME `ChooseTarget` walk (the path every AI game and the
+    // scenario driver take), at the SAME position in this ladder as in
+    // `collect_target_slots_inner` — after the companion/quantity/combat-relation
+    // slots and immediately before the generic object consumption below.
+    // Position parity is what makes `targets[0]` the recipient and
+    // `targets[1..]` the objects. The recipient is required unconditionally:
+    // `None` is always an error (no `targeting_is_optional` escape — a Jon
+    // 0-object announcement is `[Some(P2), None]`, and the `None` belongs to
+    // the object run's own min-zero handling, not this slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        let Some(selected_slot) = selected_slots.get(*next_slot) else {
+            return Err(EngineError::InvalidAction(
+                "Missing target selection".to_string(),
+            ));
+        };
+        match selected_slot {
+            Some(target) => ability.push_chosen_target(target.clone()),
             None => {
                 return Err(EngineError::InvalidAction(
                     "Missing required target".to_string(),
@@ -14127,6 +14264,16 @@ fn node_has_target_sink(ability: &ResolvedAbility) -> bool {
         return true;
     }
 
+    // CR 115.1 + CR 601.2c: A `GiveControl` with an announced recipient consumes
+    // its recipient plus its object(s) into its own node, so it is a sink on
+    // the same footing as the `BecomeCopy` head above (covers Humble-shape
+    // multi-node chains, whose recipient is the node's only slot).
+    if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        return true;
+    }
+
     // CR 109.4 + CR 115.1: A node also acts as a target sink when its filter
     // references `ControllerRef::TargetPlayer` (DamageAll, PutCounterAll,
     // etc.) — `collect_target_slots` pushes a companion player slot for it,
@@ -14289,6 +14436,14 @@ fn chain_has_target_sink_after_deferred_effect(sub_ability: Option<&ResolvedAbil
 enum NodeSlotFilters {
     PerSlot(Vec<TargetFilter>),
     UniformRun(TargetFilter),
+    /// CR 115.3 + CR 115.7: a mixed lead+run node — the announced
+    /// `GiveControl` recipient lead (each position its own instance, `PerSlot`
+    /// semantics) followed by an object run sharing one run id (`UniformRun`
+    /// semantics). Jon Irenicus, Coveted Falcon, Domineering Will.
+    LeadPlusRun {
+        lead: Vec<TargetFilter>,
+        run: TargetFilter,
+    },
     None,
     NotDerivable,
 }
@@ -14367,6 +14522,17 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
         lead.push(parent_target_combat_relation_slot_filter());
     }
 
+    // CR 115.1 + CR 601.2c: the announced `GiveControl` recipient lead — the
+    // cast path's recipient slot, in the cast path's order (ahead of the
+    // generic object slot Arm 9 appends below). A non-multi node flows to
+    // `PerSlot` via Arm 9's `Some(f)`; a gate-fired multi node flows to
+    // `LeadPlusRun` via the producing sub-arm there.
+    if stack_timing {
+        if let Some(recipient) = give_control_recipient_slot_filter(&ability.effect) {
+            lead.push(recipient.clone());
+        }
+    }
+
     // Arm 8 — the `TargetChoiceTiming` guard: the cast path declares no
     // generic slot for a non-`Stack` node, so neither does this.
     if !stack_timing {
@@ -14381,6 +14547,24 @@ fn node_slot_filters(ability: &ResolvedAbility) -> NodeSlotFilters {
     match extract_target_filter_from_effect(&ability.effect) {
         Some(f) if ability.multi_target.is_some() && lead.is_empty() => {
             NodeSlotFilters::UniformRun(f.clone())
+        }
+        // CR 115.3 + CR 115.7: a gate-fired multi node (Jon, Coveted Falcon,
+        // Domineering Will) pairs its announced recipient lead with the object
+        // run — per-position `Filtered` pools, the lead with its own instance
+        // and the run sharing one. Fires ONLY when the lead is exactly the
+        // gate-fired recipient; every other multi+lead shape keeps today's
+        // `NotDerivable`. Premise: no `GiveControl` node carries an Arm-7 lead
+        // (`effect_target_slot_filter` has no `GiveControl` arm, and no corpus
+        // object-target prop matches `filter_prop_target_slot_filter`).
+        Some(f)
+            if ability.multi_target.is_some()
+                && lead.len() == 1
+                && give_control_recipient_slot_filter(&ability.effect) == Some(&lead[0]) =>
+        {
+            NodeSlotFilters::LeadPlusRun {
+                lead: std::mem::take(&mut lead),
+                run: f.clone(),
+            }
         }
         Some(_) if ability.multi_target.is_some() => NodeSlotFilters::NotDerivable,
         Some(f) => {
@@ -14623,6 +14807,25 @@ fn emit_node(
                 ));
             }
         }
+        NodeSlotFilters::LeadPlusRun { lead, run } if positions.len() >= lead.len() => {
+            let run_id = *next_run;
+            *next_run += 1;
+            for (index, &slot) in positions.iter().enumerate() {
+                if index < lead.len() {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(lead[index].clone()),
+                        None,
+                    ));
+                } else {
+                    bindings.push(binding(
+                        slot,
+                        SlotEnforcement::Filtered(run.clone()),
+                        Some(run_id),
+                    ));
+                }
+            }
+        }
         other => {
             // Diagnostic for the coverage boundary, not a correctness-critical
             // guard — deliberately NOT attached to `None`/`NotDerivable`, which
@@ -14632,6 +14835,15 @@ fn emit_node(
                     false,
                     "node_slot_filters PerSlot length {} disagrees with {} declared targets for {:?}",
                     filters.len(),
+                    positions.len(),
+                    node.effect,
+                );
+            }
+            if let NodeSlotFilters::LeadPlusRun { lead, .. } = &other {
+                debug_assert!(
+                    false,
+                    "node_slot_filters LeadPlusRun lead length {} exceeds {} declared targets for {:?}",
+                    lead.len(),
                     positions.len(),
                     node.effect,
                 );
@@ -15892,6 +16104,17 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
     } else {
         0
     };
+    // CR 115.1 + CR 601.2c: a `GiveControl` with an announced recipient
+    // reserves one required slot for it — gated on Stack timing plus the gate
+    // alone, NOT on `!targeting_is_optional()` (Jon reserves 1: the recipient
+    // is required while the objects are min-zero via the generic term).
+    let give_control_recipient = if ability.target_choice_timing == TargetChoiceTiming::Stack
+        && give_control_recipient_slot_filter(&ability.effect).is_some()
+    {
+        1
+    } else {
+        0
+    };
     let current = if matches!(
         &ability.effect,
         Effect::Attach { .. } | Effect::MoveCounters { .. }
@@ -15923,6 +16146,7 @@ fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usi
         + player_companion
         + target_creature_quantity_companion
         + parent_target_combat_relation_companion
+        + give_control_recipient
         + current;
 
     let rest = minimum_targets_below(state, ability);

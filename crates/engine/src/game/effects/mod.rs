@@ -15169,6 +15169,22 @@ fn resolver_performed_outcome(
             &ability.effect,
             effect_events,
         )),
+        // CR 118.12 + CR 613.1b: a handoff that installed nothing was not done.
+        // Delegates to the single event-keyed authority rather than
+        // re-deriving — `mandatory_parent_effect_performed`'s
+        // `Effect::GiveControl` arm is the one place that mapping lives (an
+        // installed control effect is the instruction performed, even for a
+        // recipient who already controls the object).
+        //
+        // DO NOT enroll `Effect::GiveControl` in
+        // `effect_manages_own_outcome_flag` as a segregation tidy-up:
+        // mandatory parents already suppress via
+        // `when_you_do_mandatory_parent_did_nothing`, and the join equals that
+        // seed on every mandatory input — only optional-accept outcomes change.
+        Effect::GiveControl { .. } => Some(mandatory_parent_effect_performed(
+            &ability.effect,
+            effect_events,
+        )),
         // CR 701.3b: an attach that attached nothing was not done.
         Effect::Attach { .. } => Some(mandatory_parent_effect_performed(
             &ability.effect,

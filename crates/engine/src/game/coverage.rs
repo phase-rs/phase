@@ -9102,21 +9102,25 @@ enum AbilityNodeGap<'a> {
     UnboundControlRecipient,
 }
 
-/// The coverage label for a GiveControl whose player recipient ("target player", "target
-/// opponent", "an opponent") is never announced or chosen: `resolve_give` binds it only when
-/// exactly one player qualifies, so it fails with two or more qualifying players (every game for
-/// "target player").
+/// The coverage label for a GiveControl whose player recipient ("an opponent") is
+/// never announced or chosen: `resolve_give` binds it only when exactly one
+/// player qualifies, so it fails with two or more qualifying players.
+/// Declared recipients ("target player", "target opponent") announce via slots
+/// and retired from this gap; the label key stays stable.
 pub const GIVE_CONTROL_UNBOUND_RECIPIENT_GAP: &str = "Effect:give_control_unbound_recipient";
 
-/// CR 601.2c / CR 608.2d: a "target player/opponent" or "an opponent" recipient that no target
-/// slot or choice binds, so `unique_recipient_from_filter` resolves it only when one player
-/// qualifies.
+/// CR 601.2c / CR 608.2d: a still-unbound GiveControl recipient — bare
+/// `TargetFilter::Opponent` ("an opponent"), or a declared-target shape the
+/// announcement gate does not fire on — that no target slot or choice binds,
+/// so `unique_recipient_from_filter` resolves it only when one player
+/// qualifies. Reuses the gate as the single authority.
 fn give_control_recipient_is_unbound(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::GiveControl { recipient, .. }
-            if matches!(recipient, TargetFilter::Player)
-                || crate::types::ability::payer_is_declared_target(recipient)
+            if matches!(recipient, TargetFilter::Opponent)
+                || (crate::types::ability::payer_is_declared_target(recipient)
+                    && crate::types::ability::give_control_recipient_slot_filter(effect).is_none())
     )
 }
 
@@ -31438,10 +31442,13 @@ mod unpublished_event_source_tests {
         assert_eq!(audit_semantic(&db).total_supported_audited, 2);
     }
 
-    /// CR 601.2c / CR 608.2d: a `TargetFilter::Player` or declared-target player
-    /// recipient of GiveControl is a coverage gap; a context recipient is not.
+    /// CR 601.2c / CR 608.2d: announced GiveControl recipients ("target player",
+    /// "target opponent") claim slots and retired from the unbound-recipient
+    /// gap; bare-`Opponent` ("an opponent") recipients are still gapped; a
+    /// context recipient is not.
     #[test]
     fn give_control_player_recipient_is_an_unbound_recipient_gap() {
+        // Retired: declared recipients announce via slots (no gap).
         for (name, type_line, types, oracle) in [
             (
                 "Donate",
@@ -31460,6 +31467,38 @@ mod unpublished_event_source_tests {
                 "Artifact Creature — Bird",
                 &["Artifact", "Creature"][..],
                 "Flying\nWhenever this creature attacks, gain control of target permanent you own but don't control.\nDisguise {1}{U}\nWhen this creature is turned face up, target opponent gains control of any number of target permanents you control. Draw a card for each one they gained control of this way.",
+            ),
+            (
+                "Witch Hunt",
+                "Enchantment",
+                &["Enchantment"][..],
+                "Players can't gain life.\nAt the beginning of your upkeep, this enchantment deals 4 damage to you.\nAt the beginning of your end step, target opponent chosen at random gains control of this enchantment.",
+            ),
+        ] {
+            let face = parsed_face(name, type_line, types, oracle);
+            assert!(
+                !card_face_gaps(&face)
+                    .iter()
+                    .any(|gap| gap == GIVE_CONTROL_UNBOUND_RECIPIENT_GAP),
+                "{name}: {:?}",
+                card_face_gaps(&face)
+            );
+        }
+
+        // Retained: untargeted "an opponent" normalizes to bare `Opponent`,
+        // which no slot binds (still gapped).
+        for (name, type_line, types, oracle) in [
+            (
+                "Vislor Turlough",
+                "Legendary Creature — Rogue",
+                &["Creature"][..],
+                "Deal with the Black Guardian \u{2014} When Vislor Turlough enters, you may have an opponent gain control of it. If you do, it's goaded for as long as they control it.\nAt the beginning of your end step, draw a card, then you lose life equal to the number of cards in your hand.\nDoctor's companion (You can have two commanders if the other is the Doctor.)",
+            ),
+            (
+                "Khârn the Betrayer",
+                "Legendary Creature — Astartes Berserker",
+                &["Creature"][..],
+                "Berzerker \u{2014} Khârn the Betrayer attacks or blocks each combat if able.\nSigil of Corruption \u{2014} When you lose control of Khârn the Betrayer, draw two cards.\nThe Betrayer \u{2014} If damage would be dealt to Khârn the Betrayer, prevent that damage and an opponent of your choice gains control of it.",
             ),
         ] {
             let face = parsed_face(name, type_line, types, oracle);

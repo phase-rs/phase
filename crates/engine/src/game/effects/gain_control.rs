@@ -1,7 +1,8 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
-    ChoiceAssignmentSide, ContinuousModification, Duration, Effect, EffectError, EffectKind,
-    ObjectPlayerAssignment, ResolvedAbility, TargetFilter, TargetRef,
+    give_control_recipient_slot_filter, ChoiceAssignmentSide, ContinuousModification, Duration,
+    Effect, EffectError, EffectKind, ObjectPlayerAssignment, ResolvedAbility, TargetFilter,
+    TargetRef,
 };
 use crate::types::events::{
     ControlChangeEvidence, ControlChangeInstructionCapture, ControlChangeObservation, GameEvent,
@@ -548,6 +549,19 @@ fn give_control_recipient<'a>(
         }
     }) {
         pid
+    } else if give_control_recipient_slot_filter(&ability.effect).is_some() {
+        // CR 608.2b: an announced recipient that did not survive validation is
+        // simply absent — never fall back to re-deriving one (ruling: Iroh
+        // #27). Every gate-shaped node announces at Stack timing, so
+        // no-player-in-targets implies pruned, never unannounced; all non-Stack
+        // GiveControl resolutions are gate-`None` (Risky Move's coin branch,
+        // Burning Cinder Fury, Khârn). The swallowed-error policy then skips
+        // the handoff while the chain continues (Jon-style unconditional
+        // follow-ups still run). Non-declared recipients keep the exact
+        // fallback below.
+        return Err(EffectError::MissingParam(
+            "GiveControl announced recipient illegal".to_string(),
+        ));
     } else {
         unique_recipient_from_filter(state, recipient, ability)?
     };
@@ -1278,7 +1292,10 @@ mod tests {
     /// CR 608.2d + CR 613.1b: When an untargeted "opponent gains control"
     /// effect has exactly one legal recipient, the resolver may derive that
     /// recipient from game state. This covers two-player Khârn continuations,
-    /// whose inherited target list carries only the damaged object.
+    /// whose inherited target list carries only the damaged object. The
+    /// recipient uses the post-c1 bare-`Opponent` untargeted encoding (a
+    /// declared `Typed{Opponent}` with no announced player fails closed in
+    /// the resolver guard instead).
     #[test]
     fn give_control_derives_single_opponent_recipient() {
         let mut state = GameState::new_two_player(42);
@@ -1299,9 +1316,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
                 target: TargetFilter::ParentTarget,
-                recipient: TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::Opponent),
-                ),
+                recipient: TargetFilter::Opponent,
             },
             vec![TargetRef::Object(target_id)],
             source,
@@ -1382,7 +1397,9 @@ mod tests {
     /// CR 608.2d: If several opponents are legal for an untargeted recipient
     /// choice, resolving by iteration order would make a choice the player never
     /// made. The resolver fails closed until a proper resolution-time choice is
-    /// available.
+    /// available. The recipient uses the post-c1 bare-`Opponent` untargeted
+    /// encoding (a declared `Typed{Opponent}` with no announced player fails
+    /// closed in the resolver guard instead, with its own message).
     #[test]
     fn give_control_rejects_ambiguous_opponent_recipient() {
         let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
@@ -1403,9 +1420,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::GiveControl {
                 target: TargetFilter::ParentTarget,
-                recipient: TargetFilter::Typed(
-                    TypedFilter::default().controller(ControllerRef::Opponent),
-                ),
+                recipient: TargetFilter::Opponent,
             },
             vec![TargetRef::Object(target_id)],
             source,
