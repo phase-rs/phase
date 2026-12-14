@@ -606,6 +606,37 @@ test("desktop: the chooser a flicked card opens takes pointer hits while the car
   expect(await hits.jsonValue()).toEqual({ sampledWhileCarried: true, blocked: false });
 });
 
+test("narrow: a stacked game log stays above the board while a card returns", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await loadHand(page, 2, ["forest", "forest", "forest", "forest", "forest"]);
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  const log = page.getByRole("region", { name: "Game log panel", exact: true });
+  await expect(log).toBeVisible();
+  const [, card] = await shownHand(page);
+  await restingBox(page, card);
+  const from = await pointOn(page, card);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x, from.y - 120, { steps: 6 });
+  await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+  // Where the fan overhangs the board's lower edge, the log owns the hit.
+  const covered = await page.evaluate(() => {
+    const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
+    const top = panel.getBoundingClientRect().top;
+    const overhang = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"))
+      .map((node) => node.getBoundingClientRect())
+      .filter((box) => box.bottom > top + 8);
+    return {
+      overhanging: overhang.length,
+      stolen: overhang.filter((box) => !panel.contains(document.elementFromPoint(box.x + box.width / 2, top + 6))).length,
+    };
+  });
+  expect(covered.overhanging).toBeGreaterThan(0);
+  expect(covered.stolen).toBe(0);
+  await page.mouse.up();
+});
+
 test("desktop: a zoom remounted in reduced motion leaves the fan card painted until it is opaque", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.setViewportSize({ width: 1440, height: 900 });
