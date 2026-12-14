@@ -4274,13 +4274,36 @@ pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize 
 }
 
 /// CR 509.1c + CR 805.10d: can `player` advance past a declined block tax
-/// without paying? The O1 fallback finds a tax-free declaration (or proves
-/// empty legal) and full validation confirms it end to end. Shared by the
-/// no-transaction reopen check and the staged-split decline intercept so the
-/// two can never disagree about strand vs. choice.
+/// without paying? The empty declaration checks first (no subset table),
+/// else the O1 fallback finds a tax-free declaration and full validation
+/// confirms it end to end. Shared by the no-transaction reopen check and
+/// the staged-split decline intercept so the two can never disagree about
+/// strand vs. choice.
 pub(crate) fn block_tax_decline_can_advance(state: &GameState, player: PlayerId) -> bool {
     if let Some(judged) = block_judgement_state(state) {
         return block_tax_decline_can_advance(&judged, player);
+    }
+    // F1 (round 9): the empty declaration checks before any subset table
+    // exists — but only when no requirements need scoring, since scoring
+    // them is what builds the table. A requirement-free decline on a wide
+    // board therefore costs O(attackers): a lone Avatar facing N attackers
+    // no longer materializes 2^N subsets to learn that declining is allowed.
+    let valid = get_valid_block_targets_for_player(state, player);
+    let pairs = legal_block_pairs(&valid);
+    if collect_block_declaration_requirements(state, player, &valid, &pairs).is_empty() {
+        return validate_blockers_for_player(state, player, &[]).is_ok();
+    }
+    // Requirements exist, so even empty legality needs the scored universe:
+    // gate the materialization with the same strictly-greater sum bound as
+    // the find path (F2) — past the cap there is no exhibited witness, so
+    // report strand and let the caller reopen/void (rollback preserved)
+    // instead of building the universe. A seat at exactly the cap still
+    // builds, and every pinned sum sits 40x+ below it.
+    if total_subset_entries(state, player).is_none_or(|total| total > MAX_COMPLETION_SUBSET_CHOICES)
+    {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_block_completion_search_exhaustion();
+        return false;
     }
     let (assignments, _) =
         BlockDeclarationConstraints::build(state, player).best_free_declaration(state);
