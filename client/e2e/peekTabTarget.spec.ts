@@ -641,7 +641,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
     database: { ...basicCards, wastes: fixtureCard("wastes"), [key]: card, "grizzly bears": fixtureCard("grizzly bears") },
     save: JSON.stringify({
       ...envelope.data.state,
-      // CR 611.2e: a mode that lasts until end of turn loads only from a save that records ability onsets.
+      // Boros Charm's `GenericEffect` nodes require a save that records ability onsets.
       ability_onset_record: "Recorded",
       ...gameStateFactory.withPlayers({ id: 0, hand: [301] }, 1)
         .withObjects(spell as never, ...(sources as never[]), bears)
