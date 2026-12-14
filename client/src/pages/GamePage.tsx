@@ -2035,8 +2035,9 @@ function GamePageContent({
                 target={{ kind: "widget", key: "opponentPiles" }}
                 flexZone="opponentPiles"
                 // Raised over the board, the widget takes taps only where it draws: the dock is narrower than
-                // the pile row above it, and the room beside it belongs to the battlefield.
-                className={`${opponentDockDrawn ? "pointer-events-none relative z-[31] *:pointer-events-auto " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
+                // the pile row above it, and the room beside it belongs to the battlefield. The board's reconnect
+                // gate (`--tap-through-events`) keeps what it draws switched off too.
+                className={`${opponentDockDrawn ? "pointer-events-none relative z-[31] *:pointer-events-[var(--tap-through-events,auto)] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
                 style={playerZoneRailStyle}
               >
                 {activeOpponentId != null ? (

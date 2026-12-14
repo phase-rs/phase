@@ -4050,6 +4050,46 @@ test.describe("opponent command dock over overflowing rows 1024x520", () => {
   });
 });
 
+// While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
+// and dock switch their own pointer input on, so the gate has to reach them there.
+const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];
+for (const { width, height, touch } of [{ width: 1920, height: 1080, touch: false }, { width: 1180, height: 820, touch: true }]) {
+  test.describe(`opponent command dock under the reconnect gate ${width}x${height}${touch ? " touch" : ""}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: touch });
+    test("the raised piles and dock take nothing while gated, and leave the room beside them alone", async ({ page }) => {
+      await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board" });
+      const card = page.locator('[data-command-dock="opponent"] [data-object-id]');
+      await expect(card).toBeVisible();
+      await page.waitForTimeout(1000);
+      /** For each thing the widget draws, whether a pointer at its centre lands on the widget; and whether
+       *  one beside the narrower dock does. */
+      const takers = () => page.evaluate(() => {
+        const widget = document.querySelector('[data-flex-zone="opponentPiles"]')!;
+        const dock = widget.querySelector('[data-command-dock="opponent"]')!;
+        const takes = (x: number, y: number) => widget.contains(document.elementFromPoint(x, y));
+        const centre = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          return takes(box.left + box.width / 2, box.top + box.height / 2);
+        };
+        const tile = dock.getBoundingClientRect();
+        return {
+          piles: Array.from(widget.firstElementChild!.children, centre),
+          dock: centre(dock.querySelector("[data-object-id]")!),
+          beside: takes(widget.getBoundingClientRect().left + 3, tile.top + tile.height / 2),
+        };
+      });
+      const open = await takers();
+      expect(open.piles.length, "the opponent's piles are drawn").toBeGreaterThanOrEqual(2);
+      expect(open).toEqual({ piles: open.piles.map(() => true), dock: true, beside: false });
+      const grid = page.locator("[data-board-grid]");
+      await grid.evaluate((element, classes) => element.classList.add(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual({ piles: open.piles.map(() => false), dock: false, beside: false });
+      await grid.evaluate((element, classes) => element.classList.remove(...classes), RECONNECT_GATE);
+      expect(await takers()).toEqual(open);
+    });
+  });
+}
+
 // Where the page has no room for the larger dock under the piles, it stays in the opponent's middle row
 // at its old size: a phone, a short window, and the split layout (whose panes draw their own).
 for (const { width, height } of [
