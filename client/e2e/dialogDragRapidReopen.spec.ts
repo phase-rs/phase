@@ -1,6 +1,5 @@
 /// <reference lib="dom" />
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import type { DraftPlayerView } from "../src/adapter/draft-adapter.ts";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 const POD_STATUS = "Pod Draft in Progress";
@@ -8,7 +7,9 @@ const endpoint = "wss://native-draft.example/ws";
 const draftCode = "NAT001";
 const playerToken = "native-draft-test-seat";
 const seatIndex = 1;
-const view: DraftPlayerView = {
+// Untyped, like nativeDraftFoil.spec.ts's own view literal: the e2e project
+// can't resolve draft-adapter.ts's types without the draft WASM module.
+const view = {
   status: "Drafting", kind: "Premier", launch_capability: "None", distribution: "PickAndPass",
   commanders_required: 0, current_pack_number: 1, pick_number: 1, pass_direction: "Left",
   current_pack: null, required_pick_count: 0, pick_selection_mode: "Direct", pool: [], draft_effects: [],
