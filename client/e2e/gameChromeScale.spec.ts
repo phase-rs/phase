@@ -428,6 +428,7 @@ const cardIdentities: Record<keyof typeof database, { cardId: number; color: str
   "faith's fetters": { cardId: 31, color: ["White"] },
   "tana, the bloodsower": { cardId: 32, color: ["Red", "Green"] },
   "tymna the weaver": { cardId: 33, color: ["White", "Black"] },
+  "atraxa, praetors' voice": { cardId: 34, color: ["Green", "White", "Blue", "Black"] },
 };
 
 function boardObject(
@@ -3820,13 +3821,15 @@ const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDispla
 
 // A ten-symbol cost is wider than a small commander card. Beside the seat strip it wraps on the card,
 // below the ribbon, and the name moves clear of it.
-for (const { cardSize, casts } of [
-  { cardSize: "small", casts: 0 }, { cardSize: "small", casts: 1 }, { cardSize: "medium", casts: 0 },
-] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${cardSize} cards, ${casts} casts`, async ({ page }) => {
-  await page.setViewportSize({ width: 1024, height: 520 });
+for (const { width, height, cardSize, casts } of [
+  { width: 1024, height: 520, cardSize: "small", casts: 0 }, { width: 1024, height: 520, cardSize: "small", casts: 1 },
+  { width: 1024, height: 1366, cardSize: "small", casts: 1 }, { width: 1024, height: 520, cardSize: "medium", casts: 0 },
+] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${width}x${height} ${cardSize} cards, ${casts} casts`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
   const state = boardState(6, false, "commanders");
   for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("progenitus", 160 + seat, seat, "Command", { is_commander: true });
-  // One earlier cast adds {2} of commander tax: an eleventh symbol and the tax badge.
+  // One earlier cast puts the tax badge on the card. The engine prices a cost for the priority holder
+  // only, so this opponent's row keeps the printed ten symbols; an eleventh fills the same three rows.
   if (casts) Object.assign(state, { commander_cast_count: Object.fromEntries([161, 162, 163, 164, 165].map((id) => [id, casts])) });
   await loadBoard(page, {
     seats: 6, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
@@ -3850,10 +3853,11 @@ for (const { cardSize, casts } of [
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
       underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
       overName: covered(name),
+      underTax: tax ? covered(tax) : 0,
       tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
     };
   }), { message: "every pip is on the card and readable" }).toEqual({
-    pips: casts ? 11 : 10, outside: 0, underRibbon: 0, overName: 0, tax: casts ? "clear" : "none",
+    pips: 10, outside: 0, underRibbon: 0, overName: 0, underTax: 0, tax: casts ? "clear" : "none",
   });
 });
 
