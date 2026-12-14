@@ -1,15 +1,21 @@
 //! CR 107.1: totals of power and/or toughness never overflow. i32 readers
 //! (thresholds, comparisons, P/T, crew and saddle totals) saturate at the i32
-//! limits. The life an effect makes a player lose (CR 119.3: Phthisis, Genesis
-//! of the Daleks) and the charge counters one Station activation places
-//! (CR 702.184a + CR 702.184c) receive the exact amount, up to u32::MAX. Every
+//! limits. These amounts receive a power/toughness total exactly, up to
+//! u32::MAX (0 if negative, CR 107.1b): the life an effect makes a player lose
+//! or gain (CR 119.3), the damage one damage instruction deals to its target
+//! (CR 120.1), the count of a resolving `PutCounter` shared by all its
+//! recipients (CR 122.1), the count of an enters-with-counters `PutCounter`
+//! (CR 614.1c), and the charge counters one Station activation places
+//! (CR 702.184a + CR 702.184c). A single damage event can carry more than
+//! i32::MAX (Furnace of Rath doubling a hit of 1,342,177,280), so its readers
+//! saturate too, except the combat-damage-to-a-player aggregate, which this PR
+//! does not change: "N or more damage" thresholds and "that much"/"that many"
+//! of a damage or prevention event read i32::MAX, and marked damage from a
+//! spell or ability and damage-dealt-this-turn totals stop at u32::MAX. Every
 //! test reaches its numbers with printed cards: Beacon of Immortality ("Double
-//! target player's life total. Shuffle Beacon of Immortality into its owner's
-//! library.") doubles a 20 life total 26 times to 1,342,177,280, and Serra
-//! Avatar ("Serra Avatar's power and toughness are each equal to your life
-//! total. …") is then 1,342,177,280/1,342,177,280, so its power plus its
-//! toughness, or the power of two of them, is 2,684,354,560 > i32::MAX. The
-//! Station test reaches past i32::MAX with Bristly Bill's doubling.
+//! target player's life total. …") doubles a 20 life total 26 times to
+//! 1,342,177,280, and Serra Avatar ("Serra Avatar's power and toughness are
+//! each equal to your life total. …") is then 1,342,177,280/1,342,177,280.
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
@@ -30,6 +36,7 @@ use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     CastPaymentMode, CounterCostChoice, CounterRemovalResponse, WaitingFor,
 };
@@ -40,8 +47,9 @@ use engine::types::interaction::{
     PreviewRequestId,
 };
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::statics::CrewAction;
 use engine::types::zones::Zone;
 
@@ -972,4 +980,451 @@ fn reunion_rechecks_a_total_past_i32() {
     for id in [first, second, reunion] {
         assert_eq!(zone(&runner, id), Zone::Graveyard);
     }
+}
+
+/// Towering Titan ({4}{G}{G}, Creature — Giant, 0/0), verbatim Oracle text.
+/// It is not in the committed fixture, so it is built from this text.
+const TOWERING_TITAN: &str = "This creature enters with X +1/+1 counters on it, where X is the total toughness of other creatures you control.\nSacrifice a creature with defender: All creatures gain trample until end of turn.";
+
+/// Towering Titan: "This creature enters with X +1/+1 counters on it, where X
+/// is the total toughness of other creatures you control. …" Two Serra Avatars
+/// at 1,342,177,280/1,342,177,280 make X 2,684,354,560.
+#[test]
+fn towering_titan_enters_with_the_exact_total_toughness() {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    let first = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let second = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let titan = scenario
+        .add_creature_to_hand_from_oracle(P0, "Towering Titan", 0, 0, TOWERING_TITAN)
+        .with_subtypes(vec!["Giant"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green, ManaCostShard::Green],
+            generic: 4,
+        })
+        .id();
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Green, 6);
+
+    runner.cast(titan).resolve();
+    mark_layers_full(runner.state_mut());
+    flush_layers(runner.state_mut());
+    assert_eq!(
+        zone(&runner, titan),
+        Zone::Battlefield,
+        "reach guard: Towering Titan resolves onto the battlefield"
+    );
+    assert_pt(&runner, first, HUGE_LIFE);
+    assert_pt(&runner, second, HUGE_LIFE);
+    // CR 614.1c + CR 107.1: 1,342,177,280 + 1,342,177,280 counters, exactly.
+    assert_eq!(
+        counter_count(&runner, titan, &CounterType::Plus1Plus1),
+        2_684_354_560
+    );
+    // CR 613.4c: the counters' P/T saturates at i32::MAX in layer 7c.
+    assert_pt(&runner, titan, i32::MAX);
+}
+
+/// One Fling at a Serra Avatar's power of 1,342,177,280, doubled by Furnace
+/// of Rath.
+const DOUBLED_HIT: u32 = 2_684_354_560;
+
+/// A main-phase game for P0 with Furnace of Rath ("If a source would deal
+/// damage to a permanent or player, it deals double that damage to that
+/// permanent or player instead.") on the battlefield, `avatars` Serra Avatars
+/// on the battlefield and `flings` Flings ("As an additional cost to cast this
+/// spell, sacrifice a creature.\nFling deals damage equal to the sacrificed
+/// creature's power to any target.") in hand, plus the Beacons that double
+/// P0's life. The caller adds its own cards, builds, calls `double_life` and
+/// adds {R}{R} per Fling.
+fn furnace_board(
+    avatars: usize,
+    flings: usize,
+) -> (GameScenario, Vec<ObjectId>, Vec<ObjectId>, Vec<ObjectId>) {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db());
+    let avatars = (0..avatars)
+        .map(|_| scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db()))
+        .collect();
+    let flings = (0..flings)
+        .map(|_| scenario.add_real_card(P0, "Fling", Zone::Hand, db()))
+        .collect();
+    (scenario, beacons, avatars, flings)
+}
+
+/// Pass priority until the stack is empty, answering a discard prompt with the
+/// prompted player's first card in hand. Stops at any other prompt.
+fn drain(runner: &mut GameRunner) {
+    for _ in 0..40 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::DiscardChoice { player, .. } => {
+                let card = *runner.state().players[player.0 as usize]
+                    .hand
+                    .front()
+                    .expect("the discarding player has a card in hand");
+                runner
+                    .act(GameAction::SelectCards { cards: vec![card] })
+                    .expect("discard the card");
+            }
+            WaitingFor::OrderTriggers { .. } => runner.advance_until_stack_empty(),
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                runner.advance_until_stack_empty();
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Cast Fling at `target`, sacrificing `avatar`, and resolve it together with
+/// the triggers it causes (Serra Avatar's own shuffle trigger included).
+/// Returns the events of the cast and its resolution. Stops at a prompt
+/// `drain` does not answer, such as a replacement-order choice.
+fn fling(
+    runner: &mut GameRunner,
+    fling: ObjectId,
+    avatar: ObjectId,
+    target: TargetRef,
+) -> Vec<GameEvent> {
+    let cast = runner.cast(fling);
+    let cast = match target {
+        TargetRef::Player(player) => cast.target_player(player),
+        TargetRef::Object(id) => cast.target_object(id),
+    };
+    let outcome = cast
+        .sacrifice_with(&[avatar])
+        .try_resolve()
+        .expect("Fling resolves");
+    let events = outcome.events().to_vec();
+    drain(runner);
+    events
+}
+
+fn hand_len(runner: &GameRunner, player: PlayerId) -> usize {
+    runner.state().players[player.0 as usize].hand.len()
+}
+
+fn life_lost(runner: &GameRunner, player: PlayerId) -> u32 {
+    runner.state().players[player.0 as usize].life_lost_this_turn
+}
+
+fn battlefield_named(runner: &GameRunner, controller: PlayerId, name: &str) -> Vec<ObjectId> {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            let object = &state.objects[id];
+            object.controller == controller && object.name == name
+        })
+        .collect()
+}
+
+/// Dragonborn Champion: "Trample\nWhenever a source you control deals 5 or
+/// more damage to a player, draw a card." Platinum Angel ("Flying\nYou can't
+/// lose the game and your opponents can't win the game.") keeps P1 in the
+/// game (CR 704.5a does not apply).
+#[test]
+fn dragonborn_champion_reads_a_doubled_hit_past_i32() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    scenario.add_real_card(P0, "Dragonborn Champion", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+    let hand_before = hand_len(&runner, P0);
+    let lost_before = life_lost(&runner, P1);
+
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P1));
+    // CR 120.1 + CR 614.1a: Fling deals 1,342,177,280, doubled.
+    assert_eq!(
+        life_lost(&runner, P1) - lost_before,
+        DOUBLED_HIT,
+        "reach guard: P1 is dealt the doubled hit"
+    );
+    // CR 603.2: 2,684,354,560 is 5 or more, so P0 draws a card in place of
+    // the Fling it cast.
+    assert_eq!(hand_len(&runner, P0), hand_before);
+}
+
+/// Pain Magnification: "Whenever an opponent is dealt 3 or more damage by a
+/// single source, that player discards a card."
+#[test]
+fn pain_magnification_reads_a_doubled_hit_past_i32() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    scenario.add_real_card(P0, "Pain Magnification", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Hand, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+    let lost_before = life_lost(&runner, P1);
+
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P1));
+    assert_eq!(
+        life_lost(&runner, P1) - lost_before,
+        DOUBLED_HIT,
+        "reach guard: P1 is dealt the doubled hit"
+    );
+    // CR 603.2 + CR 701.9a: 2,684,354,560 is 3 or more, so P1 discards.
+    assert_eq!(hand_len(&runner, P1), 0);
+    assert_eq!(zone(&runner, bears), Zone::Graveyard);
+}
+
+/// Night Dealings: "Whenever a source you control deals damage to another
+/// player, put that many theft counters on this enchantment. …"
+#[test]
+fn night_dealings_reads_a_doubled_hit_past_i32_as_that_many() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    let dealings = scenario.add_real_card(P0, "Night Dealings", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+    let lost_before = life_lost(&runner, P1);
+
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P1));
+    assert_eq!(
+        life_lost(&runner, P1) - lost_before,
+        DOUBLED_HIT,
+        "reach guard: P1 is dealt the doubled hit"
+    );
+    // CR 603.2 + CR 122.1: "that many" of a 2,684,354,560 damage event reads
+    // i32::MAX.
+    assert_eq!(
+        counter_count(
+            &runner,
+            dealings,
+            &CounterType::Generic("theft".to_string())
+        ),
+        2_147_483_647
+    );
+}
+
+/// Boarded Window: "Creatures attacking you get -1/-0.\nAt the beginning of
+/// each end step, if you were dealt 4 or more damage this turn, exile this
+/// artifact." Two doubled hits total 5,368,709,120, which the damage-this-turn
+/// total holds as u32::MAX.
+#[test]
+fn boarded_window_sums_two_doubled_hits_without_overflow() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(2, 2);
+    let window = scenario.add_real_card(P1, "Boarded Window", Zone::Battlefield, db());
+    scenario.add_real_card(P1, "Platinum Angel", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 4);
+
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P1));
+    assert_eq!(
+        life_lost(&runner, P1),
+        DOUBLED_HIT,
+        "reach guard: P1 is dealt the first doubled hit"
+    );
+    fling(&mut runner, flings[1], avatars[1], TargetRef::Player(P1));
+    assert_eq!(
+        zone(&runner, window),
+        Zone::Battlefield,
+        "reach guard: Boarded Window is on the battlefield before the end step"
+    );
+
+    // CR 603.4: P1 was dealt 4 or more damage this turn, so the intervening-if
+    // holds and Boarded Window exiles itself.
+    runner.advance_to_phase(Phase::End);
+    drain(&mut runner);
+    assert_eq!(zone(&runner, window), Zone::Exile);
+}
+
+/// Darksteel Myr: "Indestructible (Damage and effects that say \"destroy\"
+/// don't destroy this creature. If its toughness is 0 or less, it still
+/// dies.)" Two doubled hits mark 5,368,709,120 damage, held as u32::MAX.
+#[test]
+fn darksteel_myr_marks_two_doubled_hits_without_overflow() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(2, 2);
+    let myr = scenario.add_real_card(P1, "Darksteel Myr", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 4);
+
+    // CR 120.3e: each hit marks its damage on the Myr.
+    fling(&mut runner, flings[0], avatars[0], TargetRef::Object(myr));
+    assert_eq!(
+        runner.state().objects[&myr].damage_marked,
+        DOUBLED_HIT,
+        "reach guard: the first doubled hit is marked"
+    );
+    fling(&mut runner, flings[1], avatars[1], TargetRef::Object(myr));
+    assert_eq!(runner.state().objects[&myr].damage_marked, u32::MAX);
+    // CR 702.12b: indestructible ignores the lethal-damage check (CR 704.5g).
+    assert_eq!(zone(&runner, myr), Zone::Battlefield);
+}
+
+/// Innocent Bystander: "Whenever this creature is dealt 3 or more damage,
+/// investigate. (Create a Clue token. …)"
+#[test]
+fn innocent_bystander_reads_a_doubled_hit_past_i32() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    let bystander = scenario.add_real_card(P1, "Innocent Bystander", Zone::Battlefield, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Red, 2);
+
+    fling(
+        &mut runner,
+        flings[0],
+        avatars[0],
+        TargetRef::Object(bystander),
+    );
+    assert_ne!(zone(&runner, bystander), Zone::Battlefield);
+    assert!(
+        runner
+            .state()
+            .damage_dealt_this_turn
+            .iter()
+            .any(|record| record.target == TargetRef::Object(bystander)
+                && record.amount == DOUBLED_HIT),
+        "reach guard: Innocent Bystander is dealt the doubled hit"
+    );
+    // CR 120.4b + CR 701.16a: 2,684,354,560 dealt at once is 3 or more, so P1
+    // investigates.
+    assert_eq!(battlefield_named(&runner, P1, "Clue").len(), 1);
+}
+
+/// Answer the replacement-order prompt with `first_index`, then answer a
+/// CR 616.1f repeat, which offers only the remaining effect (never the Furnace
+/// again). Returns the events the answers produce. Modelled on
+/// `selfless_squire_furnace_protection_ordering.rs`.
+fn answer_then_drain(
+    runner: &mut GameRunner,
+    first_index: usize,
+    furnace: ObjectId,
+) -> Vec<GameEvent> {
+    let mut events = runner
+        .act(GameAction::ChooseReplacement { index: first_index })
+        .expect("the ordering choice is answerable")
+        .events;
+    if let WaitingFor::ReplacementChoice {
+        candidate_count,
+        candidates,
+        ..
+    } = runner.state().waiting_for.clone()
+    {
+        assert_eq!(
+            candidate_count, 1,
+            "a CR 616.1f repeat offers only the remaining effect, got {candidates:?}"
+        );
+        assert_ne!(
+            candidates[0].source_id, furnace,
+            "the Furnace never applies twice to the same event"
+        );
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index: 0 })
+                .expect("the remaining effect is answerable")
+                .events,
+        );
+    }
+    events
+}
+
+/// Selfless Squire: "Flash\nWhen this creature enters, prevent all damage that
+/// would be dealt to you this turn.\nWhenever damage that would be dealt to
+/// you is prevented, put that many +1/+1 counters on this creature." P0 flings
+/// an Avatar at itself and applies Furnace of Rath first, so the Squire's
+/// shield prevents the doubled hit.
+#[test]
+fn selfless_squire_reads_a_doubled_prevention_past_i32() {
+    let (mut scenario, beacons, avatars, flings) = furnace_board(1, 1);
+    let squire = scenario.add_real_card(P0, "Selfless Squire", Zone::Hand, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    let furnace = battlefield_named(&runner, P0, "Furnace of Rath")[0];
+
+    add_mana(&mut runner, ManaType::White, 4);
+    runner.cast(squire).resolve();
+    assert_eq!(
+        zone(&runner, squire),
+        Zone::Battlefield,
+        "reach guard: Selfless Squire resolves and its shield is set up"
+    );
+    add_mana(&mut runner, ManaType::Red, 2);
+
+    let mut events = fling(&mut runner, flings[0], avatars[0], TargetRef::Player(P0));
+    // CR 616.1: two effects modify the damage to P0, so P0 orders them.
+    let furnace_index = match &runner.state().waiting_for {
+        WaitingFor::ReplacementChoice {
+            player,
+            candidate_count,
+            candidates,
+            ..
+        } => {
+            assert_eq!(*player, P0, "reach guard: the affected player orders them");
+            assert_eq!(
+                *candidate_count, 2,
+                "reach guard: Furnace of Rath and the Squire's shield, got {candidates:?}"
+            );
+            candidates
+                .iter()
+                .position(|candidate| candidate.source_id == furnace)
+                .expect("reach guard: the Furnace doubling is offered")
+        }
+        other => panic!("expected the replacement-order prompt, got {other:?}"),
+    };
+    // CR 616.1f + CR 615.1: Furnace first doubles the hit, then the shield
+    // prevents all of it.
+    events.extend(answer_then_drain(&mut runner, furnace_index, furnace));
+    drain(&mut runner);
+
+    let prevented: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::DamagePrevented { target, amount, .. }
+                if *target == TargetRef::Player(P0) =>
+            {
+                Some(*amount)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        prevented,
+        vec![DOUBLED_HIT],
+        "reach guard: the shield prevents the doubled hit"
+    );
+    assert_eq!(runner.life(P0), HUGE_LIFE, "reach guard: P0 loses no life");
+    // CR 615.13 + CR 615.5: "that many" of a 2,684,354,560 prevention reads
+    // i32::MAX.
+    assert_eq!(
+        counter_count(&runner, squire, &CounterType::Plus1Plus1),
+        2_147_483_647
+    );
+}
+
+/// Oversimplify: "Exile all creatures. Each player creates a 0/0 green and
+/// blue Fractal creature token and puts a number of +1/+1 counters on it equal
+/// to the total power of creatures they controlled that were exiled this way."
+/// Its ruling: "Oversimplify counts the total power of the creatures as they
+/// last existed on the battlefield, not the power of those cards in exile."
+#[test]
+fn oversimplify_fractal_gets_the_exact_exiled_total() {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    let first = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let second = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let oversimplify = scenario.add_real_card(P0, "Oversimplify", Zone::Hand, db());
+    let mut runner = scenario.build();
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+    assert_pt(&runner, first, HUGE_LIFE);
+    assert_pt(&runner, second, HUGE_LIFE);
+    add_mana(&mut runner, ManaType::Green, 4);
+    add_mana(&mut runner, ManaType::Blue, 1);
+
+    runner.cast(oversimplify).resolve();
+    let fractals = battlefield_named(&runner, P0, "Fractal");
+    assert_eq!(fractals.len(), 1, "P0 creates one Fractal");
+    let counters = counter_count(&runner, fractals[0], &CounterType::Plus1Plus1);
+    assert!(
+        counters > 0,
+        "reach guard: the exiled Avatars' power reaches the count"
+    );
+    // CR 122.1 + CR 107.1: 1,342,177,280 + 1,342,177,280 counters, exactly.
+    assert_eq!(counters, 2_684_354_560);
 }

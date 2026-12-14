@@ -4573,6 +4573,24 @@ pub(crate) fn resolve_amount_with_targets(
     i64_to_u32_saturating(exact_quantity(expr, &leaf, &fallback))
 }
 
+/// CR 107.1 + CR 107.1b + CR 614.1c: a quantity read with an explicit
+/// context (an entering object's enters-with-counters count) as an amount.
+/// Same exact composition as `resolve_amount_with_targets`; saturates at
+/// u32::MAX, and a negative total is 0.
+pub(crate) fn resolve_amount_with_ctx(
+    state: &GameState,
+    expr: &QuantityExpr,
+    controller: PlayerId,
+    ctx: QuantityContext,
+) -> u32 {
+    let leaf = |qty: &QuantityRef| {
+        resolve_ref_exact(state, qty, controller, ctx.clone(), &[], None, None, None)
+    };
+    let fallback =
+        |inner: &QuantityExpr| resolve_quantity_with_ctx(state, inner, controller, ctx.clone());
+    i64_to_u32_saturating(exact_quantity(expr, &leaf, &fallback))
+}
+
 /// CR 603.7a + CR 608.2h: The amount "that many" / "that much"
 /// (`QuantityRef::EventContextAmount`) names in `ability`'s resolution, read
 /// exactly as `resolve_quantity_with_targets` reads it but without the 0 default:
@@ -8486,7 +8504,8 @@ fn aggregate_per_group<'a, K: Eq + std::hash::Hash>(
     let aggregated: Option<u32> = match aggregate {
         AggregateFunction::Max => greatest(totals.values().copied()),
         AggregateFunction::Min => least(totals.values().copied()),
-        AggregateFunction::Sum => Some(totals.values().copied().sum()),
+        // CR 120.1: a total past u32::MAX stops at u32::MAX instead of overflowing.
+        AggregateFunction::Sum => Some(totals.values().copied().fold(0, u32::saturating_add)),
     };
     aggregated.map(u32_to_i32_saturating).unwrap_or(0)
 }
@@ -8560,7 +8579,10 @@ fn resolve_damage_dealt_this_turn(
         // No grouping: every matching record is a single bucket, so `aggregate`
         // collapses to a sum (Max/Min/Sum over a one-element set all coincide
         // with the total sum).
-        None => u32_to_i32_saturating(matching.map(|record| record.amount).sum()),
+        // CR 120.1: a total past u32::MAX stops at u32::MAX instead of overflowing.
+        None => u32_to_i32_saturating(
+            matching.fold(0u32, |total, record| total.saturating_add(record.amount)),
+        ),
         // CR 120.9: per-source partitioning — "the most damage dealt by any
         // single source".
         Some(DamageGroupKey::SourceId) => {

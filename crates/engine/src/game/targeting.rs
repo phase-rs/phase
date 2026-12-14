@@ -4501,13 +4501,18 @@ pub fn extract_player_from_event(
 pub(crate) fn extract_amount_from_event(event: &crate::types::events::GameEvent) -> Option<i32> {
     use crate::types::events::GameEvent;
     match event {
-        GameEvent::DamageDealt { amount, .. } => Some(*amount as i32),
+        // CR 120.1: an amount past i32::MAX reads as i32::MAX.
+        GameEvent::DamageDealt { amount, .. } => {
+            Some(crate::game::arithmetic::u32_to_i32_saturating(*amount))
+        }
         // CR 615.5: Prevention effects' additional effects refer to the amount of
         // damage that was prevented. Exposing the prevented amount here lets
         // `EventContextAmount` resolve the "for each 1 damage prevented this way"
         // class (Phyrexian Hydra, Vigor, Stormwild Capridor, Hostility) when the
-        // post-replacement follow-up resolves.
-        GameEvent::DamagePrevented { amount, .. } => Some(*amount as i32),
+        // post-replacement follow-up resolves; past i32::MAX it reads as i32::MAX.
+        GameEvent::DamagePrevented { amount, .. } => {
+            Some(crate::game::arithmetic::u32_to_i32_saturating(*amount))
+        }
         GameEvent::LifeChanged { amount, .. } => Some(amount.abs()),
         GameEvent::CardsDrawn { count, .. } => Some(*count as i32),
         // CR 122.1 + CR 107.1: counter counts are `u32` with no rules maximum;
