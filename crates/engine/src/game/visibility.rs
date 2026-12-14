@@ -2187,6 +2187,20 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     filtered.liminal_entries.clear();
     filtered.pending_liminal_entry_resume = None;
 
+    // CR 708.5: even the X range and cost can identify a face-down card.
+    // Until commitment, everyone but the submitter still sees ordinary priority.
+    if let WaitingFor::PayAmountChoice { player, .. } = &state.waiting_for {
+        if state.waiting_for.is_turn_face_up_announcement()
+            && viewer
+                != Some(turn_control::authorized_submitter_for_player(
+                    state, *player,
+                ))
+        {
+            filtered.waiting_for = WaitingFor::Priority { player: *player };
+            filtered.allows_cancel_cast = false;
+        }
+    }
+
     let replacement_choice_authorized = matches!(
         &state.waiting_for,
         WaitingFor::ReplacementChoice { player, .. }
