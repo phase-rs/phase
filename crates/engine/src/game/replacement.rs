@@ -11869,6 +11869,25 @@ pub fn find_applicable_replacements(
     find_applicable_replacements_on_entry_board(state, event, registry, None)
 }
 
+/// CR 614.6 + CR 608.2f: a replacement definition with an execute body may
+/// leave an action choice or other post-replacement continuation standing.
+/// The simultaneous damage scheduler must admit the whole instruction before
+/// such a recipient-side action can pause one portion ahead of its siblings.
+/// Virtual candidates are conservative: without a definition, the pipeline
+/// remains the authority and the instruction is still safe to batch.
+pub(crate) fn damage_event_may_have_replacement_action(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> bool {
+    find_applicable_replacements(state, event, replacement_registry())
+        .into_iter()
+        .any(|rid| {
+            stored_replacement_definition(state, rid).is_none_or(|definition| {
+                definition.execute.is_some() || definition.runtime_execute.is_some()
+            })
+        })
+}
+
 fn find_applicable_replacements_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,

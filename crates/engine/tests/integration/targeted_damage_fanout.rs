@@ -19,6 +19,10 @@ use crate::support::shared_card_db;
 
 const IZZET_STATICASTER_ORACLE: &str =
     "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.";
+const HOMING_LIGHTNING_ORACLE: &str =
+    "Homing Lightning deals 4 damage to target creature and each other creature with the same name as that creature.";
+const DRALNU_ORACLE: &str =
+    "If damage would be dealt to Dralnu, sacrifice that many permanents instead.\n{T}: Target instant or sorcery card in your graveyard gains flashback until end of turn. The flashback cost is equal to its mana cost. (You may cast that card from your graveyard for its flashback cost. Then exile it.)";
 const AWE_STRIKE_ORACLE: &str =
     "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
 const REFLECT_DAMAGE_ORACLE: &str =
@@ -386,4 +390,88 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
+}
+
+/// CR 101.4 + CR 608.2f + CR 614.6: Homing Lightning's two same-name
+/// recipients are one damage instruction even when Dralnu replaces each hit
+/// with a controller choice. The active player chooses first, then the next
+/// player in turn order; neither Dralnu is dealt damage.
+#[test]
+fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_dralnu = scenario
+        .add_creature_from_oracle(P0, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p1_dralnu = scenario
+        .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p0_lands: Vec<_> = (0..5)
+        .map(|_| scenario.add_basic_land(P0, engine::types::mana::ManaColor::Red))
+        .collect();
+    let p1_lands: Vec<_> = (0..5)
+        .map(|_| scenario.add_basic_land(P1, engine::types::mana::ManaColor::Blue))
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(4));
+
+    let mut runner = scenario.build();
+    runner.cast(spell).target_object(p1_dralnu).resolve();
+
+    let WaitingFor::EffectZoneChoice {
+        player,
+        count,
+        min_count,
+        up_to,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Homing Lightning must pause for the active player's Dralnu replacement choice first, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*count, 4);
+    assert_eq!(*min_count, 0);
+    assert!(!*up_to);
+    runner
+        .act(GameAction::SelectCards {
+            cards: p0_lands[..4].to_vec(),
+        })
+        .expect("P0 must choose four permanents before P1's replacement choice");
+
+    let WaitingFor::EffectZoneChoice {
+        player,
+        count,
+        min_count,
+        up_to,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Homing Lightning must then pause for P1's Dralnu replacement choice, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(*count, 4);
+    assert_eq!(*min_count, 0);
+    assert!(!*up_to);
+    runner
+        .act(GameAction::SelectCards {
+            cards: p1_lands[..4].to_vec(),
+        })
+        .expect("P1 must choose four permanents after P0's replacement choice");
+    runner.advance_until_stack_empty();
+
+    for id in p0_lands[..4].iter().chain(p1_lands[..4].iter()) {
+        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+    }
+    assert_eq!(runner.state().objects[&p0_dralnu].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&p1_dralnu].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&p0_dralnu].damage_marked, 0);
+    assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
 }

@@ -5052,12 +5052,6 @@ pub(super) fn prepare_joined_damage_run(
         return None;
     }
     let source = single_damage_source(state, ability, named_damage_dealer(&ability.effect)?)?;
-    if !source.has_lifelink
-        && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
-        && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
-    {
-        return None;
-    }
 
     let mut tail_anchor: Option<Box<ResolvedAbility>> = None;
     let mut portions = Vec::new();
@@ -5128,6 +5122,21 @@ pub(super) fn prepare_joined_damage_run(
     let source_incarnation = source.source_incarnation?;
     let mut first_portions = collect_joined_damage_portions(state, ability, source.clone())?;
     first_portions.append(&mut portions);
+    let recipient_replacement_action = first_portions.iter().any(|(ctx, target, amount)| {
+        let DamageGateOutcome::Proposed(event) =
+            pre_replacement_damage_gate(state, ctx, target, *amount, false)
+        else {
+            return false;
+        };
+        replacement::damage_event_may_have_replacement_action(state, &event)
+    });
+    if !source.has_lifelink
+        && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
+        && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
+        && !recipient_replacement_action
+    {
+        return None;
+    }
     Some(JoinedDamageRun {
         tail_anchor,
         portions: first_portions,
