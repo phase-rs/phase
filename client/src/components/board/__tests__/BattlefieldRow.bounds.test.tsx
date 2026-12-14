@@ -324,10 +324,11 @@ describe("stack reference face", () => {
 
 describe("BattlefieldRow beside the rail", () => {
   // At this box two lines of 37px cards fit; the one-line small size must still hold the row's gap.
-  it("sizes a single line of small cards to fit with the gaps it is drawn with", () => {
+  it.each([["uniform", false, 126, 86], ["with a melded creature", true, 126, 100]])("sizes a single line of small cards to fit with the gaps it is drawn with: %s", (_, meld, width, height) => {
     vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
     size(568, 320);
-    const built = [creature("Grizzly Bears", 101), creature("Elvish Mystic", 102, 1, 1), creature("Hill Giant", 103, 3, 3)]
+    const first = meld ? creature("Brisela, Voice of Nightmares", 101, 9, 10).melded([104, 105]) : creature("Grizzly Bears", 101);
+    const built = [first, creature("Elvish Mystic", 102, 1, 1), creature("Hill Giant", 103, 3, 3)]
       .map((object) => object.build());
     const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
     useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
@@ -336,11 +337,18 @@ describe("BattlefieldRow beside the rail", () => {
     const { container } = render(<div data-rail-padded=""><div><BattlefieldRow groups={groups} rowType="creatures" /></div></div>);
     const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
     const observer = observers.find((candidate) => candidate.targets.has(row.parentElement!))!;
-    act(() => observer.deliver(row.parentElement!, 126, 86));
+    act(() => observer.deliver(row.parentElement!, width, height));
+    // With the melded card counted no size between the floor and a target holds one line: the row
+    // keeps the 44px floor and scrolls.
+    if (meld) {
+      expect(row.hasAttribute("data-rail-targets")).toBe(false);
+      expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBeGreaterThanOrEqual(44);
+      return;
+    }
     expect(row.hasAttribute("data-rail-targets")).toBe(true);
     const face = parseFloat(row.style.getPropertyValue("--art-crop-w"));
     const gap = parseFloat(row.style.columnGap);
-    expect(3 * face + 2 * gap).toBeLessThanOrEqual(126);
+    expect(3 * face + 2 * gap).toBeLessThanOrEqual(width);
     // And each card still has a target to itself.
     expect(face + gap).toBeGreaterThanOrEqual(44);
   });

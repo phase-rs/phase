@@ -1,7 +1,7 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Locator } from "@playwright/test";
 
 interface SavedCard {
   id: number;
@@ -34,7 +34,7 @@ const database = Object.fromEntries(cards.map((card) => [card.name.toLowerCase()
 const CREATURE_NAMES = ["Serra Angel", "Llanowar Elves", "Savannah Lions", "Mother of Runes", "Birds of Paradise"];
 for (const name of CREATURE_NAMES) database[name.toLowerCase()] = { ...database["grizzly bears"], name };
 
-function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false) {
+function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, piles = false, bearPile = false, melded = false) {
   let id = 1;
   const objects: SavedCard[] = [];
   const add = (card: SavedCard, owner: number, zone: string) => {
@@ -49,6 +49,8 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
     for (const name of CREATURE_NAMES.slice(0, creatures - 1)) add({ ...bears, name, base_name: name } as SavedCard, seat, "Battlefield");
     // Two more Grizzly Bears, so the first creature is a pile of three.
     if (bearPile) { add(bears, seat, "Battlefield"); add(bears, seat, "Battlefield"); }
+    // One oversized face in the row: a melded creature is drawn 1.4 times a card's size.
+    if (melded) add({ ...bears, name: "Brisela, Voice of Nightmares", base_name: "Brisela, Voice of Nightmares", merge_kind: "Meld", merged_components: [] } as SavedCard, seat, "Battlefield");
     add(forest, seat, "Battlefield");
     add(needle, seat, "Battlefield");
     // Piles like a mid-game board: eight lands and four copies of the artifact.
@@ -80,7 +82,7 @@ function boardState(seats: number, oneRow = false, crowded = 0, creatures = 1, p
 }
 
 async function loadBoard(page: Page, seats: number, display: "full_card" | "art_crop",
-  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false } = {}) {
+  { oneRow = false, railScale = 1, crowded = 0, creatures = 1, collapseSupport = "auto", supportLeft = false, piles = false, bearPile = false, melded = false } = {}) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -103,7 +105,7 @@ async function loadBoard(page: Page, seats: number, display: "full_card" | "art_
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile)));
+  await page.getByRole("textbox").fill(JSON.stringify(boardState(seats, oneRow, crowded, creatures, piles, bearPile, melded)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -434,16 +436,20 @@ for (const [width, height] of [[568, 320], [640, 360], [667, 375]] as const) {
     // Premise: the seat is zoomed, and the plate has been moved.
     await expect.poll(() => page.evaluate(() => Number(document.querySelector<HTMLElement>("[data-rail-yield]")!.parentElement!.style.zoom || 1))).toBeLessThan(1);
     await expect.poll(() => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!.style.getPropertyValue("--rail-shift"))).not.toBe("");
-    // Once settled, all at once: clear of the cards and the hand, and nothing it draws off the screen.
-    await expect.poll(async () => ({ cards: (await geometry(page)).plateOverlaps, ...await page.evaluate(() => {
+    // Once settled, read in one go: clear of the cards and the hand, and nothing it draws off the screen.
+    await expect.poll(() => page.evaluate(() => {
       const anchor = document.querySelector<HTMLElement>("[data-rail-yield] [data-player-hud-anchor]")!;
       const drawn = Array.from(anchor.querySelectorAll(":is(button, [data-hud-plate])"), (part) => part.getBoundingClientRect()).filter((box) => box.width);
-      const cards = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
+      const on = (surfaces: string) => {
+        const under = Array.from(document.querySelectorAll(surfaces), (surface) => surface.getBoundingClientRect());
+        return drawn.filter((box) => under.some((card) => box.left < card.right - 0.5 && box.right > card.left + 0.5 && box.top < card.bottom - 0.5 && box.bottom > card.top + 0.5)).length;
+      };
       return {
         offScreen: drawn.filter((box) => box.left < 0 || box.top < 0 || box.right > innerWidth || box.bottom > innerHeight).length,
-        onHand: drawn.filter((box) => cards.some((card) => box.left < card.right && box.right > card.left && box.top < card.bottom && box.bottom > card.top)).length,
+        onCards: on("[data-testid='player-area-0'] [data-permanent-card], [data-command-dock='player'] [data-object-id]"),
+        onHand: on("[data-hand-card]"),
       };
-    }) })).toEqual({ cards: [], offScreen: 0, onHand: 0 });
+    })).toEqual({ offScreen: 0, onCards: 0, onHand: 0 });
   });
 }
 
@@ -674,8 +680,34 @@ test("a pile's expand badge is cleared when the rail covers only the badge", asy
   await expect(page.locator("[data-testid='player-area-0'] [data-flex-zone='lands-col'] button[aria-label^='Collapse']")).toBeVisible();
 });
 
+/** A touch at each offset from each card's centre reaches that card and no other. */
+async function expectOwnTaps(page: Page, cards: Locator, offsets: [number, number][]) {
+  // Once the cards have finished sliding.
+  await page.waitForTimeout(1500);
+  await page.evaluate(() => {
+    const hit: string[] = [];
+    (window as unknown as { hit: string[] }).hit = hit;
+    // Read where each tap lands and stop it there, so no tap opens anything over the next card.
+    for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) window.addEventListener(type, (event) => {
+      if (type === "pointerdown") hit.push((event.target as Element).closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard ?? "none");
+      event.stopImmediatePropagation();
+    }, true);
+  });
+  for (let index = 0; index < await cards.count(); index++) {
+    await cards.nth(index).scrollIntoViewIfNeeded();
+    const id = await cards.nth(index).getAttribute("data-permanent-card");
+    const box = (await cards.nth(index).boundingBox())!;
+    for (const [dx, dy] of offsets) {
+      await page.evaluate(() => (window as unknown as { hit: string[] }).hit.splice(0));
+      await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
+      expect(await page.evaluate(() => (window as unknown as { hit: string[] }).hit[0]), `card ${index} ${dx},${dy}`).toBe(id);
+    }
+  }
+}
+
 test("an open creature pile beside the rail keeps a finger's room for each card", async ({ browser }) => {
-  const context = await browser.newContext({ hasTouch: true, viewport: { width: 568, height: 320 } });
+  // Without the open pile ruling the small size out, this width draws its faces 42px apart.
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 516, height: 320 } });
   const page = await context.newPage();
   // Five cards: they would fit one line 44px apart, but the open pile's own cards stay 4px apart.
   await loadBoard(page, 2, "art_crop", { creatures: 3, bearPile: true });
@@ -683,27 +715,19 @@ test("an open creature pile beside the rail keeps a finger's room for each card"
   await row.locator("button[aria-label^='Expand']").click({ timeout: 30_000 });
   const cards = row.locator("[data-permanent-card]");
   await expect(cards).toHaveCount(5);
-  // Premise: the row is wide enough for the small size, four targets and a face.
-  expect(await row.evaluate((r) => r.clientWidth)).toBeGreaterThan(4 * 44 + 32);
-  await page.waitForTimeout(1500);
-  await page.evaluate(() => {
-    const hit: string[] = [];
-    (window as unknown as { hit: string[] }).hit = hit;
-    for (const type of ["touchstart", "touchend", "pointerdown", "pointerup", "click"]) window.addEventListener(type, (event) => {
-      if (type === "pointerdown") hit.push((event.target as Element).closest<HTMLElement>("[data-permanent-card]")?.dataset.permanentCard ?? "none");
-      event.stopImmediatePropagation();
-    }, true);
-  });
-  for (let index = 0; index < 5; index++) {
-    await cards.nth(index).scrollIntoViewIfNeeded();
-    const id = await cards.nth(index).getAttribute("data-permanent-card");
-    const box = (await cards.nth(index).boundingBox())!;
-    // The pile's collapse and regroup buttons hold the top corners, as on a row of any size.
-    for (const [dx, dy] of [[-18, 18], [18, 18], [0, 0]] as const) {
-      await page.evaluate(() => { (window as unknown as { hit: string[] }).hit.length = 0; });
-      await page.touchscreen.tap(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy);
-      expect(await page.evaluate(() => (window as unknown as { hit: string[] }).hit[0]), `card ${index} ${dx},${dy}`).toBe(id);
-    }
-  }
+  // The pile's collapse and regroup buttons hold the top corners, as on a row of any size. Just past
+  // 20px out is where two 44px targets 42px apart would meet.
+  await expectOwnTaps(page, cards, [[-21, 18], [21, 18], [0, 0]]);
+  await context.close();
+});
+
+test("a melded creature's extra width is counted in the one-line size beside the rail", async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, viewport: { width: 568, height: 320 } });
+  const page = await context.newPage();
+  await loadBoard(page, 2, "art_crop", { creatures: 5, melded: true });
+  const cards = page.locator("[data-rail-padded] [data-battlefield-row='creatures'] [data-permanent-card]");
+  await expect(cards).toHaveCount(6, { timeout: 30_000 });
+  // The top corners: at this size the player plate has nowhere free and lies over a lower corner of the second line.
+  await expectOwnTaps(page, cards, [[-16, -18], [16, -18]]);
   await context.close();
 });

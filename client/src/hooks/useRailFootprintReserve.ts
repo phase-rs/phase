@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
+import { choosePlateSpot } from "./railPlateSpot.ts";
 
 /** What the action rail draws over the board. */
 const RAIL_PARTS =
@@ -6,10 +7,6 @@ const RAIL_PARTS =
   ".corner-action-panel, [data-combat-phase-indicator]";
 /** Clear board kept between a card and the rail. */
 const RAIL_GAP_PX = 8;
-/** Clear board kept between the plate and a card beside it. */
-const PLATE_GAP_PX = 2;
-/** The most the plate shrinks to fit a gap between cards. */
-const PLATE_MIN_SCALE = 0.9;
 /** Long enough for a card that is sliding into place to arrive. */
 const SETTLE_MS = 450;
 
@@ -189,42 +186,17 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const zoom = area.offsetWidth ? area.getBoundingClientRect().width / area.offsetWidth : 1;
       // The move must not carry it onto a hand card: those are obstacles to the gap search too.
       const hand = Array.from(document.querySelectorAll("[data-hand-card]"), (card) => card.getBoundingClientRect());
-      const onHand = drawn().some((part) => hand.some((card) =>
-        card.left < part.right && card.right > part.left && card.top < part.bottom && card.bottom > part.top));
-      if (under().length === 0 && !onHand) return;
-      if (fitBetween(plate, shift, zoom, drawn(), [...cards, ...hand])) return;
-      if (under().length === 0 || fitBetween(plate, shift, zoom, drawn(), cards)) return;
+      const spot = choosePlateSpot(drawn(), cards, hand, area.getBoundingClientRect().left);
+      if (spot) {
+        if (spot.left !== 0) plate.style.setProperty("--rail-shift", `${shift + spot.left / zoom}px`);
+        if (spot.up !== 0) plate.style.setProperty("--rail-drop", `${-spot.up / zoom}px`);
+        if (spot.scale < 1) plate.style.scale = String(spot.scale);
+        return;
+      }
       // Never off the screen, nor down over the hand.
       const floor = Math.min(window.innerHeight, ...hand.map((card) => card.top));
       const drop = Math.min(Math.max(0, ...under()), floor - Math.max(0, ...drawn().map((rect) => rect.bottom)));
       if (drop > 0) plate.style.setProperty("--rail-drop", `${drop / zoom}px`);
-    };
-
-    // Where the moved plate still lies on a card, it goes into the nearest gap between the cards at
-    // its level that holds it, shrinking a little if it must. False where there is no such gap.
-    const fitBetween = (plate: HTMLElement, shift: number, zoom: number, parts: DOMRect[], cards: DOMRect[]): boolean => {
-      const left = Math.min(...parts.map((part) => part.left));
-      const width = Math.max(...parts.map((part) => part.right)) - left;
-      const centre = left + width / 2;
-      const level = cards
-        .filter((card) => parts.some((part) => card.top < part.bottom && card.bottom > part.top))
-        .sort((a, b) => a.left - b.left);
-      const gaps: { from: number; to: number }[] = [];
-      let from = area.getBoundingClientRect().left;
-      // Only gaps with a card on their right: past the last card is the rail.
-      for (const card of level) {
-        if ((card.left - from - 2 * PLATE_GAP_PX) / width >= PLATE_MIN_SCALE) gaps.push({ from, to: card.left });
-        from = Math.max(from, card.right);
-      }
-      const places = gaps.map((gap) => {
-        const scale = Math.min(1, (gap.to - gap.from - 2 * PLATE_GAP_PX) / width);
-        const half = (width * scale) / 2 + PLATE_GAP_PX;
-        return { scale, move: centre - Math.min(Math.max(centre, gap.from + half), gap.to - half) };
-      }).sort((a, b) => Math.abs(a.move) - Math.abs(b.move));
-      if (places.length === 0) return false;
-      plate.style.setProperty("--rail-shift", `${shift + places[0].move / zoom}px`);
-      if (places[0].scale < 1) plate.style.scale = String(places[0].scale);
-      return true;
     };
 
     // A card arriving or leaving need not resize its row, nor a column the layout editor realigns

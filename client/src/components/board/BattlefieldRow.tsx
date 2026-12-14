@@ -477,9 +477,10 @@ export function BattlefieldRow({
         if (railLine && bestH < MINI_CARD_H) {
           // Cards sit a target apart, or the row's gap apart where that is wider: the line must hold both.
           const room = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx;
+          // The pitch is set by the smallest face; an oversized card (a melded one) adds its own width.
           const spaced = Math.min(
-            (room - (n - 1) * TOUCH_PX) / (activeAr + 2 * tappedSlots * overhang.inline),
-            (room - (n - 1) * gap) / (n * activeAr + 2 * tappedSlots * overhang.inline),
+            (room - (n - 1) * TOUCH_PX) / ((totalVisibleSlotWidth - (n - 1)) * activeAr + 2 * tappedSlots * overhang.inline),
+            (room - (n - 1) * gap) / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline),
           );
           if (spaced >= RAIL_CARD_H) {
             bestH = Math.min(bestH, spaced);
