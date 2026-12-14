@@ -251,7 +251,7 @@
       },
       "undo": {
         "title": "Undo",
-        "body": "Undo the last local action that did not reveal hidden information."
+        "body": "Step back your last reversible action, one at a time. Undo stops once priority passes, the step changes, a spell or ability goes on the stack, or hidden information is revealed."
       },
       "cancel": {
         "title": "Cancel",

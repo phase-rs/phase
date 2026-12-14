@@ -695,7 +695,7 @@ describe("SandboxLifeCorrection", () => {
     // The undo's restore is how the shortcut is seen to run.
     const undo = vi.mocked(harness.adapter.restoreState);
     const context = mockLocalPosition(harness.initialState);
-    const history = [{ state: harness.initialState, scope: context.scope!, logSeq: 0 }];
+    const history = [{ state: harness.initialState, scope: context.scope!, undoWindow: 0, logSeq: 0 }];
     act(() => useGameStore.setState({ stateHistory: history, localPosition: context }));
     const user = userEvent.setup();
     render(

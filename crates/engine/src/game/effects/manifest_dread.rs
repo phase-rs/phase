@@ -42,10 +42,10 @@ pub fn resolve(
         .take(count)
         .copied()
         .collect::<Vec<_>>();
-    state.remember_card_identities(
-        crate::game::turn_control::decision_audience_for_player(state, player),
-        &cards,
-    );
+    // CR 701.20e: The look is private to the player (and their controller).
+    // Record it through the one authority so it journals the private look
+    // (closing the Undo window) and remembers identities for the peek window.
+    state.record_private_look(player, &cards);
 
     if count == 1 {
         // Only one card — must manifest it (no choice needed)

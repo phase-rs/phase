@@ -33,6 +33,7 @@ import type {
   TakebackReply,
   TakebackVote,
   UndoOutcome,
+  LocalRewind,
   ViewerSnapshot,
   ViewerTransitionSnapshot,
 } from "./types";
@@ -714,8 +715,8 @@ export class EngineWorkerClient {
     return this.request({ type: "mutateLocal", request, viewerId }, undefined, "notify", undefined, posted);
   }
 
-  async undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome> {
-    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson, scope });
+  async undoToCheckpoint(stateJson: string, scope: string, rewind: LocalRewind): Promise<UndoOutcome> {
+    return this.request<UndoOutcome>({ type: "undoToCheckpoint", stateJson, scope, rewind });
   }
 
   async resumeRestoredGameState(viewerId: number): Promise<RestoredWorkerResult> {

@@ -39,10 +39,12 @@ import init, {
   import_game_state,
 
   capture_local_checkpoint,
+  is_local_undo_step,
   eligible_local_checkpoints,
   local_game_position,
   restore_game_state,
   undo_to_checkpoint,
+  restore_turn_checkpoint,
   resume_restored_game_state,
   resume_multiplayer_host_state,
   load_card_database,
@@ -95,6 +97,7 @@ import {
   type LocalGamePosition,
   type LocalRecoveryIntent,
   type LocalResumePreferences,
+  type LocalRewind,
   type LocalSnapshotPair,
   type RestoredStackAutomationPresentation,
   type GameRestoreSource,
@@ -208,7 +211,7 @@ type EngineRequest =
   | { type: "captureLocalCheckpoint"; id: number; expectedPosition?: string }
   | { type: "resumeLocalGame"; id: number; viewerId: number; stateJson: string | null; checkpoints: string[]; recovery?: LocalRecoveryIntent; preferences?: LocalResumePreferences }
   | { type: "mutateLocal"; id: number; request: LocalMutationRequest; viewerId: number }
-  | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string }
+  | { type: "undoToCheckpoint"; id: number; stateJson: string; scope: string; rewind: LocalRewind }
   | { type: "resumeRestoredGameState"; id: number; viewerId: number }
   | { type: "resumeMultiplayerHostState"; id: number; viewerId: number; stateJson: string }
   | { type: "exportState"; id: number }
@@ -910,6 +913,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         result(msg.id, runLocalMutationInline(msg.request, {
           position: () => local_game_position() as LocalGamePosition | null,
           capture: (position) => capture_local_checkpoint(position) as LocalCaptureWire,
+          undoStep: is_local_undo_step,
           snapshot: (position) => readLocalSnapshot(msg.viewerId, position),
           action: submit_action,
           interaction: submit_interaction_js,
@@ -922,7 +926,8 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "undoToCheckpoint": {
-        result(msg.id, undo_to_checkpoint(msg.stateJson, msg.scope));
+        const rewind = msg.rewind === "turnStart" ? restore_turn_checkpoint : undo_to_checkpoint;
+        result(msg.id, rewind(msg.stateJson, msg.scope));
         break;
       }
 

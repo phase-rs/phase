@@ -78,6 +78,10 @@ pub fn resolve(
         .copied()
         .collect::<Vec<_>>();
 
+    // CR 701.25a + CR 701.20e: surveilling looks at the cards, shown only to
+    // the surveilling player.
+    state.record_private_look(surveil_player, &cards);
+
     state.waiting_for = WaitingFor::SurveilChoice {
         player: surveil_player,
         cards,

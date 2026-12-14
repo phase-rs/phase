@@ -1341,6 +1341,12 @@ pub fn turn_face_up(
         zone: Some(Zone::Battlefield),
     });
 
+    // CR 702.37e / CR 702.168d / CR 701.40b / CR 701.58b: Turning a face-down
+    // permanent face up shows it to all players. Record a transient disclosure
+    // for local Undo without installing a persistent reveal marker that would
+    // leak the card's identity if it later returns to a hidden hand (CR 402.3).
+    state.record_face_down_disclosure(object_id);
+
     Ok(())
 }
 

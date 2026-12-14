@@ -302,10 +302,8 @@ pub fn resolve(
         });
     } else {
         // CR 701.20e + CR 109.5: "Look at" privately shows the hand to the printed controller (the chooser) — inside a player-scope fan-out `controller` is the iterating player.
-        state.remember_card_identities(
-            crate::game::turn_control::decision_audience_for_player(state, chooser),
-            &hand,
-        );
+        // Record through the one authority so it journals the private look (closing the Undo window) and remembers identities for the peek window.
+        state.record_private_look(chooser, &hand);
         state.private_look_ids = hand.clone();
         state.private_look_player = Some(chooser);
     }

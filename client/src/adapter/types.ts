@@ -5580,6 +5580,9 @@ export interface PendingPlayerScopeUnlessPunishmentView {
 export interface TrustedGameStateEnvelope {
   state: GameState;
   precast_shortcut_runtime?: unknown;
+  /** The engine's Undo window the bytes were captured in, omitted while 0. Only
+   *  the engine reads it; the client takes the window from the capture's context. */
+  undo_window?: number;
 }
 
 /** A legacy raw save or the trusted envelope emitted by the engine worker. */
@@ -5594,11 +5597,23 @@ export interface LocalGamePosition {
   resumable: boolean;
   gameNumber: number;
   turnNumber: number;
+  /**
+   * The engine's Undo window (`GameState::undo_window`). Every action that
+   * crosses an irreversible boundary (a pass, a new step, a spell or ability
+   * committed to the stack, hidden information revealed) closes it, so a
+   * checkpoint is an Undo step only while its window is still this one.
+   */
+  undoWindow: number;
 }
 
 export interface LocalCheckpoint {
   state: PersistedGameState;
   scope: string;
+}
+
+/** A trusted pre-action checkpoint and the Undo window it was captured in. */
+export interface LocalUndoCheckpoint extends LocalCheckpoint {
+  undoWindow: number;
 }
 
 export type LocalCapture<T> =
@@ -5663,7 +5678,7 @@ export type LocalMutationReceipt<S, C> =
   };
 
 export type LocalMutationWire = LocalMutationReceipt<LocalSnapshotPair, LocalCaptureWire>;
-export type LocalMutationResult = LocalMutationReceipt<EngineSnapshot, LocalCheckpoint>;
+export type LocalMutationResult = LocalMutationReceipt<EngineSnapshot, LocalUndoCheckpoint>;
 
 export interface LocalMutationAdmission {
   admit: LocalInstallAdmission;
@@ -5675,6 +5690,8 @@ export interface LocalMutationAdmission {
 interface LocalMutationEngine {
   position(): LocalGamePosition | null;
   capture(position: string): LocalCaptureWire;
+  /** The engine's `is_undo_step`: whether the checkpoint taken before `action` is kept. */
+  undoStep(action: GameAction): boolean;
   snapshot(position: LocalGamePosition): LocalSnapshotPair;
   action(actor: PlayerId, action: GameAction): unknown;
   interaction(actor: PlayerId, submission: InteractionSubmission): unknown;
@@ -5712,12 +5729,14 @@ export function runLocalMutationInline(
   }
 
   let checkpoint: LocalCaptureWire | undefined;
-  if (request.captureBefore && before.scope) {
+  // The engine decides which actions are Undo steps; a prompt answer always is.
+  const command = request.command;
+  const undoStep = command.kind !== "action" || engine.undoStep(command.action);
+  if (request.captureBefore && undoStep && before.scope) {
     try {
       const capture = engine.capture(before.position);
       if (capture.kind === "captured" && capture.context.position === before.position
-        && capture.context.scope === before.scope
-        && persistedGameStateView(JSON.parse(capture.json) as PersistedGameState).stack.length === 0) {
+        && capture.context.scope === before.scope) {
         checkpoint = capture;
       }
     } catch (error) {
@@ -5725,7 +5744,6 @@ export function runLocalMutationInline(
     }
   }
 
-  const command = request.command;
   let outcome: LocalMutationOutcome;
   switch (command.kind) {
     case "action":
@@ -6762,10 +6780,15 @@ export type AiProposalSubmission =
 
 /**
  * What an undo did to the engine's game. The engine will not rewind a game that
- * has ended (CR 104.1). It reads the game it would replace in the same
- * operation that replaces it, and a refusal changes nothing.
+ * has ended (CR 104.1), nor step back across an irreversible action
+ * (`windowClosed`: the checkpoint's Undo window is no longer the game's). It
+ * reads the game it would replace in the same operation that replaces it, and
+ * a refusal changes nothing.
  */
-export type UndoOutcome = { status: "restored" } | { status: "gameEnded" };
+export type UndoOutcome = { status: "restored" } | { status: "gameEnded" } | { status: "windowClosed" };
+
+/** Which local rewind puts a checkpoint back (the engine's `LocalRewind`). */
+export type LocalRewind = "step" | "turnStart";
 
 export interface EngineAdapter {
   initialize(): Promise<void>;
@@ -6902,7 +6925,13 @@ export interface EngineAdapter {
     request: LocalMutationRequest,
     admission: LocalMutationAdmission,
   ): Promise<LocalMutationResult>;
-  undoToCheckpoint?(checkpoint: LocalCheckpoint): Promise<UndoOutcome>;
+  /**
+   * Put `checkpoint` back over the installed game. A `"step"` (Undo, the
+   * default) is admitted only within the game's live Undo window; a
+   * `"turnStart"` (the debug panel's turn restore) may cross closed windows of
+   * the same game. Neither rewinds a game that has ended.
+   */
+  undoToCheckpoint?(checkpoint: LocalCheckpoint, rewind?: LocalRewind): Promise<UndoOutcome>;
   /** Trusted local persistence snapshot, when this adapter owns the engine. */
   exportPersistenceState?(): Promise<string>;
   dispose(): void;

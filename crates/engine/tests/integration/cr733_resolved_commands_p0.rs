@@ -62,6 +62,30 @@ fn authority_matrix() -> Value {
             "classification": "out_of_reachable_closure",
             "reason": "Serde-skipped presentation counter written only by the action boundary (advance_priority_window), the concession departure, takeback, the between-games carry and the payment-recovery shadow hydration; no ability-cost, mana-ability or replacement-resolution writer."
         }));
+    // The local Undo's window postdates the snapshot too. It is closed only by the action
+    // boundary (`undo_window::close_window_if_crossed`) once an action has settled, carried by the
+    // between-games rebuild, the payment-recovery shadow hydration and the trusted checkpoint
+    // envelope: product bookkeeping, not a rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "undo_window",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped local Undo bookkeeping written only by the settled action boundary (undo_window::close_window_if_crossed), the between-games carry, the payment-recovery shadow hydration and the trusted checkpoint envelope; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
+    // The priority-pass witness postdates the snapshot too. It is advanced only by the pass
+    // handler (`priority::handle_priority_pass_with_limit`) and carried by the payment-recovery
+    // shadow hydration: runtime bookkeeping read by `undo_window::crossed_boundary`, not a
+    // rules-resolution effect.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "priority_passes_recorded",
+            "classification": "out_of_reachable_closure",
+            "reason": "Serde-skipped pass witness advanced only by the priority pass handler (game::priority) and carried by the payment-recovery shadow hydration; read by undo_window::crossed_boundary at the settled action boundary; no ability-cost, mana-ability or replacement-resolution writer."
+        }));
     matrix["fields"]
         .as_array_mut()
         .expect("CR733 authority matrix must contain a fields array")

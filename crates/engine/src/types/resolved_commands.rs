@@ -1018,6 +1018,29 @@ pub struct ResolvedInformationCommand {
     pub cause: RulesExecutionNodeRef,
 }
 
+/// A private "look at" disclosure (CR 701.20e) — library cards shown to one
+/// player without publishing to the table. Used for scry, surveil, dig, search,
+/// and library-top arrangement looks. This creates an Undo boundary without
+/// exposing card identities to opponents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedPrivateLookCommand {
+    pub player: PlayerId,
+    pub card_ids: Vec<ObjectId>,
+    pub cause: RulesExecutionNodeRef,
+}
+
+/// A transient public disclosure of a face-down object (CR 702.37e, CR 702.168d,
+/// CR 701.40b, CR 701.58b, CR 702.106c turn-up; CR 708.9 departure) — shown to
+/// all players as an event without installing a persistent reveal marker in
+/// `public_revealed_cards`. This closes local Undo without keeping the object
+/// visible if it enters or later returns to a hidden hand (CR 402.3), and
+/// without barring CR 733.1 cast reversal (which guards library acts only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedFaceDownDisclosureCommand {
+    pub object_id: ObjectId,
+    pub cause: RulesExecutionNodeRef,
+}
+
 /// One exact constrained-trigger ledger fact.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ResolvedTriggerLedgerEdit {
@@ -1763,6 +1786,8 @@ pub enum ResolvedRulesCommand {
     PlayerLeave(ResolvedPlayerLeaveCommand),
     TokenCreation(Box<ResolvedTokenCreationCommand>),
     Information(ResolvedInformationCommand),
+    PrivateLook(ResolvedPrivateLookCommand),
+    FaceDownDisclosure(ResolvedFaceDownDisclosureCommand),
     LedgerEdit(ResolvedLedgerEditCommand),
     LibraryShuffle(ResolvedLibraryShuffleCommand),
     ZoneChange(Box<ResolvedZoneChangeCommand>),
@@ -1800,6 +1825,12 @@ impl ResolvedRulesCommand {
             // CR 701.20a: `remember_public_reveals` reads the controller reveals since the action's
             // start at the action boundary, after a shortcut's repetitions have committed.
             Self::Information(_) => JournalRetention::Turn,
+            // CR 701.20e: private look disclosures create Undo boundaries and are read
+            // by the boundary scan at action boundaries.
+            Self::PrivateLook(_) => JournalRetention::Turn,
+            // CR 708.9 / CR 702.37e / CR 702.168d / CR 701.40b / CR 701.58b / CR 702.106c:
+            // transient face-down public disclosures close local Undo at the action boundary.
+            Self::FaceDownDisclosure(_) => JournalRetention::Turn,
             // CR 601.2i: a stack-entry finalize's load check names its earlier spell-cast edit.
             Self::LedgerEdit(_) => JournalRetention::Turn,
             // CR 509.1a: `migrate_restored_entering_block_history` reads this turn's blocks.
@@ -3003,6 +3034,27 @@ impl ResolvedRulesJournal {
         self.append_command(command.cause, ResolvedRulesCommand::Information(command))
     }
 
+    /// Records one private "look at" disclosure (CR 701.20e) under its causal node.
+    /// This creates an Undo boundary without publishing card identities to opponents.
+    pub fn record_private_look(
+        &mut self,
+        command: ResolvedPrivateLookCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(command.cause, ResolvedRulesCommand::PrivateLook(command))
+    }
+
+    /// Records one transient face-down public disclosure (CR 708.9 / turn-face-up)
+    /// under its causal node, without installing a persistent reveal lease.
+    pub fn record_face_down_disclosure(
+        &mut self,
+        command: ResolvedFaceDownDisclosureCommand,
+    ) -> Result<ResolvedCommandOrdinal, ResolvedRulesJournalError> {
+        self.append_command(
+            command.cause,
+            ResolvedRulesCommand::FaceDownDisclosure(command),
+        )
+    }
+
     /// Records one exact semantic ledger mutation under its causal node.
     pub fn record_ledger_edit(
         &mut self,
@@ -3518,7 +3570,9 @@ impl ResolvedRulesJournal {
                 | ResolvedRulesCommand::StackPush(_)
                 | ResolvedRulesCommand::StackEntryFinalize(_)
                 | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-                | ResolvedRulesCommand::StackRemoval(_) => {}
+                | ResolvedRulesCommand::StackRemoval(_)
+                | ResolvedRulesCommand::PrivateLook(_)
+                | ResolvedRulesCommand::FaceDownDisclosure(_) => {}
             }
         }
         for node in &self.nodes {
@@ -4169,6 +4223,14 @@ impl ResolvedRulesJournal {
                 if entry.node != command.cause {
                     return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
                         "stack pop command has an unrelated cause".to_string(),
+                    ));
+                }
+            }
+            ResolvedRulesCommand::PrivateLook(_) => {}
+            ResolvedRulesCommand::FaceDownDisclosure(command) => {
+                if entry.node != command.cause {
+                    return Err(ResolvedRulesJournalError::InvalidSerializedAuthority(
+                        "face-down disclosure command has an unrelated cause".to_string(),
                     ));
                 }
             }

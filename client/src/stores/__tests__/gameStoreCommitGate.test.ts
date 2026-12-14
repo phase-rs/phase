@@ -150,7 +150,7 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     const accepted = useGameStore.getState().commitEngineSnapshot(stale, {
       events,
       logEntries: [logEntry("stale-but-real")],
-      undoCheckpoint: { state: checkpoint, scope: stale.localPosition!.scope! },
+      undoCheckpoint: { state: checkpoint, scope: stale.localPosition!.scope!, undoWindow: 0 },
     });
 
     const store = useGameStore.getState();
@@ -163,7 +163,7 @@ describe("gameStore commitEngineSnapshot — revision gate", () => {
     // A checkpoint is a PRE-action state — valid whichever pair wins. Dropping it
     // would silently lose an undo step. Its log position is where this
     // commit's own entries begin.
-    expect(store.stateHistory).toEqual([{ state: checkpoint, scope: stale.localPosition!.scope!, logSeq: 0 }]);
+    expect(store.stateHistory).toEqual([{ state: checkpoint, scope: stale.localPosition!.scope!, undoWindow: 0, logSeq: 0 }]);
     // …but the pair itself is still the newer one.
     expect(store.waitingFor).toEqual(OPTIONAL_EFFECT_CHOICE);
   });
@@ -201,7 +201,7 @@ describe("local match checkpoint admission", () => {
   it("retires both rings before admitting the finishing action's pre-action history", () => {
     useGameStore.getState().reset();
     const before = snapshotOf(PRIORITY, []);
-    const old = { state: { state: before.state }, scope: before.localPosition!.scope! };
+    const old = { state: { state: before.state }, scope: before.localPosition!.scope!, undoWindow: 0 };
     useGameStore.getState().commitEngineSnapshot(before);
     useGameStore.setState({
       stateHistory: [{ ...old, logSeq: 0 }],
@@ -230,19 +230,19 @@ describe("local match checkpoint admission", () => {
     current.localPosition = mockLocalPosition(current.state);
     const live = { state: { state: current.state }, scope: current.localPosition.scope! };
     useGameStore.getState().commitEngineSnapshot(current, {
-      undoCheckpoint: live,
+      undoCheckpoint: { ...live, undoWindow: 0 },
       turnCheckpoint: { kind: "captured", context: current.localPosition, state: live.state },
     });
 
     expect(useGameStore.getState().commitEngineSnapshot(old, {
-      undoCheckpoint: { state: old.state, scope: old.localPosition!.scope! },
+      undoCheckpoint: { state: old.state, scope: old.localPosition!.scope!, undoWindow: 0 },
       turnCheckpoint: { kind: "captured", context: old.localPosition!, state: old.state },
       logEntries: [logEntry("late game-one log")],
     })).toBe(false);
 
     const store = useGameStore.getState();
     expect(store.gameState).toBe(current.state);
-    expect(store.stateHistory).toEqual([{ ...live, logSeq: 0 }]);
+    expect(store.stateHistory).toEqual([{ ...live, undoWindow: 0, logSeq: 0 }]);
     expect(store.turnCheckpoints).toEqual([live]);
     expect(store.logHistory).toHaveLength(1);
   });

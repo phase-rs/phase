@@ -210,6 +210,9 @@ pub(crate) fn handle_priority_pass_with_limit(
     // long game — it only tracks consecutiveness, and every all-passed event
     // resets it via `clear_priority_passes`.
     state.priority_pass_count = state.priority_pass_count.saturating_add(1);
+    // CR 117.3d: every pass is witnessed, including the one that completes a
+    // round and clears the records above (`undo_window::crossed_boundary`).
+    state.priority_passes_recorded = state.priority_passes_recorded.wrapping_add(1);
 
     // CR 805.5b: all teams pass in succession exactly when every living player
     // has passed. For individual-turn formats this is the plain APNAP set, so

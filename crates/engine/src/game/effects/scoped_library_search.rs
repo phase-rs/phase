@@ -642,13 +642,7 @@ fn prepare_scoped_group(
             super::record_player_action_this_turn(state, player, PlayerActionKind::SearchedLibrary);
         }
         if let Some(search) = prepared.active_search {
-            let looked_at = search
-                .looked_at()
-                .iter()
-                .map(|(_, _, identity)| identity.object_id)
-                .collect::<Vec<_>>();
-            state.remember_card_identities(search.learned_audience().iter().copied(), &looked_at);
-            state.active_library_searches.insert(search);
+            state.begin_active_library_search(search);
         }
         if let Some(event) = prepared.hidden_event {
             events.push(event);

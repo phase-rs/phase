@@ -211,6 +211,10 @@ fn apply_scry_after_replacement_without_draw(
         .copied()
         .collect::<Vec<_>>();
 
+    // CR 701.22a + CR 701.20e: scrying looks at the cards, shown only to the
+    // scrying player.
+    state.record_private_look(player_id, &cards);
+
     state.waiting_for = WaitingFor::ScryChoice {
         player: player_id,
         cards,

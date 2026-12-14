@@ -883,7 +883,7 @@ pub fn resolve(
             .insert(prepared.searcher);
     }
     if let Some(search) = prepared.active_search.clone() {
-        state.active_library_searches.insert(search);
+        state.begin_active_library_search(search);
     }
     if let Some(event) = prepared.hidden_event.clone() {
         events.push(event);

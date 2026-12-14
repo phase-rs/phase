@@ -107,7 +107,7 @@ describe("restoreGameState", () => {
         // rows authored before presentation metadata existed.
       }],
       nextLogSeq: 1,
-      stateHistory: [{ state: oldState, scope: mockLocalPosition(oldState).scope!, logSeq: 1 }],
+      stateHistory: [{ state: oldState, scope: mockLocalPosition(oldState).scope!, undoWindow: 0, logSeq: 1 }],
       turnCheckpoints: [{ state: oldState, scope: mockLocalPosition(oldState).scope! }],
     });
 
@@ -157,7 +157,7 @@ describe("restoreGameState", () => {
 
     const store = useGameStore.getState();
     expect(err).toBeNull();
-    expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: restoredState, scope: mockLocalPosition(restoredState).scope });
+    expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: restoredState, scope: mockLocalPosition(restoredState).scope }, "turnStart");
     expect(store.turnCheckpoints).toEqual([{ state: checkpoint, scope: mockLocalPosition(checkpoint).scope }]);
     expect(idbSetMany).toHaveBeenCalledWith([
       [GAME_KEY_PREFIX + "debug-checkpoint", restoredState],
@@ -210,7 +210,7 @@ describe("restoreGameState", () => {
       await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe("Dieser Speicherpunkt gehört nicht zum aktuellen Spiel.");
 
-      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope });
+      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope }, "turnStart");
       expect(adapter.getSnapshot).toHaveBeenCalledOnce();
       expect(useGameStore.getState().gameState).toBe(current);
     });
@@ -226,7 +226,7 @@ describe("restoreGameState", () => {
       await expect(restoreGameState({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope! }, { preserveCheckpoints: true }))
         .resolves.toBe(message);
 
-      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope });
+      expect(adapter.undoToCheckpoint).toHaveBeenCalledWith({ state: checkpoint, scope: mockLocalPosition(checkpoint).scope }, "turnStart");
       expect(adapter.getSnapshot).not.toHaveBeenCalled();
     });
   });

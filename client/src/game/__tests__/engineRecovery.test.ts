@@ -154,7 +154,7 @@ describe("engine recovery from the trusted save", () => {
       gameState: onScreen,
       gameId: "g2",
       gameSessionGeneration: 40,
-      stateHistory: [{ state: onScreen, logSeq: 0, scope: "legacy-test" }],
+      stateHistory: [{ state: onScreen, undoWindow: 0, logSeq: 0, scope: "legacy-test" }],
       rewindTargets: [],
     });
     // Recorded, not asserted inline: recovery swallows a throw as a failure.
@@ -325,7 +325,7 @@ describe("recovery gate", () => {
       gameState: projection(5),
       gameId: "swap",
       gameSessionGeneration: 1,
-      stateHistory: [{ state: projection(4), logSeq: 0, scope: "legacy-test" }],
+      stateHistory: [{ state: projection(4), undoWindow: 0, logSeq: 0, scope: "legacy-test" }],
     });
 
     const recovery = attemptStateRehydrate();
@@ -808,7 +808,7 @@ describe("engine recovery session fencing", () => {
     const receipt: Extract<LocalMutationResult, { kind: "completed" }> = {
       kind: "completed", before, after: advanced.localPosition!,
       pair: { kind: "read", snapshot: advanced },
-      checkpoint: { state: { state: a.state }, scope: before.scope! },
+      checkpoint: { state: { state: a.state }, scope: before.scope!, undoWindow: 0 },
       outcome: { status: "applied", result: {
         events: [{ type: "LifeChanged", data: { player_id: 0, amount: 1, new_total: { total: 21 } } }],
         log_entries: [oldLog],
@@ -890,7 +890,7 @@ describe("engine recovery session fencing", () => {
       const fresh: typeof receipt = {
         ...receipt, before: next.localPosition!, after: newest.localPosition!,
         pair: { kind: "read", snapshot: newest },
-        checkpoint: { state: { state: next.state }, scope: next.localPosition!.scope! },
+        checkpoint: { state: { state: next.state }, scope: next.localPosition!.scope!, undoWindow: 0 },
         outcome: { status: "applied", result: {
           events: [{ type: "LifeChanged", data: { player_id: 1, amount: -1, new_total: { total: 19 } } }],
           log_entries: [{

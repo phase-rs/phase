@@ -1,6 +1,5 @@
 use super::player_scope_members;
 use crate::game::targeting::resolve_effect_player_ref;
-use crate::game::turn_control::decision_audience_for_player;
 use crate::game::{players, quantity::resolve_quantity_with_targets};
 use crate::types::ability::{Effect, EffectError, ResolvedAbility, TargetFilter};
 use crate::types::game_state::{GameState, LibraryTopSet, WaitingFor};
@@ -102,9 +101,9 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         })
         .collect();
     if !sets.is_empty() {
-        let audience = decision_audience_for_player(state, chooser);
+        // CR 701.20e: The chooser privately looks at the named libraries before arranging.
         for set in &sets {
-            state.remember_card_identities(audience.iter().copied(), &set.cards);
+            state.record_private_look(chooser, &set.cards);
         }
         state.waiting_for = WaitingFor::LibraryTopArrangement { chooser, sets };
     }

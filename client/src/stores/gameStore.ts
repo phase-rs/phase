@@ -12,6 +12,7 @@ import type {
   LegalActionsResult,
   LocalCaptureResult,
   LocalCheckpoint,
+  LocalUndoCheckpoint,
   LocalGamePosition,
   LocalMutationCommand,
   LocalMutationResult,
@@ -32,7 +33,7 @@ import type {
 } from "../adapter/types";
 import { actionRejectionError, AdapterError, AdapterErrorCode, LocalInstallationSuperseded, persistedGameStateView } from "../adapter/types";
 import type { ViewerInteraction } from "../adapter/generated/interaction";
-import { MAX_UNDO_HISTORY, PLAYER_ID, UNDOABLE_ACTIONS } from "../constants/game";
+import { MAX_UNDO_HISTORY, MAX_UNDO_STEPS, PLAYER_ID } from "../constants/game";
 import { presentBatchOnce } from "../game/batchPresentation";
 import { applySpellPaymentPreference } from "../game/castPaymentMode";
 import { handleOwnedLocalEngineFailure, isEnginePanic } from "../game/engineRecovery";
@@ -212,14 +213,18 @@ export function seatSource(mode: GameMode | null): SeatSource {
 }
 
 /**
- * One step of the undo ring: a trusted pre-action checkpoint, and where the game
- * log stood when the action it precedes was committed.
+ * One step of the undo ring: a trusted pre-action checkpoint, the engine's Undo
+ * window it was captured in, and where the game log stood when the action it
+ * precedes was committed. The ring holds only checkpoints of the live window:
+ * once an action closes it (a pass, a new step, a spell or ability committed to
+ * the stack, hidden information revealed), every earlier step is dropped, so
+ * Undo steps back one reversible action at a time and never across a boundary.
  *
  * The log lives in this store, not in the engine state a restore puts back, so
  * undo rewinds it itself. Without the position, the log would keep the plays an
  * undo took back, and so would the history an LLM seat's prompt is built from.
  */
-export interface UndoCheckpoint extends LocalCheckpoint {
+export interface UndoCheckpoint extends LocalUndoCheckpoint {
   /**
    * The `seq` the action it precedes gave its first log entry when it was
    * committed (the next seq, if it logged none). Undo keeps only the entries
@@ -510,11 +515,12 @@ interface GameStoreActions {
       logEntries?: GameLogEntry[];
       /**
        * The trusted pre-action checkpoint this commit's action can be undone
-       * to. Pushed onto the undo ring (capped at `MAX_UNDO_HISTORY`) with the
-       * log position this commit's own entries start at. Applied even when the
-       * pair is dropped if the checkpoint still belongs to the active game.
+       * to. Pushed onto the undo ring (capped at `MAX_UNDO_STEPS`) with the
+       * log position this commit's own entries start at, and kept while its
+       * Undo window is the live one. Applied even when the pair is dropped if
+       * the checkpoint still belongs to the active game.
        */
-      undoCheckpoint?: LocalCheckpoint;
+      undoCheckpoint?: LocalUndoCheckpoint;
       localDelivery?: { binding: LocalGameBinding; batch: LocalDeliveryBatch };
       /**
        * Called once, synchronously, at the commit boundary: after the pair is
@@ -627,6 +633,8 @@ export interface LocalReplacementSave {
 type LocalDelivery = {
   outcome?: LocalMutationResult | "canceled" | "uncertain";
   observed?: boolean;
+  /** Sent asking for its pre-action checkpoint: it may be an Undo step. */
+  capturing?: boolean;
 };
 
 export interface LocalGameBinding {
@@ -652,7 +660,7 @@ export interface LocalGameBinding {
   trusted?: TrustedLocalCapture;
   producer?: OwnedLocalReceipt;
   pendingCapture?: OwnedLocalReceipt;
-  submitted: Set<object>;
+  submitted: Set<LocalDelivery>;
   owed: Map<OwnedLocalReceipt, { events: GameEvent[]; logEntries: GameLogEntry[] }>;
   forward?: {
     before: LocalGamePosition;
@@ -925,6 +933,34 @@ export async function waitForLocalPublication(binding: LocalGameBinding): Promis
   return localPublicationAllowed(binding);
 }
 
+/**
+ * The Undo steps the engine has applied whose receipts are not yet published,
+ * oldest first. An action can be applied in the engine while its receipt waits
+ * for presentation, so its checkpoint is not on the ring yet and the ring's
+ * newest step predates it: restoring that one would take back both actions.
+ * Undo steps back from what the engine holds, which is the newest of these,
+ * when there is one. Published receipts have left `binding.delivery`.
+ */
+/**
+ * Whether an action that may be an Undo step was sent to the engine and is not
+ * answered yet: until it is, which step is the newest is not known.
+ */
+export function hasUnansweredUndoStep(binding: LocalGameBinding): boolean {
+  return [...binding.submitted].some(({ capturing }) => capturing);
+}
+
+export function unpublishedUndoSteps(binding: LocalGameBinding, scope: string): LocalUndoCheckpoint[] {
+  let steps: LocalUndoCheckpoint[] = [];
+  for (const { outcome } of binding.delivery) {
+    if (typeof outcome !== "object" || outcome.kind !== "completed" || outcome.outcome.status !== "applied") continue;
+    // An action that closed the engine's Undo window leaves no earlier step to
+    // take back, its own included; the engine refuses the ring's too.
+    if (outcome.after && outcome.after.undoWindow !== outcome.before.undoWindow) steps = [];
+    else if (outcome.checkpoint?.scope === scope) steps.push(outcome.checkpoint);
+  }
+  return steps;
+}
+
 export function localMutationSidecars(receipt: OwnedLocalReceipt) {
   const { outcome } = receipt;
   if (outcome.status === "applied") {
@@ -979,7 +1015,7 @@ export async function submitLocalMutation(
   expectedPosition?: string,
   witness?: LocalMutationWitness,
 ): Promise<LocalMutationResult> {
-  const attempt: LocalDelivery = {};
+  const attempt: LocalDelivery = { capturing: captureBefore };
   const admit = () => localPublicationAllowed(binding);
   if (!admit()) return { kind: "notApplied", disposition: "stale", before: null };
   const settle = (outcome: NonNullable<LocalDelivery["outcome"]>) => {
@@ -1731,16 +1767,17 @@ export function hasLocalInstallation(): boolean {
   return currentLocalInstall !== null;
 }
 
-export async function capturePlayableCheckpoint(adapter: EngineAdapter): Promise<LocalCheckpoint | undefined> {
+export async function capturePlayableCheckpoint(adapter: EngineAdapter): Promise<LocalUndoCheckpoint | undefined> {
   const capture = await adapter.captureLocalCheckpoint?.();
   if (capture?.kind === "captured" && capture.context.scope) {
-    return { state: capture.state, scope: capture.context.scope };
+    return { state: capture.state, scope: capture.context.scope, undoWindow: capture.context.undoWindow };
   }
 }
 
 /**
  * Whether this client holds a checkpoint it may restore: it owns the engine
- * state, the ring is non-empty, and the game is unfinished. Once the game has
+ * state, the ring is non-empty, its newest checkpoint is in the game's live
+ * Undo window (no irreversible action since), and the game is unfinished. Once the game has
  * ended (CR 104.1) it is not rewound, following the engine, which refuses a
  * takeback (`game/takeback.rs`) and an undo (`undo_to_checkpoint`) after the
  * game has ended. The Undo affordance and `canUndo` both read this.
@@ -1754,6 +1791,7 @@ export function hasUndoableHistory(
     && store.adapter?.undoToCheckpoint !== undefined
     && !!checkpoint?.scope
     && checkpoint.scope === store.localPosition?.scope
+    && checkpoint.undoWindow === store.localPosition.undoWindow
   );
 }
 
@@ -1938,7 +1976,7 @@ export const useGameStore = create<GameStore>()(
       const live = accepted ? snapshot.localPosition : previous.localPosition;
       const retired = accepted && (previous.localPosition?.scope !== live?.scope
         || previous.localPosition?.gameNumber !== live?.gameNumber);
-      const checkpoints: { checkpoint: LocalCheckpoint; logOffset: number }[] = [];
+      const checkpoints: { checkpoint: LocalUndoCheckpoint; logOffset: number }[] = [];
       const events: GameEvent[] = [];
       const logs: GameLogEntry[] = [];
       const pendingRead = batch?.count && !opts?.localDelivery && binding?.readingForward ? binding.forward : undefined;
@@ -2042,14 +2080,17 @@ export const useGameStore = create<GameStore>()(
                 nextLogSeq,
               }
             : {}),
-          ...(checkpoints.length || retired
-            ? {
-                stateHistory: [
-                  ...(retired ? [] : prev.stateHistory),
-                  ...checkpoints.map(({ checkpoint, logOffset }) => ({ ...checkpoint, logSeq: prev.nextLogSeq + logOffset })),
-                ].slice(-MAX_UNDO_HISTORY),
-              }
-            : {}),
+          ...(() => {
+            // The ring keeps only the steps of the live Undo window: an
+            // irreversible action closed the window of every older checkpoint.
+            const ring = [
+              ...(retired ? [] : prev.stateHistory),
+              ...checkpoints.map(({ checkpoint, logOffset }) => ({ ...checkpoint, logSeq: prev.nextLogSeq + logOffset })),
+            ].filter(({ undoWindow }) => undoWindow === live?.undoWindow).slice(-MAX_UNDO_STEPS);
+            const unchanged = ring.length === prev.stateHistory.length
+              && ring.every((checkpoint, index) => checkpoint === prev.stateHistory[index]);
+            return unchanged ? {} : { stateHistory: ring };
+          })(),
           ...(addTurn || retired ? { turnCheckpoints: nextTurnCheckpoints } : {}),
           // 3. Site-specific fields last, so an init/resume/restore reset wins
           //    over the history append above.
@@ -2303,7 +2344,9 @@ export const useGameStore = create<GameStore>()(
       if (binding) {
         const before = binding.position ?? undefined;
         const actor = getPlayerId();
-        const captureBefore = UNDOABLE_ACTIONS.has(submittedAction.type);
+        // The engine keeps the checkpoint only when the action is an Undo step
+        // (`runLocalMutationInline`): a preference write is not.
+        const captureBefore = true;
         const witness: LocalMutationWitness = {};
         let receipt;
         try {
@@ -2342,18 +2385,13 @@ export const useGameStore = create<GameStore>()(
         return receipt.outcome.result.events;
       }
 
-      // Save current state for undo. Three conditions must hold:
-      // 1. Action type is in UNDOABLE_ACTIONS (no hidden-info leaks).
-      // 2. Single-player mode â€” multiplayer sessions can't undo because
-      //    rewinding this client's view would desync from the authoritative
-      //    game state on the wire.
-      // 3. Stack is empty. Checkpoints exist only at stack-empty boundaries
-      //    so undo always lands the player before the most recent
-      //    activation/trigger sequence, never mid-resolution.
-      const shouldSaveHistory =
-        UNDOABLE_ACTIONS.has(submittedAction.type) &&
-        !isAuthorityRemote(gameMode) &&
-        gameState.stack.length === 0;
+      // Save current state for undo in single-player mode only: multiplayer
+      // sessions can't undo because rewinding this client's view would desync
+      // from the authoritative game state on the wire. Whether a step stays
+      // undoable is the engine's call: an irreversible action closes the Undo
+      // window and the commit drops the checkpoint. Only the local engine's
+      // mutation pipeline classifies preference writes, and only it can undo.
+      const shouldSaveHistory = !isAuthorityRemote(gameMode);
 
       // Fire the trusted-envelope capture WITHOUT awaiting it: both engine
       // transports execute requests strictly in call order (worker message

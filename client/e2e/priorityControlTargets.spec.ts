@@ -30,7 +30,11 @@ const handForest = {
   trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
   replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1,
 };
-function stateFor(seats: number) {
+/** An untapped Forest on P0's battlefield: tapping it is a reversible step, which makes Undo available. */
+const LAND = 2;
+const battlefieldForest = { ...handForest, id: LAND, card_id: LAND, zone: "Battlefield", timestamp: LAND };
+
+function stateFor(seats: number, land = false) {
   const ids = Array.from({ length: seats }, (_, id) => id);
   return {
     ...native,
@@ -40,7 +44,8 @@ function stateFor(seats: number) {
     } : {}),
     players: ids.map((id) => ({ ...template, id, library: [], hand: id === 0 ? [FOREST] : [], graveyard: [] })),
     seat_order: ids,
-    objects: { [FOREST]: handForest }, battlefield: [], stack: [], exile: [], command_zone: [], next_object_id: 2,
+    objects: { [FOREST]: handForest, ...(land ? { [LAND]: battlefieldForest } : {}) },
+    battlefield: land ? [LAND] : [], stack: [], exile: [], command_zone: [], next_object_id: land ? LAND + 1 : 2,
     priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
   };
 }
@@ -52,7 +57,7 @@ const database = {
   },
 };
 
-async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed"): Promise<Locator> {
+async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | "closed", land = false): Promise<Locator> {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -69,7 +74,7 @@ async function loadControl(page: Page, seats = 2, logPanelLastChoice?: "open" | 
   }, logPanelLastChoice);
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(stateFor(seats, land)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   const control = page.getByTestId("bar-mode-chip").filter({ visible: true });
   await expect(control).toBeVisible();
@@ -171,7 +176,7 @@ test.describe("touch-tablet reach", () => {
     for (const seats of viewport.width === 1024 && viewport.height === 768 ? [3, 4] : [4]) {
       test(`chips, menu items, Undo and phase tiles reach 44px at ${viewport.width}x${viewport.height}, ${seats} seats`, async ({ page }) => {
         await page.setViewportSize(viewport);
-        const chip = await loadControl(page, seats, "open");
+        const chip = await loadControl(page, seats, "open", true);
         expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
         const bar = page.locator("[data-player-bar-layout]");
         await expectReach44(chip);
@@ -181,7 +186,8 @@ test.describe("touch-tablet reach", () => {
         await expect(rows).toHaveCount(4);
         await expectReach44(rows);
         await page.keyboard.press("Escape");
-        await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Begin Combat", exact: true }).click();
+        // A reversible step (a land tapped for mana) makes Undo available; a pass would close its window.
+        await page.locator(`[data-object-id="${LAND}"]`).first().click();
         const undo = page.locator("[data-undo-button]");
         await expect(undo).toBeVisible();
         await expectReach44(undo);

@@ -15398,6 +15398,83 @@ impl GameState {
         ExtraPhaseId(id)
     }
 
+    /// CR 708.9 + CR 702.37e + CR 702.168d + CR 701.40b + CR 701.58b + CR 702.106c:
+    /// Records a transient public disclosure of a face-down object (turned face up,
+    /// or revealed as it leaves the battlefield/stack) so local Undo cannot step
+    /// back past the disclosure. Never writes to `public_revealed_cards` or
+    /// `revealed_cards`, so a card entering or later returning to a hidden hand
+    /// remains redacted for opponents and spectators under CR 402.3.
+    pub(crate) fn record_face_down_disclosure(&mut self, object_id: ObjectId) {
+        let cause = self.current_or_begin_rules_execution_node();
+        self.resolved_rules_journal
+            .record_face_down_disclosure(
+                crate::types::resolved_commands::ResolvedFaceDownDisclosureCommand {
+                    object_id,
+                    cause,
+                },
+            )
+            .expect("a face-down disclosure must have a live journal cause");
+    }
+
+    /// CR 701.20e: `player` looks at `cards`, which are shown only to them (and to
+    /// whoever makes their decisions, CR 723.4). The one authority for a private
+    /// look: the audience remembers the identities and the journal records the
+    /// look, which closes the local Undo's window (`game::undo_window`) and bars a
+    /// CR 733.1 cast reversal while the cards are still in a library. It never
+    /// touches the public reveal sets, which every viewer reads.
+    pub(crate) fn record_private_look(&mut self, player: PlayerId, cards: &[ObjectId]) {
+        self.record_private_look_with_audience(player, cards, None);
+    }
+
+    /// CR 701.20e: `player` looks at `cards`, shown to `audience` (which must
+    /// include `player` and any controller of that player, CR 723.4).
+    /// This variant allows callers that have already latched the correct audience
+    /// (e.g. a library search under a control effect) to avoid a second live scan
+    /// that could pick up a superseded controller.
+    pub(crate) fn record_private_look_with_audience(
+        &mut self,
+        player: PlayerId,
+        cards: &[ObjectId],
+        audience: Option<Vec<PlayerId>>,
+    ) {
+        if cards.is_empty() {
+            return;
+        }
+        let audience = audience.unwrap_or_else(|| {
+            crate::game::turn_control::decision_audience_for_player(self, player)
+        });
+        self.remember_card_identities(audience, cards);
+        let cause = self.current_or_begin_rules_execution_node();
+        self.resolved_rules_journal
+            .record_private_look(
+                crate::types::resolved_commands::ResolvedPrivateLookCommand {
+                    player,
+                    card_ids: cards.to_vec(),
+                    cause,
+                },
+            )
+            .expect("a private look must have a live journal cause");
+    }
+
+    /// CR 701.23a + CR 701.20e: install a prepared hidden-zone search. The searcher
+    /// looks at every card of the searched hidden zones as the search begins,
+    /// whether or not any matches, so the look is recorded here, once, for the
+    /// audience latched at preparation (CR 723.1a + CR 723.4). A search of public
+    /// zones only (CR 400.2) prepares no `ActiveLibrarySearch` and looks at nothing.
+    pub(crate) fn begin_active_library_search(&mut self, search: ActiveLibrarySearch) {
+        let looked_at: Vec<ObjectId> = search
+            .looked_at()
+            .iter()
+            .map(|(_, _, identity)| identity.object_id)
+            .collect();
+        self.record_private_look_with_audience(
+            search.searcher(),
+            &looked_at,
+            Some(search.learned_audience().to_vec()),
+        );
+        self.active_library_searches.insert(search);
+    }
+
     /// Records durable product knowledge at the instant a viewer is shown card
     /// identities. This deliberately does not mutate rules-visible reveal
     /// markers or any current interaction state.
@@ -18950,6 +19027,9 @@ pub struct TrustedGameStateEnvelope {
     // Persistence metadata only. Absence retains legacy repair authority until restore.
     block_history_format: Option<BlockHistoryFormat>,
     precast_shortcut_runtime: PrecastShortcutRuntime,
+    /// `GameState::undo_window`, which no raw or viewer serialization carries: a restored
+    /// checkpoint must report the Undo window it was captured in.
+    undo_window: u64,
 }
 
 /// The block-history format a trusted envelope was written in. An envelope
@@ -24180,6 +24260,9 @@ impl Serialize for TrustedGameStateEnvelope {
             serde_json::to_value(&self.precast_shortcut_runtime)
                 .map_err(serde::ser::Error::custom)?,
         );
+        if self.undo_window != 0 {
+            value.insert("undo_window".to_string(), self.undo_window.into());
+        }
         serde_json::Value::Object(value).serialize(serializer)
     }
 }
@@ -24207,6 +24290,11 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
             Some(runtime) => serde_json::from_value(runtime).map_err(serde::de::Error::custom)?,
             None => PrecastShortcutRuntime::default(),
         };
+        // Absent in an envelope written before it existed, or for a game that crossed none.
+        let undo_window = match object.remove("undo_window") {
+            Some(window) => serde_json::from_value(window).map_err(serde::de::Error::custom)?,
+            None => 0,
+        };
         let state = GameStateDecode::decode_persisted_resolution_state(
             state,
             GameStateDecodeMode::TrustedEnvelope,
@@ -24216,6 +24304,7 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
             state,
             block_history_format,
             precast_shortcut_runtime,
+            undo_window,
         })
     }
 }
@@ -24227,6 +24316,7 @@ impl TrustedGameStateEnvelope {
         Self {
             precast_shortcut_runtime: state.precast_shortcut_runtime.clone(),
             block_history_format: Some(BlockHistoryFormat::DeclaredOnly),
+            undo_window: state.undo_window,
             state,
         }
     }
@@ -24236,6 +24326,7 @@ impl TrustedGameStateEnvelope {
     pub fn into_game_state(self) -> GameState {
         let mut state = self.state;
         state.precast_shortcut_runtime = self.precast_shortcut_runtime;
+        state.undo_window = self.undo_window;
         crate::game::precast_copy_shortcut::rekey_after_trusted_restore(&mut state);
         state
     }
@@ -25727,6 +25818,8 @@ pub struct LocalCheckpointBoundary {
     pub resumable: bool,
     pub game_number: u8,
     pub turn_number: u32,
+    /// The Undo window the state is in (`GameState::undo_window`).
+    pub undo_window: u64,
 }
 
 impl GameState {
@@ -25744,6 +25837,7 @@ impl GameState {
             resumable: !terminal,
             game_number: self.game_number,
             turn_number: self.turn_number,
+            undo_window: self.undo_window,
         }
     }
 }
@@ -34558,6 +34652,14 @@ declare_game_state! {
     /// for a restored game.
     #[serde(skip, default)]
     pub priority_windows_opened: u64,
+    /// The local Undo's window: how many irreversible boundaries
+    /// (`game::undo_window::UndoBoundary`) the game has crossed. Two states share a window only
+    /// when every action between them can be stepped back, so Undo restores a pre-action
+    /// checkpoint only while that checkpoint's window is still the installed game's. Never a
+    /// game-rules fact: excluded from `PartialEq`, loop identity and every raw, viewer or rules
+    /// projection. A trusted checkpoint (`TrustedGameStateEnvelope`) carries it beside the state.
+    #[serde(skip, default)]
+    pub undo_window: u64,
 
     // Runtime continuous effects (from resolved spells/abilities, not printed card text)
     #[serde(default)]
@@ -35009,6 +35111,14 @@ declare_game_state! {
     pub commander_damage: Vec<CommanderDamageEntry>,
     #[serde(default)]
     pub priority_passes: BTreeSet<PlayerId>,
+    /// CR 117.3d: how many priority passes this in-memory game has recorded. Runtime-only
+    /// witness for the local Undo's boundary scan (`game::undo_window::crossed_boundary`): a pass
+    /// that completes a round clears `priority_passes`, and the round's settlement can give the
+    /// same player priority again in the same step, so only this count shows the pass. Not
+    /// game position: excluded from `PartialEq`, loop identity and serialization. Wrapping: the
+    /// scan compares one action's endpoints for inequality only.
+    #[serde(skip, default)]
+    pub priority_passes_recorded: u32,
     /// Per-player auto-pass flags. When set, the engine auto-passes for this player.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     #[serde(serialize_with = "crate::types::deterministic_serde::hash_map")]
@@ -36194,9 +36304,10 @@ declare_game_state! {
     pub pending_scoped_library_search: Option<PendingScopedLibrarySearch>,
     /// CR 101.4 + CR 701.20a: Pending private selections for a player-scoped
     /// hand reveal. The selected cards are not published until every
-    /// participating player has selected or declined.
+    /// participating player has selected or declined. Boxed for the stack
+    /// budget (`game_state_size.rs`): populated only while one reveal collects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_player_scope_reveal: Option<PendingPlayerScopeReveal>,
+    pub pending_player_scope_reveal: Option<Box<PendingPlayerScopeReveal>>,
     /// Typed cleanup waiting for an ordinary search's leading ChangeZone to
     /// settle. The chain walker consumes it synchronously; the paused
     /// ChangeZone drain consumes the same value after its final member lands.
@@ -46961,6 +47072,7 @@ impl GameState {
             public_state_dirty: PublicStateDirty::all_dirty(),
             state_revision: 0,
             priority_windows_opened: 0,
+            undo_window: 0,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
@@ -47018,6 +47130,7 @@ impl GameState {
             eliminated_players: Vec::new(),
             commander_damage: Vec::new(),
             priority_passes: BTreeSet::new(),
+            priority_passes_recorded: 0,
             auto_pass: HashMap::new(),
             phase_stops: HashMap::new(),
             priority_passing_modes: HashMap::new(),
@@ -48544,6 +48657,10 @@ impl GameState {
         clone.state_revision = 0;
         // Monotone window counter, not game position (CR 104.4b loop detection).
         clone.priority_windows_opened = 0;
+        // Monotone Undo-window counter, not game position.
+        clone.undo_window = 0;
+        // Monotone priority-pass witness, not game position.
+        clone.priority_passes_recorded = 0;
         // The Auto-pass expiry count advances at every turn start of the seat's side,
         // so a position one turn cycle later would never compare equal. It is product
         // state read only by the Auto-pass pick, never game position (CR 104.4b).
@@ -51312,6 +51429,7 @@ impl GameState {
             lands_played_this_turn: _,
             max_lands_per_turn: _,
             priority_pass_count: _,
+            priority_passes_recorded: _,
             pending_replacement: _,
             // Unbounded within its clause (entry+exit feeds), like its
             // `pending_combat_lifelink` sibling's batch events.
@@ -51339,6 +51457,8 @@ impl GameState {
             state_revision: _,
             // Monotone counter, not game position: excluded like the interaction ledger.
             priority_windows_opened: _,
+            // Monotone Undo-window counter, not game position.
+            undo_window: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
             next_end_effect_group_id: _,
@@ -52952,6 +53072,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         lands_played_this_turn: _,
         max_lands_per_turn: _,
         priority_pass_count: _,
+        priority_passes_recorded: _,
         pending_replacement: _,
         //   - `pending_simultaneous_token_clause`: COMPARED (hand-written `impl
         //     PartialEq` conjunct) — the parked span of one CR 608.2f token
@@ -52991,6 +53112,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         state_revision: _,
         // Monotone counter, not game position: excluded like the interaction ledger.
         priority_windows_opened: _,
+        // Monotone Undo-window counter, not game position.
+        undo_window: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
         next_end_effect_group_id: _,
@@ -53749,7 +53872,8 @@ impl PartialEq for GameState {
             && self.state_revision == other.state_revision
             // `priority_windows_opened` is INTENTIONALLY excluded: a monotone counter, not game
             // position. Unlike `state_revision` (compared above and copied by `same_position`),
-            // excluding it means `same_position` needs no copy.
+            // excluding it means `same_position` needs no copy. `undo_window` is excluded for the
+            // same reason.
             && self.day_night == other.day_night
             && self.spells_cast_this_turn == other.spells_cast_this_turn
             && self.most_spells_cast_by_one_previous_active_player
@@ -73356,6 +73480,52 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         assert!(json.get("priority_windows_opened").is_none());
         let restored: GameState = serde_json::from_value(json).expect("state deserializes");
         assert_eq!(restored.priority_windows_opened, 0);
+    }
+
+    /// CR 104.4b: the Undo window and the pass witness are product bookkeeping, not game
+    /// position, so they perturb neither `PartialEq`, loop-detection equality nor any raw or
+    /// rules projection. Only a trusted checkpoint carries the window it was taken in.
+    #[test]
+    fn undo_bookkeeping_is_carried_only_by_a_trusted_checkpoint() {
+        let base = GameState::new_two_player(7);
+        let mut later = base.clone();
+        later.undo_window = 9;
+        later.priority_passes_recorded = 4;
+
+        assert!(base == later, "PartialEq excludes the Undo bookkeeping");
+        assert!(
+            loop_states_equal(&base.normalize_for_loop(), &later.normalize_for_loop()),
+            "loop equality excludes the Undo bookkeeping"
+        );
+        assert_eq!(later.local_checkpoint_boundary().undo_window, 9);
+        assert_eq!(
+            serde_json::to_value(&later).expect("state serializes"),
+            serde_json::to_value(&base).expect("state serializes"),
+            "the raw serialization carries neither field"
+        );
+        assert_eq!(
+            crate::types::display_only::rules_projection(&later).expect("projects"),
+            crate::types::display_only::rules_projection(&base).expect("projects"),
+            "nor does the rules projection the AI and replay comparisons read"
+        );
+
+        let envelope =
+            serde_json::to_value(TrustedGameStateEnvelope::capture(later)).expect("captures");
+        assert_eq!(envelope["undo_window"], 9);
+        let restored = serde_json::from_value::<TrustedGameStateEnvelope>(envelope)
+            .expect("the envelope decodes")
+            .into_game_state();
+        assert_eq!(restored.undo_window, 9, "the checkpoint keeps its window");
+        assert_eq!(
+            restored.priority_passes_recorded, 0,
+            "the witness is not persisted"
+        );
+        let fresh =
+            serde_json::to_value(TrustedGameStateEnvelope::capture(base)).expect("captures");
+        assert!(
+            fresh.get("undo_window").is_none(),
+            "a game that crossed no boundary writes the envelope as before"
+        );
     }
 
     /// CR 500.1 + CR 500.8: the tally counts each step under its own key. The

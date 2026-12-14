@@ -23,6 +23,7 @@ import type {
   GameState,
   GameRestoreSource,
   LocalCheckpoint,
+  LocalUndoCheckpoint,
   TrustedGameStateEnvelope,
   LocalCaptureWire,
   LocalCaptureResult,
@@ -53,6 +54,7 @@ import type {
   TakebackReply,
   TakebackVote,
   UndoOutcome,
+  LocalRewind,
   ViewerSnapshot,
   ViewerTransitionSnapshot,
 } from "./types";
@@ -1305,11 +1307,12 @@ export class WasmAdapter
       if (raw.kind === "notApplied") {
         receipt = raw;
       } else {
-        let checkpoint: LocalCheckpoint | undefined;
+        let checkpoint: LocalUndoCheckpoint | undefined;
         if (raw.checkpoint?.kind === "captured" && raw.checkpoint.context.scope) {
           checkpoint = {
             state: JSON.parse(raw.checkpoint.json) as PersistedGameState,
             scope: raw.checkpoint.context.scope,
+            undoWindow: raw.checkpoint.context.undoWindow,
           };
         }
         let pair: Extract<LocalMutationResult, { kind: "completed" }>["pair"];
@@ -1334,14 +1337,14 @@ export class WasmAdapter
     }
   }
 
-  async undoToCheckpoint(checkpoint: LocalCheckpoint): Promise<UndoOutcome> {
+  async undoToCheckpoint(checkpoint: LocalCheckpoint, rewind: LocalRewind = "step"): Promise<UndoOutcome> {
     this.assertInitialized("undoToCheckpoint");
     await this.requireCardDb();
     const json = JSON.stringify(checkpoint.state);
     try {
       const outcome = this.engine
-        ? await this.engine.undoToCheckpoint(json, checkpoint.scope)
-        : await this.fallback!.undoToCheckpoint(json, checkpoint.scope);
+        ? await this.engine.undoToCheckpoint(json, checkpoint.scope, rewind)
+        : await this.fallback!.undoToCheckpoint(json, checkpoint.scope, rewind);
       if (outcome.status === "restored") this.invalidateAiDecisionDiagnostics();
       return outcome;
     } catch (error) {
@@ -2026,7 +2029,7 @@ interface MainThreadFallback {
   exportState(): Promise<string>;
   restoreState(stateJson: string, source?: GameRestoreSource): Promise<void>;
   mutateLocal(request: LocalMutationRequest, viewerId: number, admit: LocalInstallAdmission): Promise<LocalMutationWire>;
-  undoToCheckpoint(stateJson: string, scope: string): Promise<UndoOutcome>;
+  undoToCheckpoint(stateJson: string, scope: string, rewind: LocalRewind): Promise<UndoOutcome>;
   resumeRestoredGameState(viewerId: number): Promise<RestoredFallbackResult>;
   captureLocalCheckpoint(expectedPosition?: string): Promise<LocalCaptureWire>;
   resumeLocalGame(
@@ -2386,6 +2389,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         return runLocalMutationInline(request, {
           position: () => wasm.local_game_position() as LocalGamePosition | null,
           capture: (position) => wasm.capture_local_checkpoint(position) as LocalCaptureWire,
+          undoStep: (action) => wasm.is_local_undo_step(action),
           snapshot: (position) => readLocalSnapshot(viewerId, position),
           action: (actor, action) => wasm.submit_action(actor, action),
           interaction: (actor, submission) => wasm.submit_interaction_js(actor, submission),
@@ -2396,8 +2400,10 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
         });
       }),
 
-    undoToCheckpoint: (stateJson: string, scope: string) =>
-      enqueue(() => wasm.undo_to_checkpoint(stateJson, scope) as UndoOutcome),
+    undoToCheckpoint: (stateJson: string, scope: string, rewind: LocalRewind) =>
+      enqueue(() => (rewind === "turnStart"
+        ? wasm.restore_turn_checkpoint(stateJson, scope)
+        : wasm.undo_to_checkpoint(stateJson, scope)) as UndoOutcome),
 
     resumeRestoredGameState: (viewerId: number) =>
       enqueue(() => ({

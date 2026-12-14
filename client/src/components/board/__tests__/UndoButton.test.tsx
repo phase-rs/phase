@@ -22,7 +22,7 @@ describe("UndoButton", () => {
     const waitingFor = waitingForFactory.gameOver(0).build();
     useGameStore.setState({
       adapter: buildEngineAdapterMock(state),
-      stateHistory: [{ state, scope: mockLocalPosition(state).scope!, logSeq: 0 }],
+      stateHistory: [{ state, scope: mockLocalPosition(state).scope!, undoWindow: 0, logSeq: 0 }],
       localPosition: mockLocalPosition({ ...state, waiting_for: waitingFor }),
       gameMode: "ai",
       waitingFor,
@@ -38,7 +38,7 @@ describe("UndoButton", () => {
     const context = mockLocalPosition(state);
     useGameStore.setState({
       adapter: buildEngineAdapterMock(state),
-      stateHistory: [{ state, scope: context.scope!, logSeq: 0 }],
+      stateHistory: [{ state, scope: context.scope!, undoWindow: 0, logSeq: 0 }],
       localPosition: context,
       gameMode: "ai",
     });
@@ -53,8 +53,26 @@ describe("UndoButton", () => {
     const current = buildGameState({ game_number: 2 });
     useGameStore.setState({
       adapter: buildEngineAdapterMock(current),
-      stateHistory: [{ state: earlier, scope: mockLocalPosition(earlier).scope!, logSeq: 0 }],
+      stateHistory: [{ state: earlier, scope: mockLocalPosition(earlier).scope!, undoWindow: 0, logSeq: 0 }],
       localPosition: mockLocalPosition(current),
+      gameMode: "ai",
+    });
+
+    render(<UndoButton />);
+
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("hides a checkpoint whose Undo window an irreversible action closed", () => {
+    // A pass, a new step, a spell committed to the stack or a revealed card
+    // closes the engine's Undo window; the paired positive is "renders when
+    // single-player history exists", the same history in the live window.
+    const state = buildGameState();
+    const context = mockLocalPosition(state);
+    useGameStore.setState({
+      adapter: buildEngineAdapterMock(state),
+      stateHistory: [{ state, scope: context.scope!, undoWindow: 0, logSeq: 0 }],
+      localPosition: { ...context, undoWindow: 1 },
       gameMode: "ai",
     });
 
@@ -78,7 +96,7 @@ describe("UndoButton", () => {
     const context = mockLocalPosition(state);
     useGameStore.setState({
       adapter: buildEngineAdapterMock(state),
-      stateHistory: [{ state, scope: context.scope!, logSeq: 0 }],
+      stateHistory: [{ state, scope: context.scope!, undoWindow: 0, logSeq: 0 }],
       localPosition: context,
       gameMode: "online",
     });

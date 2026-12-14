@@ -3471,6 +3471,10 @@ impl AnnouncementStep {
     }
 }
 
+/// The action-return finalizer every applied action ends in. Once the action
+/// has settled (its own work, the auto-pass drive and finalization), it closes
+/// the local Undo's window when the action crossed an irreversible boundary
+/// (`undo_window::close_window_if_crossed`).
 fn finish_action_boundary_with_lifecycle(
     state: &mut GameState,
     raw: RawActionApplication,
@@ -3483,6 +3487,7 @@ fn finish_action_boundary_with_lifecycle(
     ),
     EngineError,
 > {
+    let action_start = std::sync::Arc::clone(&raw.boundary_snapshot);
     state.consumed_before_priority_trigger_events.clear();
     // CR 603.10d: this action's control-change events have been collected;
     // keep only the observations a retained carrier still names.
@@ -3757,6 +3762,10 @@ fn finish_action_boundary_with_lifecycle(
     state.staged_population_parent = None;
     #[cfg(debug_assertions)]
     super::perf_counters::outside_take_cost(|| debug_assert_runtime_resolution_invariants(state));
+    // After the auto-pass drive, so a pass it made on the actor's behalf counts.
+    if result.disposition.is_applied() {
+        super::undo_window::close_window_if_crossed(state, &action_start, journal_start);
+    }
     let lifecycle_facts = if reversed {
         lifecycle.discard();
         None

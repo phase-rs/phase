@@ -20902,10 +20902,10 @@ pub(crate) fn begin_player_scope_reveal(
     // Empty hands are recorded by `reveal_hand::resolve` as each scoped leg
     // reaches them; unlike a card prompt, they still participate in the same
     // APNAP collection boundary.
-    state.pending_player_scope_reveal = Some(PendingPlayerScopeReveal::new(
+    state.pending_player_scope_reveal = Some(Box::new(PendingPlayerScopeReveal::new(
         ability.source_id,
         players.to_vec(),
-    ));
+    )));
 }
 
 /// CR 101.4 + CR 701.20a: retain one player's private reveal selection. The
