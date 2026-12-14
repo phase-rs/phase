@@ -26499,7 +26499,7 @@ pub struct LibraryTopSet {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NamedChoicePurpose {
-    /// CR 805.6: select the teammate who makes the next choice.
+    /// CR 805.6: choose which teammate's outstanding decision comes next.
     PerPlayerChoiceOrder,
 }
 
