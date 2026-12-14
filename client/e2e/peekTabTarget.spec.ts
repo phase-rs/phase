@@ -559,6 +559,31 @@ for (const height of [375, 498]) {
   });
 }
 
+// The attack picker draws its restore tab inside the board column, which the open log cuts to half
+// the screen and which clips what hangs below it.
+for (const { height, rootFont } of [{ height: 200, rootFont: 16 }, { height: 160, rootFont: 20 }]) {
+  test.describe(`coarse 812x${height} attack picker moved aside with the game log open`, () => {
+    test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+    test("the restore tab stays whole and takes a touch", async ({ page }) => {
+      await load(page, attack);
+      await page.getByLabel(PEEK).tap();
+      await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+      await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+      const log = page.getByRole("region", { name: "Game log panel", exact: true });
+      await expect(log).toBeVisible();
+      await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
+      await page.setViewportSize({ width: 812, height });
+      await page.waitForTimeout(700);
+      const tab = await probe(page, RESTORE);
+      expect(tab.drawn.bottom, "the tab stands above the log").toBeLessThanOrEqual((await log.boundingBox())!.y + 0.5);
+      await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
+      await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+      await expect(log, "the log stays open").toBeVisible();
+    });
+  });
+}
+
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.
