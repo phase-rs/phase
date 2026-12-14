@@ -132,14 +132,18 @@ describe("attack step observers", () => {
     document.body.replaceChildren();
   });
 
-  it("measures a seat once per change for all its attackers, and not at all while cards only slide", async () => {
-    area(1, { left: 0, top: 0, right: 800, bottom: 300 });
+  it("reads a seat once per change for all its attackers, and not at all while cards only slide, grow or draw chevrons", async () => {
+    const box = { left: 0, top: 0, right: 800, bottom: 300 };
+    area(1, box);
     const first = permanent(1, 100, 100);
     const second = permanent(1, 300, 100);
     const neighbour = permanent(1, 500, 100);
+    const chevrons = document.createElement("div");
+    chevrons.dataset.attackArrow = "down";
+    first.append(chevrons);
     const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     const refs = [{ current: first }, { current: second }];
-    for (const ref of refs) renderHook(() => useAttackRoom(ref, true, 1, 0));
+    const rooms = refs.map((ref) => renderHook(() => useAttackRoom(ref, true, 1, 0)).result);
     await act(frames);
     const read = vi.spyOn(neighbour, "getBoundingClientRect");
 
@@ -147,22 +151,33 @@ describe("attack step observers", () => {
       neighbour.style.transform = "translateY(9px)";
       await frames();
     });
+    await act(async () => {
+      neighbour.style.transform = "translateY(9px) scale(1.09)";
+      await frames();
+    });
+    await act(async () => {
+      chevrons.style.transform = "scaleY(0.8)";
+      await frames();
+    });
     expect(read).not.toHaveBeenCalled();
 
-    // A scroll inside the seat moves cards toward the line: each attacker measures again.
+    // A scroll inside the seat moves cards toward the line: the seat is read once for both attackers.
     await act(async () => {
       neighbour.dispatchEvent(new Event("scroll"));
       await frames();
     });
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
     read.mockClear();
 
-    // A row changing its class is a layout change: each attacker reads the neighbour once.
+    // A row changing its class is a layout change: one reading, and every attacker's room follows it.
+    expect(rooms.map((room) => room.current.room)).toEqual([120, 120]);
     await act(async () => {
+      area(1, { ...box, bottom: 250 });
       neighbour.className = "wrapped";
       await frames();
     });
-    expect(read).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(rooms.map((room) => room.current.room)).toEqual([70, 70]);
   });
 });
 

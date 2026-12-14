@@ -58,6 +58,27 @@ export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, half
   return { ...lunge, yKeyframes, scaleKeyframes };
 }
 
+/** A card of a seat as laid out: its painted box, and what its own transform moves and grows it by. */
+export interface SeatCard {
+  element: HTMLElement;
+  box: DOMRect;
+  matrix: DOMMatrixReadOnly | null;
+  /** The box's width without the card's own scale, about the same centre. */
+  width: number;
+  height: number;
+}
+
+/** Every card of an area, read once however many of them attack. */
+export function readSeat(area: Element): SeatCard[] {
+  return Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]"), (element) => {
+    const box = element.getBoundingClientRect();
+    const moved = element.style.transform || getComputedStyle(element).transform;
+    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(element).transform) : null;
+    const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
+    return { element, box, matrix, width: box.width / scale, height: box.height / scale };
+  });
+}
+
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
  * it leaves its own area, whose edge on that side is the line between the seats.
@@ -66,14 +87,19 @@ export function fitLunge(lunge: CardLunge, direction: 1 | -1, room: number, half
  * layout box is measured and turned here, so a tap still in flight changes
  * nothing. Infinity when nothing is in the way.
  */
-export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turnedDeg = 0): number {
+export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turnedDeg = 0, seat?: SeatCard[]): number {
   const own = card?.closest(AREA);
   if (!card || !own || !card.offsetWidth) return Infinity;
   let zoom = 1;
   for (let node: Element | null = card; node; node = node.parentElement) zoom *= Number(getComputedStyle(node).zoom) || 1;
-  const painted = card.getBoundingClientRect();
-  const transform = getComputedStyle(card).transform;
-  const shifted = transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
+  const cards = seat ?? readSeat(own);
+  const self = cards.find((entry) => entry.element === card);
+  const painted = self?.box ?? card.getBoundingClientRect();
+  const transform = self ? null : getComputedStyle(card).transform;
+  const shifted = self ? self.matrix?.m42 ?? 0 : transform && transform !== "none" ? new DOMMatrixReadOnly(transform).m42 : 0;
+  // Its own lunge scale is taken off its width too: the answer must not depend on the frame it was asked in.
+  const across = painted.left + painted.width / 2;
+  const reachX = (self?.width ?? painted.width) / 2;
   const halfHeight = turnedHalfHeight(card, turnedDeg) * zoom;
   const centre = painted.top + painted.height / 2 - shifted * zoom;
   const front = centre + direction * halfHeight;
@@ -84,36 +110,36 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
   // pile; its centre more than half this card's height ahead) with any horizontal overlap ends the room where its painted box begins,
   // and leaves none if the two already meet. It is taken where its own layout puts it, so a neighbour that steps forward itself does
   // not shorten the room by the step it takes.
-  for (const other of own.querySelectorAll<HTMLElement>("[data-permanent-card]")) {
+  // Its own step and lunge scale are undone: a neighbour that is attacking shortens nothing by moving.
+  for (const { element: other, box, matrix, width, height } of cards) {
     if (other === card || other.contains(card) || card.contains(other)) continue;
-    const box = other.getBoundingClientRect();
     if (!box.width) continue;
-    const moved = other.style.transform || getComputedStyle(other).transform;
-    const matrix = moved && moved !== "none" ? new DOMMatrixReadOnly(getComputedStyle(other).transform) : null;
-    // Its own step and lunge scale are undone: a neighbour that is attacking shortens nothing by moving.
-    const scale = (matrix && Math.hypot(matrix.a, matrix.b)) || 1;
     const middle = box.left + box.width / 2;
-    if (Math.min(middle + box.width / scale / 2, painted.right) - Math.max(middle - box.width / scale / 2, painted.left) < 1) continue;
+    if (Math.min(middle + width / 2, across + reachX) - Math.max(middle - width / 2, across - reachX) < 1) continue;
     const mid = box.top + box.height / 2 - (matrix ? matrix.m42 * zoom : 0);
     if (direction * (mid - centre) <= halfHeight) continue;
-    room = Math.min(room, Math.max(0, direction * (mid - front) - box.height / scale / 2));
+    room = Math.min(room, Math.max(0, direction * (mid - front) - height / 2));
   }
   return Math.max(0, room / zoom);
 }
 
-/** Whether a mutation can change what the measurement reads. A card sliding up or down (`translateY` inside `transform`, the attack
- * step) cannot: every card is taken where its layout puts it. */
+/** Whether a mutation can change what the measurement reads. The attack chevrons are drawn inside their card and move nothing. A card
+ * sliding up or down or growing in place (`translateY`, and on a card `scale`, inside `transform`: the attack step and lunge) cannot
+ * either: every card is taken where its layout puts it, at its own size. */
 function movesLayout(record: MutationRecord): boolean {
+  const target = record.target as Element;
+  if (target.closest?.("[data-attack-arrow]")) return false;
   if (record.type !== "attributes" || record.attributeName !== "style") return true;
+  const own = target.hasAttribute("data-permanent-card") ? /(?<![\w-])(translateY|scale)\([^)]*\)\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
   const still = (style: string | null) => (style ?? "")
-    .replace(/(?<![\w-])translateY\([^)]*\)\s*/g, "")
+    .replace(own, "")
     .replace(/(?<![\w-])transform:\s*(none)?\s*(;|$)/g, "")
     .replace(/\s+/g, "");
   return still(record.oldValue) !== still((record.target as Element).getAttribute("style"));
 }
 
 interface SeatWatch {
-  listeners: Set<() => void>;
+  listeners: Set<(cards: SeatCard[]) => void>;
   resized: ResizeObserver | null;
   schedule: () => void;
   stop: () => void;
@@ -122,12 +148,13 @@ interface SeatWatch {
 const seats = new Map<Element, SeatWatch>();
 
 function watchArea(area: Element): SeatWatch {
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(cards: SeatCard[]) => void>();
   let frame = 0;
   const schedule = () => {
     frame ||= requestAnimationFrame(() => {
       frame = 0;
-      for (const listener of listeners) listener();
+      const cards = readSeat(area);
+      for (const listener of listeners) listener(cards);
     });
   };
   const moved = new MutationObserver((records) => {
@@ -151,8 +178,9 @@ function watchArea(area: Element): SeatWatch {
   };
 }
 
-/** One watcher per seat, however many of its cards attack: `listener` runs, at most once a frame, after anything that can move a card. */
-function watchSeat(area: Element, card: Element, listener: () => void): () => void {
+/** One watcher per seat, however many of its cards attack: `listener` runs, at most once a frame, after anything that can move a card,
+ * with that one reading of the seat. */
+function watchSeat(area: Element, card: Element, listener: (cards: SeatCard[]) => void): () => void {
   const seat = seats.get(area) ?? watchArea(area);
   seats.set(area, seat);
   seat.listeners.add(listener);
@@ -172,8 +200,8 @@ function watchSeat(area: Element, card: Element, listener: () => void): () => vo
  * wrapping, a pile opening or a seat zooming to fit changes the room without changing the card. */
 export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boolean, direction: 1 | -1, turnedDeg: number): { room: number; half: number } {
   const [measured, setMeasured] = useState({ room: Infinity, half: 0 });
-  const measure = useCallback(() => {
-    const room = Math.floor(freeAttackRoom(card.current, direction, turnedDeg) * 10 + 0.01) / 10;
+  const measure = useCallback((cards?: SeatCard[]) => {
+    const room = Math.floor(freeAttackRoom(card.current, direction, turnedDeg, cards) * 10 + 0.01) / 10;
     const half = turnedHalfHeight(card.current, turnedDeg);
     setMeasured((was) => (was.room === room && was.half === half ? was : { room, half }));
   }, [card, direction, turnedDeg]);

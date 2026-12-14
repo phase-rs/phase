@@ -1706,7 +1706,7 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
       // "In front" is judged from the card's slot, so a card struck straight through still counts.
       const slot = box.top + box.height / 2 - matrix.m42;
       const obstacle = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
-        const next = other.getBoundingClientRect();
+        const next = Element.prototype.getBoundingClientRect.call(other);
         const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
           && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top + next.height / 2 < slot - box.height / 2;
         return ahead ? next.bottom - box.top : -Infinity;
@@ -1771,6 +1771,26 @@ test("375x812: a rear-line attacker's lunge stops at the card in front of it and
   expect(Math.min(...frames.map((frame) => frame.reach)), "it pulls back").toBeLessThan(-3);
   expect(worst(frames, "obstacle"), "the live lunge never paints over the card in front").toBeLessThanOrEqual(0.5);
   expect(worst(frames, "seat"), "the live lunge never passes the seat's edge").toBeLessThanOrEqual(0.5);
+});
+
+// One reading of the seat per change of its layout, and the attack's own animation is no change.
+test("1920x1080: a running lunge and its chevrons leave the other cards unread", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await followLunge(page, { ...lungeBoard, creatures: 6 }, "front", (id) => page.evaluate((id) => {
+    const seen = window as unknown as { reads: string[] };
+    seen.reads = [];
+    for (const card of Array.from(document.querySelectorAll<HTMLElement>('[data-testid="player-area-0"] [data-permanent-card]'))) {
+      if (card.dataset.permanentCard === id) continue;
+      card.getBoundingClientRect = () => {
+        // framer-motion measures a card for its own layout animation when the card re-renders; the app's readings are what count.
+        const stack = new Error().stack!;
+        if (!stack.includes("ViewportBox")) seen.reads.push(stack.split("\n").slice(2, 5).join(" | "));
+        return Element.prototype.getBoundingClientRect.call(card);
+      };
+    }
+  }, id));
+  const reads = await page.evaluate(() => (window as unknown as { reads: string[] }).reads);
+  expect(reads.slice(0, 3), `${reads.length} reads of other cards from 160 ms to 960 ms`).toEqual([]);
 });
 
 // The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room.
