@@ -63,6 +63,9 @@ describe("DialogShell Escape gating", () => {
     fireEvent.keyDown(window, { key: "Escape" });
     expect(onClose).toHaveBeenCalledTimes(2);
 
-    await waitForElementToBeRemoved(() => queryByRole("dialog"));
+    // vi.waitFor, not waitForElementToBeRemoved: the second dialog's exit can
+    // finish (jsdom's exit timing isn't real CSS time) before this line runs,
+    // and that helper requires the element to still exist when it starts.
+    await vi.waitFor(() => expect(queryByRole("dialog")).not.toBeInTheDocument());
   });
 });
