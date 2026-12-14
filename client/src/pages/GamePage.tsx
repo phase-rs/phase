@@ -2110,7 +2110,7 @@ function GamePageContent({
                         data-opponent-cards=""
                         className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
-                        {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
+                        {...(opponentDockRoom == null ? {} : { "data-opponent-dock-scroller": "", role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >
                         <CommandDock playerId={opponentDockPlayerId} isMirrored underPiles />
                       </div>

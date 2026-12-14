@@ -107,7 +107,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, under
   // so only the inline body inherits the split-pane compaction.
   const fullContent = (split: boolean, fitCard = false) => (
     <div className={split ? "flex flex-col items-end gap-0.5" : "flex flex-col items-end gap-1"}>
-      <CommanderCardZone playerId={playerId} splitOverview={split} />
+      <CommanderCardZone playerId={playerId} splitOverview={split} fitCard={fitCard} />
       <ConspiracyCardZone playerId={playerId} splitOverview={split} />
       <BossCardZone playerId={playerId} splitOverview={split} />
       <CommandZone playerId={playerId} />

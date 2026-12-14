@@ -3817,6 +3817,64 @@ async function measureDock(page: Page): Promise<DockMeasure> {
 
 const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
 
+// A ten-symbol cost is wider than a small commander card. Beside the seat strip it wraps on the card.
+test("opponent command dock keeps a ten-pip commander cost on its card, off the seat strip", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 });
+  const state = boardState(6, false, "commanders");
+  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("progenitus", 160 + seat, seat, "Command", { is_commander: true });
+  await loadBoard(page, {
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  await expect.poll(() => backdrop.evaluate((node) => {
+    const card = node.closest("[data-object-id]")!.getBoundingClientRect();
+    const pips = Array.from(node.parentElement!.children).filter((child) => child !== node);
+    return {
+      pips: pips.length,
+      outside: pips.filter((pip) => {
+        const r = pip.getBoundingClientRect();
+        return r.left < card.left - 1 || r.right > card.right + 1;
+      }).length,
+    };
+  }), { message: "every pip is on the card" }).toEqual({ pips: 10, outside: 0 });
+});
+
+// What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
+test("opponent command dock's hidden entries do not make the first-run Flow hint yield", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, { seats: 6, layout: "focused", scene: "dock-damage", dismissedHints: ["sandbox", "report"] });
+  const rail = page.locator("[data-mobile-action-right]");
+  const hint = rail.locator('[data-rail-nudge="flow"]');
+  const dock = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"]');
+  const host = dock.locator("xpath=..");
+  await expect(host, "the dock scrolls here").toHaveAttribute("role", "region");
+  await expect(hint).toBeVisible();
+  await openCustomizeLayout(page);
+  await expect(hint).toBeVisible();
+
+  const start = (await rail.boundingBox())!;
+  const shown = (await hint.boundingBox())!;
+  const box = (await host.boundingBox())!;
+  const scrollBottom = box.y + box.height;
+  const hiddenBottom = await dock.evaluate((node) => node.getBoundingClientRect().bottom);
+  expect(hiddenBottom - scrollBottom, "more of the dock is hidden below than the hint is tall").toBeGreaterThan(shown.height + 16);
+  expect(Math.min(shown.x + shown.width, box.x + box.width) - Math.max(shown.x, box.x), "the hint and dock share the right column")
+    .toBeGreaterThan(8);
+  const rise = scrollBottom + 8 - shown.y;
+  await dragRail(page, rise);
+  const movedBy = async () => {
+    const b = (await rail.boundingBox())!;
+    return b.y + b.height - (start.y + start.height);
+  };
+  await expect.poll(async () => Math.abs((await movedBy()) - rise)).toBeLessThan(3);
+  const wouldPaintAt = shown.y + (await movedBy());
+  expect(wouldPaintAt, "below what the dock shows").toBeGreaterThan(scrollBottom);
+  expect(wouldPaintAt + shown.height, "within what it hides").toBeLessThan(hiddenBottom);
+  expect(await railHintCountsOverFrames(page, 12)).toEqual(Array(12).fill(1));
+});
+
 // The dock rises above the battlefield for its taps; a card carried up from there must still pass over it.
 test("a carried commander paints over the opponent command dock under the piles", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });

@@ -45,6 +45,9 @@ interface CommanderCardZoneProps {
    *  the wordmark (the amber frame + dock position + tooltip still mark the
    *  commander) and shrink the pips so the cost reads instead. */
   splitOverview?: boolean;
+  /** The page's dock beside the seat strip: a long cost wraps on the card
+   *  instead of running out over the strip's controls. */
+  fitCard?: boolean;
 }
 
 /**
@@ -52,7 +55,7 @@ interface CommanderCardZoneProps {
  * right-side zone rail. Shows castability glow when legal to cast and
  * displays effective cost (including commander tax).
  */
-export function CommanderCardZone({ playerId, splitOverview = false }: CommanderCardZoneProps) {
+export function CommanderCardZone({ playerId, splitOverview = false, fitCard = false }: CommanderCardZoneProps) {
   const gameState = useGameStore((s) => s.gameState);
 
   const commanders = useMemo(
@@ -70,7 +73,7 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
   return (
     <div className="flex flex-row items-end gap-1">
       {commanders.map((cmd) => (
-        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} />
+        <CommanderCard key={cmd.id} commander={cmd} splitOverview={splitOverview} fitCard={fitCard} />
       ))}
     </div>
   );
@@ -79,9 +82,11 @@ export function CommanderCardZone({ playerId, splitOverview = false }: Commander
 function CommanderCard({
   commander,
   splitOverview,
+  fitCard,
 }: {
   commander: GameObject;
   splitOverview: boolean;
+  fitCard: boolean;
 }) {
   const { t } = useTranslation("game");
   const isSignatureSpell = commander.signature_spell != null;
@@ -427,7 +432,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className="game-scaled-chrome absolute right-[4%] top-[2%]"
+          className={`game-scaled-chrome absolute right-[4%] top-[2%]${fitCard ? " [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : ""}`}
         />
       )}
       </CardCarrySurface>
