@@ -1816,6 +1816,10 @@ const ExileGhostCard = memo(function ExileGhostCard({ objectId, offset }: ExileG
   );
 });
 
+/** A full card whose art is missing names itself in its own heading, lower than a printed title bar and scaled with the screen:
+ * there the upward chevrons start under that heading. A card with art keeps the usual place. */
+const UNDER_FALLBACK_NAME = "[*:has([data-testid=card-art-fallback])>&]:top-[max(23%,min(calc(12px_+_1rem*var(--screen-scale,1)),calc(36%_+_1rem*(var(--screen-scale,1)_-_1))))]";
+
 /** Two sharp chevrons inside the attacking card's leading half, pointing the way it attacks: upward ones start under the title bar,
  * so the card's name stays readable. Nothing of them reaches past the card: a front-row card sits against the line between the
  * seats. They are drawn inside the face's own layer, so the card's power and toughness, loyalty and counters stay on top of them. */
@@ -1828,7 +1832,7 @@ function AttackArrow({ upward, fullCard = false }: { upward: boolean; fullCard?:
     <motion.div
       aria-hidden
       data-attack-arrow={upward ? "up" : "down"}
-      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] ${fullCard ? "top-[max(23%,min(calc(12px_+_1rem*var(--screen-scale,1)),calc(36%_+_1rem*(var(--screen-scale,1)_-_1))))]" : "top-[max(23%,12px)]"}` : "bottom-0 top-[76%]"}`}
+      className={`pointer-events-none absolute inset-x-[18%] z-[11] ${upward ? `h-[20%] top-[max(23%,12px)] ${fullCard ? UNDER_FALLBACK_NAME : ""}` : "bottom-0 top-[76%]"}`}
       initial={{ opacity: 0, scaleY: reduceMotion ? 1 : 0.72 }}
       animate={{ opacity: 1, scaleY: 1 }}
       style={{ transformOrigin: upward ? "bottom" : "top" }}

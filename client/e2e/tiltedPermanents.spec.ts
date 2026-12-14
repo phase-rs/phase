@@ -1829,6 +1829,24 @@ for (const [width, height, creatures] of [[1920, 1080, 6], [1366, 1024, 6], [390
   });
 }
 
+// With art the printed title bar is higher than that heading: the chevrons keep their usual place, clear of the middle of the card.
+test("390x844: upward chevrons on full cards with art stay just under the title bar", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await loadBoard(page, { seats: 2, layout: "focused", display: "full_card", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 0, extras: { art: true } });
+  const area = page.getByTestId("player-area-0");
+  await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+  await page.waitForTimeout(2000);
+  const off = await area.evaluate((seat) => Array.from(seat.querySelectorAll<HTMLElement>("[data-attack-arrow]")).flatMap((arrow) => {
+    const card = arrow.closest<HTMLElement>("[data-permanent-card]")!;
+    // The token has no art: it is the case above.
+    if (card.querySelector('[data-testid="card-art-fallback"]')) return [];
+    const face = arrow.offsetParent as HTMLElement;
+    return [Math.round(Math.abs(arrow.offsetTop - Math.max(0.23 * face.offsetHeight, 12)))];
+  }));
+  expect(off.length, "attackers with art").toBeGreaterThanOrEqual(2);
+  expect(Math.max(...off), "px off the usual place").toBeLessThanOrEqual(1);
+});
+
 // An opponent's chevrons point down, over the corner their power and toughness sit in: the numbers are painted on top.
 for (const [width, height] of [[1920, 1080], [390, 844]] as const) {
   test(`${width}x${height}: an attacker's power and toughness are painted over its chevrons`, async ({ page }) => {
