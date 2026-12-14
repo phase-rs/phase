@@ -758,7 +758,7 @@ impl PeriodSignature {
 pub struct PeriodObjects {
     pub sources: Vec<ObjectId>,
     pub changes: Vec<PeriodObjectChange>,
-    /// What the same repetition moves; `None` where no producer measured it.
+    /// What the same repetition moves; kept only beside a one-repetition signature, whose net change reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<Box<PeriodicDelta>>,
 }

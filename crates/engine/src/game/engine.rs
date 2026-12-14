@@ -4325,13 +4325,14 @@ fn decide_mandatory_span(
         if profile.is_forced() {
             Witnessed::Declared
         } else if profile.is_offered() {
+            let (signature, objects) = reading.statement(state, span);
             Witnessed::Offered {
                 counted_take: CountedTake::Performs.naming_the_choice(profile),
                 residual: reading.residual.clone(),
                 period: Box::new(period),
                 count: reading.offered.count(state, span, &reading.delta),
-                signature: reading.signature.clone().map(Box::new),
-                objects: reading.objects.clone(),
+                signature: signature.map(Box::new),
+                objects,
             }
         } else {
             Witnessed::Refused
@@ -4343,7 +4344,7 @@ fn decide_mandatory_span(
     if !continuing.is_forced() && !continuing.is_offered() {
         return MandatoryDecision::Keep(Witnessed::Refused);
     }
-    let profile = reading.profile;
+    let profile = reading.profile.clone();
     let verdict = if profile.holds_unproven_option() {
         // An option tree costs more than the replay, so only a period that holds is asked it.
         super::period_confirm::mandatory_period_holds(state, span)
