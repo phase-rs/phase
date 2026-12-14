@@ -531,6 +531,11 @@ for (const { name, width, height, touch } of LARGER) {
           areaLayer: getComputedStyle(el, "::before").zIndex,
         }))).toEqual({ isolation: "auto", areaLayer: "auto" });
       }
+      // Nor is a control positioned for an area it does not have, which would change what paints over what.
+      const position = (control: Locator) => control.evaluate((el) => getComputedStyle(el).position);
+      expect(await position(page.getByRole("button", { name: "Game menu", exact: true }))).toBe("static");
+      await openScene(page, "target", 2);
+      expect(await position(page.getByRole("button", { name: "Cancel", exact: true }))).toBe("static");
       await openScene(page, "mulligan", 2);
       await expect(page.getByRole("button", { name: "Keep Hand", exact: true })).toBeVisible();
       expect((await mulliganCardAgainstMain(page)).same).toBe(true);

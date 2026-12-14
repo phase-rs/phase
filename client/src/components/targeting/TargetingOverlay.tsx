@@ -833,7 +833,7 @@ export function TargetingOverlay({
               waitingFor.data.resume.type === "Spell")) && (
             <button
               onClick={handleCancel}
-              className="phone-hit pointer-events-auto relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
             >
               {t("common:actions.cancel")}
             </button>
@@ -841,7 +841,7 @@ export function TargetingOverlay({
           {isEquipTarget && canCancel && (
             <button
               onClick={handleCancel}
-              className="phone-hit pointer-events-auto relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
             >
               {t("common:actions.cancel")}
             </button>
@@ -863,7 +863,7 @@ export function TargetingOverlay({
           {boardChoice?.cancelAction && canCancel && (
             <button
               onClick={handleCancelBoardChoice}
-              className="phone-hit pointer-events-auto relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
+              className="phone-hit pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600"
             >
               {t("common:actions.cancel")}
             </button>

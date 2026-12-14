@@ -182,7 +182,7 @@ export function GameMenu({
           }}
           // The phone tap area reaches up and to the right: below the button is the first
           // opponent tab, which keeps its own taps.
-          className={`phone-hit touch-phone:before:!-left-[5px] touch-phone:before:!-top-[17px] touch-phone:before:!-right-[13px] touch-phone:before:!-bottom-px relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+          className={`phone-hit touch-phone:before:!-left-[5px] touch-phone:before:!-top-[17px] touch-phone:before:!-right-[13px] touch-phone:before:!-bottom-px touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
             open
               ? "border-cyan-200/80 bg-cyan-300/18 text-cyan-50"
               : "border-white/15 bg-white/7 text-gray-100 hover:border-cyan-200/70 hover:bg-cyan-300/14"
