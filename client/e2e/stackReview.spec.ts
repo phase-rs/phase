@@ -587,6 +587,17 @@ async function clippedByPile(control: Locator) {
   });
 }
 
+/** The dock starts on the next entry's controls. Scroll all the way to
+ * the foot, including bottom padding, before testing recovery. */
+async function scrollPileToEnd(page: Page, control: Locator) {
+  await hitTest(control);
+  const pile = page.getByTestId("stack-pile-scroller");
+  await pile.hover();
+  await page.mouse.wheel(0, 300);
+  await expect.poll(() => pile.evaluate((node) => node.scrollHeight - node.clientHeight - node.scrollTop)).toBeLessThan(1);
+  await waitForStill(control);
+}
+
 /** A control the pile scroller holds outside its visible area is still reachable:
  *  by Tab (the browser scrolls the focused control into view) and by the
  *  mouse wheel from the clipped start, after which a tap at its centre reaches
@@ -1346,10 +1357,9 @@ test("third review F4: a tap in the top-left corner of a x2 row's name button re
   const badge = row.getByTestId("stack-group-count");
   await expect(badge).toHaveText("\u00D72");
   const tag = row.getByTestId("stack-controller-name");
-  // This short screen leaves the panel shorter than the row, so the pile
-  // scroller shows the pile's end (#11119) and the button can sit above the
-  // scroller's visible area: bring it into view first, as a player scrolling
-  // the pile would.
+  // A short bottom row opens on the controls. Scroll to the card's foot,
+  // then prove both keyboard and wheel can recover the entire button.
+  await scrollPileToEnd(page, tag);
   await expectReachableInPile(page, tag, { clippedAtStart: true });
   const tagBox = await rectangle(tag);
   const badgeRect = asRect(await rectangle(badge));
@@ -1725,6 +1735,7 @@ for (const dock of ["left", "right"] as const) {
     const nextController = entries[1].getByTestId("stack-controller-name");
     // The hand now reserves the lower band on both sides. The right dock
     // also shares its track with the rail.
+    if (dock === "right") await scrollPileToEnd(page, nextController);
     await expectReachableInPile(page, nextController, { clippedAtStart: dock === "right" });
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
@@ -1845,6 +1856,9 @@ for (const dock of ["left", "right"] as const) {
         await waitForStill(shownCallout(page));
       };
       await openTrigger();
+      // Opening the log resizes the pile. The other two cards' layout
+      // springs can still be running after the bubble itself has settled.
+      await Promise.all([shock, elder, trigger].map(waitForStill));
       const controls = [
         { row: shock, control: shock.getByTestId("stack-controller-name"), surface: "controller" },
         { row: shock, control: shock.getByRole("button", { name: "All targets", exact: true }), surface: "targets" },
@@ -1908,7 +1922,10 @@ for (const dock of ["left", "right"] as const) {
 async function stripPoint(entry: Locator) {
   const point = await entry.evaluate((element) => {
     const box = element.getBoundingClientRect();
-    const controls = Array.from(element.querySelectorAll("button"), (control) => control.getBoundingClientRect());
+    // The stagger exposes a sliver down the side too. A neighbour's bolt
+    // beside that sliver attracts touch adjustment just like this row's own.
+    const pile = element.closest("[data-stack-pile-scroller]")!;
+    const controls = Array.from(pile.querySelectorAll("button"), (control) => control.getBoundingClientRect());
     const clearance = (x: number, y: number) => Math.min(Infinity, ...controls.map((rect) => Math.hypot(
       Math.max(rect.left - x, 0, x - rect.right),
       Math.max(rect.top - y, 0, y - rect.bottom),
@@ -1978,8 +1995,8 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
 });
 
 test("sixth review: the game menu opens over an open bubble and stays usable", async ({ page }) => {
-  // Align the reserved stack row's bubble with the Open Game Log item.
-  await page.setViewportSize({ width: 390, height: 768 });
+  // Align the compact bottom row's bubble with the Open Game Log item.
+  await page.setViewportSize({ width: 390, height: 620 });
   await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
   const bubble = shownCallout(page);
   await expect(bubble).toContainText(triggerText);
@@ -2488,6 +2505,8 @@ async function customizeLayout(page: Page) {
 /** Drag the stack panel horizontally by `dx` from a point of its own that the pointer reaches
  *  (no control, no menu over it), and release. */
 async function dragPanel(page: Page, dx: number) {
+  // The editor toolbar moves the bottom row after the dialog closes.
+  await waitForStill(page.getByTestId("stack-panel"));
   const pointer = await page.getByTestId("stack-panel").evaluate((panel) => {
     const box = panel.getBoundingClientRect();
     const widget = panel.closest('[data-flex-zone="stackPanel"]')!;

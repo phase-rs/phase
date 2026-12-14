@@ -1871,6 +1871,43 @@ test("short landscape with the log open keeps a scrollable stack body and a reac
   await page.locator('[data-flex-zone="actionRail"]').getByRole("button", { name: "Resolve", exact: true }).click({ trial: true });
 });
 
+for (const [width, height] of [[375, 812], [390, 844]]) {
+  for (const seats of [2, 4] as const) {
+    test(`portrait stack leaves a readable battlefield at ${width} × ${height}, ${seats} seats`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await loadBoard(page, { seats, scene: "stack", layout: seats === 4 ? "split" : "focused", logPanelLastChoice: "closed" });
+      const card = page.locator('[data-permanent-card="101"]');
+      const controller = page.getByTestId("stack-controller-name");
+      await expect.poll(() => cardTakesTapAtCentre(controller)).toBe(true);
+      await expect.poll(() => cardTakesTapAtCentre(card)).toBe(true);
+      const field = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+      expect(field.height).toBeGreaterThanOrEqual(seats === 4 ? 330 : 280);
+    });
+  }
+}
+
+for (const [width, height] of [[375, 812], [1440, 900]]) {
+  test(`free rail keeps priority controls inside the right edge at ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 4, scene: "stack", layout: "split", logPanelLastChoice: "closed" });
+    await openCustomizeLayout(page);
+    const rail = page.locator('[data-flex-zone="actionRail"]');
+    const box = (await rail.boundingBox())!;
+    const y = box.y + box.height * 0.61;
+    await page.mouse.move(box.x + box.width * 0.38, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.95, y - 36, { steps: 12 });
+    await page.mouse.up();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await expect.poll(async () => (await rail.boundingBox())!.y).toBeLessThan(box.y - 28);
+    for (const name of ["Resolve", "Pass turn", "Resolve All"]) {
+      const control = rail.getByRole("button", { name, exact: true });
+      await expect(control).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => cardTakesTapAtCentre(control)).toBe(true);
+    }
+  });
+}
+
 test("a dragged rail remains reachable when its dock starts scrolling", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await loadBoard(page, { seats: 2, scene: "stack", railScale: 2, logPanelLastChoice: "closed" });

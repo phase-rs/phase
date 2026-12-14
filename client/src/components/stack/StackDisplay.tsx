@@ -116,7 +116,7 @@ interface StackBoardBounds {
  * `onChange` runs too whenever the panel, board, rail or menu changes size or style,
  * including each frame of a drag, which moves the panel by its widget's transform and
  * re-renders nothing (the bounds here can stay the same). */
-function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): StackBoardBounds | null {
+function useStackBoardBounds(panel: HTMLElement | null, inBottomRow: boolean, onChange?: () => void): StackBoardBounds | null {
   const [bounds, setBounds] = useState<StackBoardBounds | null>(null);
   const measure = useCallback(() => {
     if (!panel) return;
@@ -131,11 +131,11 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     // The dock sizes and anchors the panel, but is normally exactly as wide
     // as it. An explicit Flex Layout move can use the rest of the game grid.
     const grid = dock?.closest("[data-board-grid]")?.getBoundingClientRect();
-    const inset = dock ? Math.min(VERTICAL_VIEWPORT_INSET, Math.max(0, (height - STACK_MIN_PANEL_PX) / 2))
+    const inset = dock ? Math.min(inBottomRow ? 4 : VERTICAL_VIEWPORT_INSET, Math.max(0, (height - STACK_MIN_PANEL_PX) / 2))
       : VERTICAL_VIEWPORT_INSET;
     const style = getComputedStyle(panel);
     const safe = (edge: string) => Number.parseFloat(style.getPropertyValue(`--stack-safe-${edge}`)) || 0;
-    const rail = dock ? null : document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
+    const rail = (dock?.closest("[data-board-grid]") ?? document).querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
     const railRect = rail?.getBoundingClientRect();
     const menuRect = panel.closest(".contain-paint")?.querySelector<HTMLElement>("[data-game-menu-anchor]")?.getBoundingClientRect();
     const panelRect = panel.getBoundingClientRect();
@@ -158,7 +158,10 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       anchorLeft: Number.isFinite(left) ? left
         : Number.isFinite(right) ? width - right - panelRect.width : panel.offsetLeft,
       anchorWidth: panelRect.width,
+      // The dock already reserves the automatic rail. A free drop can move
+      // its status chips into the pile, which paints above them.
       railTop: railRect && railRect.left < panelRect.right && railRect.right > panelRect.left
+        && (!dock || railRect.top < originTop + height)
         ? railRect.top - originTop : null,
     };
     setBounds((current) => current && (Object.keys(next) as Array<keyof StackBoardBounds>).every((key) => {
@@ -166,13 +169,13 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       const b = next[key];
       return a === b || (a !== null && b !== null && Math.abs(a - b) < 0.05);
     }) ? current : next);
-  }, [panel]);
+  }, [panel, inBottomRow]);
 
   useLayoutEffect(() => measure());
   useLayoutEffect(() => {
     if (!panel) return;
     const dock = panel.closest<HTMLElement>("[data-stack-dock]");
-    const rail = dock ? null : document.querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
+    const rail = (dock?.closest("[data-board-grid]") ?? document).querySelector<HTMLElement>(ACTION_RAIL_SELECTOR);
     const board = dock ?? panel.closest<HTMLElement>(".contain-paint");
     const menu = panel.closest(".contain-paint")?.querySelector<HTMLElement>("[data-game-menu-anchor]");
     const changed = () => {
@@ -201,8 +204,8 @@ interface StackPileScrollerProps {
   nextToResolveId: ObjectId | undefined;
   /** The whole pile's height. */
   pileHeight: number;
-  /** How much of the pile the panel's height leaves out, which is the scroll
-   *  that shows the pile's end. 0 when the whole pile fits. */
+  /** Preferred scroll position for the entry that resolves next. */
+  scrollTarget: number;
   scrollEnd: number;
   children: ReactNode;
 }
@@ -211,14 +214,9 @@ interface StackPileScrollerProps {
  * The panel's body under its header, which scrolls the pile when the panel is
  * too short for all of it (#11119), and clips it when it fits.
  *
- * It shows the end of the pile, where the entry that resolves next is drawn,
- * whenever that entry or the pile's height changes. When only the room
- * changes (the action rail growing as its buttons appear, a targeting prompt
- * pushing the panel down), it keeps a player who was at the end there and
- * leaves anyone who scrolled up where they are; within a pixel of the end
- * counts as there, since a browser can round a fractional scroll position.
- * The end comes from the panel's geometry rather than `scrollHeight`, which
- * also counts a resolved entry still animating out below the pile.
+ * Follow the next entry when it changes, or on resize if the player was
+ * following it already. Otherwise preserve their manual scroll. Use layout
+ * geometry, not scrollHeight, which includes entries still animating out.
  *
  * A swipe here scrolls on a touch screen: nothing in the pile is draggable (an
  * entry's long-press preview reads pointer events without cancelling them),
@@ -226,24 +224,22 @@ interface StackPileScrollerProps {
  * does. `layoutScroll` lets the entries' layout animations account for the
  * scroll offset.
  */
-function StackPileScroller({ nextToResolveId, pileHeight, scrollEnd, children }: StackPileScrollerProps) {
+function StackPileScroller({ nextToResolveId, pileHeight, scrollTarget, scrollEnd, children }: StackPileScrollerProps) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
-  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight" | "scrollEnd"> | null>(null);
+  const shownRef = useRef<Pick<StackPileScrollerProps, "nextToResolveId" | "pileHeight" | "scrollTarget"> | null>(null);
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current;
     if (!scroller) return;
     const shown = shownRef.current;
-    shownRef.current = { nextToResolveId, pileHeight, scrollEnd };
-    const showEnd =
-      shown === null ||
-      shown.nextToResolveId !== nextToResolveId ||
-      shown.pileHeight !== pileHeight ||
-      scroller.scrollTop >= shown.scrollEnd - 1;
-    if (showEnd) {
-      scroller.scrollTop = scrollEnd;
+    shownRef.current = { nextToResolveId, pileHeight, scrollTarget };
+    // When the viewport grows, the browser can clamp the previous scroll
+    // position to the new end before this effect observes it.
+    if (!shown || shown.nextToResolveId !== nextToResolveId || shown.pileHeight !== pileHeight ||
+      Math.abs(scroller.scrollTop - Math.min(scrollEnd, shown.scrollTarget)) <= 1) {
+      scroller.scrollTop = scrollTarget;
     }
-  }, [nextToResolveId, pileHeight, scrollEnd]);
+  }, [nextToResolveId, pileHeight, scrollTarget, scrollEnd]);
 
   const overflowClassName = scrollEnd > 0
     ? "touch-pan-y overflow-y-auto overflow-x-hidden overscroll-contain thin-scrollbar"
@@ -264,8 +260,10 @@ function StackPileScroller({ nextToResolveId, pileHeight, scrollEnd, children }:
 export function StackDisplay({
   effectiveMultiplayerBoardLayout,
   onDockWidth,
+  inBottomRow = false,
 }: {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
+  inBottomRow?: boolean;
   /** Intrinsic width, before the host cap. Keep the reservation through exit. */
   onDockWidth?: (width: number) => void;
 }) {
@@ -372,7 +370,7 @@ export function StackDisplay({
   // The bubble room is re-measured on every render (a resize re-renders through
   // observeViewportSize below) and, through the board observers, on each frame of a drag,
   // so the bubble that opens unasked follows where the panel is now.
-  const boardBounds = useStackBoardBounds(panelAnchor, measureCalloutFit);
+  const boardBounds = useStackBoardBounds(panelAnchor, inBottomRow, measureCalloutFit);
   const actionRailTopPx = boardBounds?.railTop ?? null;
   const anchorWidth = boardBounds?.anchorWidth || null;
 
@@ -661,10 +659,13 @@ export function StackDisplay({
   const centredTopPx = (boardBounds?.height ?? viewport.height) * topFraction - fullPanelHeight / 2;
   const topAbove = (bottomLimitPx: number) =>
     Math.max(boardTopInset, Math.min(centredTopPx, bottomLimitPx - fullPanelHeight));
+  // A game dock guarantees the header AND a usable slice of the pile.
+  // Standalone displays still have to share the viewport with overlays.
+  const minimumHeight = onDockWidth ? STACK_MIN_PANEL_PX : MIN_PANEL_HEIGHT;
   const railBottomLimitPx =
     actionRailTopPx !== null &&
     actionRailTopPx >= topAbove(boardBottomLimit) &&
-    actionRailTopPx - ACTION_RAIL_GAP >= boardTopInset + MIN_PANEL_HEIGHT
+    actionRailTopPx - ACTION_RAIL_GAP >= boardTopInset + minimumHeight
       ? actionRailTopPx - ACTION_RAIL_GAP
       : null;
   const panelBottomLimitPx = railBottomLimitPx === null
@@ -689,9 +690,6 @@ export function StackDisplay({
   const headerFloor = headerClearsPrompt
     ? boardTopInset
     : Math.max(boardTopInset, promptBottom + TARGETING_PROMPT_GAP);
-  // A game dock guarantees the header AND a usable slice of the pile.
-  // Standalone displays still have to share the viewport with overlays.
-  const minimumHeight = onDockWidth ? STACK_MIN_PANEL_PX : MIN_PANEL_HEIGHT;
   const panelTopPx = Math.min(
     Math.max(viewportTopPx, headerFloor), Math.max(boardTopInset, boardBottomLimit - minimumHeight),
   );
@@ -699,6 +697,13 @@ export function StackDisplay({
     fullPanelHeight,
     Math.max(minimumHeight, panelBottomLimitPx - panelTopPx),
   );
+  // When a game dock cannot show a whole card, show the next card's
+  // control strip rather than its blank foot. The rest remains scrollable.
+  const bodyHeight = panelHeight - PANEL_HEADER_HEIGHT - PANEL_BORDER_HEIGHT;
+  const scrollEnd = fullPanelHeight - panelHeight;
+  const scrollTarget = onDockWidth && bodyHeight < cardSize.height + panelPaddingY
+    ? Math.max(0, panelPaddingY + gaps * fanStep + Math.min(fanStep, bodyHeight) - bodyHeight)
+    : scrollEnd;
   // Fit the saved translation to this same rectangle, not the viewport. These
   // are render/drag bounds only: resizing must not rewrite the saved offset.
   const offsetBounds = boardBounds ? {
@@ -922,7 +927,8 @@ export function StackDisplay({
             <StackPileScroller
               nextToResolveId={displayStack[displayStack.length - 1]?.id}
               pileHeight={pileHeight}
-              scrollEnd={fullPanelHeight - panelHeight}
+              scrollTarget={scrollTarget}
+              scrollEnd={scrollEnd}
             >
               {/* The pile's box runs on below its last card by the bottom
                   padding, less the 2px the panel's border takes from its

@@ -367,7 +367,7 @@ it.each([
   { kind: "widget", key: "playerHud" },
   { kind: "widget", key: "opponentPiles" },
   { kind: "widget", key: "playerPiles" },
-] satisfies DraggableTarget[])("retains unbounded drag/persistence for $kind $key $tableSize", (target) => {
+] satisfies DraggableTarget[])("preserves free movement and home snap for $kind $key $tableSize", (target) => {
   useUiStore.setState({ flexEditMode: true });
   const store = usePreferencesStore.getState();
   const save = (offset: { dx: number; dy: number }) => target.kind === "widget"

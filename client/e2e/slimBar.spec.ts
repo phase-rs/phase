@@ -893,8 +893,17 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   // Drag the HUD toward the rail until about 105px is left beside it: room for
   // the phase chip or the pair on a line, but not both.
   const box = (await hud.boundingBox())!;
-  const dx = await rowRight() - 105 - (box.x + box.width);
+  // Keep the HUD inside its clipped battlefield. Bring the free rail toward
+  // it too, instead of measuring a HUD translated outside its paint area.
   await page.keyboard.press("Control+Shift+L");
+  const field = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
+  const dx = field.x + field.width - 8 - (box.x + box.width);
+  const rail = (await page.locator("[data-action-button-panel]").boundingBox())!;
+  const shift = await rowRight() - (box.x + box.width + dx + 105);
+  await page.mouse.move(rail.x + rail.width / 2, rail.y + rail.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rail.x + rail.width / 2 - shift, rail.y + rail.height / 2, { steps: 12 });
+  await page.mouse.up();
   const x = box.x + box.width / 2, y = box.y + box.height / 2;
   await page.mouse.move(x, y);
   await page.mouse.down();

@@ -1758,7 +1758,7 @@ function GamePageContent({
     >
       <SpectatorChrome />
       <BattlefieldBackground key={`${boardBackground}-${playerId}`} />
-      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col [margin:env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]">
+      <div data-widget-viewport="" className="relative flex min-h-0 min-w-0 flex-1 flex-col [margin:env(safe-area-inset-top)_env(safe-area-inset-right)_env(safe-area-inset-bottom)_env(safe-area-inset-left)]">
 
       {/* Persistent Sandbox banner — visible to all players whenever the
           game's format_config has debug actions enabled. Not dismissible. */}
@@ -1820,6 +1820,7 @@ function GamePageContent({
       >
       <div
         data-board-grid=""
+        data-widget-viewport={plan.frameScroll ? "" : undefined}
         className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-h-0 min-w-0 flex-1${isReconnecting ? " pointer-events-none [--tap-through-events:none]" : ""}`}
         style={{ gridTemplateRows, gridTemplateColumns, height: plan.frameScroll ? plan.frameHeight : "100%" }}
       >
@@ -2006,6 +2007,7 @@ function GamePageContent({
           <StackDisplay
             effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
             onDockWidth={layout.setStackWidth}
+            inBottomRow={stack.y > 0}
           />
         </div>
 
