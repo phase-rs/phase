@@ -361,10 +361,11 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
       const sample = () => {
         const y = el.getBoundingClientRect().y;
         if (!el.isConnected || performance.now() > deadline) return;
-        // The arrival frame is read for the bar too: a slow machine can step straight past the
-        // overlap. The fan is judged only on the way, since later neighbours cover a resting card.
+        // The arrival frame is read for the bar too, while the card still has its returning layer: a
+        // slow machine can step straight past the overlap, and a resting card proves nothing. The fan
+        // is judged only on the way, since later neighbours cover a card that has arrived.
         const home = y >= homeY - 1;
-        if (home || y > lastY + 0.25) {
+        if (home ? getComputedStyle(el).zIndex === "39" : y > lastY + 0.25) {
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
