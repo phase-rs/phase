@@ -333,6 +333,13 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
     throw new Error("the last hand card takes the pointer nowhere");
   });
   await page.mouse.move(x, y, { steps: 4 });
+  await page.waitForTimeout(1500);
+  expect(JSON.stringify(await page.evaluate(([px, py]) => {
+    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
+    const last = cards[cards.length - 1];
+    const hit = document.elementFromPoint(px, py)?.closest("[data-hand-card]");
+    return { at: [px, py], hit: hit ? cards.indexOf(hit as HTMLElement) : null, peek: last.closest("[data-hand-peek]")?.getAttribute("data-hand-peek"), hovered: last.matches(":hover"), layerHover: last.parentElement?.matches(":hover"), carry: (last.querySelector("[data-card-carry]") as HTMLElement | null)?.style.transform, outer: getComputedStyle(last).transform, patch: !!document.querySelector("[data-hand-hold-patch]") };
+  }, [x, y] as const))).toBe("PROBE");
   await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(0.5);
 
   await page.mouse.down();
