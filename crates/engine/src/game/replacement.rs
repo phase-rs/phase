@@ -11879,9 +11879,13 @@ pub(crate) fn damage_event_may_have_replacement_action(
     state: &GameState,
     event: &ProposedEvent,
 ) -> bool {
-    find_applicable_replacements(state, event, replacement_registry())
-        .into_iter()
-        .any(|rid| {
+    let candidates = find_applicable_replacements(state, event, replacement_registry());
+    // CR 616.1e-f: a material ordering choice is itself observable replacement
+    // work. This matters for joined damage whose individual portions have no
+    // post-replacement action but whose competing damage modifiers still need
+    // the affected player to choose an order.
+    (candidates.len() >= 2 && replacement_ordering_is_material(state, &candidates, event))
+        || candidates.into_iter().any(|rid| {
             stored_replacement_definition(state, rid).is_none_or(|definition| {
                 definition.execute.is_some() || definition.runtime_execute.is_some()
             })

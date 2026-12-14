@@ -40911,7 +40911,7 @@ impl PostReplacementDrainStack {
     /// "Unstamped" is carried by the type, not by a reserved value: a legacy
     /// payload, a freshly minted sibling frame, and a journal-replayed frame are
     /// all `None`, and `None` can never equal a handle's `Some(id)`.
-    pub(super) fn frame_id(&self) -> Option<PostReplacementFrameId> {
+    pub(crate) fn frame_id(&self) -> Option<PostReplacementFrameId> {
         self.id
     }
 

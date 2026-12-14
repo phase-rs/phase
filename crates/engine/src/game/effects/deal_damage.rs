@@ -5,7 +5,7 @@ use super::{
     fold_snapshots_into_chain_awaiting_delivery, fold_snapshots_into_stack_awaiting_delivery,
     new_awaiting_damage_result_from_snapshots, record_damage_delivery, RecordedDamageDealt,
 };
-use crate::game::ability_utils::append_to_sub_chain;
+use crate::game::ability_utils::{append_to_sub_chain, build_resolved_from_def_with_targets};
 use crate::game::effects::counters;
 use crate::game::effects::player_counter;
 use crate::game::effects::{append_to_pending_continuation, mark_pending_continuation_parent};
@@ -23,18 +23,20 @@ use crate::types::ability::{
     DamageContextSnapshot, DamageInstructionResult, DamageKindFilter, DamagePauseObservers,
     DamagePortionGate, DamageSource, DeferredDamageChoice, EachDamageRecipient, Effect,
     EffectError, EffectKind, EventOutcomes, ExcessRecipient, JoinedDamageRunIdentity,
-    NamedDamageSource, ParkedDamageBatch, PlayerFilter, QuantityExpr, RawDamagePortion,
-    ReplacedDamagePortion, ResolvedAbility, SplitDamagePortion, SplitLifelinkResults,
-    SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter, TargetRef,
+    NamedDamageSource, ParkedDamageBatch, PendingDamageRiderChoice, PendingDamageRiderChoices,
+    PlayerFilter, PostReplacementContinuation, QuantityExpr, RawDamagePortion,
+    ReplacedDamagePortion, ResolvedAbility, SacrificeSelection, SplitDamagePortion,
+    SplitLifelinkResults, SubAbilityLink, TargetChoiceTiming, TargetDamageSourceBinding,
+    TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
 use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
-    CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, EventLosses,
-    GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter, PendingLifelinkGain,
-    PreventedDamageEntry, ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead,
-    WaitingFor,
+    CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, DrainStatus,
+    EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
+    PendingLifelinkGain, PreventedDamageEntry, ResidentDrainPolicy, RiderTiming, StackEntryKind,
+    TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -2581,6 +2583,7 @@ fn run_damage_batch_phases(
         awaited_context: _,
         mut lifelink,
         joined_damage_run: _,
+        pending_rider_choices: _,
     } = parked;
     // CR 614.9: older saves kept ordinary waiting portions in `remaining` and
     // only capped children in `split`. New ordinary queued portions have context.
@@ -2775,6 +2778,7 @@ fn run_damage_batch_phases(
                         awaited_context: Some(ctx.named_source()),
                         lifelink,
                         joined_damage_run: ability.context.joined_damage_run.clone(),
+                        pending_rider_choices: None,
                     },
                     boundary,
                     &[],
@@ -2939,6 +2943,42 @@ fn run_damage_batch_phases(
         held.sort_by_key(|rider| (rider.timing, player_rank(&order, rider.authority)));
         held.into()
     };
+    // CR 101.4 + CR 614.6: Homing Lightning's joined damage event can leave
+    // several Dralnu population-sacrifice actions outstanding.  Prepare the
+    // complete APNAP walk while every permanent remains on the battlefield;
+    // the existing collector is called only after its last answer.
+    if let Some(pending) = prepare_pending_damage_rider_choices(state, held.make_contiguous()) {
+        let first = pending
+            .entries
+            .iter()
+            .find(|entry| entry.selected.is_none())
+            .expect("a pending rider choice has an unanswered entry");
+        super::set_player_scope_sacrifice_waiting_for(
+            state,
+            super::PlayerScopeSacrificePrompt {
+                player: first.player,
+                cards: first.cards.clone(),
+                count: first.count,
+                min_count: first.min_count,
+                up_to: first.up_to,
+            },
+            first.source,
+        );
+        let outcomes = take_event_outcomes(state);
+        let prevention_tally = take_batch_prevention_tally(state);
+        return park_delivery(
+            state,
+            &[],
+            ParkedDamageBatch {
+                outcomes,
+                prevention_tally,
+                schedule,
+                pending_rider_choices: Some(pending),
+                ..ParkedDamageBatch::default()
+            },
+            events,
+        );
+    }
     let mut settled = false;
     // CR 615.13: what the batch prevented, once its event is complete.
     let mut prevention: Option<Vec<PreventedDamageEntry>> = None;
@@ -3576,6 +3616,100 @@ fn take_held_riders(state: &mut GameState) -> Vec<HeldBatchRider> {
         .as_mut()
         .and_then(|ledger| ledger.held_riders.take())
         .unwrap_or_default()
+}
+
+/// CR 101.4 + CR 614.6 + CR 615.5: open every population-sacrifice rider's
+/// choice before any selected permanent is delivered.  This is deliberately a
+/// preparation pass: the existing simultaneous sacrifice collector remains the
+/// only delivery authority.
+fn prepare_pending_damage_rider_choices(
+    state: &mut GameState,
+    held: &[HeldBatchRider],
+) -> Option<Box<PendingDamageRiderChoices>> {
+    let owner = current_damage_delivery_owner()?;
+    let entries = held
+        .iter()
+        .enumerate()
+        .map(|(slot, rider)| {
+            if rider.timing != RiderTiming::WithEvent || rider.drain.event_source.is_none() {
+                return None;
+            }
+            let source = rider.drain.source?;
+            let host_incarnation = rider
+                .host_incarnation
+                .or_else(|| state.objects.get(&source).map(|object| object.incarnation))?;
+            let DrainStatus::Ready(PostReplacementContinuation::Template(definition)) =
+                &rider.drain.status
+            else {
+                return None;
+            };
+            let mut ability = build_resolved_from_def_with_targets(
+                definition,
+                source,
+                rider
+                    .drain
+                    .controller
+                    .or_else(|| state.objects.get(&source).map(|object| object.controller))?,
+                Vec::new(),
+            );
+            let Effect::Sacrifice {
+                count: SacrificeSelection::Count(count),
+                ..
+            } = &mut ability.effect
+            else {
+                return None;
+            };
+            let amount = rider.drain.event_amount?;
+            if matches!(
+                count,
+                QuantityExpr::Ref {
+                    qty: crate::types::ability::QuantityRef::EventContextAmount
+                }
+            ) {
+                *count = QuantityExpr::Fixed {
+                    value: crate::game::arithmetic::u32_to_i32_saturating(amount),
+                };
+            } else {
+                return None;
+            }
+            let (player, cards, count, min_count, up_to, selected) =
+                match super::damage_rider_sacrifice_step(state, &ability, rider.authority) {
+                    super::PlayerScopeSacrificeStep::Noop => return None,
+                    super::PlayerScopeSacrificeStep::Auto { player, cards } => {
+                        let count = cards.len();
+                        (player, cards.clone(), count, count, false, Some(cards))
+                    }
+                    super::PlayerScopeSacrificeStep::Prompt(prompt) => (
+                        prompt.player,
+                        prompt.cards,
+                        prompt.count,
+                        prompt.min_count,
+                        prompt.up_to,
+                        None,
+                    ),
+                };
+            Some(PendingDamageRiderChoice {
+                source,
+                owner,
+                host: ObjectIncarnationRef::of(source, host_incarnation),
+                frame: state
+                    .active_post_replacement_drains()
+                    .and_then(|drains| drains.frame_id()),
+                rider_slot: slot as u32,
+                ordinal: slot as u32,
+                timing: rider.timing,
+                player,
+                cards,
+                count,
+                min_count,
+                up_to,
+                rider: rider.clone(),
+                selected,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    (entries.iter().any(|entry| entry.selected.is_none()))
+        .then_some(Box::new(PendingDamageRiderChoices { entries }))
 }
 
 /// CR 120.4a–b: partition original damage before proposing either leg for

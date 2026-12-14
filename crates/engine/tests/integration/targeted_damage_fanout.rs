@@ -29,6 +29,10 @@ const REFLECT_DAMAGE_ORACLE: &str =
     "The next time a source of your choice would deal damage this turn, that damage is dealt to that source's controller instead.";
 const GISELA_ORACLE: &str =
     "Flying, first strike\nIf a source would deal damage to an opponent or a permanent an opponent controls, that source deals double that damage to that player or permanent instead.\nIf a source would deal damage to you or a permanent you control, prevent half that damage, rounded up.";
+const FURNACE_ORACLE: &str =
+    "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.";
+const DICTATE_ORACLE: &str =
+    "Flash\nIf a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.";
 const BASILISK_COLLAR_ORACLE: &str =
     "Equipped creature has deathtouch and lifelink. (Any amount of damage it deals to a creature is enough to destroy it. Damage dealt by this creature also causes you to gain that much life.)\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)";
 const CLERIC_CLASS_ORACLE: &str =
@@ -406,10 +410,10 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     let p1_dralnu = scenario
         .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
         .id();
-    let p0_lands: Vec<_> = (0..5)
+    let p0_lands: Vec<_> = (0..3)
         .map(|_| scenario.add_basic_land(P0, engine::types::mana::ManaColor::Red))
         .collect();
-    let p1_lands: Vec<_> = (0..5)
+    let p1_lands: Vec<_> = (0..4)
         .map(|_| scenario.add_basic_land(P1, engine::types::mana::ManaColor::Blue))
         .collect();
     let spell = scenario
@@ -433,15 +437,17 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
             runner.state().waiting_for
         );
     };
-    assert_eq!(*player, P0);
+    assert_eq!(*player, P1);
     assert_eq!(*count, 4);
     assert_eq!(*min_count, 0);
     assert!(!*up_to);
-    runner
-        .act(GameAction::SelectCards {
-            cards: p0_lands[..4].to_vec(),
-        })
-        .expect("P0 must choose four permanents before P1's replacement choice");
+    for id in p0_lands.iter().chain(std::iter::once(&p0_dralnu)) {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Battlefield,
+            "P0's automatic choice must not move permanents before P1 answers"
+        );
+    }
 
     let WaitingFor::EffectZoneChoice {
         player,
@@ -452,7 +458,7 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     } = &runner.state().waiting_for
     else {
         panic!(
-            "Homing Lightning must then pause for P1's Dralnu replacement choice, got {:?}",
+            "Homing Lightning must pause for P1's Dralnu replacement choice, got {:?}",
             runner.state().waiting_for
         );
     };
@@ -464,14 +470,117 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
         .act(GameAction::SelectCards {
             cards: p1_lands[..4].to_vec(),
         })
-        .expect("P1 must choose four permanents after P0's replacement choice");
+        .expect("P1 must choose four permanents after P0's automatic choice");
     runner.advance_until_stack_empty();
 
-    for id in p0_lands[..4].iter().chain(p1_lands[..4].iter()) {
+    for id in p0_lands
+        .iter()
+        .chain(std::iter::once(&p0_dralnu))
+        .chain(p1_lands[..4].iter())
+    {
         assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
     }
-    assert_eq!(runner.state().objects[&p0_dralnu].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&p1_dralnu].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&p0_dralnu].damage_marked, 0);
     assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
+}
+
+#[test]
+fn oracle_text_gisela_replacements_offer_the_affected_player_a_real_order() {
+    let run = |choose_double_first: bool| {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let p0_gisela = scenario
+            .add_creature_from_oracle(P0, "Gisela, Blade of Goldnight", 5, 5, GISELA_ORACLE)
+            .id();
+        let p1_gisela = scenario
+            .add_creature_from_oracle(P1, "Gisela, Blade of Goldnight", 5, 5, GISELA_ORACLE)
+            .id();
+        let source = scenario
+            .add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3, IZZET_STATICASTER_ORACLE)
+            .id();
+        let mut runner = scenario.build();
+
+        runner
+            .activate(source, 0)
+            .target_object(p1_gisela)
+            .resolve();
+        let WaitingFor::ReplacementChoice {
+            player, candidates, ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("Gisela's noncommuting replacements must open an order prompt");
+        };
+        assert_eq!(*player, P0);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == p0_gisela));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == p1_gisela));
+
+        let first_source = if choose_double_first {
+            p1_gisela
+        } else {
+            p0_gisela
+        };
+        let first = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == first_source)
+            .expect("the requested first Gisela replacement must be offered");
+        runner
+            .act(GameAction::ChooseReplacement { index: first })
+            .expect("the affected player chooses the first Gisela replacement");
+        let second_source = if first_source == p0_gisela {
+            p1_gisela
+        } else {
+            p0_gisela
+        };
+        let second = runner
+            .state()
+            .pending_replacement
+            .as_ref()
+            .and_then(|pending| {
+                pending
+                    .candidates
+                    .iter()
+                    .position(|candidate| candidate.source == second_source)
+            })
+            .expect("the other Gisela replacement must remain eligible");
+        runner
+            .act(GameAction::ChooseReplacement { index: second })
+            .expect("the affected player chooses the second Gisela replacement");
+        runner.advance_until_stack_empty();
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        (
+            runner.state().objects[&p0_gisela].damage_marked,
+            runner.state().objects[&p1_gisela].damage_marked,
+        )
+    };
+
+    assert_eq!(run(false), (0, 0));
+    assert_eq!(run(true), (1, 1));
+}
+
+#[test]
+fn oracle_text_furnace_and_dictate_commute_without_an_order_prompt() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_enchantment_from_oracle(P0, "Furnace of Rath", FURNACE_ORACLE);
+    scenario.add_enchantment_from_oracle(P0, "Dictate of the Twin Gods", DICTATE_ORACLE);
+    let source = scenario
+        .add_creature_from_oracle(P0, "Izzet Staticaster", 0, 3, IZZET_STATICASTER_ORACLE)
+        .id();
+    let (target, same_name, _, _) = target_board(&mut scenario);
+    let mut runner = scenario.build();
+    runner.activate(source, 0).target_object(target).resolve();
+    assert!(!matches!(
+        runner.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    assert_eq!(runner.state().objects[&target].damage_marked, 4);
+    assert_eq!(runner.state().objects[&same_name].damage_marked, 4);
 }

@@ -3560,6 +3560,182 @@ pub(crate) fn boundary_declines(
     }
 }
 
+/// CR 101.4 + CR 614.6 + CR 608.2c: consume one answer from the parked
+/// damage-rider APNAP walk.  Until the final answer, this only latches the
+/// selected identities and advances the prompt; it never moves a permanent.
+fn handle_pending_damage_rider_choice(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    cards: &[ObjectId],
+    source_id: ObjectId,
+    chosen: &[ObjectId],
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<ResolutionChoiceOutcome>, EngineError> {
+    let Some(frame) = state.ability_continuation_at_top_or_parent() else {
+        return Ok(None);
+    };
+    let Some(parked) = frame.pending.chain.context.parked_damage_batch.as_deref() else {
+        return Ok(None);
+    };
+    let Some(pending) = parked.pending_rider_choices.as_deref() else {
+        return Ok(None);
+    };
+    let Some(entry) = pending
+        .entries
+        .iter()
+        .find(|entry| entry.selected.is_none())
+        .cloned()
+    else {
+        return Err(EngineError::InvalidAction(
+            "damage rider choice has no unanswered rider".to_string(),
+        ));
+    };
+    let owner_matches = frame.pending.chain.context.damage_delivery_owner == Some(entry.owner);
+    let host_matches = state
+        .objects
+        .get(&entry.host.object_id)
+        .is_some_and(|object| {
+            object.incarnation == entry.host.incarnation && object.zone == Zone::Battlefield
+        });
+    if !owner_matches
+        || !host_matches
+        || entry.player != player
+        || entry.source != source_id
+        || entry.cards != cards
+        || entry.timing != crate::types::game_state::RiderTiming::WithEvent
+    {
+        return Err(EngineError::InvalidAction(
+            "stale or mismatched damage rider choice".to_string(),
+        ));
+    }
+    if let Some(frame_id) = entry.frame {
+        let current_frame = state
+            .active_post_replacement_drains()
+            .and_then(|drains| drains.frame_id());
+        if current_frame != Some(frame_id) {
+            return Err(EngineError::InvalidAction(
+                "damage rider choice lost its replacement frame".to_string(),
+            ));
+        }
+    }
+    let (next, completed_pending) = {
+        let frame = state
+            .ability_continuation_at_top_or_parent_mut()
+            .expect("the validated parked damage continuation remains active");
+        let parked = frame
+            .pending
+            .chain
+            .context
+            .parked_damage_batch
+            .as_mut()
+            .expect("the validated parked damage batch remains active");
+        let pending = parked
+            .pending_rider_choices
+            .as_mut()
+            .expect("the validated rider choice walk remains active");
+        let entry = pending
+            .entries
+            .iter_mut()
+            .find(|entry| entry.selected.is_none())
+            .expect("the validated rider remains unanswered");
+        entry.selected = Some(chosen.to_vec());
+        let next = pending
+            .entries
+            .iter()
+            .find(|entry| entry.selected.is_none())
+            .cloned();
+        let completed = next.is_none().then(|| {
+            parked
+                .pending_rider_choices
+                .take()
+                .expect("the final rider answer owns the parked choice walk")
+        });
+        (next, completed)
+    };
+    if let Some(next) = next {
+        effects::set_player_scope_sacrifice_waiting_for(
+            state,
+            effects::PlayerScopeSacrificePrompt {
+                player: next.player,
+                cards: next.cards,
+                count: next.count,
+                min_count: next.min_count,
+                up_to: next.up_to,
+            },
+            next.source,
+        );
+        return Ok(Some(ResolutionChoiceOutcome::WaitingFor(
+            state.waiting_for.clone(),
+        )));
+    }
+
+    let pending = completed_pending.expect("the final rider answer completes the choice walk");
+    let source = pending
+        .entries
+        .first()
+        .map(|entry| entry.source)
+        .ok_or_else(|| EngineError::InvalidAction("empty damage rider choice walk".to_string()))?;
+    let selections = pending
+        .entries
+        .into_iter()
+        .map(|entry| (entry.player, entry.selected.unwrap_or_default()))
+        .filter(|(_, cards)| !cards.is_empty())
+        .collect();
+    let completion = PendingPlayerScopeSacrificeCompletion {
+        effect_kind: Some(EffectKind::Sacrifice),
+        propagate_parent_context: false,
+        publish_tracked_set: false,
+        ..Default::default()
+    };
+    let outcome = effects::perform_collected_player_scope_sacrifices_with_completion(
+        state,
+        source,
+        state
+            .objects
+            .get(&source)
+            .map_or(state.active_player, |object| object.controller),
+        selections,
+        completion,
+        events,
+    )
+    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+    match outcome {
+        effects::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
+            Err(EngineError::InvalidAction(
+                "damage rider collector opened an unexpected prompt".to_string(),
+            ))
+        }
+        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => Ok(Some(
+            action_result_outcome(events, state.waiting_for.clone()),
+        )),
+        effects::PendingPlayerScopeSacrificeOutcome::Completed {
+            events_before_sacrifice,
+            events_after_sacrifice,
+            sacrificed_count,
+        } => {
+            super::triggers::collect_sacrifice_answer_observers(
+                state,
+                events,
+                source,
+                events_before_sacrifice..events_after_sacrifice,
+            );
+            effects::stamp_active_player_action_completion(
+                state,
+                source,
+                crate::types::ability::EffectResolutionResult {
+                    cause: crate::types::ability::ThisWayCause::Sacrificed,
+                    count: sacrificed_count,
+                },
+            );
+            set_priority(state, player);
+            resume_with_error_propagation(state, events)?;
+            Ok(Some(ResolutionChoiceOutcome::WaitingFor(
+                state.waiting_for.clone(),
+            )))
+        }
+    }
+}
+
 pub(super) fn handle_resolution_choice(
     state: &mut GameState,
     waiting_for: WaitingFor,
@@ -8726,6 +8902,17 @@ pub(super) fn handle_resolution_choice(
                     return Err(EngineError::InvalidAction(
                         "Selected permanent can't be sacrificed by this player".to_string(),
                     ));
+                }
+            }
+
+            // CR 101.4 + CR 614.6: a parked joined damage batch owns the
+            // complete APNAP sacrifice walk.  Consume this answer before the
+            // ordinary single-rider branch can move the selected permanents.
+            if matches!(effect_kind, EffectKind::Sacrifice) {
+                if let Some(outcome) = handle_pending_damage_rider_choice(
+                    state, player, &cards, source_id, &chosen, events,
+                )? {
+                    return Ok(outcome);
                 }
             }
 

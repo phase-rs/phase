@@ -27218,15 +27218,27 @@ fn mark_exile_choice_tracks_by_source(state: &mut GameState, source: ObjectId) {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct PlayerScopeSacrificePrompt {
-    player: PlayerId,
-    cards: Vec<ObjectId>,
-    count: usize,
-    min_count: usize,
-    up_to: bool,
+pub(crate) struct PlayerScopeSacrificePrompt {
+    pub(crate) player: PlayerId,
+    pub(crate) cards: Vec<ObjectId>,
+    pub(crate) count: usize,
+    pub(crate) min_count: usize,
+    pub(crate) up_to: bool,
 }
 
-enum PlayerScopeSacrificeStep {
+/// CR 101.4 + CR 701.21a: derive a damage replacement's sacrifice prompt
+/// without performing the sacrifice.  The joined damage collector uses this
+/// to expose every APNAP choice before it hands the selections to the existing
+/// simultaneous-sacrifice machinery.
+pub(crate) fn damage_rider_sacrifice_step(
+    state: &mut GameState,
+    template: &ResolvedAbility,
+    player: PlayerId,
+) -> PlayerScopeSacrificeStep {
+    player_scope_sacrifice_step(state, template, template.controller, player)
+}
+
+pub(crate) enum PlayerScopeSacrificeStep {
     Noop,
     Auto {
         player: PlayerId,
@@ -27331,7 +27343,7 @@ fn player_scope_sacrifice_step(
     })
 }
 
-fn set_player_scope_sacrifice_waiting_for(
+pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,

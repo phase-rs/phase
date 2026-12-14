@@ -2147,6 +2147,12 @@ pub struct ParkedDamageBatch {
     /// damage is dealt.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::types::game_state::HeldBatchRider>,
+    /// CR 101.4 + CR 614.6 + CR 615.5: a joined damage batch may have several
+    /// substitution actions that all ask for a player choice.  Keep the typed
+    /// rider identities and the answers beside the parked batch until every
+    /// answer is latched; no member moves while this is present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_rider_choices: Option<Box<PendingDamageRiderChoices>>,
     /// CR 120.4b + CR 614.9: portions still to go through the batch's replacement, including the
     /// parts capped redirects split off.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2174,6 +2180,36 @@ pub struct ParkedDamageBatch {
     /// ordinary batch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joined_damage_run: Option<Box<JoinedDamageRunIdentity>>,
+}
+
+/// CR 400.7 + CR 614.6 + CR 615.5 + CR 608.2c: one parked damage-rider
+/// choice, bound to the exact event, batch, host incarnation, frame, slot and
+/// timing that produced it.  The prompt's object list is copied here so a
+/// restored or stale answer cannot be rebound to a different rider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDamageRiderChoice {
+    pub source: ObjectId,
+    pub owner: DamageDeliveryOwnerId,
+    pub host: ObjectIncarnationRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<crate::types::game_state::PostReplacementFrameId>,
+    pub rider_slot: u32,
+    pub ordinal: u32,
+    pub timing: crate::types::game_state::RiderTiming,
+    pub player: PlayerId,
+    pub cards: Vec<ObjectId>,
+    pub count: usize,
+    pub min_count: usize,
+    pub up_to: bool,
+    pub rider: crate::types::game_state::HeldBatchRider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<Vec<ObjectId>>,
+}
+
+/// The complete APNAP choice walk for a parked joined damage batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PendingDamageRiderChoices {
+    pub entries: Vec<PendingDamageRiderChoice>,
 }
 
 /// CR 104.3e + CR 104.3f + CR 104.4a: the effect-stated wins and losses of one simultaneous
