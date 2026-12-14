@@ -5098,6 +5098,22 @@ pub(super) fn handle_resolution_choice(
                     amount, min, max
                 )));
             }
+            // CR 107.3d + CR 400.7: the answer commits the special action,
+            // not an effect payment. Recheck the permanent and pay exactly once.
+            if let PayableResource::Mana {
+                turn_face_up: Some(source),
+                ..
+            } = &resource
+            {
+                if source.object_id != source_id || !source.is_current(state) {
+                    return Err(EngineError::InvalidAction(
+                        "The face-down permanent has changed".to_string(),
+                    ));
+                }
+                let waiting_for =
+                    super::morph::handle_turn_face_up(state, player, source_id, amount, events)?;
+                return Ok(ResolutionChoiceOutcome::WaitingFor(waiting_for));
+            }
             if let Some(pending_mana_ability) = pending_mana_ability {
                 let mut pending = pending_mana_ability.as_ref().clone();
                 // CR 107.1c / CR 107.3a: bind the announced amount to the
@@ -5203,6 +5219,7 @@ pub(super) fn handle_resolution_choice(
                 PayableResource::Mana {
                     base_cost,
                     composition,
+                    ..
                 } => {
                     let cost = match composition {
                         // CR 107.3f + CR 118.1 + CR 118.12: concretize the chosen

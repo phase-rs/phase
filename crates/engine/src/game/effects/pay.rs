@@ -157,6 +157,7 @@ pub fn resolve(
                 resource: PayableResource::Mana {
                     base_cost: base.clone(),
                     composition: ManaAmountComposition::PerUnit,
+                    turn_face_up: None,
                 },
                 min: 0,
                 max,
@@ -197,6 +198,7 @@ pub fn resolve(
                         resource: PayableResource::Mana {
                             base_cost: mana_cost.clone(),
                             composition: ManaAmountComposition::ConcretizeX,
+                            turn_face_up: None,
                         },
                         min: 0,
                         max,
@@ -2031,6 +2033,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(*max, 3);
@@ -2176,6 +2179,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     },
                     "base_cost must carry the colored pips alongside X, not just per_x"
                 );
@@ -2415,6 +2419,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(*min, 0);
@@ -2573,6 +2578,7 @@ mod tests {
                             generic: 0,
                         },
                         composition: ManaAmountComposition::ConcretizeX,
+                        turn_face_up: None,
                     }
                 );
                 assert_eq!(
@@ -4113,6 +4119,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost: red_unit(),
                 composition: ManaAmountComposition::PerUnit,
+                turn_face_up: None,
             }
         );
         assert_eq!(min, 0);
@@ -4351,6 +4358,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost: red_unit(),
                 composition: ManaAmountComposition::PerUnit,
+                turn_face_up: None,
             }
         );
         assert_eq!(max, 3);
@@ -4445,6 +4453,7 @@ mod tests {
             PayableResource::Mana {
                 base_cost,
                 composition: ManaAmountComposition::ConcretizeX,
+                turn_face_up: None,
             }
         );
         assert_eq!(max, 2);
@@ -4519,6 +4528,7 @@ mod tests {
                     &prompt(PayableResource::Mana {
                         base_cost: red_unit(),
                         composition,
+                        turn_face_up: None,
                     })
                 ),
                 Some(ContinuationXAnnouncement::PaidAmount),

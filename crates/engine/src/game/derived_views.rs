@@ -2755,8 +2755,10 @@ pub fn derive_filtered_views(
     views.state_revision = Some(authoritative_state.state_revision);
     // Presentation identity: read from the authoritative state (never `filtered_state`, whose
     // in-process clone zeroes the count); the same value for every viewer and spectator.
+    // CR 708.5: a viewer who is shown ordinary priority while another seat announces a
+    // turn-up keeps the window's identity, so its absence does not reveal the prompt.
     views.priority_window_identity =
-        matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
+        matches!(filtered_state.waiting_for, WaitingFor::Priority { .. })
             .then_some(authoritative_state.priority_windows_opened);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
     views.visible_exile_object_ids = visible_exile_object_ids(filtered_state);

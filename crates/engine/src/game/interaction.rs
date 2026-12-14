@@ -2722,6 +2722,7 @@ fn pool_pin_actions<'a>(
 fn direct_choice_projection(
     waiting_for: &WaitingFor,
     state: &GameState,
+    authoritative_state: &GameState,
     semantic_owner: PlayerId,
 ) -> Result<Option<DirectChoiceProjection>, InteractionReasonCode> {
     let actions = match waiting_for {
@@ -2796,6 +2797,7 @@ fn direct_choice_projection(
             ]
         }
         WaitingFor::RespondToPrecastCopyShortcut {
+            player,
             epoch,
             breakpoint_ids,
             ..
@@ -2805,18 +2807,26 @@ fn direct_choice_projection(
             {
                 return Err(InteractionReasonCode::PayloadTooLarge);
             }
+            // CR 732.2b: offer a Shorten only where the reducer accepts it (the same gate, asked on
+            // the authoritative state: the private route and the responder's real hand are not on
+            // a viewer-filtered copy). Only the responder's own opportunity is built from this, so
+            // the answer reaches no other seat.
+            let admitted = super::precast_copy_shortcut::admitted_shorten_breakpoints(
+                authoritative_state,
+                *player,
+                *epoch,
+                breakpoint_ids,
+            );
             std::iter::once(GameAction::PrecastCopyShortcut {
                 epoch: *epoch,
                 response: PrecastCopyShortcutResponse::Accept,
             })
             .chain(
-                breakpoint_ids
-                    .iter()
+                admitted
+                    .into_iter()
                     .map(|breakpoint_id| GameAction::PrecastCopyShortcut {
                         epoch: *epoch,
-                        response: PrecastCopyShortcutResponse::Shorten {
-                            breakpoint_id: *breakpoint_id,
-                        },
+                        response: PrecastCopyShortcutResponse::Shorten { breakpoint_id },
                     }),
             )
             .collect()
@@ -6899,7 +6909,11 @@ fn project_action_payload(
                 )
             }
         }
-        GameAction::TurnFaceUp { x, .. } => push_value_surface(surfaces, InteractionRoleCode::X, x),
+        GameAction::TurnFaceUp { x, .. } => {
+            if let Some(x) = x {
+                push_value_surface(surfaces, InteractionRoleCode::X, x);
+            }
+        }
         GameAction::SubmitSideboard { main, sideboard } => {
             for card in main {
                 push_value_surface(
@@ -8352,6 +8366,22 @@ fn combat_relation_constraints(
         .collect()
 }
 
+fn cancel_choice(interaction_id: &InteractionId) -> InteractionChoice {
+    InteractionChoice {
+        id: interaction_choice_id(interaction_id, 'e', 0),
+        surfaces: vec![
+            InteractionPresentationSurface::Summary {
+                code: InteractionSummaryCode::Cancel,
+            },
+            InteractionPresentationSurface::Action {
+                code: InteractionActionCode::CancelCast,
+                action_id: Some(interaction_action_id(&GameAction::CancelCast)),
+            },
+        ],
+        status: InteractionChoiceStatus::Available,
+    }
+}
+
 fn mana_group_choices(
     interaction_id: &InteractionId,
     projection: &ManaGroupProjection,
@@ -8398,19 +8428,7 @@ fn mana_group_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -8450,19 +8468,7 @@ fn mode_sequence_choices(
         })
         .collect::<Vec<_>>();
     if projection.allow_cancel {
-        choices.push(InteractionChoice {
-            id: interaction_choice_id(interaction_id, 'e', 0),
-            surfaces: vec![
-                InteractionPresentationSurface::Summary {
-                    code: InteractionSummaryCode::Cancel,
-                },
-                InteractionPresentationSurface::Action {
-                    code: InteractionActionCode::CancelCast,
-                    action_id: Some(interaction_action_id(&GameAction::CancelCast)),
-                },
-            ],
-            status: InteractionChoiceStatus::Available,
-        });
+        choices.push(cancel_choice(interaction_id));
     }
     choices
 }
@@ -9463,6 +9469,7 @@ fn opportunity_for_slot(
             let projection = match direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             ) {
                 Ok(Some(projection)) => projection,
@@ -9582,7 +9589,12 @@ fn opportunity_for_slot(
                             max: projection.max,
                             confirm: ConfirmSemantics::Explicit,
                         },
-                        candidates: Vec::new(),
+                        candidates: filtered_state
+                            .waiting_for
+                            .is_turn_face_up_announcement()
+                            .then(|| cancel_choice(&slot.interaction_id))
+                            .into_iter()
+                            .collect(),
                     },
                     surfaces: vec![
                         InteractionPresentationSurface::Summary {
@@ -9983,7 +9995,16 @@ pub fn derive_viewer_interaction(
     if !can_submit {
         return finalize_viewer_interaction(
             ViewerInteraction {
-                waiting_for_kind: kind,
+                // CR 708.5: a turn-up announcement is private, so its kind is too.
+                // Derived from the authoritative wait: a caller may pass it as the filtered one.
+                waiting_for_kind: match &authoritative_state.waiting_for {
+                    wait @ WaitingFor::PayAmountChoice { player, .. }
+                        if wait.is_turn_face_up_announcement() =>
+                    {
+                        waiting_for_kind(&WaitingFor::Priority { player: *player })
+                    }
+                    _ => kind,
+                },
                 authorized_submitters: authorized_submitters
                     .into_iter()
                     .map(|player| player.0)
@@ -12611,6 +12632,7 @@ fn materialize_response(
             let projection = direct_choice_projection(
                 &filtered_state.waiting_for,
                 filtered_state,
+                authoritative_state,
                 semantic_owner,
             )?
             .ok_or(InteractionReasonCode::UnsupportedResponse)?;
@@ -12626,6 +12648,12 @@ fn materialize_response(
             let projection = number_projection(&filtered_state.waiting_for)
                 .filter(|projection| projection.action == expected_action)
                 .ok_or(InteractionReasonCode::UnsupportedResponse)?;
+            if filtered_state.waiting_for.is_turn_face_up_announcement()
+                && matches!(response, InteractionResponse::Choose { choice_id }
+                    if *choice_id == interaction_choice_id(interaction_id, 'e', 0))
+            {
+                return Ok((GameAction::CancelCast, InteractionProgress::default()));
+            }
             return materialize_number_response(projection, response);
         }
         HumanResponseModel::LoopShortcut => {

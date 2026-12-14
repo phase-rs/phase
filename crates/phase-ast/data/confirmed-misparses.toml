@@ -1460,7 +1460,6 @@ face = [
   { key = "north wind avatar", class = "wrong_zone", clauses = ["When this creature enters, if you cast it, you may put a card you own from outside the game into your hand."] },
   { key = "not dead after all", class = "wrong_player", clauses = ["Until end of turn, target creature you control gains \"When this creature dies, return it to the battlefield tapped under its owner's control, then create a Wicked Role token attached to it.\""] },
   { key = "nova pentacle", class = "dropped_qualifier", clauses = ["{3}, {T}: The next time a source of your choice would deal damage to you this turn, that damage is dealt to target creature of an opponent's choice instead."] },
-  { key = "nowhere to run", class = "extra_effect", clauses = ["Ward abilities of those creatures don't trigger."] },
   { key = "nurgle's conscription", class = "wrong_object", clauses = ["then exile that player's graveyard."] },
   { key = "oath of ghouls", class = "target_wrong", clauses = ["At the beginning of each player's upkeep, that player chooses target player whose graveyard has fewer creature cards in it than their graveyard does and is their opponent."] },
   { key = "oath of kaya", class = "dropped_qualifier", clauses = ["Whenever an opponent attacks a planeswalker you control with one or more creatures, Oath of Kaya deals 2 damage to that player and you gain 2 life."] },

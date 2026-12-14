@@ -19332,7 +19332,9 @@ pub(crate) struct PrecastShortcutOfferRuntime {
     pub(crate) responders: Vec<PlayerId>,
     pub(crate) transcript: Vec<PrecastShortcutReplayStep>,
     pub(crate) breakpoints: Vec<PrecastShortcutBreakpoint>,
-    pub(crate) shortened: Option<PrecastShortcutBreakpoint>,
+    /// Boxed: a breakpoint carries its admission memo, and this offer sits inline in `GameState`,
+    /// whose stack budget (`game_state_size.rs`) has no room for a larger inline breakpoint.
+    pub(crate) shortened: Option<Box<PrecastShortcutBreakpoint>>,
 }
 
 /// One exact normal-reducer action in the private route prefix. A shortener
@@ -19355,6 +19357,12 @@ pub(crate) struct PrecastShortcutBreakpoint {
     pub(crate) expected_active_player: PlayerId,
     pub(crate) expected_priority_passes: BTreeSet<PlayerId>,
     pub(crate) fingerprint: u64,
+    /// The Shorten admission verdict last computed at this boundary, kept on the heap-allocated
+    /// breakpoint (not inline in `GameState`, whose stack budget has no room). A synchronous
+    /// optimization only: never serialized, a copy starts empty, and it holds one verdict, never
+    /// state.
+    #[serde(skip, default)]
+    pub(crate) admission: crate::game::precast_copy_shortcut::ShortenAdmissionMemo,
 }
 
 /// Trusted-persistence-only envelope for runtime data that must never cross a
@@ -30447,6 +30455,10 @@ pub enum PayableResource {
         base_cost: ManaCost,
         #[serde(default)]
         composition: ManaAmountComposition,
+        /// CR 107.3d + CR 400.7: an uncommitted turn-up announcement
+        /// belongs to this incarnation, not a resolving payment effect.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_face_up: Option<ObjectIncarnationRef>,
     },
     /// CR 107.1c + CR 122.1: Choose how many counters to remove.
     Counters,
@@ -30575,6 +30587,19 @@ pub enum NoActor {
 }
 
 impl WaitingFor {
+    pub(crate) fn is_turn_face_up_announcement(&self) -> bool {
+        matches!(
+            self,
+            Self::PayAmountChoice {
+                resource: PayableResource::Mana {
+                    turn_face_up: Some(_),
+                    ..
+                },
+                ..
+            }
+        )
+    }
+
     /// CR 401.4 + CR 608.2d: the single constructor for
     /// [`WaitingFor::DigRestSplitChoice`].
     ///
@@ -31359,10 +31384,11 @@ impl WaitingFor {
     /// CR 702.122a, Saddle CR 702.171a, Station CR 702.184a) can likewise be
     /// backed out of with nothing to unwind. Kept distinct from
     /// `has_pending_cast`: a cast can be pending at a mandatory choice without
-    /// granting a cancellation action, and keyword states allow cancel without
-    /// carrying a `PendingCast` at all.
+    /// granting a cancellation action. Keyword activations and turn-face-up
+    /// announcements (CR 107.3d + CR 702.37e) have no `PendingCast` at all.
     pub fn allows_cancel_cast(&self) -> bool {
         (self.has_pending_cast() && !matches!(self, WaitingFor::ManaSourceSelection { .. }))
+            || self.is_turn_face_up_announcement()
             || matches!(
                 self,
                 WaitingFor::PayCost {
@@ -77670,6 +77696,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             PayableResource::Mana {
                 base_cost,
                 composition: ManaAmountComposition::ConcretizeX,
+                turn_face_up: None,
             }
         );
     }
@@ -77686,6 +77713,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                 generic: 0,
             },
             composition: ManaAmountComposition::PerUnit,
+            turn_face_up: None,
         };
         let value = serde_json::to_value(&resource).unwrap();
         assert_eq!(value["type"], "ManaGeneric");

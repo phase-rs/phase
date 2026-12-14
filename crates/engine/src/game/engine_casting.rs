@@ -370,7 +370,7 @@ impl CastUndoBoundaryGuard {
 
     pub(super) fn restore(self, action_boundary: std::sync::Arc<GameState>) -> GameState {
         drop(self);
-        std::sync::Arc::unwrap_or_clone(action_boundary)
+        super::precast_copy_shortcut::restore_action_boundary(action_boundary)
     }
 }
 

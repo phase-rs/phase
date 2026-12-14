@@ -1060,6 +1060,7 @@ fn finalize_copy_retarget_refreshes_stale_same_id_object_pin() {
             target: Some(TargetRef::Object(target)),
         },
         None,
+        None,
     )
     .expect("copy retarget choice must finalize through the action path");
 

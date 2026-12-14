@@ -7,7 +7,7 @@ use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameState,
-    LeavingGameDeparture, PayCostKind, PendingCast, PendingCostMoveResume,
+    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
     PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
     ZoneDeparture,
 };
@@ -1690,6 +1690,39 @@ pub(crate) fn eliminate_players(
         }
 
         super::merge::reconcile_mutate_choice(state, events);
+        // CR 800.4a + CR 118.3: the departure may have removed the permanent a turn-up
+        // announcement names, the control effect that let its chooser turn it up, or the
+        // mana it needs. The prompt is derived again from the surviving board; when the
+        // turn-up is no longer possible, nothing was paid and the chooser is back at
+        // priority.
+        let mut retired_turn_up = DepartureResume::Settled;
+        if let WaitingFor::PayAmountChoice {
+            player,
+            resource:
+                PayableResource::Mana {
+                    turn_face_up: Some(source),
+                    ..
+                },
+            ..
+        } = &state.waiting_for
+        {
+            let player = *player;
+            let rederived = source
+                .is_current(state)
+                .then(|| super::morph::begin_turn_face_up(state, player, source.object_id).ok())
+                .flatten();
+            if let Some(prompt) = rederived {
+                state.waiting_for = prompt;
+            } else {
+                state.waiting_for = WaitingFor::Priority { player };
+                // CR 117.5 + CR 704.3: a player receives priority again, so state-based
+                // actions and waiting triggers are owed first.
+                retired_turn_up = DepartureResume::AnnouncementTail {
+                    events_from: events.len(),
+                };
+            }
+        }
+
         if let Some(waiting_pid) = state.waiting_for.acting_player() {
             let preserve_copy = copy_recovery_unproved
                 && matches!(state.waiting_for, WaitingFor::CopyRetarget { .. });
@@ -1915,6 +1948,9 @@ pub(crate) fn eliminate_players(
         // instead (see `DepartureTriggers`).
         if departure_triggers == DepartureTriggers::CollectedByDeparture {
             resume = resume.merge(announcement_resume);
+            if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                resume = resume.merge(retired_turn_up);
+            }
         }
 
         // CR 603.3b + CR 117.5: dispatch a non-convergence-owned queue once,
