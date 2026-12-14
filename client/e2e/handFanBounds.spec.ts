@@ -317,17 +317,22 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
   const tilt = async () => Math.abs((await pose()).angle);
 
   await expect.poll(tilt).toBeGreaterThan(2);
-  // The last card lies on top, so its own middle is free to aim at.
-  const box = (await page.locator("[data-hand-card]").last().boundingBox())!;
-  const x = box.x + box.width / 2;
-  const y = Math.min(box.y + 30, 890);
+  // The last card lies on top. Aim where it really takes the pointer: the slim bar
+  // hides its lower part and a tilted box has empty corners.
+  const { x, y } = await page.evaluate(() => {
+    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
+    const card = cards[cards.length - 1];
+    const box = card.getBoundingClientRect();
+    for (let y = Math.ceil(box.top) + 30; y < box.bottom; y += 4) {
+      const hits: number[] = [];
+      for (let x = Math.ceil(box.left); x < box.right; x++) {
+        if (document.elementFromPoint(x, y)?.closest("[data-hand-card]") === card) hits.push(x);
+      }
+      if (hits.length > 40) return { x: hits[Math.floor(hits.length / 2)], y };
+    }
+    throw new Error("the last hand card takes the pointer nowhere");
+  });
   await page.mouse.move(x, y, { steps: 4 });
-  await page.waitForTimeout(1500);
-  expect(JSON.stringify(await page.evaluate(([px, py]) => {
-    const cards = Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"));
-    const hit = document.elementFromPoint(px, py)?.closest("[data-hand-card]");
-    return { hit: hit ? cards.indexOf(hit as HTMLElement) : null, peek: cards.map((c) => c.closest("[data-hand-peek]")?.getAttribute("data-hand-peek")), rotation: cards.map((c) => c.dataset.handRotation), carry: (cards[cards.length - 1].querySelector("[data-card-carry]") as HTMLElement | null)?.style.transform, patch: !!document.querySelector("[data-hand-hold-patch]") };
-  }, [x, y] as const))).toBe("PROBE");
   await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(0.5);
 
   await page.mouse.down();
