@@ -1035,7 +1035,7 @@ fn niko_etb_creates_enchantment_shard_tokens_and_activates_scry_draw() {
         vec!["Enchantment".to_string(), "Shard".to_string()]
     );
 
-    // Verify Niko, Spark of Victory's verbatim YDSK Oracle text emits
+    // Verify Niko, Spark of Victory's verbatim Prismatic Pride (PUNK) playtest card text emits
     // `["Enchantment", "Shard"]` via the predefined-token registry.
     let niko_spark_parsed = parse_oracle_text(
         "When Niko enters, create X Shard tokens, where X is the number of other creatures you control. (They're enchantments with \"{2}, Sacrifice this token: Scry 1, then draw a card\")\n\
