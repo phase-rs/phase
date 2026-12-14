@@ -122421,7 +122421,7 @@ fn loamcrafter_faun_discard_one_or_more_land_cards_carries_floor_one() {
         "Loamcrafter Faun",
         &[],
         &["Creature".to_string()],
-        &["Faun".to_string()],
+        &["Satyr".to_string(), "Druid".to_string()],
     );
     assert_eq!(parsed.triggers.len(), 1, "{:?}", parsed.triggers);
     let trigger = &parsed.triggers[0];

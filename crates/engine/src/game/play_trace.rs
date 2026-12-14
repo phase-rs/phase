@@ -1241,7 +1241,7 @@ fn answer_optionality(prompt: &WaitingFor, answer: Answer) -> AnswerOptionality 
         } => optional_if(*up_to || *allows_partial_find),
         WaitingFor::OutsideGameChoice { up_to, .. }
         | WaitingFor::ChooseFromZoneChoice { up_to, .. } => optional_if(*up_to),
-        // CR 107.1c: a floored "discard one or more" prompt cannot be
+        // A floored "discard one or more" prompt cannot be
         // declined to zero, so it is mandatory like an exact prompt.
         WaitingFor::DiscardChoice {
             up_to, min_count, ..

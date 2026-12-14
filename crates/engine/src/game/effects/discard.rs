@@ -1000,7 +1000,7 @@ pub(super) fn player_hand_discard_pool(
 /// "Up to N" / "any number of" is never impossible, and neither is "discard your
 /// hand" (it requires exactly the cards in that hand, so zero cards pays it in
 /// full) unless the player is muzzled against it while holding cards. "Discard one
-/// or more [filter] cards" (CR 107.1c floor of 1) is impossible with no eligible
+/// or more [filter] cards" (a floor of 1, from the card text) is impossible with no eligible
 /// card (Loamcrafter Faun with no land card in hand). Shapes this can't decide
 /// here (per-player fan-outs, repeats, specific-card discards, an unresolvable
 /// discarding player) answer `false`, so the prompt is offered.

@@ -2,7 +2,7 @@
 //! land cards. When you do, return up to that many target nonland permanent
 //! cards from your graveyard to your hand."
 //!
-//! CR 701.9b + CR 107.1c: "one or more" is a chosen discard of land cards with a
+//! CR 701.9b: "one or more" is a chosen discard of land cards with a
 //! floor of one; declining the "may" is the only way to discard zero. CR 603.12:
 //! the "When you do" is a reflexive trigger that exists only when lands were
 //! discarded. Ruling (2023-09-01): "You don't choose targets for Loamcrafter
@@ -464,17 +464,30 @@ fn discard_with_no_nonland_permanent_card_in_graveyard_returns_nothing() {
         })
         .expect("discard the land card");
     assert_eq!(zone(&board.runner, board.lands[0]), Zone::Graveyard);
-    // Answer any target slot the reflexive raises with no target.
+    // Answer any target slot the reflexive raises with no target, recording
+    // whether the reflexive was seen (a target prompt or a Faun-sourced stack
+    // entry) before it resolves.
+    let mut observed_reflexive = faun_sourced_stack_entry(&board);
     for _ in 0..4 {
         if matches!(
             board.runner.state().waiting_for,
             WaitingFor::TriggerTargetSelection { .. }
         ) {
+            observed_reflexive = true;
             let (_, legal) = reflexive_slots(&board.runner);
             assert!(legal.is_empty(), "no legal target exists: {legal:?}");
             choose(&mut board.runner, None);
         }
+        observed_reflexive |= faun_sourced_stack_entry(&board);
     }
+    // Reach guard: the reflexive triggered from the discard, so the zero-target
+    // assertions below are not vacuous.
+    assert!(
+        observed_reflexive,
+        "the reflexive must trigger with zero targets, got {:?} with stack {:?}",
+        board.runner.state().waiting_for,
+        board.runner.state().stack
+    );
     settle(&mut board.runner, "the reflexive resolved");
     assert_eq!(zone(&board.runner, board.graveyard.land), Zone::Graveyard);
     assert_eq!(

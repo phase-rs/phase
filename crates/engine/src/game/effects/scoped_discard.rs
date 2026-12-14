@@ -119,7 +119,7 @@ fn scoped_discard_step(
     let up_to = template.optional || count.peel_up_to().1;
     // CR 118.12 + CR 608.2d: on this path a "may" is collected in the card
     // prompt itself, so declining exists only as the empty selection and the
-    // floor of "one or more" (CR 107.1c) must not bind an optional discard.
+    // floor of "one or more" (from the card text) must not bind an optional discard.
     // A non-optional "each player discards one or more ..." keeps its floor.
     let floor = if template.optional {
         0
@@ -596,7 +596,7 @@ mod tests {
     /// CR 118.12 + CR 608.2d: on the per-seat path a "may" exists only as the
     /// empty selection, so an optional floored discard prompts with floor 0
     /// and accepts zero cards, while the same discard without the "may" keeps
-    /// floor 1 (CR 107.1c) and rejects zero cards.
+    /// floor 1 ("one or more") and rejects zero cards.
     #[test]
     fn scoped_floor_binds_only_without_a_may() {
         for (optional, expected_floor) in [(true, 0), (false, 1)] {

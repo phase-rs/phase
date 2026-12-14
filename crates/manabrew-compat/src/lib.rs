@@ -1681,7 +1681,7 @@ fn build_prompt_input(
         // CR 701.9a: Discard N cards from hand — a bounded selection over a
         // known card set, which is exactly `ChooseCardsInput`. `up_to` (CR
         // 701.9b "discard up to N") lowers the floor to the prompt's
-        // `min_count` (0, or 1 for "one or more", CR 107.1c) rather than
+        // `min_count` (0 for "any number", CR 107.1c; 1 for "one or more") rather than
         // needing a distinct prompt family.
         WaitingFor::DiscardChoice {
             count,
@@ -6925,18 +6925,6 @@ mod tests {
         );
     }
 
-    /// The `Select` half of the generic path: a subset choice, not a one-of.
-    ///
-    /// `DiscardToHandSize` (CR 514.1) is the clearest case — discard exactly
-    /// `count` of the cards in hand — so it pins the two things that distinguish
-    /// this from the `ExactChoices` path: the count bounds reach the prompt as
-    /// the family's own min/max instead of the hardcoded 1/1, and the answer must
-    /// go back as `InteractionResponse::Select`, since the engine rejects a
-    /// `Choose` against a `Select` schema as malformed.
-    ///
-    /// The family is `ChooseCards`, not `ChooseFromSelection`: an unordered
-    /// subset over a list of objects is a card selection, and the client is owed
-    /// the cards rather than three opaque labels.
     /// CR 701.9b + CR 107.1c: an up-to discard keeps its floor ("discard one or
     /// more" = 1) as the prompt's minimum; floor 0 keeps the empty answer.
     #[test]
@@ -6983,6 +6971,18 @@ mod tests {
         }
     }
 
+    /// The `Select` half of the generic path: a subset choice, not a one-of.
+    ///
+    /// `DiscardToHandSize` (CR 514.1) is the clearest case — discard exactly
+    /// `count` of the cards in hand — so it pins the two things that distinguish
+    /// this from the `ExactChoices` path: the count bounds reach the prompt as
+    /// the family's own min/max instead of the hardcoded 1/1, and the answer must
+    /// go back as `InteractionResponse::Select`, since the engine rejects a
+    /// `Choose` against a `Select` schema as malformed.
+    ///
+    /// The family is `ChooseCards`, not `ChooseFromSelection`: an unordered
+    /// subset over a list of objects is a card selection, and the client is owed
+    /// the cards rather than three opaque labels.
     #[test]
     fn a_select_schema_carries_its_count_bounds_and_answers_as_a_subset() {
         let mut state = GameState::new_two_player(7);
