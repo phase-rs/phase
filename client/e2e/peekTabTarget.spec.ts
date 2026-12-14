@@ -441,6 +441,28 @@ for (const size of [{ width: 812, height: 375 }, { width: 568, height: 320 }]) {
   });
 }
 
+// Below `lg` the game log takes the bottom half of the screen, and its controls span it.
+for (const height of [375, 498]) {
+  test.describe(`coarse 812x${height} game log under a moved-aside dialog`, () => {
+    test.use({ viewport: { width: 812, height }, hasTouch: true });
+
+    test("the restore tab stands above the log and still takes a touch", async ({ page }) => {
+      await load(page, named4);
+      await page.getByLabel(PEEK).tap();
+      await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+      await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+      const log = page.getByRole("region", { name: "Game log panel", exact: true });
+      await expect(log).toBeVisible();
+      await page.waitForTimeout(700);
+      const tab = await probe(page, RESTORE);
+      expect(tab.drawn.bottom, "the tab stands above the log").toBeLessThanOrEqual((await log.boundingBox())!.y);
+      expect(tab.reach.w, "touches still reach it").toBeGreaterThanOrEqual(43);
+      await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
+      await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    });
+  });
+}
+
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.

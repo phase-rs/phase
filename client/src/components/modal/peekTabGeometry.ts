@@ -123,6 +123,9 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * The game menu drops down that edge and the Un-actions menu opens up it, both beneath the tab's
  * layer, so the tab is hidden while either is open (`data-peek-yields`).
  *
+ * Below `lg` the open game log takes the bottom half of the screen, so there the tab stands just
+ * above the board's middle instead (`data-log-open`), clear of the log's controls.
+ *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
   `[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px)))]`,
@@ -132,6 +135,8 @@ export const PEEK_RESTORE_TAB = [
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[max(4rem,calc(100%_-_12.5rem))]`,
+  // Important, to outrank the stack tab's rule above.
+  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[max(4rem,calc(50%_-_3.5rem))]!`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,

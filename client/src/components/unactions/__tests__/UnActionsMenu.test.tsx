@@ -49,7 +49,7 @@ describe("UnActionsMenu", () => {
     expect(screen.getByRole("menuitem", { name: /touch your face/i })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /laugh/i })).not.toBeInTheDocument();
 
-    expect(screen.getByRole("menu"), "a moved-aside dialog's restore tab yields to it").toHaveAttribute("data-peek-yields");
+    expect(screen.getByRole("menu"), "carries the mark a moved-aside dialog's restore tab yields to").toHaveAttribute("data-peek-yields");
     fireEvent.click(screen.getByRole("menuitem", { name: /touch your face/i }));
     expect(dispatch).toHaveBeenCalledWith({
       type: "UnAction",
