@@ -497,7 +497,7 @@ function ContestDice({
   // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
   const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;
   // A name is a player's own or a commander's and can be wider than a phone held upright. There the row still wraps,
-  // and a column stops short of the screen's edges, with room for the winner's 1.06 scale.
+  // and a column takes under half the screen, so two names share a row and the heading stays on screen.
   const narrowScreen = useMediaQuery("(max-width: 699px)");
   const narrowPhone = narrowScreen && touch;
   const cutName = oneRow || narrowPhone;
@@ -528,7 +528,7 @@ function ContestDice({
             <motion.div
               key={`${roundIndex}-${roll.playerId}`}
               className={`flex flex-col items-center ${shortScreen ? "gap-1.5" : "gap-3"}`}
-              style={{ maxWidth: oneRow ? slot : narrowPhone ? "90vw" : undefined }}
+              style={{ maxWidth: oneRow ? slot : narrowPhone ? "42vw" : undefined }}
               initial={{ opacity: 0, y: 8 }}
               animate={{
                 opacity: revealed && !isWinner ? 0.45 : 1,

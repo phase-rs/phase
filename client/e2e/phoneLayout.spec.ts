@@ -349,9 +349,12 @@ for (const { width, height } of PHONES) {
           return left >= 0 && right <= window.innerWidth && top >= 0 && bottom <= window.innerHeight;
         };
         const names = Array.from(row.children).map((die) => die.querySelector("span")!);
+        const [heading, hint] = [/^(Rolling for first player|Tie — reroll!)$/i, /^Tap to continue$/i].map((pattern) =>
+          Array.from(document.querySelectorAll("body *")).find((element) => element.children.length === 0 && pattern.test(element.textContent ?? "")));
+        if (!heading || !hint) return null;
         return {
           long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
-          inside: [...Array.from(row.children), ...names, caption].map(inside),
+          inside: [heading, hint, ...Array.from(row.children), ...names, caption].map(inside),
         };
       }, LONG_COMMANDER, { timeout: 60_000 })).jsonValue();
       if (!snapshot) throw new Error("the roll never showed its parts at once");
