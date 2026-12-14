@@ -546,6 +546,7 @@ for (const seats of [2, 4]) {
           await page.waitForTimeout(1500);
           let tab = await probe(page, RESTORE);
           expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
+          expect(tab.reach.w, "and touches reach that width").toBeGreaterThanOrEqual(43);
           const leftTab = stack.startsWith("left collapsed");
           expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
           if (leftTab) {
@@ -570,7 +571,11 @@ for (const seats of [2, 4]) {
             await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "the stack's tab opens the stack").toBeVisible();
             await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
             await page.waitForTimeout(700);
+            // Collapsed again: the restore tab is tapped where it stands beside the stack's tab.
+            await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+            await page.waitForTimeout(1500);
             tab = await probe(page, RESTORE);
+            expect(tab.reach.w, "touches still reach it beside the stack's tab").toBeGreaterThanOrEqual(43);
           }
           await page.touchscreen.tap(tab.reach.right - 1, tab.drawn.top + tab.drawn.h / 2);
           await expect(page.getByLabel(RESTORE), "a touch in the added area restores the dialog").toHaveCount(0);

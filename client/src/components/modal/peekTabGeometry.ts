@@ -107,7 +107,7 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
 };
 
 /** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
- * 36x96. Under 500px of height (a phone on its side, `useIsCompactHeight`'s
+ * 36x96. At 499px of height or less (a phone on its side, `useIsCompactHeight`'s
  * threshold) the right edge is crowded at that height: the status row wraps the
  * hand button up into it, the stack collapses to a tab there, and the board's
  * last cards end beside it. So there the tab is on the left edge instead, flush
