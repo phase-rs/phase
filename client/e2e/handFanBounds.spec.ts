@@ -280,3 +280,60 @@ for (const [width, height, hand, flashbacks] of [[1024, 768, 7, 1], [1280, 800, 
     expect(read.right).toBeLessThanOrEqual(read.slotRight + 1);
   }).toPass({ timeout: 10_000 });
 });
+
+// With motion on, the fan tilt is drawn inside the carried face, so the straighten
+// has to reach it there. Every other case here runs with motion off.
+test("motion on: a hovered or dragged slim card stands upright, then tilts back", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
+  await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+  await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+  await page.addInitScript(() => {
+    localStorage.setItem("phase-preferences", JSON.stringify({
+      version: 41,
+      state: {
+        language: "en", animationSpeedMultiplier: 1, cardPreviewMode: "side",
+        boardBackground: "none", nativeEngineEnabled: false, priorityPassingMode: "FullControl",
+      },
+    }));
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+
+  /** The painted face's angle in degrees and its scale, through every transform above it. */
+  const pose = () => page.evaluate(() => {
+    const cards = document.querySelectorAll<HTMLElement>("[data-hand-card]");
+    let matrix = new DOMMatrix();
+    for (let el: HTMLElement | null = cards[cards.length - 1].querySelector<HTMLElement>("[data-hand-card-face]"); el; el = el.parentElement) {
+      const transform = getComputedStyle(el).transform;
+      if (transform !== "none") matrix = new DOMMatrix(transform).multiply(matrix);
+    }
+    return { angle: (Math.atan2(matrix.m12, matrix.m11) * 180) / Math.PI, scale: Math.hypot(matrix.m11, matrix.m12) };
+  });
+  const tilt = async () => Math.abs((await pose()).angle);
+
+  await expect.poll(tilt).toBeGreaterThan(2);
+  // The last card lies on top, so its own middle is free to aim at.
+  const box = (await page.locator("[data-hand-card]").last().boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = Math.min(box.y + 30, 890);
+  await page.mouse.move(x, y, { steps: 4 });
+  await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(0.5);
+
+  await page.mouse.down();
+  await page.mouse.move(x, y - 40, { steps: 8 });
+  // Held still, the carry's roll settles and the face stays upright, scaled once.
+  await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(1.5);
+  await page.waitForTimeout(600);
+  const held = await pose();
+  expect(Math.abs(held.angle)).toBeLessThan(1.5);
+  expect(held.scale).toBeLessThan(1.33);
+  await page.mouse.up();
+
+  await page.mouse.move(720, 200, { steps: 4 });
+  await expect.poll(tilt, { timeout: 5_000 }).toBeGreaterThan(2);
+});
