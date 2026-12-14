@@ -3742,7 +3742,9 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
         // current Oracle users are the zero-floor "beyond the first" class.
         QuantityExpr::ClampMin { inner, minimum } => recurse(inner).max(*minimum),
         QuantityExpr::Multiply { factor, inner } => factor.saturating_mul(recurse(inner)),
-        QuantityExpr::Sum { exprs } => exprs.iter().map(&recurse).sum(),
+        // CR 107.1: individually representable terms can overflow when summed
+        // ("its power plus its toughness").
+        QuantityExpr::Sum { exprs } => sum_saturating_i32(exprs.iter().map(&recurse)),
         // CR 107.3: `base ^ exponent` with the exponent resolved from a
         // QuantityExpr (typically the X variable on a cost). The exponent is
         // clamped to a non-negative u32 because `i32::saturating_pow` requires
@@ -4925,7 +4927,8 @@ fn reduce_property_values(values: impl Iterator<Item = i32>, function: Aggregate
     match function {
         AggregateFunction::Max => values.max().unwrap_or(0),
         AggregateFunction::Min => values.min().unwrap_or(0),
-        AggregateFunction::Sum => values.sum(),
+        // CR 107.1: individually representable values can overflow when summed.
+        AggregateFunction::Sum => sum_saturating_i32(values),
     }
 }
 
@@ -7469,7 +7472,7 @@ fn resolve_ref(
             match function {
                 AggregateFunction::Max => vals.max().unwrap_or(0),
                 AggregateFunction::Min => vals.min().unwrap_or(0),
-                AggregateFunction::Sum => vals.sum(),
+                AggregateFunction::Sum => sum_saturating_i32(vals),
             }
         }
         // CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching the
@@ -17721,6 +17724,60 @@ mod tests {
         assert_eq!(
             resolve_quantity(&state, &none_match, PlayerId(0), source),
             0
+        );
+    }
+
+    /// CR 107.1: no rule bounds the total, so two death-time power snapshots
+    /// that each fit `i32` can sum past it; the total saturates at `i32::MAX`
+    /// instead of wrapping.
+    ///
+    /// Genesis of the Daleks, chapter IV: "Target opponent faces a villainous
+    /// choice — Destroy all Dalek creatures and each of your opponents loses
+    /// life equal to the total power of Daleks that died this turn, or destroy
+    /// all non-Dalek creatures." Maskwood Nexus: "Creatures you control are
+    /// every creature type. The same is true for creature spells you control
+    /// and creature cards you own that aren't on the battlefield." Serra
+    /// Avatar: "Serra Avatar's power and toughness are each equal to your life
+    /// total." Two Serra Avatars that die as Daleks at 1,342,177,280 life have
+    /// total power 2,684,354,560.
+    #[test]
+    fn zone_change_aggregate_sum_saturates_past_i32() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1000),
+            PlayerId(0),
+            "Genesis of the Daleks".to_string(),
+            Zone::Battlefield,
+        );
+        let dalek_a = ZoneChangeRecord {
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dalek".to_string()],
+            power: Some(1_342_177_280),
+            ..ZoneChangeRecord::test_minimal(ObjectId(10), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        let dalek_b = ZoneChangeRecord {
+            core_types: vec![CoreType::Creature],
+            subtypes: vec!["Dalek".to_string()],
+            power: Some(1_342_177_280),
+            ..ZoneChangeRecord::test_minimal(ObjectId(11), Some(Zone::Battlefield), Zone::Graveyard)
+        };
+        state.zone_changes_this_turn.extend([dalek_a, dalek_b]);
+
+        let dalek_filter = TargetFilter::Typed(TypedFilter::default().subtype("Dalek".to_string()));
+
+        let sum = QuantityExpr::Ref {
+            qty: QuantityRef::ZoneChangeAggregateThisTurn {
+                from: Some(Zone::Battlefield),
+                to: Some(Zone::Graveyard),
+                filter: dalek_filter,
+                function: AggregateFunction::Sum,
+                property: ObjectProperty::Power,
+            },
+        };
+        assert_eq!(
+            resolve_quantity(&state, &sum, PlayerId(0), source),
+            i32::MAX
         );
     }
 

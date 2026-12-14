@@ -1171,12 +1171,7 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                     Some(1)
                 },
             ) || min_total_power.is_some_and(|threshold| {
-                chosen
-                    .iter()
-                    .filter_map(|id| state.objects.get(id))
-                    .map(|object| object.power.unwrap_or(0))
-                    .sum::<i32>()
-                    < threshold
+                crate::game::sacrifice::selected_total_power(state, chosen) < threshold
             })
         }
         (

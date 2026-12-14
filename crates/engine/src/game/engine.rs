@@ -23445,7 +23445,8 @@ fn handle_crew_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < crew_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23562,11 +23563,12 @@ fn handle_crew_announcement(
             ));
         }
         // CR 702.122a: apply any crew power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Crew,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Crew,
+            ));
     }
 
     // CR 702.122a: Total power must meet threshold
@@ -23851,7 +23853,8 @@ fn handle_saddle_activation(
             )
         })
         .collect();
-    let total_power: i32 = contributions.iter().sum();
+    // CR 107.1: the total of individually representable powers saturates.
+    let total_power = super::arithmetic::sum_saturating_i32(contributions.iter().copied());
 
     if total_power < saddle_power as i32 {
         return Err(EngineError::ActionNotAllowed(
@@ -23932,11 +23935,12 @@ fn handle_saddle_announcement(
             ));
         }
         // CR 702.171a: apply any saddle power-contribution modifier.
-        total_power += super::static_abilities::object_crew_power_contribution(
-            state,
-            cid,
-            crate::types::statics::CrewAction::Saddle,
-        );
+        total_power =
+            total_power.saturating_add(super::static_abilities::object_crew_power_contribution(
+                state,
+                cid,
+                crate::types::statics::CrewAction::Saddle,
+            ));
     }
 
     if total_power < saddle_power as i32 {

@@ -13987,20 +13987,21 @@ fn validate_occurrence_constraints(
                 };
                 // CR 107.1b + CR 208.1 + CR 604.3: use signed, current
                 // characteristics or the departing incarnation's own snapshot.
-                let sum = constraint_members(state, occurrences)?
-                    .iter()
-                    .filter_map(|member| {
-                        match &member.characteristics {
-                            Some(view) => view.property_value(*property),
-                            None if *property == ObjectProperty::ManaValue => {
-                                member.legacy_mana_value
+                let sum = crate::game::arithmetic::sum_saturating_i32(
+                    constraint_members(state, occurrences)?
+                        .iter()
+                        .filter_map(|member| {
+                            match &member.characteristics {
+                                Some(view) => view.property_value(*property),
+                                None if *property == ObjectProperty::ManaValue => {
+                                    member.legacy_mana_value
+                                }
+                                // CR 107.2: a characteristic without a surviving
+                                // incarnation or exit record contributes zero.
+                                None => None,
                             }
-                            // CR 107.2: a characteristic without a surviving
-                            // incarnation or exit record contributes zero.
-                            None => None,
-                        }
-                    })
-                    .sum();
+                        }),
+                );
                 if !comparator.evaluate(sum, cap) {
                     return Err(EngineError::InvalidAction(format!(
                         "Selected targets do not satisfy the allowed total {property:?}"

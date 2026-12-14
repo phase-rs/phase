@@ -2974,7 +2974,7 @@ pub fn object_crew_power_contribution(
             }
         }
     }
-    (base + delta).max(0)
+    base.saturating_add(delta).max(0)
 }
 
 /// Check if a static ability named `name` applies to a specific object

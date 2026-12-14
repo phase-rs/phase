@@ -95,15 +95,22 @@ pub(crate) fn saturating_life_total(current: i64, delta: i64) -> i64 {
 }
 
 /// Sum `i32` amounts (counters removed, damage dealt, life gained or lost by
-/// one effect), saturating at `i32::MIN` / `i32::MAX` instead of wrapping.
+/// one effect, the power of several creatures), saturating at `i32::MIN` /
+/// `i32::MAX` instead of wrapping.
 ///
 /// CR 107.1: The only numbers the Magic game uses are integers, and no rule
 /// bounds them, so an aggregate of many large amounts (two permanents that
 /// each lose 2^31 counters) can exceed `i32`. Saturating at the engine's
 /// numeric limit keeps the direction of the total; it is not a rules cap.
+///
+/// CR 107.1b: an addend can be negative (a creature's power), so the amounts
+/// are added exactly in `i64` and narrowed once. The result is the real total
+/// whenever that total fits `i32`, in whatever order the addends arrive.
 #[inline]
 pub fn sum_saturating_i32(amounts: impl IntoIterator<Item = i32>) -> i32 {
-    amounts.into_iter().fold(0, i32::saturating_add)
+    i64_to_i32_saturating(amounts.into_iter().fold(0i64, |total, amount| {
+        total.saturating_add(i64::from(amount))
+    }))
 }
 
 #[cfg(test)]
@@ -208,5 +215,22 @@ mod tests {
         assert_eq!(sum_saturating_i32([i32::MAX, 1, 1]), i32::MAX);
         assert_eq!(sum_saturating_i32([i32::MIN, -1]), i32::MIN);
         assert_eq!(sum_saturating_i32([-i32::MAX, -i32::MAX]), i32::MIN);
+    }
+
+    #[test]
+    fn saturating_sum_is_the_real_total_when_it_fits() {
+        // CR 107.1b: negative addends cancel exactly, in any order.
+        assert_eq!(
+            sum_saturating_i32([i32::MAX, i32::MAX, -i32::MAX]),
+            i32::MAX
+        );
+        assert_eq!(
+            sum_saturating_i32([-i32::MAX, i32::MAX, i32::MAX]),
+            i32::MAX
+        );
+        assert_eq!(
+            sum_saturating_i32([i32::MIN, i32::MIN, i32::MAX, i32::MAX, 5]),
+            3
+        );
     }
 }

@@ -1926,9 +1926,10 @@ pub fn candidate_actions_broad_with_probe(
             let mut greedy = Vec::new();
             let mut total = 0i32;
             for id in by_power {
-                let p = power(&id);
-                if total + p <= *cap {
-                    total += p;
+                // CR 107.1: the running total saturates instead of wrapping under the cap.
+                let next = total.saturating_add(power(&id));
+                if next <= *cap {
+                    total = next;
                     greedy.push(id);
                 }
             }
@@ -4267,7 +4268,7 @@ pub(crate) fn power_threshold_witness(
             return None;
         }
         chosen.push(id);
-        total += power;
+        total = total.saturating_add(power);
         if total >= threshold {
             return Some(chosen);
         }
@@ -6800,15 +6801,13 @@ where
     let mut actions = Vec::new();
     for size in 1..=creatures_with_power.len() {
         for combo in combinations_generic(&ids, size) {
-            let total: i32 = combo
-                .iter()
-                .filter_map(|id| {
+            let total =
+                crate::game::arithmetic::sum_saturating_i32(combo.iter().filter_map(|id| {
                     creatures_with_power
                         .iter()
                         .find(|(cid, _)| cid == id)
                         .map(|(_, p)| *p)
-                })
-                .sum();
+                }));
             if satisfies(total) {
                 actions.push(candidate(wrap(combo), TacticalClass::Utility, Some(player)));
                 if actions.len() >= MAX_CANDIDATES {
