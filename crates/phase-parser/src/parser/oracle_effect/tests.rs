@@ -121921,6 +121921,132 @@ fn parse_duration_scoped_activate_as_instant_hostiles() {
     );
 }
 
+#[test]
+fn dimir_keyrune_animation_and_restriction_shape() {
+    let parsed = parse_named_face(
+        "{T}: Add {U} or {B}.\n{U}{B}: This artifact becomes a 2/2 blue and black Horror artifact creature until end of turn and can't be blocked this turn.",
+        "Dimir Keyrune",
+        &["Artifact"],
+    );
+    let [mana, animation] = parsed.abilities.as_slice() else {
+        panic!("expected mana and animation abilities");
+    };
+    assert!(matches!(&*mana.effect, Effect::Mana { .. }));
+    assert!(mana.sub_ability.is_none());
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = &*animation.effect
+    else {
+        panic!("expected a self animation: {:?}", animation.effect);
+    };
+    let [animation_static] = static_abilities.as_slice() else {
+        panic!("expected one animation static: {static_abilities:?}");
+    };
+    assert_eq!(animation_static.mode, StaticMode::Continuous);
+    assert_eq!(animation_static.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        animation_static.modifications,
+        vec![
+            ContinuousModification::SetPower { value: 2 },
+            ContinuousModification::SetToughness { value: 2 },
+            ContinuousModification::SetColor {
+                colors: vec![ManaColor::Blue, ManaColor::Black],
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Artifact,
+            },
+            ContinuousModification::AddType {
+                core_type: CoreType::Creature,
+            },
+            ContinuousModification::RemoveAllSubtypes {
+                set: SubtypeSet::Creature,
+            },
+            ContinuousModification::AddSubtype {
+                subtype: "Horror".to_string(),
+            },
+        ]
+    );
+    assert_eq!(animation.duration, Some(Duration::UntilEndOfTurn));
+    let rider = animation.sub_ability.as_deref().expect("restriction rider");
+    let Effect::GenericEffect {
+        static_abilities,
+        target: None,
+        duration: Some(Duration::UntilEndOfTurn),
+        ..
+    } = &*rider.effect
+    else {
+        panic!("expected a self restriction: {:?}", rider.effect);
+    };
+    let [restriction] = static_abilities.as_slice() else {
+        panic!("expected one restriction: {static_abilities:?}");
+    };
+    assert_eq!(restriction.mode, StaticMode::CantBeBlocked);
+    assert_eq!(restriction.affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        restriction.modifications,
+        vec![ContinuousModification::AddStaticMode {
+            mode: StaticMode::CantBeBlocked,
+        }]
+    );
+    assert_eq!(rider.duration, Some(Duration::UntilEndOfTurn));
+    assert!(rider.sub_ability.is_none());
+    assert!(animation.multi_target.is_none());
+    assert!(rider.multi_target.is_none());
+}
+
+#[test]
+fn become_restriction_split_preserves_other_animations() {
+    let katsumasa = parse_oracle_text(
+        "Flying\n{2}{U}: Until end of turn, target noncreature artifact you control becomes an artifact creature and gains flying. If it's not a Vehicle, it has base power and toughness 1/1 until end of turn.\nAt the beginning of your upkeep, put a +1/+1 counter on each of up to three target noncreature artifacts.",
+        "Katsumasa, the Animator",
+        &["Flying".to_string()],
+        &["Legendary".to_string(), "Creature".to_string()],
+        &["Moonfolk".to_string(), "Artificer".to_string()],
+    );
+    let azorius = parse_named_face(
+        "{T}: Add {W} or {U}.\n{W}{U}: This artifact becomes a 2/2 white and blue Bird artifact creature with flying until end of turn.",
+        "Azorius Keyrune",
+        &["Artifact"],
+    );
+    for def in [&katsumasa.abilities[0], &azorius.abilities[1]] {
+        let Effect::GenericEffect {
+            static_abilities,
+            duration: Some(Duration::UntilEndOfTurn),
+            ..
+        } = &*def.effect
+        else {
+            panic!("expected a temporary animation, got {def:?}");
+        };
+        let [animation] = static_abilities.as_slice() else {
+            panic!("expected one animation static, got {static_abilities:?}");
+        };
+        assert!(
+            animation
+                .modifications
+                .contains(&ContinuousModification::AddType {
+                    core_type: CoreType::Creature,
+                }),
+            "{def:?}"
+        );
+        assert!(
+            animation
+                .modifications
+                .contains(&ContinuousModification::AddKeyword {
+                    keyword: Keyword::Flying,
+                }),
+            "{def:?}"
+        );
+    }
+    assert!(katsumasa.abilities[0]
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| sub.condition.is_some()));
+    assert!(azorius.abilities[1].sub_ability.is_none());
+}
+
 /// CR 120.3 + CR 608.2c: Thunderwave reads "deals 3 damage to each creature not
 /// chosen this way", where the exclusion depends on the preceding choice. The
 /// scanner reports the byte offset of the exclusion, so the separator before it

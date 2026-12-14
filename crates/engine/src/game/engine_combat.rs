@@ -340,9 +340,43 @@ fn process_declaration_triggers_with_delayed_phase(
     // in the same choice.
     let outcome =
         triggers::process_triggers_with_delayed_declaration_events(state, &batch_events, events);
-    outcome.prompt.filter(|prompt| {
+    let prompt = outcome.prompt.filter(|prompt| {
         matches!(prompt, WaitingFor::OrderTriggers { .. }) || *prompt != waiting_before
-    })
+    });
+    if let Some(ref wf) = prompt {
+        triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
+    prompt
+}
+
+/// CR 508.2 + CR 509.2 + CR 603.3b + CR 603.3d: settle a combat declaration's
+/// trigger batch (joined with any held step-entry triggers) and publish any
+/// resulting ordering or trigger-construction prompt while recording the living
+/// active priority seat. Shared by `finish_declare_attackers`,
+/// `handle_empty_attackers`, and `next_blocker_or_finish_declaration`.
+fn settle_declaration_triggers(
+    state: &mut GameState,
+    trigger_events: &[GameEvent],
+    events: &mut Vec<GameEvent>,
+) -> Result<Option<WaitingFor>, EngineError> {
+    if let Some(prompt) =
+        process_declaration_triggers_with_delayed_phase(state, trigger_events, events)
+    {
+        return Ok(Some(prompt));
+    }
+    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the active
+    // player has 2+ simultaneous triggers awaiting their ordering choice),
+    // surface that prompt instead of overwriting it with Priority.
+    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
+        let wf = state.waiting_for.clone();
+        triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Ok(Some(wf));
+    }
+    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
+        triggers::publish_step_entry_settlement_prompt(state, &waiting_for);
+        return Ok(Some(waiting_for));
+    }
+    Ok(None)
 }
 
 /// Post-declaration tail of `handle_declare_attackers`, shared with the exert
@@ -363,28 +397,13 @@ pub(super) fn finish_declare_attackers(
     // and that payment's tap events were already settled by the payment
     // boundary — so the batch must start at `declaration_start`, not 0.
     let deferred = std::mem::take(&mut state.pending_attack_trigger_events);
-    if deferred.is_empty() {
-        let trigger_events = events[declaration_start.min(events.len())..].to_vec();
-        if let Some(prompt) =
-            process_declaration_triggers_with_delayed_phase(state, &trigger_events, events)
-        {
-            return Ok(prompt);
-        }
+    let trigger_events = if deferred.is_empty() {
+        events[declaration_start.min(events.len())..].to_vec()
     } else {
-        if let Some(prompt) =
-            process_declaration_triggers_with_delayed_phase(state, &deferred, events)
-        {
-            return Ok(prompt);
-        }
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the active
-    // player has 2+ simultaneous triggers awaiting their ordering choice),
-    // surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        return Ok(waiting_for);
+        deferred
+    };
+    if let Some(prompt) = settle_declaration_triggers(state, &trigger_events, events)? {
+        return Ok(prompt);
     }
 
     if attacks_empty {
@@ -991,19 +1010,8 @@ pub(super) fn handle_empty_attackers(
     super::combat::declare_attackers(state, &[], events).map_err(EngineError::InvalidAction)?;
 
     let trigger_events = events.clone();
-    if let Some(prompt) =
-        process_declaration_triggers_with_delayed_phase(state, &trigger_events, events)
-    {
+    if let Some(prompt) = settle_declaration_triggers(state, &trigger_events, events)? {
         return Ok(prompt);
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the
-    // active player has 2+ simultaneous triggers awaiting their ordering
-    // choice), surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        return Ok(waiting_for);
     }
 
     Ok(turns::advance_after_empty_attackers(state, events))
@@ -1038,19 +1046,8 @@ pub(super) fn next_blocker_or_finish_declaration(
         .as_mut()
         .map(|combat| std::mem::take(&mut combat.pending_blocker_declaration_events))
         .unwrap_or_default();
-    if let Some(prompt) =
-        process_declaration_triggers_with_delayed_phase(state, &blocker_events, _events)
-    {
+    if let Some(prompt) = settle_declaration_triggers(state, &blocker_events, _events)? {
         return Ok(prompt);
-    }
-    // CR 603.3b (#531): if process_triggers paused on OrderTriggers (the
-    // active player has 2+ simultaneous triggers awaiting their ordering
-    // choice), surface that prompt instead of overwriting it with Priority.
-    if matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }) {
-        return Ok(state.waiting_for.clone());
-    }
-    if let Some(waiting_for) = begin_pending_trigger_target_selection(state, _events)? {
-        return Ok(waiting_for);
     }
 
     // CR 117.1c: The active player receives priority during the declare blockers step,
