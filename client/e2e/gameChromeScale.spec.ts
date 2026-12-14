@@ -1136,14 +1136,14 @@ test("opponent command dock looks again when card-art grouping changes its emble
   const sorin = (structuredClone(dockSave) as { state: { objects: Record<number, Record<string, unknown>> } }).state.objects[241]!;
   const state = boardState(8) as unknown as { objects: Record<number, unknown>; command_zone: number[]; next_object_id: number };
   for (let seat = 1; seat < 8; seat++) {
-    ["142", "142s"].forEach((collector_number, index) => {
+    [["dka", "142"], ["ddk", "1"]].forEach(([set_code, collector_number], index) => {
       const id = 900 + seat * 2 + index;
       state.objects[id] = {
         ...sorin, id, owner: seat, controller: seat,
         emblem_source: {
           name: "Sorin, Lord of Innistrad",
           printed_ref: { oracle_id: "sorin-lord-of-innistrad", face_name: "Sorin, Lord of Innistrad" },
-          printing: { set_code: "dka", collector_number },
+          printing: { set_code, collector_number },
         },
       };
       state.command_zone.push(id);
@@ -1163,14 +1163,11 @@ test("opponent command dock looks again when card-art grouping changes its emble
     await page.keyboard.press("Escape");
     await expect(settings).toHaveCount(0);
   };
-  await expect(chips).toHaveCount(2);
-  await expect(raised).toHaveCount(1);
-  const twoChips = (await raised.boundingBox())!.width;
-  await toggleOwnerArt();
-  await expect(chips).toHaveCount(1);
-  const oneChip = (await raised.boundingBox())!.width;
-  expect(twoChips - oneChip, "the second chip widens the dock").toBeGreaterThan(16);
-  // Size the window so the strip leaves room for one chip and not for two, measured as `useStripRoom` does.
+  const toggleLog = async (name: "Open Game Log" | "Close Game Log") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name, exact: true }).click();
+  };
+  // The room the strip can give up, measured as `useStripRoom` does.
   const spare = () => page.evaluate(() => {
     const zone = document.querySelector<HTMLElement>('[data-flex-zone="opponentHud"]')!;
     const strip = document.querySelector<HTMLElement>("[data-opponent-strip]")!;
@@ -1180,16 +1177,33 @@ test("opponent command dock looks again when card-art grouping changes its emble
     strip.style.width = width;
     return zone.getBoundingClientRect().width - need - 8;
   });
-  let width = 1144;
+  const dockWidth = async () => {
+    await expect(raised).toHaveCount(1);
+    await page.waitForTimeout(300);
+    return (await raised.boundingBox())!.width;
+  };
+  await expect(chips).toHaveCount(2);
+  // Chips are sized from the viewport, so both widths are measured at the window that is judged:
+  // with the log closed (room for either), then with the log open beside it.
+  let width = 1144, oneChip = 0, twoChips = 0, room = 0;
   for (let attempt = 0; attempt < 6; attempt++) {
+    await toggleLog("Close Game Log");
     await page.setViewportSize({ width, height: 720 });
+    twoChips = await dockWidth();
+    await toggleOwnerArt();
+    await expect(chips).toHaveCount(1);
+    oneChip = await dockWidth();
+    await toggleLog("Open Game Log");
     await page.waitForTimeout(700);
-    const room = await spare();
+    room = await spare();
     if (room > oneChip + 4 && room < twoChips - 4) break;
     width += Math.round((oneChip + twoChips) / 2 - room);
+    await toggleOwnerArt();
+    await expect(chips).toHaveCount(2);
   }
-  expect(await spare(), "room for one chip").toBeGreaterThan(oneChip);
-  expect(await spare(), "no room for two").toBeLessThan(twoChips);
+  expect(twoChips - oneChip, "the second chip widens the dock").toBeGreaterThan(16);
+  expect(room, "room for one chip").toBeGreaterThan(oneChip);
+  expect(room, "no room for two").toBeLessThan(twoChips);
   await expect(raised, "one grouped chip stands beside the strip").toHaveCount(1);
   await toggleOwnerArt();
   await expect(chips).toHaveCount(2);
