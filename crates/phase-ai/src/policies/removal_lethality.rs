@@ -210,7 +210,7 @@ pub(crate) enum PendingDamage {
     /// The source or result is unknown during target selection, including counter
     /// placement subject to replacements or prohibitions. The caller stays neutral.
     Unresolved,
-    /// Fully modelled damage results.
+    /// Known damage results, sufficient to prove lethality if counters are uncertain.
     Dealt(DamageOutcome),
 }
 
@@ -259,6 +259,7 @@ pub(crate) fn pending_damage_to_object(
 ) -> PendingDamage {
     let mut outcome = DamageOutcome::default();
     let mut found = false;
+    let mut uncertain_counters = false;
 
     for effect in ctx.effects() {
         match effect {
@@ -278,6 +279,14 @@ pub(crate) fn pending_damage_to_object(
                 };
                 found = true;
                 let dealt = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
+                // CR 702.2b: the deathtouch flag comes from the source that
+                // actually dealt damage, mirroring `dealt_deathtouch_damage`.
+                outcome.deathtouch |= dealt > 0
+                    && object_has_effective_keyword_kind(
+                        ctx.state,
+                        source_id,
+                        KeywordKind::Deathtouch,
+                    );
                 // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
                 // creature is dealt as -1/-1 counters and is never marked.
                 if damage_would_result_in_counters(
@@ -296,21 +305,14 @@ pub(crate) fn pending_damage_to_object(
                         dealt,
                         CounterCause::ResolvingEffect,
                     ) {
-                        return PendingDamage::Unresolved;
+                        uncertain_counters = true;
+                        continue;
                     }
                     outcome.minus_counters = outcome.minus_counters.saturating_add(dealt);
                 } else {
                     // CR 120.3e: otherwise the damage is marked on the creature.
                     outcome.marked = outcome.marked.saturating_add(dealt);
                 }
-                // CR 702.2b: the deathtouch flag comes from the source that
-                // actually dealt damage, mirroring `dealt_deathtouch_damage`.
-                outcome.deathtouch |= dealt > 0
-                    && object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Deathtouch,
-                    );
             }
             // CR 120.1: multi-source batches and mass damage put damage on this
             // object from sources this policy does not model per-source. Bail
@@ -324,7 +326,15 @@ pub(crate) fn pending_damage_to_object(
         }
     }
 
-    if found {
+    if uncertain_counters
+        && !ctx
+            .state
+            .objects
+            .get(&target_id)
+            .is_some_and(|target| outcome_is_lethal(target, &outcome))
+    {
+        PendingDamage::Unresolved
+    } else if found {
         PendingDamage::Dealt(outcome)
     } else {
         PendingDamage::None
@@ -394,11 +404,12 @@ pub(crate) fn lethality_bonus(
     let PendingDamage::Dealt(outcome) = pending_damage_to_object(ctx, target_id) else {
         return 0.0;
     };
-    if outcome.marked == 0 && outcome.minus_counters == 0 {
-        return 0.0;
-    }
-    if outcome_is_lethal(target, &outcome) {
+    let has_damage_or_counters = outcome.marked > 0 || outcome.minus_counters > 0;
+    if (has_damage_or_counters || outcome.deathtouch) && outcome_is_lethal(target, &outcome) {
         return LETHAL_BONUS;
+    }
+    if !has_damage_or_counters {
+        return 0.0;
     }
     let survived = reduced_toughness(target, &outcome).max(0);
     -(f64::from(survived) * WASTE_PENALTY_MULT).min(WASTE_PENALTY_MAX)
@@ -498,6 +509,20 @@ fn divided_lethal_requirement(
     target: &GameObject,
     budget: u32,
 ) -> Result<Option<u32>, ()> {
+    // CR 702.2b: one point of deathtouch damage can kill even if
+    // replacements change or forbid the resulting counters.
+    if budget > 0
+        && facts.deathtouch
+        && outcome_is_lethal(
+            target,
+            &DamageOutcome {
+                deathtouch: true,
+                ..DamageOutcome::default()
+            },
+        )
+    {
+        return Ok(Some(1));
+    }
     let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
     let as_counters = damage_would_result_in_counters(
         state,
@@ -2368,6 +2393,43 @@ mod tests {
             &[giant],
             Some(TargetRef::Player(P1)),
             |ctx| assert_eq!(divided_damage_remaining_budget(ctx), None),
+        );
+    }
+
+    #[test]
+    fn divided_deathtouch_needs_one_damage_when_solemnity_forbids_counters() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1, "Solemnity",
+            "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+        );
+        scenario.add_creature_from_oracle(
+            P0, "Archetype of Finality", 2, 3,
+            "Creatures you control have deathtouch.\nCreatures your opponents control lose deathtouch and can't have or gain deathtouch.",
+        );
+        let hellkite = scenario.add_creature_from_oracle(
+            P0, "Bogardan Hellkite", 5, 5,
+            "Flash\nFlying\nWhen this creature enters, it deals 5 damage divided as you choose among any number of targets.",
+        ).id();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let facts = DividedDamageFacts {
+            total: 5,
+            source_id: hellkite,
+            deathtouch: object_has_effective_keyword_kind(state, hellkite, KeywordKind::Deathtouch),
+        };
+        assert!(facts.deathtouch);
+        assert_eq!(
+            divided_lethal_requirement(state, &facts, &state.objects[&bears], facts.total),
+            Ok(Some(1)),
         );
     }
 

@@ -2880,7 +2880,16 @@ pub fn choose_blockers_with_profile(
             && combined_power >= attacker_toughness
             && gang_value <= attacker_value
             && gang_set.len() >= needed_blockers
-            && !reflects_damage(&gang_set);
+            && !reflects_damage(&gang_set)
+            && !effective_candidates.iter().any(|&(bid, power, _)| {
+                gang_set.contains(&bid)
+                    && combat_hit_counter_placement_can_change(
+                        state,
+                        &BlockStats::for_exchange(state, &state.objects[&bid], attacker_id, None),
+                        attacker_id,
+                        power,
+                    )
+            });
 
         // The survival route already proved its own set legal and lethal-averting;
         // it only remains to reject the two shapes that save nothing.
@@ -3828,6 +3837,38 @@ impl<'a> Combatant<'a> {
     }
 }
 
+fn combat_hit_counter_placement_can_change(
+    state: &GameState,
+    source: &BlockStats,
+    recipient: ObjectId,
+    amount: i32,
+) -> bool {
+    source.damage_as_counters
+        && damage_counter_placement_can_change(
+            state,
+            Some(source.controller),
+            recipient,
+            u32::try_from(amount).unwrap_or(0),
+            CounterCause::Other,
+        )
+}
+
+/// Reports whether an uncertain counter result could affect the exchange.
+fn apply_combat_exchange_hit(
+    state: &GameState,
+    source: &BlockStats,
+    target: &mut Combatant<'_>,
+    amount: i32,
+) -> bool {
+    if combat_hit_counter_placement_can_change(state, source, target.stats.id, amount) {
+        // CR 702.2b: the actual hit can kill even with no guaranteed counters.
+        target.deathtouched |= source.deathtouch && amount > 0;
+        return !target.dead();
+    }
+    target.take_hit(amount, source.deathtouch, source.damage_as_counters);
+    false
+}
+
 /// `(blocker_kills_attacker, blocker_survives)` for one blocker vs. one
 /// attacker. Resolves the two combat damage steps in sequence per CR 510.1a–d:
 /// first-strike / double-strike creatures assign in the first step; then any
@@ -3841,20 +3882,6 @@ fn block_exchange(
     blocker: &BlockStats,
     attacker: &BlockStats,
 ) -> Option<(bool, bool)> {
-    let counter_placement_can_change = |a_power: i32, b_power: i32| {
-        [(attacker, blocker, a_power), (blocker, attacker, b_power)]
-            .into_iter()
-            .any(|(source, target, amount)| {
-                source.damage_as_counters
-                    && damage_counter_placement_can_change(
-                        state,
-                        Some(source.controller),
-                        target.id,
-                        amount as u32,
-                        CounterCause::Other,
-                    )
-            })
-    };
     let a_first = attacker.first_strike || attacker.double_strike;
     let b_first = blocker.first_strike || blocker.double_strike;
 
@@ -3864,11 +3891,11 @@ fn block_exchange(
     // Step 1 (CR 510.1a) — only first/double strikers assign, simultaneously.
     let a_p1 = if a_first { atk.power() } else { 0 };
     let b_p1 = if b_first { blk.power() } else { 0 };
-    if counter_placement_can_change(a_p1, b_p1) {
+    if apply_combat_exchange_hit(state, attacker, &mut blk, a_p1)
+        || apply_combat_exchange_hit(state, blocker, &mut atk, b_p1)
+    {
         return None;
     }
-    blk.take_hit(a_p1, attacker.deathtouch, attacker.damage_as_counters);
-    atk.take_hit(b_p1, blocker.deathtouch, blocker.damage_as_counters);
     let atk_dead_1 = atk.dead();
     let blk_dead_1 = blk.dead();
 
@@ -3878,11 +3905,11 @@ fn block_exchange(
     let blk_deals_2 = !blk_dead_1 && (blocker.double_strike || !b_first);
     let a_p2 = if atk_deals_2 { atk.power() } else { 0 };
     let b_p2 = if blk_deals_2 { blk.power() } else { 0 };
-    if counter_placement_can_change(a_p2, b_p2) {
+    if apply_combat_exchange_hit(state, attacker, &mut blk, a_p2)
+        || apply_combat_exchange_hit(state, blocker, &mut atk, b_p2)
+    {
         return None;
     }
-    blk.take_hit(a_p2, attacker.deathtouch, attacker.damage_as_counters);
-    atk.take_hit(b_p2, blocker.deathtouch, blocker.damage_as_counters);
 
     Some((atk.dead(), !blk.dead()))
 }
@@ -11804,6 +11831,90 @@ Whenever this creature attacks while you have the most life or are tied for most
                 Some((false, torment)),
             );
         }
+    }
+
+    #[test]
+    fn torment_gang_blocks_only_when_counters_can_land() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::parse_mtgjson_mana_cost;
+
+        for forbids_counters in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.with_life(P1, 20);
+            scenario.add_enchantment_from_oracle(
+                P0, "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+            let attacker = if forbids_counters {
+                scenario
+                    .add_creature_from_oracle(
+                        P0,
+                        "Melira's Keepers",
+                        4,
+                        4,
+                        "This creature can't have counters put on it.",
+                    )
+                    .with_mana_cost(parse_mtgjson_mana_cost("{4}{G}"))
+                    .id()
+            } else {
+                scenario
+                    .add_creature(P0, "Rumbling Baloth", 4, 4)
+                    .with_mana_cost(parse_mtgjson_mana_cost("{2}{G}{G}"))
+                    .id()
+            };
+            let bears = [0, 1].map(|_| {
+                scenario
+                    .add_creature(P1, "Grizzly Bears", 2, 2)
+                    .with_mana_cost(parse_mtgjson_mana_cost("{1}{G}"))
+                    .id()
+            });
+            let mut runner = scenario.build();
+            engine::game::layers::evaluate_layers(runner.state_mut());
+            let assignments = choose_blockers(runner.state(), P1, &[attacker]);
+            if forbids_counters {
+                assert!(assignments.is_empty(), "{assignments:?}");
+            } else {
+                assert_eq!(assignments.len(), 2, "{assignments:?}");
+                assert!(bears
+                    .iter()
+                    .all(|&bear| assignments.contains(&(bear, attacker))));
+            }
+        }
+    }
+
+    #[test]
+    fn torment_block_exchange_preserves_deathtouch_against_meliras_keepers() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        let keepers = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Melira's Keepers",
+                4,
+                4,
+                "This creature can't have counters put on it.",
+            )
+            .id();
+        let rats = scenario
+            .add_creature(P1, "Typhoid Rats", 1, 1)
+            .from_oracle_text_with_keywords(
+                &["Deathtouch"],
+                "Deathtouch (Any amount of damage this deals to a creature is enough to destroy it.)",
+            )
+            .id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        assert!(state.objects[&rats].has_keyword(&Keyword::Deathtouch));
+        assert_eq!(
+            evaluate_block_outcome(state, &state.objects[&rats], &state.objects[&keepers]),
+            Some((true, false)),
+        );
     }
 
     #[test]

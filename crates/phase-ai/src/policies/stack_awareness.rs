@@ -549,6 +549,7 @@ pub(crate) fn node_damage(
         reach.damage_source,
         &TargetRef::Object(object.id),
     );
+    let deathtouch = amount > 0 && source_has_effective_deathtouch(state, source);
     if as_counters
         && damage_counter_placement_can_change(
             state,
@@ -558,12 +559,17 @@ pub(crate) fn node_damage(
             CounterCause::ResolvingEffect,
         )
     {
-        return None;
+        // CR 702.2b: deathtouch depends on damage dealt, regardless of
+        // how many counters the damage puts on the creature.
+        return deathtouch.then_some(DamageOutcome {
+            deathtouch,
+            ..DamageOutcome::default()
+        });
     }
     Some(DamageOutcome {
         marked: if as_counters { 0 } else { amount },
         minus_counters: if as_counters { amount } else { 0 },
-        deathtouch: amount > 0 && source_has_effective_deathtouch(state, source),
+        deathtouch,
     })
 }
 
@@ -1856,6 +1862,110 @@ mod tests {
     }
 
     #[test]
+    fn ballista_deathtouch_kills_through_solemnity_under_torment() {
+        use crate::context::AiContext;
+        use crate::policies::context::{PolicyContext, SearchDepth};
+        use crate::policies::removal_lethality::{
+            lethality_bonus, pending_damage_to_object, PendingDamage,
+        };
+        use engine::types::counter::CounterType;
+        use engine::types::mana::{ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]); 2],
+        );
+        let ballista = scenario
+            .add_creature_from_oracle(
+                P0, "Walking Ballista", 0, 0,
+                "This creature enters with X +1/+1 counters on it.\n{4}: Put a +1/+1 counter on this creature.\nRemove a +1/+1 counter from this creature: It deals 1 damage to any target.",
+            )
+            .as_artifact_creature()
+            .id();
+        scenario.with_counter(ballista, CounterType::Plus1Plus1, 2);
+        let collar = scenario
+            .add_artifact_from_oracle(
+                P0, "Basilisk Collar",
+                "Equipped creature has deathtouch and lifelink. (Any amount of damage it deals to a creature is enough to destroy it. Damage dealt by this creature also causes you to gain that much life.)\nEquip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)",
+            )
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1, "Solemnity",
+            "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+        );
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner.activate(collar, 0).target_object(ballista).resolve();
+        assert!(runner.state().objects[&ballista].has_keyword(&Keyword::Deathtouch));
+        let ping_index = runner.state().objects[&ballista]
+            .abilities
+            .iter()
+            .position(|ability| matches!(ability.effect.as_ref(), Effect::DealDamage { .. }))
+            .expect("Walking Ballista's damage ability");
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: ballista,
+                ability_index: ping_index,
+                payment_mode: Default::default(),
+            })
+            .expect("announce the Ballista ping");
+        let state = runner.state();
+        let decision = engine::ai_support::build_decision_context(state);
+        let target_action = GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        };
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|candidate| candidate.action == target_action)
+            .expect("Grizzly Bears is a legal target");
+        let config = AiConfig::default();
+        let context = AiContext::empty(&config.weights);
+        let ctx = PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: P0,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: SearchDepth::Root,
+        };
+        assert_eq!(
+            pending_damage_to_object(&ctx, bears),
+            PendingDamage::Dealt(DamageOutcome {
+                deathtouch: true,
+                ..DamageOutcome::default()
+            }),
+        );
+        assert!(lethality_bonus(&ctx, bears, &state.objects[&bears]) > 0.0);
+        runner.act(target_action).expect("target Grizzly Bears");
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().stack[0].source_id, ballista);
+        let predicted_death = will_target_die_from_stack(runner.state(), bears);
+        assert!(predicted_death);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert_eq!(
+            state.objects[&bears].zone == Zone::Graveyard,
+            predicted_death
+        );
+        assert!(!state.counter_added_this_turn.iter().any(|record| {
+            record.object_id == bears && record.counter_type == CounterType::Minus1Minus1
+        }));
+    }
+
+    #[test]
     fn asmo_self_damage_uses_the_myrs_infect_and_protection() {
         use engine::types::counter::CounterType;
         use engine::types::game_state::{CastPaymentMode, PayCostKind};
@@ -1976,6 +2086,17 @@ mod tests {
                 .iter()
                 .all(|food| runner.state().objects[food].zone == Zone::Graveyard));
 
+            let unprotected_damage_node = protected.then(|| {
+                let state = runner.state();
+                let hit = stack_entry_node_reach(state, &state.stack[0])
+                    .into_iter()
+                    .find(|step| {
+                        acts_on(step, myr) && matches!(step.node.effect, Effect::DealDamage { .. })
+                    })
+                    .expect("self-damage reaches the Myr before protection");
+                assert_eq!(hit.damage_source, Some(myr));
+                hit.node.clone()
+            });
             if protected {
                 if matches!(
                     runner.state().waiting_for,
@@ -2023,6 +2144,18 @@ mod tests {
                     hit.is_none(),
                     "fresh reach must exclude prevented self-damage"
                 );
+                // Fresh reach filters prevented hits before node_damage can check the dealer.
+                let probe = NodeReach {
+                    node: unprotected_damage_node
+                        .as_ref()
+                        .expect("captured damage node"),
+                    acted_on: vec![TargetRef::Object(myr)],
+                    damage_source: Some(myr),
+                };
+                let target = &state.objects[&myr];
+                let outcome = node_damage(state, &probe, target).expect("fixed self-damage");
+                assert_eq!(outcome.minus_counters, 0);
+                assert!(!outcome_is_lethal(target, &outcome));
                 0
             } else {
                 let hit = hit.expect("unprotected self-damage reaches the Myr");
