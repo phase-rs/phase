@@ -762,7 +762,7 @@ pub enum UnlessDrawPaymentStage {
 }
 
 /// CR 510.1a + CR 702.4b + CR 120.3a/b: display-only projection, at the current
-/// state, of what a creature that may attack would do to a player if it attacks
+/// state, of what an attacker would do to an eligible target if it attacks
 /// and is not blocked. Computed before replacement and prevention effects
 /// (CR 614.1 / CR 615.1), which apply only as the damage event happens.
 /// Not a game action; recomputed on every snapshot.
@@ -770,11 +770,8 @@ pub enum UnlessDrawPaymentStage {
 pub struct UnblockedAttackPreview {
     /// CR 510.1a + CR 702.4b: combat damage across every damage step it would assign in.
     pub damage: u32,
-    /// CR 120.3a / CR 120.3b: life loss that damage causes a player (0 for infect).
-    pub life_loss: u32,
-    /// CR 609.4 + CR 120.3b: overrides when the damage result varies by player.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub life_loss_by_player: BTreeMap<PlayerId, u32>,
+    /// CR 120.3: projected life loss keyed by attack target (for example, Player-1).
+    pub life_loss_by_target: BTreeMap<String, u32>,
 }
 
 /// CR 117.4: what consecutive passes would do, not a promise that the
@@ -3104,40 +3101,41 @@ fn unblocked_attack_previews(state: &GameState) -> HashMap<ObjectId, UnblockedAt
         .filter_map(|&id| {
             state.objects.get(&id)?;
             // CR 510.1b + CR 702.4b: unblocked attacker's damage over both damage steps.
-            let damage = combat_damage_to_defender(state, id, &[]).max(0) as u32;
+            let damage = combat_damage_to_defender(state, id, &[])?.max(0) as u32;
             let targets = match valid_attack_targets_by_attacker {
                 Some(by_attacker) => by_attacker.get(&id).map_or(&[][..], Vec::as_slice),
                 None => valid_attack_targets.as_slice(),
             };
-            let mut life_loss_by_player = BTreeMap::new();
-            for target in targets {
-                if let AttackTarget::Player(player) = *target {
-                    // CR 120.3a + CR 120.3b: a hit yields life loss or poison for this player.
-                    let life_loss = if damage_would_result_in_counters(
-                        state,
-                        id,
-                        &TargetRef::Player(player),
-                        None,
-                    ) {
-                        0
-                    } else {
-                        damage
+            let life_loss_by_target = targets
+                .iter()
+                .map(|target| {
+                    let (key, life_loss) = match *target {
+                        // CR 120.3a + CR 120.3b: damage to a player results in life loss or poison.
+                        AttackTarget::Player(player) => {
+                            let loss = if damage_would_result_in_counters(
+                                state,
+                                id,
+                                &TargetRef::Player(player),
+                                None,
+                            ) {
+                                0
+                            } else {
+                                damage
+                            };
+                            (format!("Player-{}", player.0), loss)
+                        }
+                        // CR 120.3c + CR 120.3h: damage removes loyalty or defense.
+                        AttackTarget::Planeswalker(id) => (format!("Planeswalker-{}", id.0), 0),
+                        AttackTarget::Battle(id) => (format!("Battle-{}", id.0), 0),
                     };
-                    life_loss_by_player.insert(player, life_loss);
-                }
-            }
-            let life_loss = life_loss_by_player
-                .values()
-                .copied()
-                .max()
-                .unwrap_or(damage);
-            life_loss_by_player.retain(|_, projected| *projected != life_loss);
+                    (key, life_loss)
+                })
+                .collect();
             Some((
                 id,
                 UnblockedAttackPreview {
                     damage,
-                    life_loss,
-                    life_loss_by_player,
+                    life_loss_by_target,
                 },
             ))
         })

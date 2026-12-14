@@ -1008,11 +1008,8 @@ fn grant_answers_targeted_effect(
             Effect::DealDamage { .. } => {
                 let marked = damage_becomes_marked(state, source, recipient_id);
                 if marked == Some(false) {
-                    return if source_has_effective_deathtouch(state, source) {
-                        None
-                    } else {
-                        Some(false)
-                    };
+                    return (!counter_damage_may_destroy(state, source, recipient_id))
+                        .then_some(false);
                 }
                 match lethal_to_creature(state, recipient_id, &[effect]) {
                     Some(true) if marked == Some(true) => Some(true),
@@ -1042,7 +1039,20 @@ fn damage_may_make_indestructible_relevant(
     recipient_id: ObjectId,
 ) -> bool {
     damage_becomes_marked(state, source, recipient_id) != Some(false)
-        || source_has_effective_deathtouch(state, source)
+        || counter_damage_may_destroy(state, source, recipient_id)
+}
+
+/// CR 704.5g: shrinking toughness can make already-marked damage lethal.
+fn counter_damage_may_destroy(
+    state: &GameState,
+    source: Option<&engine::game::game_object::GameObject>,
+    recipient_id: ObjectId,
+) -> bool {
+    source_has_effective_deathtouch(state, source)
+        || state
+            .objects
+            .get(&recipient_id)
+            .is_some_and(|object| object.damage_marked > 0)
 }
 
 /// Whether damage from this source uses ordinary marked-damage semantics.
@@ -1098,11 +1108,7 @@ fn grant_answers_mass_effect(
         (DefensiveGrant::Indestructible, Effect::DamageAll { .. }) => {
             let marked = damage_becomes_marked(state, source, recipient_id);
             if marked == Some(false) {
-                return if source_has_effective_deathtouch(state, source) {
-                    None
-                } else {
-                    Some(false)
-                };
+                return (!counter_damage_may_destroy(state, source, recipient_id)).then_some(false);
             }
             match lethal_to_creature(state, recipient_id, &[effect]) {
                 Some(true) if marked == Some(true) => Some(true),
@@ -3140,5 +3146,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn torment_counter_damage_can_make_marked_damage_lethal_to_adanto_vanguard() {
+        use engine::game::combat::{AttackerInfo, CombatState};
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::counter::CounterType;
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0,
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        let recipient = scenario.add_creature_from_oracle(
+            P0, "Adanto Vanguard", 1, 1,
+            "As long as this creature is attacking, it gets +2/+0.\nPay 4 life: This creature gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+        ).with_damage_marked(1).id();
+        let attacker = scenario.add_creature(P1, "Eager Cadet", 1, 1).id();
+        scenario.with_counter(recipient, CounterType::Plus1Plus1, 1);
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::layers::evaluate_layers(state);
+        assert_eq!(state.objects[&recipient].toughness, Some(2));
+        let effect = grant_effect(Some(TargetFilter::SelfRef), None, Keyword::Indestructible);
+        let spell_payoffs = [false, true].map(|mass| {
+            push_opponent_damage(state, recipient, &[], mass, 1);
+            let payoff = self_protection_effect_payoff(state, P0, recipient, &effect);
+            state.stack.clear();
+            payoff
+        });
+        let mut combat = CombatState {
+            attackers: vec![AttackerInfo::attacking_player(attacker, P0)],
+            blockers_declared_by: vec![P0],
+            ..Default::default()
+        };
+        combat.blocker_assignments.insert(attacker, vec![recipient]);
+        combat.blocker_to_attacker.insert(recipient, vec![attacker]);
+        state.combat = Some(combat);
+        let combat_payoffs = [Phase::DeclareBlockers, Phase::CombatDamage].map(|phase| {
+            state.phase = phase;
+            self_protection_effect_payoff(state, P0, recipient, &effect)
+        });
+        assert_eq!((spell_payoffs, combat_payoffs), ([None; 2], [None; 2]));
     }
 }

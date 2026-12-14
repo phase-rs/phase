@@ -17811,6 +17811,49 @@ mod tests {
         face
     }
 
+    #[test]
+    fn torment_prevention_clause_remains_a_coverage_gap() {
+        use crate::types::ability::{AbilityKind, GameRestriction, RestrictionExpiry};
+
+        let key = "everlasting torment";
+        let mut face = counter_rider_face(
+            "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            &[],
+            &["Enchantment"],
+        );
+        assert!(
+            face.abilities
+                .iter()
+                .any(|ability| ability.kind == AbilityKind::Spell
+                    && matches!(
+                        ability.effect.as_ref(),
+                        Effect::AddRestriction {
+                            restriction: GameRestriction::DamagePreventionDisabled {
+                                expiry: RestrictionExpiry::EndOfTurn,
+                                ..
+                            }
+                        }
+                    )),
+            "the parser still lowers the prevention clause to an end-of-turn restriction"
+        );
+        assert!(
+            card_face_coverage(&face).is_supported(),
+            "the census is needed to surface this gap"
+        );
+
+        ConfirmedMisparses::committed().stamp_all([(key, &mut face)]);
+        let coverage = card_face_coverage(&face);
+        assert!(!coverage.is_supported());
+        assert!(coverage
+            .explained_gap_details(key, &face)
+            .iter()
+            .any(|gap| {
+                gap.handler == MisparseClass::WrongDuration.handler()
+                    && gap.source_text.as_deref() == Some("Damage can't be prevented.")
+            }));
+    }
+
     /// Whether `face` has a counter whose direct sub is the graveyard-exile
     /// rider, printed or under a trigger — the head the resolver's counter rider
     /// branch consumes.

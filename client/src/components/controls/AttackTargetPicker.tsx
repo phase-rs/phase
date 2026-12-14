@@ -215,9 +215,7 @@ export function AttackTargetPicker({
       if (target == null) continue;
       const key = attackTargetKey(target);
       const preview = previews?.[String(attackerId)];
-      const lifeLoss = target.type === "Player"
-        ? preview?.life_loss_by_player?.[String(target.data)] ?? preview?.life_loss
-        : undefined;
+      const lifeLoss = preview?.life_loss_by_target?.[key];
       const current = totals.get(key) ?? { attackers: 0, damage: 0, lifeLoss: 0 };
       totals.set(key, {
         attackers: current.attackers + 1,

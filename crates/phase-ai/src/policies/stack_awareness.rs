@@ -1,4 +1,6 @@
-use engine::game::effects::deal_damage::stack_damage_would_result_in_counters;
+use engine::game::effects::deal_damage::{
+    damage_counter_placement_can_change, stack_damage_would_result_in_counters,
+};
 use engine::game::effects::stack_reach::{stack_entry_node_reach, NodeReach};
 use engine::game::effects::{bound_object_move_destination, is_selected_object_library_move};
 use engine::game::game_object::GameObject;
@@ -10,6 +12,7 @@ use engine::types::game_state::{GameState, StackEntry, StackEntryKind};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::CounterCause;
 use engine::types::zones::Zone;
 
 use crate::eval::evaluate_creature;
@@ -521,6 +524,7 @@ pub(crate) fn nodes_acting_on(
 /// CR 702.16e + CR 120.3d + CR 702.2b: use the bound dealer for protection
 /// prevention, the damage result, and deathtouch. Recipient-wide statics can
 /// still change the damage result when the dealer is unknown.
+/// A fixed damage node's result, when it can be evaluated on the current board.
 pub(crate) fn node_damage(
     state: &GameState,
     reach: &NodeReach<'_>,
@@ -545,6 +549,17 @@ pub(crate) fn node_damage(
         reach.damage_source,
         &TargetRef::Object(object.id),
     );
+    if as_counters
+        && damage_counter_placement_can_change(
+            state,
+            source.map(|source| source.controller),
+            object.id,
+            amount,
+            CounterCause::ResolvingEffect,
+        )
+    {
+        return None;
+    }
     Some(DamageOutcome {
         marked: if as_counters { 0 } else { amount },
         minus_counters: if as_counters { amount } else { 0 },

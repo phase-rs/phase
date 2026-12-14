@@ -44,7 +44,9 @@
 //! modelled damage to the target, so `-X/-X`, destroy, and exile removal are
 //! untouched.
 
-use engine::game::effects::deal_damage::damage_would_result_in_counters;
+use engine::game::effects::deal_damage::{
+    damage_counter_placement_can_change, damage_would_result_in_counters,
+};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::keywords::object_has_effective_keyword_kind;
@@ -59,6 +61,7 @@ use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{Keyword, KeywordKind};
+use engine::types::proposed_event::CounterCause;
 
 use super::context::PolicyContext;
 use super::effect_classify::{
@@ -204,9 +207,8 @@ pub(crate) enum PendingDamage {
     /// No damage effect on the pending spell reaches this object — the signal
     /// the caller uses to stay inert for non-damage removal.
     None,
-    /// A damage effect reaches (or may reach) this object, but its source — and
-    /// therefore its result — is not modellable during target selection. The
-    /// caller stays neutral instead of scoring a guess.
+    /// The source or result is unknown during target selection, including counter
+    /// placement subject to replacements or prohibitions. The caller stays neutral.
     Unresolved,
     /// Fully modelled damage results.
     Dealt(DamageOutcome),
@@ -284,6 +286,18 @@ pub(crate) fn pending_damage_to_object(
                     &TargetRef::Object(target_id),
                     None,
                 ) {
+                    if damage_counter_placement_can_change(
+                        ctx.state,
+                        ctx.state
+                            .objects
+                            .get(&source_id)
+                            .map(|source| source.controller),
+                        target_id,
+                        dealt,
+                        CounterCause::ResolvingEffect,
+                    ) {
+                        return PendingDamage::Unresolved;
+                    }
                     outcome.minus_counters = outcome.minus_counters.saturating_add(dealt);
                 } else {
                     // CR 120.3e: otherwise the damage is marked on the creature.
@@ -469,7 +483,8 @@ fn divided_damage_facts(
 }
 
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
-/// `target`, or `None` when no share within `budget` does.
+/// `target`, or `Ok(None)` when no share within `budget` does.
+/// A potentially modified counter placement makes the requirement unknown.
 ///
 /// [`outcome_is_lethal`] is MONOTONE in the share for a fixed source — more
 /// marked damage only crosses the CR 704.5g threshold, more -1/-1 counters only
@@ -482,7 +497,7 @@ fn divided_lethal_requirement(
     facts: &DividedDamageFacts,
     target: &GameObject,
     budget: u32,
-) -> Option<u32> {
+) -> Result<Option<u32>, ()> {
     let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
     let as_counters = damage_would_result_in_counters(
         state,
@@ -490,16 +505,34 @@ fn divided_lethal_requirement(
         &TargetRef::Object(target.id),
         None,
     );
-    (1..=budget.min(toughness)).find(|&dealt| {
-        outcome_is_lethal(
+    let actor = state
+        .objects
+        .get(&facts.source_id)
+        .map(|source| source.controller);
+    for dealt in 1..=budget.min(toughness) {
+        if as_counters
+            && damage_counter_placement_can_change(
+                state,
+                actor,
+                target.id,
+                dealt,
+                CounterCause::ResolvingEffect,
+            )
+        {
+            return Err(());
+        }
+        if outcome_is_lethal(
             target,
             &DamageOutcome {
                 marked: if as_counters { 0 } else { dealt },
                 minus_counters: if as_counters { dealt } else { 0 },
                 deathtouch: facts.deathtouch,
             },
-        )
-    })
+        ) {
+            return Ok(Some(dealt));
+        }
+    }
+    Ok(None)
 }
 
 /// CR 601.2d: how much of the pool the ALREADY-DECLARED targets have committed.
@@ -518,22 +551,24 @@ fn declared_targets_reserve(
     ctx: &PolicyContext<'_>,
     declared: &[TargetRef],
     facts: &DividedDamageFacts,
-) -> u32 {
-    declared
-        .iter()
-        .map(|target| match target {
+) -> Option<u32> {
+    declared.iter().try_fold(0u32, |total, target| {
+        let creature = match target {
             TargetRef::Object(id) => ctx
                 .state
                 .objects
                 .get(id)
-                .filter(|object| object.card_types.core_types.contains(&CoreType::Creature))
-                .and_then(|object| {
-                    divided_lethal_requirement(ctx.state, facts, object, facts.total)
-                })
+                .filter(|object| object.card_types.core_types.contains(&CoreType::Creature)),
+            TargetRef::Player(_) => None,
+        };
+        let reserved = match creature {
+            Some(creature) => divided_lethal_requirement(ctx.state, facts, creature, facts.total)
+                .ok()?
                 .unwrap_or(1),
-            _ => 1,
-        })
-        .fold(0u32, u32::saturating_add)
+            None => 1,
+        };
+        Some(total.saturating_add(reserved))
+    })
 }
 
 /// CR 601.2d: what a divided-damage pool can still do to one more target.
@@ -552,7 +587,8 @@ pub(crate) enum DividedDamage {
 /// `None` when the pending ability does not divide damage, when the damage
 /// source is not resolvable during target selection (CR 120.3), or when NO
 /// target has been declared yet — with nothing reserved there is no "extra"
-/// target and nothing for one to eat into.
+/// target and nothing for one to eat into. A reserve subject to a counter
+/// replacement or prohibition also leaves the budget unknown.
 ///
 /// `Some(0)` is the exhausted pool: every declared target already holds exactly
 /// the share that kills it, so any further target — a player or planeswalker
@@ -570,7 +606,7 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
     Some(
         facts
             .total
-            .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)),
+            .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)?),
     )
 }
 
@@ -578,8 +614,8 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
 /// already-declared targets have taken their lethal reserves?
 ///
 /// `None` when the pending ability does not divide damage (every non-divided
-/// damage spell is untouched) or the damage source is not resolvable during
-/// target selection (CR 120.3).
+/// damage spell is untouched), the damage source is unresolved during target
+/// selection (CR 120.3), or a counter placement can change the result.
 ///
 /// This is what stops the "add every creature until the slot maximum" pathology
 /// on the Bogardan Hellkite class: the per-candidate lethality term prices each
@@ -599,9 +635,12 @@ pub(crate) fn divided_damage_verdict(
     let declared = bound_target_slice(ctx);
     let remaining = facts
         .total
-        .saturating_sub(declared_targets_reserve(ctx, &declared, &facts));
+        .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)?);
     Some(
-        if divided_lethal_requirement(ctx.state, &facts, target, remaining).is_some() {
+        if divided_lethal_requirement(ctx.state, &facts, target, remaining)
+            .ok()?
+            .is_some()
+        {
             DividedDamage::Lethal
         } else {
             DividedDamage::CannotKill
@@ -2292,6 +2331,44 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         f(&ctx)
+    }
+
+    #[test]
+    fn torment_divided_damage_is_unknown_when_solemnity_forbids_counters() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1, "Solemnity",
+            "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+        );
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::layers::evaluate_layers(state);
+        with_divided_damage_trigger(
+            state,
+            Some(DistributionUnit::Damage),
+            &[],
+            Some(TargetRef::Object(giant)),
+            |ctx| {
+                assert_eq!(
+                    divided_damage_verdict(ctx, giant, &ctx.state.objects[&giant]),
+                    None
+                )
+            },
+        );
+        with_divided_damage_trigger(
+            state,
+            Some(DistributionUnit::Damage),
+            &[giant],
+            Some(TargetRef::Player(P1)),
+            |ctx| assert_eq!(divided_damage_remaining_budget(ctx), None),
+        );
     }
 
     /// CR 601.2d, first step: nothing is declared yet, so the whole 5-point pool

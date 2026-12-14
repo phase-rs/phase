@@ -321,7 +321,7 @@ fn torment_makes_shock_lethal_to_tajic() {
     use engine::types::mana::{ManaType, ManaUnit};
     use engine::types::phase::Phase;
 
-    for torment in [false, true] {
+    for (torment, solemnity) in [(false, false), (true, false), (true, true)] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
         scenario.with_mana_pool(
@@ -346,6 +346,12 @@ fn torment_makes_shock_lethal_to_tajic() {
                 AI,
                 "Everlasting Torment",
                 "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        }
+        if solemnity {
+            scenario.add_enchantment_from_oracle(
+                OPP, "Solemnity",
+                "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
             );
         }
         let mut runner = scenario.build();
@@ -387,7 +393,27 @@ fn torment_makes_shock_lethal_to_tajic() {
         };
         let target_obj = &state.objects[&target];
         assert!(target_obj.has_keyword(&Keyword::Indestructible));
-        let PendingDamage::Dealt(damage) = pending_damage_to_object(&ctx, target) else {
+        let outcome = pending_damage_to_object(&ctx, target);
+        if solemnity {
+            let bonus = lethality_bonus(&ctx, target, target_obj);
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(target)),
+                })
+                .expect("target Tajic");
+            assert!(
+                !runner.state().stack.is_empty(),
+                "Shock must be on the stack"
+            );
+            let stack_kill =
+                super::super::stack_awareness::will_target_die_from_stack(runner.state(), target);
+            assert_eq!(
+                (outcome, bonus, stack_kill),
+                (PendingDamage::Unresolved, 0.0, false)
+            );
+            continue;
+        }
+        let PendingDamage::Dealt(damage) = outcome else {
             panic!("Shock should produce a two-point damage outcome");
         };
         // CR 704.5f + CR 702.12b: two counters kill Tajic, while two marked damage leave it alive.

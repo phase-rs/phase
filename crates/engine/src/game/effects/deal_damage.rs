@@ -1498,16 +1498,57 @@ fn creature_damage_counter_proposal(
     if amount == 0 || !damage_results_in_counters(state, ctx, &TargetRef::Object(object_id)) {
         return None;
     }
-    Some(ProposedEvent::AddCounter {
+    Some(damage_counter_placement(
+        ctx.controller,
+        object_id,
+        amount,
+        cause,
+    ))
+}
+
+fn damage_counter_placement(
+    actor: PlayerId,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> ProposedEvent {
+    ProposedEvent::AddCounter {
         placement: CounterPlacement::Object {
-            actor: ctx.controller,
+            actor,
             object_id,
             counter_type: CounterType::Minus1Minus1,
             cause,
         },
-        count: amount,
+        count,
         applied: HashSet::new(),
-    })
+    }
+}
+
+/// CR 120.3d + CR 614.1 + CR 614.17: can a replacement or prohibition
+/// alter the proposed placement of damage's -1/-1 counters?
+pub fn damage_counter_placement_can_change(
+    state: &GameState,
+    actor: Option<PlayerId>,
+    object_id: ObjectId,
+    count: u32,
+    cause: CounterCause,
+) -> bool {
+    if count == 0 {
+        return false;
+    }
+    let has_candidate = |actor| {
+        let event = damage_counter_placement(actor, object_id, count, cause);
+        !replacement::find_applicable_replacements(
+            state,
+            &event,
+            replacement::replacement_registry(),
+        )
+        .is_empty()
+    };
+    match actor {
+        Some(actor) => has_candidate(actor),
+        None => state.players.iter().any(|player| has_candidate(player.id)),
+    }
 }
 
 /// CR 616.1 + CR 120.3d: ordering replacements for combat damage's creature

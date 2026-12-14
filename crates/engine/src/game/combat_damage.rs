@@ -1772,15 +1772,16 @@ fn assign_attacker_damage(
 /// The total is what the attacker assigns, not what the defender has life left to
 /// take. Callers compare it with a life or loyalty total, so a regular step is
 /// counted even when the first step alone would be lethal (CR 704.5a), as it is
-/// for an unblocked double striker.
+/// for an unblocked double striker. A replacement choice that leaves a later
+/// damage step unresolved makes the total unknown.
 pub fn combat_damage_to_defender(
     state: &GameState,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-) -> i32 {
+) -> Option<i32> {
     let mut total = 0;
-    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount);
-    total as i32
+    visit_defender_damage(state, attacker_id, blockers, |_, amount| total += amount)
+        .then_some(total as i32)
 }
 
 /// The immediate player results of an attacker's projected combat damage.
@@ -1867,7 +1868,6 @@ fn visit_defender_damage(
     let mut first_step_hits = Vec::new();
     let mut departed: Vec<ObjectId> = Vec::new();
     let mut preview = None;
-    let mut determinate = true;
 
     // CR 702.4b: the first combat damage step exists at all only if some
     // participant has first or double strike.
@@ -1943,7 +1943,7 @@ fn visit_defender_damage(
         }));
         match preview_first_step(state, attacker, blockers, &assignments) {
             Ok(result) => preview = result,
-            Err(()) => determinate = false,
+            Err(()) => return false,
         }
         if preview.is_none() {
             // The creatures this step can damage: the blockers when the attacker strikes
@@ -1995,17 +1995,17 @@ fn visit_defender_damage(
     let regular_state = preview.as_ref().map_or(state, |(preview, _)| preview);
     if !has_departed(attacker_id) {
         let Some(attacker) = regular_state.objects.get(&attacker_id) else {
-            return determinate;
+            return true;
         };
         // CR 510.4: a first-step participant must still have double strike to assign again.
         if attacker_strikes_first && !attacker.has_keyword(&Keyword::DoubleStrike) {
-            return determinate;
+            return true;
         }
         // CR 510.1a + CR 613.11: the regular step assigns from the attacker as the first
         // step left it (an umbra armor Aura it lost no longer pumps it); 0 assigns nothing.
         let power = combat_damage_amount(attacker);
         if power == 0 {
-            return determinate;
+            return true;
         }
         let has_trample = combat_trample_kind(attacker).is_some();
         let has_deathtouch = attacker.has_keyword(&Keyword::Deathtouch);
@@ -2040,7 +2040,7 @@ fn visit_defender_damage(
             assign_step_to_defender(&slots, power, has_trample).to_player,
         );
     }
-    determinate
+    true
 }
 
 /// CR 510.2 + CR 120.3b + CR 120.3g + CR 702.70a: the board after each unblocked attacker deals one step of combat damage to its player and the selected triggers that damage fires resolve, on a copy; None when either stops for a choice.
@@ -2106,7 +2106,7 @@ struct PredictedHit {
 /// copy when damage or destruction can change, or when a double striker's lifelink can change
 /// the board it reads for its next assignment (CR 702.15b).
 /// Return the resulting state and the attacker's starting combat participation.
-/// If no preview is needed or play pauses for a choice, estimate from the assigned amounts.
+/// If no preview is needed, estimate from the assigned amounts. A choice leaves the forecast unknown.
 fn preview_first_step(
     state: &GameState,
     attacker: &GameObject,
@@ -8521,7 +8521,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 7, 7);
         // CR 510.1b
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 7);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(7));
     }
 
     #[test]
@@ -8530,7 +8530,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 11, 11);
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 1);
         // CR 510.1c: even a 1/1 chump stops all 11.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8541,7 +8541,7 @@ mod tests {
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 4);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.19b: 4 + 4 lethal, 3 excess.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(3));
     }
 
     #[test]
@@ -8553,7 +8553,7 @@ mod tests {
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.19b: "need not assign lethal damage to all those blocking creatures
         // but in that case can't assign any damage to the player".
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(0));
     }
 
     #[test]
@@ -8566,7 +8566,7 @@ mod tests {
         state.objects.get_mut(&b1).unwrap().damage_marked = 3;
         state.objects.get_mut(&b2).unwrap().damage_marked = 3;
         // CR 702.19b: "take into account damage already marked" — 1 + 1, not 4 + 4.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 9);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(9));
     }
 
     #[test]
@@ -8577,7 +8577,7 @@ mod tests {
         let b1 = create_creature(&mut state, PlayerId(1), "B1", 1, 6);
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 6);
         // CR 702.2c: 1 each is lethal, so 9 tramples through despite 12 toughness.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 9);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(9));
     }
 
     #[test]
@@ -8589,7 +8589,7 @@ mod tests {
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 4);
         // CR 702.4b: first step assigns 4 + 4 lethal and tramples 3, emptying the
         // block; CR 702.19d: the regular step then assigns all 11 to the player.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 14);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(14));
     }
 
     #[test]
@@ -8600,7 +8600,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 1);
         // CR 510.1c: the second strike has no blockers and no trample, so no damage
         // is assigned at all — the distinction CR 702.19d turns on.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8612,7 +8612,7 @@ mod tests {
         kw(&mut state, b, vec![Keyword::FirstStrike]);
         // CR 702.7b: the blocker's 3 kills the 11/2 in the first step, so the
         // attacker never assigns its own damage at all.
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     #[test]
@@ -8623,7 +8623,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 1, 4);
         // CR 702.7b: a lone first-strike step — 4 lethal, 7 through. It does NOT
         // strike again (that would need double strike).
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 7);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(7));
     }
 
     /// CR 702.4b: an unblocked double striker assigns in both damage steps. Pinned
@@ -8635,7 +8635,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 3, 3);
         kw(&mut state, a, vec![Keyword::DoubleStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 6);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(6));
     }
 
     /// Plain first strike is one step, not two — the distinction double strike turns
@@ -8645,7 +8645,7 @@ mod tests {
         let mut state = setup();
         let a = create_creature(&mut state, PlayerId(0), "A", 3, 3);
         kw(&mut state, a, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(3));
     }
 
     /// CR 702.19b: damage assigned to a surviving blocker stays marked on it, so the
@@ -8659,7 +8659,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 5, 5);
         kw(&mut state, a, vec![Keyword::DoubleStrike, Keyword::Trample]);
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 6);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 4);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(4));
     }
 
     // ── First-striking blockers destroy the attacker only through damage they assign ──
@@ -8691,7 +8691,7 @@ mod tests {
             b,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 4);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(4));
     }
 
     /// CR 702.12b: deathtouch damage does not destroy an indestructible attacker, so it strikes
@@ -8715,7 +8715,7 @@ mod tests {
             b,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 5);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(5));
     }
 
     /// CR 704.5g: a first-striking blocker whose damage is lethal still kills the attacker
@@ -8727,7 +8727,7 @@ mod tests {
         kw(&mut state, a, vec![Keyword::DoubleStrike, Keyword::Trample]);
         let b = create_creature(&mut state, PlayerId(1), "B", 2, 3);
         kw(&mut state, b, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     /// CR 702.2b + CR 510.1a: deathtouch destroys only through damage its holder assigns. The
@@ -8746,7 +8746,7 @@ mod tests {
         );
         let b2 = create_creature(&mut state, PlayerId(1), "B2", 1, 1);
         kw(&mut state, b2, vec![Keyword::FirstStrike]);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 8);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(8));
     }
 
     /// CR 702.2b + CR 704.5h: the control for the case above — deathtouch on the blocker that
@@ -8764,7 +8764,7 @@ mod tests {
             b2,
             vec![Keyword::FirstStrike, Keyword::Deathtouch],
         );
-        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b1, b2]), Some(3));
     }
 
     #[test]
@@ -8773,7 +8773,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 0, 3);
         kw(&mut state, a, vec![Keyword::Trample]);
         // CR 510.1a
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(0));
     }
 
     // ── Modified damage basis (CR 613.11) ──
@@ -8796,7 +8796,7 @@ mod tests {
             .unwrap()
             .assigns_damage_from_toughness = true;
         let b = create_creature(&mut state, PlayerId(1), "B", 0, 2);
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 3);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(3));
     }
 
     /// CR 510.1a: "assigns no combat damage" zeroes an unblocked attacker that would
@@ -8807,7 +8807,7 @@ mod tests {
         let a = create_creature(&mut state, PlayerId(0), "A", 7, 7);
         kw(&mut state, a, vec![Keyword::Trample]);
         state.objects.get_mut(&a).unwrap().assigns_no_combat_damage = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[]), Some(0));
     }
 
     /// CR 613.11 + CR 702.7b: a first-striking blocker assigning from toughness kills
@@ -8825,7 +8825,7 @@ mod tests {
             .get_mut(&b)
             .unwrap()
             .assigns_damage_from_toughness = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 0);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(0));
     }
 
     /// CR 510.1a + CR 702.7b: the mirror case — a first-striking blocker that assigns
@@ -8840,7 +8840,7 @@ mod tests {
         let b = create_creature(&mut state, PlayerId(1), "B", 5, 1);
         kw(&mut state, b, vec![Keyword::FirstStrike]);
         state.objects.get_mut(&b).unwrap().assigns_no_combat_damage = true;
-        assert_eq!(combat_damage_to_defender(&state, a, &[b]), 10);
+        assert_eq!(combat_damage_to_defender(&state, a, &[b]), Some(10));
     }
 
     /// Verbatim Oracle text (Scryfall).

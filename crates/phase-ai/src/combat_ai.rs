@@ -9,7 +9,9 @@ use engine::game::combat::{
 };
 use engine::game::combat_damage::forecast_defender_damage;
 use engine::game::commander::commander_lethal_headroom;
-use engine::game::effects::deal_damage::damage_would_result_in_counters;
+use engine::game::effects::deal_damage::{
+    damage_counter_placement_can_change, damage_would_result_in_counters,
+};
 use engine::game::game_object::GameObject;
 use engine::game::players;
 use engine::types::ability::{
@@ -22,6 +24,7 @@ use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::CounterCause;
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
@@ -583,19 +586,25 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
             let is_unblockable = has_cant_be_blocked(state, obj);
             let has_lifelink = obj.has_keyword(&Keyword::Lifelink);
             let is_commander = obj.is_commander;
-            let real_block = (!opponent_blockers.is_empty())
-                .then(|| defender_best_block(state, id, my_value, &opponent_blockers, &slices))
-                .flatten();
-            let latent_block = (!latent_blocker_bodies.is_empty())
-                .then(|| latent_defender_best_block(state, id, my_value, &latent_blocker_bodies))
-                .flatten();
+            if is_unblockable {
+                selected.push(id);
+                continue;
+            }
+            let Ok(real_block) =
+                defender_best_block(state, id, my_value, &opponent_blockers, &slices)
+            else {
+                continue;
+            };
+            let Ok(latent_block) =
+                latent_defender_best_block(state, id, my_value, &latent_blocker_bodies)
+            else {
+                continue;
+            };
 
             // `DownsideWeighted` deliberately runs its EV gate even with no
             // battlefield blocker: held-up mana can still represent flash bodies,
             // removal, or Fog. Basic retains its inexpensive open-board shortcut.
-            if is_unblockable
-                || (!downside_weighted && real_block.is_none() && latent_block.is_none())
-            {
+            if !downside_weighted && real_block.is_none() && latent_block.is_none() {
                 selected.push(id);
                 continue;
             }
@@ -764,7 +773,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                 .iter()
                 .any(|t| matches!(t, AttackTarget::Planeswalker(_)))
         });
-        let connecting_damage: HashMap<ObjectId, i32> = if has_planeswalker_target {
+        let connecting_damage: HashMap<ObjectId, Option<i32>> = if has_planeswalker_target {
             attacking_ids
                 .iter()
                 .copied()
@@ -826,7 +835,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                         // cap, credit no connecting damage so the attacker is never
                         // counted toward a planeswalker kill (conservative no-redirect).
                         if sizes.clone().count() > PLANESWALKER_BLOCK_GROUP_SWEEP_CAP {
-                            return (id, 0);
+                            return (id, None);
                         }
                         sizes
                             .map(|n| {
@@ -836,7 +845,7 @@ pub(crate) fn choose_attackers_with_targets_with_profile_and_deadline_and_threat
                                     &by_toughness[..n],
                                 )
                             })
-                            .min()
+                            .reduce(|best, next| Some(best?.min(next?)))
                             .unwrap_or_else(|| {
                                 engine::game::combat_damage::combat_damage_to_defender(
                                     state,
@@ -987,7 +996,7 @@ fn redirect_attackers_to_planeswalker(
     objective: CombatObjective,
     opponent: PlayerId,
     opponent_life: i32,
-    connecting_damage: &HashMap<ObjectId, i32>,
+    connecting_damage: &HashMap<ObjectId, Option<i32>>,
 ) -> Vec<(ObjectId, AttackTarget)> {
     let player_target = AttackTarget::Player(opponent);
     let all_at_player = || -> Vec<(ObjectId, AttackTarget)> {
@@ -1016,11 +1025,11 @@ fn redirect_attackers_to_planeswalker(
     // Largest connecting damage first, counting only attackers that deal > 0 damage.
     let mut by_damage: Vec<(ObjectId, i32)> = attacking_ids
         .iter()
-        .map(|&id| {
+        .filter_map(|&id| {
             let dmg = connecting_damage.get(&id).copied().unwrap_or_else(|| {
                 engine::game::combat_damage::combat_damage_to_defender(state, id, &[])
-            });
-            (id, dmg)
+            })?;
+            Some((id, dmg))
         })
         .filter(|&(_, dmg)| dmg > 0)
         .collect();
@@ -1486,13 +1495,16 @@ fn expanded_multiplayer_choice(
             } else {
                 &[]
             };
-            let best_block = defender_best_block_from_eligible(
+            let Ok(best_block) = defender_best_block_from_eligible(
                 state,
                 attacker_id,
                 values.get(&attacker_id).map_or(0.0, |value| value.raw),
                 damage_blockers,
                 |id| values.get(&id).map_or(0.0, |value| value.raw),
-            );
+            ) else {
+                complete = false;
+                break;
+            };
             let is_unblockable = has_cant_be_blocked(state, attacker);
             let should_attack = if is_unblockable || damage_blockers.is_empty() {
                 true
@@ -1512,9 +1524,8 @@ fn expanded_multiplayer_choice(
             if !should_attack && !input.mandatory.contains(&attacker_id) {
                 continue;
             }
-            attackers.push(attacker_id);
             let attacker_blocked_damage = if damage_prevented {
-                0
+                Some(0)
             } else {
                 engine::game::combat_damage::combat_damage_to_defender(
                     state,
@@ -1522,13 +1533,23 @@ fn expanded_multiplayer_choice(
                     damage_blockers,
                 )
             };
-            blocked_damage += attacker_blocked_damage;
+            let Some(attacker_blocked_damage) = attacker_blocked_damage else {
+                complete = false;
+                break;
+            };
             if !damage_prevented {
-                open_damage +=
-                    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, &[]);
+                let Some(attacker_open_damage) =
+                    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, &[])
+                else {
+                    complete = false;
+                    break;
+                };
+                open_damage += attacker_open_damage;
             } else if attack_trigger_payoff(state, attacker_id, AttackTarget::Player(defender)) {
                 prevented_payoff = true;
             }
+            attackers.push(attacker_id);
+            blocked_damage += attacker_blocked_damage;
             // A one-block exchange does not model menace or any other minimum
             // multi-block requirement. Keep its positive trade credit at zero
             // unless the single-block model is itself a legal block.
@@ -2397,7 +2418,7 @@ pub fn choose_blockers_with_profile(
                             return None;
                         }
                         let attacker = state.objects.get(&aid)?;
-                        let (kills, survives) = evaluate_block_outcome(state, blocker, attacker);
+                        let (kills, survives) = evaluate_block_outcome(state, blocker, attacker)?;
                         if !kills {
                             return None;
                         }
@@ -2464,7 +2485,8 @@ pub fn choose_blockers_with_profile(
             })
             .filter_map(|&bid| {
                 let blocker = state.objects.get(&bid)?;
-                let (kills, survives) = evaluate_block_outcome(state, blocker, attacker);
+                let (kills, survives) =
+                    evaluate_block_outcome(state, blocker, attacker).unwrap_or_default();
                 // Prefer: survives and kills > survives > kills > neither
                 let priority = (survives as u8) * 2 + (kills as u8);
                 // This blocker can only chump here, but it kills a still-unblocked
@@ -2536,8 +2558,8 @@ pub fn choose_blockers_with_profile(
                 priority == 0 && attacker_power >= 2 && matches!(objective, CombatObjective::Race);
             // CR 903.10a: Skip chumps that don't actually save under commander damage
             // (e.g. 1/1 in front of a 12/12 trample commander with 3 cmd-damage headroom).
-            let chump_unsafe =
-                priority == 0 && commander_chump_unsafe(state, player, attacker_id, &[blocker_id]);
+            let chump_unsafe = priority == 0
+                && commander_chump_unsafe(state, player, attacker_id, &[blocker_id]) != Some(false);
             let favorable_trade =
                 priority != 1 || selected_blocker_value <= attacker_value + damage_prevented as f64;
             if !chump_unsafe
@@ -2601,11 +2623,8 @@ pub fn choose_blockers_with_profile(
                 state
                     .objects
                     .get(&bid)
-                    .map(|b| {
-                        let (kills, _) = evaluate_block_outcome(state, b, attacker);
-                        kills
-                    })
-                    .unwrap_or(false)
+                    .and_then(|b| evaluate_block_outcome(state, b, attacker))
+                    .is_some_and(|(kills, _)| kills)
             })
         {
             continue;
@@ -2729,7 +2748,7 @@ pub fn choose_blockers_with_profile(
         // deathtouch (CR 702.2c). Every one of those interacts, and the AI's previous
         // hand-rolled single-step estimate got the double-strike case wrong by a
         // whole second strike.
-        let damage_through = |set: &[ObjectId]| -> i32 {
+        let damage_through = |set: &[ObjectId]| {
             engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, set)
         };
         // The no-block baseline, read from the same authority so the comparison below
@@ -2743,8 +2762,10 @@ pub fn choose_blockers_with_profile(
         // AND actually prevent something worth the creatures — the same
         // `damage_prevented >= 2` floor the single-blocker pass applies.
         let averts_lethal = |set: &[ObjectId]| -> bool {
-            let through = damage_through(set);
-            through < effective_life && (through == 0 || unblocked_damage - through >= 2)
+            damage_through(set).is_some_and(|through| {
+                through < effective_life
+                    && (through == 0 || unblocked_damage.is_some_and(|open| open - through >= 2))
+            })
         };
 
         // CR 509.1b + CR 510.1c + CR 702.7b + CR 702.19b: the survival gang answers a
@@ -2864,7 +2885,8 @@ pub fn choose_blockers_with_profile(
         // The survival route already proved its own set legal and lethal-averting;
         // it only remains to reject the two shapes that save nothing.
         let stabilizing_gang = survival_gang.filter(|set| {
-            !reflects_damage(set) && !commander_chump_unsafe(state, player, attacker_id, set)
+            !reflects_damage(set)
+                && commander_chump_unsafe(state, player, attacker_id, set) == Some(false)
         });
 
         // Gang-block to kill when the trade is worth it, else to survive. Never below
@@ -2995,7 +3017,7 @@ pub fn choose_blockers_with_profile(
                 if !can_block_with_engine_map(state, bid, attacker_id, valid_block_targets) {
                     return false;
                 }
-                !commander_chump_unsafe(state, player, attacker_id, &[bid])
+                commander_chump_unsafe(state, player, attacker_id, &[bid]) == Some(false)
             });
             if let Some(&blocker_id) = safe_blocker {
                 assignments.push((blocker_id, attacker_id));
@@ -3012,9 +3034,9 @@ pub fn choose_blockers_with_profile(
     assignments
 }
 
-/// CR 510.1c + CR 903.10a: Returns true when blocking `attacker` with a single creature of
-/// `chump_toughness` would NOT prevent commander-damage lethality. For non-commander attackers
-/// or non-commander formats, returns false (the chump is "safe" with respect to commander rules).
+/// CR 510.1c + CR 903.10a: Whether these blockers would leave lethal commander damage.
+/// For non-commander attackers
+/// or non-commander formats, returns `Some(false)`. A paused forecast returns `None`.
 ///
 /// For trample attackers, the defending player still receives `(power - lethal_to_blocker)`
 /// worth of commander damage that counts toward the 21-damage threshold. A 1/1 chump in front
@@ -3029,9 +3051,9 @@ fn commander_chump_unsafe(
     defender: PlayerId,
     attacker_id: ObjectId,
     blockers: &[ObjectId],
-) -> bool {
+) -> Option<bool> {
     let Some(headroom) = commander_lethal_headroom(state, defender, attacker_id) else {
-        return false;
+        return Some(false);
     };
     // CR 903.10a: unsafe when what still gets through would cross the
     // commander-damage threshold. Delegates to the engine's damage authority rather
@@ -3039,8 +3061,8 @@ fn commander_chump_unsafe(
     // a single blocker's toughness and replaced it with 1 under deathtouch (CR
     // 702.2c), which is right for one chump blocker and throws away a whole gang's
     // absorption when handed one, rejecting legal blocks that do prevent lethality.
-    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, blockers) as u32
-        >= headroom
+    engine::game::combat_damage::combat_damage_to_defender(state, attacker_id, blockers)
+        .map(|damage| damage as u32 >= headroom)
 }
 
 pub(crate) fn determine_attack_objective(
@@ -3612,7 +3634,8 @@ struct DefenderBlock {
 /// attacker when that is value-positive, preferring a blocker that survives the
 /// exchange (a "free" kill via first strike or a larger body, CR 702.7b) and
 /// otherwise the cheapest creature whose loss the kill justifies. Returns `None`
-/// when no creature can legally block (the attack connects unimpeded).
+/// when no creature can legally block (the attack connects unimpeded). An
+/// indeterminate exchange leaves the best block unknown.
 ///
 /// This deliberately models the defender's *best* block rather than its cheapest
 /// creature. The cheapest-blocker model let the AI swing doomed creatures on the
@@ -3625,7 +3648,7 @@ fn defender_best_block(
     attacker_value: f64,
     blockers: &[ObjectId],
     slices: &BlockLegalitySlices<'_>,
-) -> Option<DefenderBlock> {
+) -> Result<Option<DefenderBlock>, ()> {
     let eligible: Vec<_> = blockers
         .iter()
         .copied()
@@ -3645,20 +3668,20 @@ fn defender_best_block_from_eligible<F>(
     attacker_value: f64,
     eligible_blockers: &[ObjectId],
     value_for: F,
-) -> Option<DefenderBlock>
+) -> Result<Option<DefenderBlock>, ()>
 where
     F: Fn(ObjectId) -> f64,
 {
-    let attacker = state.objects.get(&attacker_id)?;
+    let attacker = state.objects.get(&attacker_id).ok_or(())?;
     eligible_blockers
         .iter()
-        .filter_map(|&bid| {
-            let blocker = state.objects.get(&bid)?;
-            let blocker_value = value_for(bid);
+        .filter_map(|id| state.objects.get(id))
+        .map(|blocker| {
+            let blocker_value = value_for(blocker.id);
             // CR 702.7b + CR 702.4b + CR 702.2c: keyword-aware outcome (first
             // strike, double strike, deathtouch), not a raw P/T comparison.
             let (blocker_kills_attacker, blocker_survives) =
-                evaluate_block_outcome(state, blocker, attacker);
+                evaluate_block_outcome(state, blocker, attacker).ok_or(())?;
             // Defender utility: the attacker value it removes (only if the block
             // is lethal) minus the value of its own blocker (only if that blocker
             // dies). A free kill scores `attacker_value`; a trade nets the
@@ -3668,25 +3691,37 @@ where
             } else {
                 0.0
             }) - (if blocker_survives { 0.0 } else { blocker_value });
-            Some((
+            Ok(DefenderBlock {
+                blocker_id: Some(blocker.id),
+                blocker_value,
+                kills_blocker: !blocker_survives,
+                attacker_survives: !blocker_kills_attacker,
                 defender_gain,
-                DefenderBlock {
-                    blocker_id: Some(bid),
-                    blocker_value,
-                    kills_blocker: !blocker_survives,
-                    attacker_survives: !blocker_kills_attacker,
-                    defender_gain,
-                },
-            ))
+            })
         })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(_, outcome)| outcome)
+        .reduce(preferred_defender_block)
+        .transpose()
+}
+
+fn preferred_defender_block(
+    left: Result<DefenderBlock, ()>,
+    right: Result<DefenderBlock, ()>,
+) -> Result<DefenderBlock, ()> {
+    let left = left?;
+    let right = right?;
+    Ok(if left.defender_gain > right.defender_gain {
+        left
+    } else {
+        right
+    })
 }
 
 /// Minimal combat-relevant stats for one creature or one synthetic animated
 /// body, so the exchange math (CR 702.7 / CR 702.4 / CR 702.2) runs against
 /// both a real `GameObject` and a latent man-land body identically.
 struct BlockStats {
+    id: ObjectId,
+    controller: PlayerId,
     power: i32,
     toughness: i32,
     /// Damage already marked this turn — combat damage stacks on top of it
@@ -3712,6 +3747,8 @@ impl BlockStats {
         projected_object: Option<&GameObject>,
     ) -> Self {
         Self {
+            id: source.id,
+            controller: source.controller,
             power: source.power.unwrap_or(0),
             toughness: source.toughness.unwrap_or(0),
             damage_marked: i32::try_from(source.damage_marked).unwrap_or(i32::MAX),
@@ -3799,7 +3836,25 @@ impl<'a> Combatant<'a> {
 /// nothing in step 2. Wither / infect damage (CR 702.80 / 702.90) accrues as
 /// -1/-1 counters, so it shrinks P/T for the second step and can push a
 /// blocker — indestructible included — to 0 toughness (CR 704.5f).
-fn block_exchange(blocker: &BlockStats, attacker: &BlockStats) -> (bool, bool) {
+fn block_exchange(
+    state: &GameState,
+    blocker: &BlockStats,
+    attacker: &BlockStats,
+) -> Option<(bool, bool)> {
+    let counter_placement_can_change = |a_power: i32, b_power: i32| {
+        [(attacker, blocker, a_power), (blocker, attacker, b_power)]
+            .into_iter()
+            .any(|(source, target, amount)| {
+                source.damage_as_counters
+                    && damage_counter_placement_can_change(
+                        state,
+                        Some(source.controller),
+                        target.id,
+                        amount as u32,
+                        CounterCause::Other,
+                    )
+            })
+    };
     let a_first = attacker.first_strike || attacker.double_strike;
     let b_first = blocker.first_strike || blocker.double_strike;
 
@@ -3809,6 +3864,9 @@ fn block_exchange(blocker: &BlockStats, attacker: &BlockStats) -> (bool, bool) {
     // Step 1 (CR 510.1a) — only first/double strikers assign, simultaneously.
     let a_p1 = if a_first { atk.power() } else { 0 };
     let b_p1 = if b_first { blk.power() } else { 0 };
+    if counter_placement_can_change(a_p1, b_p1) {
+        return None;
+    }
     blk.take_hit(a_p1, attacker.deathtouch, attacker.damage_as_counters);
     atk.take_hit(b_p1, blocker.deathtouch, blocker.damage_as_counters);
     let atk_dead_1 = atk.dead();
@@ -3820,10 +3878,13 @@ fn block_exchange(blocker: &BlockStats, attacker: &BlockStats) -> (bool, bool) {
     let blk_deals_2 = !blk_dead_1 && (blocker.double_strike || !b_first);
     let a_p2 = if atk_deals_2 { atk.power() } else { 0 };
     let b_p2 = if blk_deals_2 { blk.power() } else { 0 };
+    if counter_placement_can_change(a_p2, b_p2) {
+        return None;
+    }
     blk.take_hit(a_p2, attacker.deathtouch, attacker.damage_as_counters);
     atk.take_hit(b_p2, blocker.deathtouch, blocker.damage_as_counters);
 
-    (atk.dead(), !blk.dead())
+    Some((atk.dead(), !blk.dead()))
 }
 
 /// Evaluate whether a single blocker kills the attacker and/or survives combat.
@@ -3831,8 +3892,9 @@ fn evaluate_block_outcome(
     state: &GameState,
     blocker: &GameObject,
     attacker: &GameObject,
-) -> (bool, bool) {
+) -> Option<(bool, bool)> {
     block_exchange(
+        state,
         &BlockStats::for_exchange(state, blocker, attacker.id, None),
         &BlockStats::for_exchange(state, attacker, blocker.id, None),
     )
@@ -3918,8 +3980,8 @@ fn latent_defender_best_block(
     attacker_id: ObjectId,
     attacker_value: f64,
     latent: &[GameObject],
-) -> Option<DefenderBlock> {
-    let attacker = state.objects.get(&attacker_id)?;
+) -> Result<Option<DefenderBlock>, ()> {
+    let attacker = state.objects.get(&attacker_id).ok_or(())?;
     latent
         .iter()
         .filter(|body| latent_body_can_block(body, attacker))
@@ -3930,28 +3992,35 @@ fn latent_defender_best_block(
                 |keyword| body.has_keyword(keyword),
                 &KeywordBonuses::default(),
             );
+            let blocker_stats = BlockStats::for_exchange(state, body, attacker.id, Some(body));
+            let attacker_stats = BlockStats::for_exchange(state, attacker, body.id, Some(body));
+            // The placement filter needs the animated recipient's characteristics.
+            let projected_board = attacker_stats.damage_as_counters.then(|| {
+                let mut projected = state.clone();
+                projected.objects.insert(body.id, body.clone());
+                projected
+            });
             let (blocker_kills_attacker, blocker_survives) = block_exchange(
-                &BlockStats::for_exchange(state, body, attacker.id, Some(body)),
-                &BlockStats::for_exchange(state, attacker, body.id, Some(body)),
-            );
+                projected_board.as_ref().unwrap_or(state),
+                &blocker_stats,
+                &attacker_stats,
+            )
+            .ok_or(())?;
             let defender_gain = (if blocker_kills_attacker {
                 attacker_value
             } else {
                 0.0
             }) - (if blocker_survives { 0.0 } else { blocker_value });
-            (
+            Ok(DefenderBlock {
+                blocker_id: None,
+                blocker_value,
+                kills_blocker: !blocker_survives,
+                attacker_survives: !blocker_kills_attacker,
                 defender_gain,
-                DefenderBlock {
-                    blocker_id: None,
-                    blocker_value,
-                    kills_blocker: !blocker_survives,
-                    attacker_survives: !blocker_kills_attacker,
-                    defender_gain,
-                },
-            )
+            })
         })
-        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
-        .map(|(_, outcome)| outcome)
+        .reduce(preferred_defender_block)
+        .transpose()
 }
 
 /// Probability mass that the defender's open mana is a combat trick / burn spell
@@ -5380,6 +5449,7 @@ mod tests {
             &eligible,
             |id| evaluate_creature(&state, id),
         )
+        .expect("the exchange is determinate")
         .expect("the lone blocker has a one-block outcome");
         assert!(
             single.kills_blocker,
@@ -5535,6 +5605,7 @@ mod tests {
             &eligible,
             |id| evaluate_creature(&state, id),
         )
+        .expect("the exchange is determinate")
         .expect("the hostile hypothetical block exists");
         assert_eq!(
             engine::game::combat::min_blockers_required_from_precomputed(
@@ -8601,7 +8672,7 @@ mod tests {
             CombatObjective::Race,
             PlayerId(1),
             20,
-            &HashMap::from([(ogre, 5)]),
+            &HashMap::from([(ogre, Some(5))]),
         );
         assert_eq!(
             redirected,
@@ -8627,7 +8698,7 @@ mod tests {
             CombatObjective::Race,
             PlayerId(1),
             20,
-            &HashMap::from([(ogre, 5), (walled, 0)]),
+            &HashMap::from([(ogre, Some(5)), (walled, Some(0))]),
         );
         assert_eq!(
             redirected,
@@ -8653,7 +8724,7 @@ mod tests {
             CombatObjective::PushLethal,
             PlayerId(1),
             20,
-            &HashMap::from([(ogre, 5)]),
+            &HashMap::from([(ogre, Some(5))]),
         );
         assert_eq!(redirected, vec![(ogre, AttackTarget::Player(PlayerId(1)))]);
     }
@@ -8701,7 +8772,7 @@ mod tests {
             CombatObjective::Race,
             PlayerId(1),
             20,
-            &HashMap::from([(ground, 0), (flyer, 2)]),
+            &HashMap::from([(ground, Some(0)), (flyer, Some(2))]),
         );
         assert_eq!(
             redirected,
@@ -8738,7 +8809,7 @@ mod tests {
                 CombatObjective::Race,
                 PlayerId(1),
                 20,
-                &HashMap::from([(big, 3), (small, 2)]),
+                &HashMap::from([(big, Some(3)), (small, Some(2))]),
             );
             assert_eq!(
                 redirected,
@@ -9005,7 +9076,7 @@ mod tests {
         );
         assert_eq!(
             engine::game::combat_damage::combat_damage_to_defender(state, mammoth, &[zilortha]),
-            2
+            Some(2)
         );
 
         let attacks = choose_attackers_with_targets_with_profile(
@@ -10217,7 +10288,7 @@ mod tests {
         let blocker = state.objects.get(&blk).unwrap();
 
         let (blocker_kills_attacker, blocker_survives) =
-            evaluate_block_outcome(&state, blocker, attacker);
+            evaluate_block_outcome(&state, blocker, attacker).unwrap();
         assert!(
             blocker_kills_attacker,
             "the 3/3 first striker kills the 2/2 double striker in the first step"
@@ -10240,7 +10311,8 @@ mod tests {
             &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
-        );
+        )
+        .unwrap();
         assert!(
             !blocker_survives,
             "2 marked + 2 combat = 4 >= 3 toughness — the blocker must not be reported as surviving"
@@ -10275,7 +10347,7 @@ mod tests {
             // CR 702.7b + CR 120.3d: the Knight hits first, shrinking the Giant's return hit.
             assert_eq!(
                 evaluate_block_outcome(state, &state.objects[&knight], &state.objects[&giant]),
-                (false, torment),
+                Some((false, torment)),
                 "White Knight survival with Torment = {torment}",
             );
         }
@@ -10299,7 +10371,8 @@ mod tests {
             &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
-        );
+        )
+        .unwrap();
         assert!(
             blocker_survives,
             "an indestructible blocker survives 5 combat damage"
@@ -10337,7 +10410,8 @@ mod tests {
             &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
-        );
+        )
+        .unwrap();
         assert!(
             !blocker_survives,
             "three -1/-1 counters take the indestructible 3/3 to 0 toughness — it dies"
@@ -10364,7 +10438,8 @@ mod tests {
             &state,
             state.objects.get(&blk).unwrap(),
             state.objects.get(&atk).unwrap(),
-        );
+        )
+        .unwrap();
         assert!(
             !blocker_kills_attacker,
             "the counter-reduced 1/1 deals 1 in step 2, not lethal to the 2/2"
@@ -11700,5 +11775,65 @@ Whenever this creature attacks while you have the most life or are tied for most
         assert!(attacks
             .iter()
             .all(|(_, target)| *target == AttackTarget::Player(PlayerId(2))));
+    }
+
+    #[test]
+    fn torment_meliras_keepers_prohibition_leaves_block_exchange_unknown() {
+        assert_torment_block_exchange_unknown(true);
+    }
+
+    #[test]
+    fn torment_vizier_replacement_leaves_block_exchange_unknown() {
+        assert_torment_block_exchange_unknown(false);
+    }
+
+    fn assert_torment_block_exchange_unknown(prohibition: bool) {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+                P0,
+                "Everlasting Torment",
+                "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+            );
+        let (attacker, blocker) = if prohibition {
+            let keepers = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Melira's Keepers",
+                    4,
+                    4,
+                    "This creature can't have counters put on it.",
+                )
+                .id();
+            let rhox = scenario.add_creature(P1, "Rhox Pikemaster", 3, 3)
+                    .from_oracle_text_with_keywords(
+                        &["First strike"],
+                        "First strike (This creature deals combat damage before creatures without first strike.)\nOther Soldier creatures you control have first strike.",
+                    ).id();
+            (keepers, rhox)
+        } else {
+            let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
+            scenario.add_creature_from_oracle(
+                    P0, "Vizier of Remedies", 2, 1,
+                    "If one or more -1/-1 counters would be put on a creature you control, that many -1/-1 counters minus one are put on it instead.",
+                );
+            let knight = scenario.add_creature(P1, "White Knight", 2, 2)
+                    .from_oracle_text_with_keywords(
+                        &["First strike", "Protection"],
+                        "First strike (This creature deals combat damage before creatures without first strike.)\nProtection from black (This creature can't be blocked, targeted, dealt damage, or enchanted by anything black.)",
+                    ).id();
+            (giant, knight)
+        };
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        assert!(state.objects[&blocker].has_keyword(&Keyword::FirstStrike));
+        assert_eq!(
+            evaluate_block_outcome(state, &state.objects[&blocker], &state.objects[&attacker]),
+            None,
+            "counter placement can change for {}",
+            state.objects[&attacker].name,
+        );
     }
 }

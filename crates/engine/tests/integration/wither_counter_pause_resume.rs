@@ -2093,3 +2093,35 @@ fn torment_combat_counter_choices_follow_apnap_after_restore() {
         );
     }
 }
+
+#[test]
+fn torment_forecast_is_unknown_when_first_strike_counter_placement_pauses() {
+    use engine::game::combat_damage::combat_damage_to_defender;
+    let db = load_db().expect("card db");
+    let mut scenario = torment_board();
+    scenario.add_real_card(P1, "Vorinclex, Monstrous Raider", Zone::Battlefield, db);
+    scenario.add_creature_from_oracle(P0, "Winding Constrictor", 2, 3, WINDING_CONSTRICTOR_ORACLE);
+    let blocker = scenario.add_creature(P0, "Yoked Ox", 0, 4).id();
+    let attacker = scenario.add_real_card(P1, "Mirran Crusader", Zone::Battlefield, db);
+    let mut runner = scenario.build();
+    engine::game::layers::evaluate_layers(runner.state_mut());
+
+    assert_eq!(
+        combat_damage_to_defender(runner.state(), attacker, &[]),
+        Some(4)
+    );
+    let forecast = combat_damage_to_defender(runner.state(), attacker, &[blocker]);
+    give_priority(&mut runner, P1);
+    run_combat_with_blocks(
+        &mut runner,
+        &[(attacker, AttackTarget::Player(P0))],
+        &[(blocker, attacker)],
+    );
+    assert_eq!(
+        prompt(&runner)
+            .expect("combat counter placement must pause")
+            .1,
+        ReplacementChoiceKind::Order
+    );
+    assert_eq!(forecast, None);
+}
