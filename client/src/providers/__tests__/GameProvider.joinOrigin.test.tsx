@@ -13,6 +13,7 @@ import { gameStateFactory } from "../../test/factories/gameStateFactory";
  */
 const {
   adapters,
+  adoptLoadedReturnMode,
   acknowledgeFullTerminalDelivery,
   bootstrapFullTerminalDelivery,
   clearWsSession,
@@ -27,12 +28,17 @@ const {
   tryReconnect,
   useGameStore,
   WebSocketAdapter,
+  wsListeners,
 } = vi.hoisted(() => {
   const adapters: { serverUrl: string; deck: unknown }[] = [];
   const tryReconnect = vi.fn(() => true);
+  const wsListeners: ((event: unknown) => void)[] = [];
   class WebSocketAdapter {
     dispose = vi.fn();
-    onEvent = vi.fn(() => () => {});
+    onEvent = vi.fn((listener: (event: unknown) => void) => {
+      wsListeners.push(listener);
+      return () => {};
+    });
     initialize = vi.fn(async () => {});
     tryReconnect = tryReconnect;
 
@@ -76,6 +82,8 @@ const {
   };
   return {
     adapters,
+    adoptLoadedReturnMode: vi.fn(),
+    wsListeners,
     acknowledgeFullTerminalDelivery: vi.fn(async () => true),
     bootstrapFullTerminalDelivery: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
     clearWsSession: vi.fn(),
@@ -133,6 +141,7 @@ vi.mock("../../stores/gameStore", () => ({
   loadActiveGame: vi.fn(() => null),
   loadGame: vi.fn(async () => null),
   loadP2PHostSession: vi.fn(),
+  seatSource: () => "seat-zero",
   nextGameSessionGeneration: vi.fn(() => 1),
   saveActiveGame: vi.fn(),
   useGameStore,
@@ -163,8 +172,16 @@ vi.mock("../../services/randomDeckSelection", () => ({
 vi.mock("../../stores/preferencesStore", () => ({
   AI_DECK_RANDOM: "Random",
   usePreferencesStore: Object.assign(vi.fn(), {
-    getState: () => ({ aiSeats: [], cedhMode: false, nativeEngineEnabled: false, artChain: [], artOverrides: {} }),
+    getState: () => ({
+      aiSeats: [], cedhMode: false, nativeEngineEnabled: false, artChain: [], artOverrides: {},
+      priorityPassingMode: "Standard",
+    }),
   }),
+}));
+
+vi.mock("../../stores/loadedReturnMode", () => ({
+  adoptLoadedReturnMode,
+  priorityModeAtLoadStart: () => ({ mode: "Standard", picks: 0 }),
 }));
 
 vi.mock("../../services/cedhLock", () => ({
@@ -177,7 +194,7 @@ vi.mock("../../game/controllers/gameLoopController", () => ({
 
 vi.mock("../../game/dispatch", () => ({
   dispatchAction: vi.fn(),
-  processRemoteUpdate: vi.fn(),
+  processRemoteUpdate: vi.fn(async () => {}),
 }));
 
 vi.mock("../../game/sessionCleanup", () => ({ clearPromptOverlayState: vi.fn() }));
@@ -317,6 +334,30 @@ describe("GameProvider join origin", () => {
     });
     // A sourced active deck would reach the shared metadata adapter on a fresh join.
     expect(getSharedAdapter).not.toHaveBeenCalled();
+  });
+
+  it("reads a rejoined game's return mode from the first board of a reload only", async () => {
+    loadWsSession.mockReturnValue({
+      gameCode: "ABC123",
+      playerToken: "tok",
+      fullKey: { game_code: "ABC123", generation: 1 },
+      serverUrl: "wss://session.example/ws",
+      timestamp: Date.now(),
+    });
+    wsListeners.length = 0;
+    renderJoin({ serverUrl: "wss://origin.example/ws" });
+    await waitFor(() => expect(tryReconnect).toHaveBeenCalled());
+
+    const board = gameStateFactory.build({ turn_number: 3 });
+    const deliver = () => wsListeners.forEach((listener) => listener({
+      type: "stateChanged",
+      snapshot: { state: board, legalResult: { actions: [], autoPassRecommended: false }, seq: 1 },
+      events: [],
+    }));
+    deliver();
+    deliver();
+
+    expect(adoptLoadedReturnMode).toHaveBeenCalledExactlyOnceWith(board, 0, { mode: "Standard", picks: 0 });
   });
 
   it("opens no socket for an online route with neither a join code nor a saved session", async () => {

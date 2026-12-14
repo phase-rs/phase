@@ -478,7 +478,7 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
         },
         PriorityAnnouncement::TurnFaceUp(announcement) => GameAction::TurnFaceUp {
             object_id: announcement.object_id(&_access),
-            x: 0,
+            x: Some(0),
         },
         PriorityAnnouncement::CompanionToHand(_) => GameAction::CompanionToHand,
         PriorityAnnouncement::EndContinuousEffect(announcement) => {
@@ -938,6 +938,20 @@ pub fn apply(
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
     apply_action_boundary(state, actor, action, PublicFinalizeMode::Immediate)
+}
+
+/// Selects `mode` for `actor` on the board `state` holds now: the pick a client
+/// makes when its board is current, so an Auto-pass pick names that board's
+/// expiry boundary and is never stale. A caller that applies the pick later
+/// builds it with [`GameAction::pick_priority_passing_mode`] on the board it was
+/// made against.
+pub fn select_priority_passing_mode(
+    state: &mut GameState,
+    actor: PlayerId,
+    mode: crate::types::game_state::PriorityPassingMode,
+) -> Result<ActionResult, EngineError> {
+    let pick = GameAction::pick_priority_passing_mode(state, actor, mode);
+    apply(state, actor, pick)
 }
 
 /// Applies an action while returning stable, safe rejection metadata instead
@@ -1623,7 +1637,8 @@ fn apply_action_boundary_core(
     }
     // Taken once per action, so every field a replayed cycle grows must be a structurally shared
     // container.
-    let boundary_snapshot = std::sync::Arc::new(state.clone());
+    let boundary_snapshot =
+        std::sync::Arc::new(super::precast_copy_shortcut::clone_action_boundary(state));
     let cast_undo_boundary =
         super::engine_casting::CastUndoBoundaryGuard::enter(boundary_snapshot.clone());
     let mut journal_start = state.resolved_rules_journal.entries().len();
@@ -1783,7 +1798,13 @@ fn apply_action_boundary_core(
         } else {
             semantic_owner
         };
-        apply_action(state, reducer_actor, action, stack_resolution_limit)
+        apply_action(
+            state,
+            reducer_actor,
+            action,
+            stack_resolution_limit,
+            Some(boundary_snapshot.as_ref()),
+        )
     } {
         Ok(result) => result,
         // CR 601.2h + CR 733.1: a typed reversal, restored below like any other.
@@ -1871,7 +1892,7 @@ fn apply_action_boundary_core(
             return Err(EngineError::LifeChangeUnrepresentable { player });
         }
         let reversal = result.waiting_for.clone();
-        *state = boundary_snapshot.as_ref().clone();
+        *state = super::precast_copy_shortcut::clone_action_boundary(&boundary_snapshot);
         state.waiting_for = reversal;
         super::visibility::finish_foreign_library_look_boundary(state, &result);
         return Ok(RawActionApplication {
@@ -2879,6 +2900,7 @@ pub(crate) fn finalize_persisted_restore(
     // finalization below.
     finalize_rules_state(state);
     casting::restore_casting_variant_choices(state)?;
+    effects::counters::restore_counter_removal_choice(state);
     finalize_display_state(state);
     Ok(())
 }
@@ -3159,7 +3181,7 @@ fn reject_or_publish_departure(
 > {
     lifecycle.discard();
     let Some(departure) = committed else {
-        *state = std::sync::Arc::unwrap_or_clone(snapshot);
+        *state = super::precast_copy_shortcut::restore_action_boundary(snapshot);
         return Err(error);
     };
     tracing::debug!(
@@ -3388,7 +3410,13 @@ fn settle_interruption_after_announcement(
         .players
         .iter()
         .any(|player| player.id == actor && player.is_eliminated);
-    if !completed && !departed {
+    // The interruption belongs to the Auto-pass it interrupted: an action that ended
+    // that Auto-pass (a turn it began expires it) leaves nothing to give back.
+    if !completed
+        && !departed
+        && state.priority_passing_mode(actor)
+            == crate::types::game_state::PriorityPassingMode::AutoPass
+    {
         state.priority_passing_interrupted.insert(actor);
     }
 }
@@ -8399,8 +8427,7 @@ pub(crate) fn drive_persistent_axis_collapse(
 /// turn) before each repetition.
 fn reseed_take(state: &mut GameState, controller: PlayerId) {
     priority::reset_priority(state);
-    state.priority_player = controller;
-    state.waiting_for = WaitingFor::Priority { player: controller };
+    sync_waiting_for(state, &WaitingFor::Priority { player: controller });
 }
 
 /// Appends `<thread name> delivered=<d> digest=<hex>` to the file `PHASE_TAKE_END_DIGEST_FILE`
@@ -9297,8 +9324,7 @@ fn extend_shorten_run(
         if at.precast_shortcut_runtime.must_diverge != Some(seat) {
             return false;
         }
-        let (probe, actions) = crate::ai_support::shortcut_probe(&at, seat);
-        !crate::ai_support::has_meaningful_priority_action(probe.state(), &actions)
+        !crate::ai_support::has_different_priority_choice(&at, seat)
     };
     let (mut work, related) = match std::mem::replace(&mut run.next, RunNext::Stopped) {
         RunNext::Stopped => return,
@@ -11236,8 +11262,8 @@ pub(crate) fn no_living_player_has_meaningful_priority_action(state: &GameState)
     state.players.iter().filter(|p| !p.is_eliminated).all(|p| {
         let mut probe_state = state.clone();
         priority::clear_pass_automation_for_probe(&mut probe_state);
-        probe_state.priority_player = p.id;
-        probe_state.waiting_for = WaitingFor::Priority { player: p.id };
+        // CR 723.5: the polled player's controller submits without taking over their priority.
+        sync_waiting_for(&mut probe_state, &WaitingFor::Priority { player: p.id });
         super::layers::flush_layers(&mut probe_state);
         let probe = super::casting::PriorityCastProbe::from_flushed_state(probe_state, p.id);
         let actions =
@@ -14219,6 +14245,7 @@ fn apply_action(
     actor: PlayerId,
     action: GameAction,
     stack_resolution_limit: Option<u32>,
+    action_boundary: Option<&GameState>,
 ) -> Result<ActionResult, EngineError> {
     // Clear stale revealed_cards from the previous action, except while a
     // pending prompt still owns the reveal (`transient_reveal_outlives_action_boundary`:
@@ -14338,19 +14365,51 @@ fn apply_action(
     // Priority-passing mode is a standing, actor-scoped UI preference. It may
     // be changed in any state and does not itself pass priority, advance the
     // game, emit events, clear yields, or disturb takeback/loop state.
-    if let GameAction::SetPriorityPassingMode { mode } = &action {
+    if let GameAction::SetPriorityPassingMode { mode, boundary } = &action {
+        use crate::types::game_state::PriorityPassingMode;
+
+        // An Auto-pass pick lasts until its owner's next expiry boundary, so one
+        // made against an earlier boundary has already run its course by the time
+        // it arrives: it is dropped before it can change anything (it would
+        // otherwise pass the very windows the player was due back at, and release
+        // the kept Pass turn windows). A pick that names no boundary cannot be
+        // checked and is refused.
+        if *mode == PriorityPassingMode::AutoPass {
+            let Some(boundary) = *boundary else {
+                return Err(EngineError::ActionNotAllowed(
+                    "an Auto-pass pick names the expiry boundary it was made against".to_string(),
+                ));
+            };
+            if boundary != state.auto_pass_boundary(actor) {
+                return Ok(ActionResult::applied(vec![], state.waiting_for.clone()));
+            }
+        }
+        let previous = state.priority_passing_mode(actor);
         // Selecting a different mode ends any interrupted AutoPass window; only
         // an unchanged re-send (preference sync, reconnect) preserves it.
-        if state.priority_passing_mode(actor) != *mode {
+        if previous != *mode {
             state.priority_passing_interrupted.remove(&actor);
         }
-        // Choosing AutoPass is asking to be passed, kept windows included.
-        if *mode == crate::types::game_state::PriorityPassingMode::AutoPass {
-            state
-                .pass_turn_shortcuts
-                .retain(|_, record| record.released_window.is_none() || record.installer != actor);
+        // AutoPass ends when its owner's next turn begins, so keep the mode to
+        // give back then. A re-sent AutoPass keeps the one already recorded;
+        // Standard is the sparse default and is not recorded.
+        match (previous, *mode) {
+            (PriorityPassingMode::AutoPass, PriorityPassingMode::AutoPass) => {}
+            (
+                PriorityPassingMode::SkipLowUseWindows | PriorityPassingMode::FullControl,
+                PriorityPassingMode::AutoPass,
+            ) => {
+                state.priority_passing_returns.insert(actor, previous);
+            }
+            _ => {
+                state.priority_passing_returns.remove(&actor);
+            }
         }
-        if *mode == crate::types::game_state::PriorityPassingMode::Standard {
+        // Choosing AutoPass is asking to be passed, kept windows included.
+        if *mode == PriorityPassingMode::AutoPass {
+            state.drop_released_pass_turn_windows(actor);
+        }
+        if *mode == PriorityPassingMode::Standard {
             state.priority_passing_modes.remove(&actor);
         } else {
             state.priority_passing_modes.insert(actor, *mode);
@@ -14470,7 +14529,11 @@ fn apply_action(
         // CR 117.3c + CR 608.2g: the announcement seat this departure owes,
         // captured before the departure mutates any carrier. A resolution-time
         // cast never owed it in the first place.
-        let departure_owed = casting::priority_announcement_in_flight_recipient(state);
+        let departure_owed = casting::priority_announcement_in_flight_recipient(state).or(state
+            .waiting_for
+            .is_turn_face_up_announcement()
+            .then(|| state.waiting_for.acting_player())
+            .flatten());
         // CR 614.17a + CR 118.12: keep the pre-departure base so a staged
         // payment's already-accepted prefix (including a synchronous leg that
         // completed before the first prompt) is not re-executed under the
@@ -14487,6 +14550,24 @@ fn apply_action(
         // with the resumed ones (CR 603.3b).
         if let Some(scan_from) = departure.resume.owed_scan_start(events.len()) {
             settle_owed_boundary_after_departure(state, &mut events, scan_from, departure_owed);
+        }
+        // CR 103.6 + CR 800.4a: the departing player was the seat a beginning-of-game
+        // prompt (such as Gemstone Caverns' exile choice) waited on, and the departure
+        // handed the pause to ordinary priority. No player has priority while the
+        // begin-game queue is active, so the queue resumes here exactly as it does
+        // when that prompt is answered: the next ability, or the first turn (CR 103.8),
+        // whose start also ends a standing Auto-pass (product rule, see
+        // `priority::expire_standing_auto_pass_for_turn`). The pregame position
+        // (turn one, before its first step) is required as well: a save an earlier
+        // version left with the flag still set must not drain the queue, and so
+        // advance the turn again, on a concession in the middle of a game.
+        if state.resolving_begin_game_abilities
+            && state.turn_number == 1
+            && state.phase == Phase::Untap
+            && matches!(state.waiting_for, WaitingFor::Priority { .. })
+        {
+            let wf = super::mulligan::resume_begin_game_abilities(state, &mut events);
+            sync_waiting_for(state, &wf);
         }
         // CR 800.4a + CR 118.12: a surviving staged payment re-materializes on
         // the base the departure changed (`settle_after_outside_action`). CR
@@ -14739,6 +14820,7 @@ fn apply_action(
         // an activation that was never accepted; its mana-undo window was left
         // intact and must survive the reversal.
         GameAction::CancelCast if activation_cost_still_open(state, &state.waiting_for) => {}
+        GameAction::CancelCast if state.waiting_for.is_turn_face_up_announcement() => {}
         // CR 602.2b + CR 605.3b: withdrawing a mana ability at its payment window ends
         // neither the play it was paying for nor the mana abilities already resolved.
         GameAction::CancelCast
@@ -14806,7 +14888,14 @@ fn apply_action(
         return pass_installed_auto_pass_priority(state, acting, &mut events);
     }
 
-    apply_non_priority_pass_action(state, actor, action, events, semantic_actor)
+    apply_non_priority_pass_action(
+        state,
+        actor,
+        action,
+        events,
+        semantic_actor,
+        action_boundary,
+    )
 }
 
 /// CR 502.3: completes the untap step after an untap-choice or untap-subset
@@ -15045,6 +15134,7 @@ fn apply_non_priority_pass_action(
     action: GameAction,
     mut events: Vec<GameEvent>,
     semantic_actor: PlayerId,
+    action_boundary: Option<&GameState>,
 ) -> Result<ActionResult, EngineError> {
     let mut triggers_processed_inline = false;
     let mut completed_resolution = None;
@@ -15061,14 +15151,12 @@ fn apply_non_priority_pass_action(
     // `started_now` reads the stack depth this action began from.
     let pre_announcer = state.announcement_in_flight_recipient();
     let recipient_on_entry = state.pending_trigger_construction_priority_recipient;
-    let turn_up_payment =
-        matches!(action, GameAction::TurnFaceUp { .. }) || state.has_turn_face_up_payment();
+    let face_up_payment_before =
+        state.waiting_for.is_turn_face_up_announcement() || state.has_turn_face_up_payment();
+    let turn_up_payment = matches!(action, GameAction::TurnFaceUp { .. }) || face_up_payment_before;
     let resolution_live = casting::announcement_resolution_live(state, &state.waiting_for);
     let stack_len_before = state.stack.len();
     let cancelled_casts_before = state.cancelled_casts.clone();
-    // CR 116.2b + CR 702.37e: a turn-face-up payment (a special action's cost
-    // prompt) was open when this action began.
-    let face_up_payment_before = state.has_turn_face_up_payment();
 
     // CR 601.2c + CR 601.2f + CR 602.2: an activation whose cost lock waits for
     // its targets is accepted where that lock runs, which is inside whichever
@@ -17086,7 +17174,13 @@ fn apply_non_priority_pass_action(
             WaitingFor::PrecastCopyShortcutOffer { .. }
             | WaitingFor::RespondToPrecastCopyShortcut { .. },
             GameAction::PrecastCopyShortcut { epoch, response },
-        ) => super::precast_copy_shortcut::handle(state, epoch, response, &mut events)?,
+        ) => super::precast_copy_shortcut::handle(
+            state,
+            action_boundary,
+            epoch,
+            response,
+            &mut events,
+        )?,
         // CR 732.2b/c: an opponent answers the loop-shortcut offer.
         (
             WaitingFor::RespondToShortcut {
@@ -19314,6 +19408,12 @@ fn apply_non_priority_pass_action(
                 }
             }
         }
+        // CR 107.3d: no announcement or payment has been committed yet.
+        (WaitingFor::PayAmountChoice { player, .. }, GameAction::CancelCast)
+            if input_wait.is_turn_face_up_announcement() =>
+        {
+            WaitingFor::Priority { player: *player }
+        }
         (waiting_for, action) if engine_resolution_choices::handles(waiting_for) => {
             let carrier = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
             let action_event_start = events.len();
@@ -19386,13 +19486,16 @@ fn apply_non_priority_pass_action(
             // legality, the CR 106.6 spend-restricted payment, CR 107.3d's X
             // announcement and the flip — belongs to one authority, shared with the
             // CR 616.1 resume that finishes a payment whose mana source paused.
-            super::morph::handle_turn_face_up(
-                state,
-                team_priority_acting,
-                object_id,
-                x,
-                &mut events,
-            )?
+            match x {
+                None => super::morph::begin_turn_face_up(state, team_priority_acting, object_id)?,
+                Some(x) => super::morph::handle_turn_face_up(
+                    state,
+                    team_priority_acting,
+                    object_id,
+                    x,
+                    &mut events,
+                )?,
+            }
         }
         (
             WaitingFor::TriggerTargetSelection {
@@ -20166,22 +20269,24 @@ fn apply_non_priority_pass_action(
         (
             WaitingFor::RemoveCountersChoice {
                 player,
-                source_id,
                 available,
                 max_total,
+                optionality,
                 pending_effect,
+                result_producer,
                 ..
             },
-            GameAction::ChooseCountersToRemove { selections },
+            GameAction::ChooseCountersToRemove { response },
         ) => {
             let p = *player;
             effects::counters::validate_and_queue_counter_removal(
                 state,
-                &selections,
-                *source_id,
+                &response,
                 available,
                 *max_total,
+                *optionality,
                 pending_effect,
+                *result_producer,
             )
             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
             state.waiting_for = WaitingFor::Priority { player: p };
@@ -20313,6 +20418,7 @@ fn apply_non_priority_pass_action(
             || matches!(action_for_divergence, GameAction::CancelCast),
         open_after: waiting_for.has_pending_cast()
             || waiting_for.chooses_play_before_announcement()
+            || waiting_for.is_turn_face_up_announcement()
             || state.has_turn_face_up_payment(),
     };
     let announcement_open_before = pre_action_play_window.chooses_play_before_announcement
@@ -24243,6 +24349,8 @@ pub fn start_game_with_starting_player(
         // No cards to mulligan with, skip straight to game
         super::stickers::select_pregame_sticker_sheets(state);
         crate::game::planechase::reveal_starting_plane(state);
+        // CR 103.8: turn 1 is set up here, not through the turn machine.
+        super::priority::expire_standing_auto_pass_for_turn(state);
         turns::auto_advance(state, &mut events)
     };
 
@@ -24284,6 +24392,8 @@ pub fn start_game_skip_mulligan(state: &mut GameState) -> ActionResult {
 
     super::stickers::select_pregame_sticker_sheets(state);
     crate::game::planechase::reveal_starting_plane(state);
+    // CR 103.8: turn 1 is set up here, not through the turn machine.
+    super::priority::expire_standing_auto_pass_for_turn(state);
     let waiting_for = turns::auto_advance(state, &mut events);
     state.waiting_for = waiting_for.clone();
     bump_state_revision(state);
@@ -28068,6 +28178,7 @@ mod stage2_injector_tests {
                     template: Some(u4_may_template(src, owner, MayChoiceOption::Take)),
                 },
                 None,
+                None,
             )
             .expect("the declaration is dispatched either way — refusal is a HANDBACK");
 
@@ -31249,6 +31360,7 @@ mod cost_move_drain_priority_boundary_tests {
             total: 1,
             applied_total: 0,
             in_flight: None,
+            result_producer: None,
         });
 
         for boundary in [

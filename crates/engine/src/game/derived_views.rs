@@ -35,8 +35,8 @@ use crate::game::stack::{
 use crate::game::topology::{self, Side};
 use crate::game::turn_control::DecisionBinding;
 use crate::types::ability::{
-    AbilityCost, ContinuousModification, Duration, Effect, GameRestriction, KeywordAction,
-    ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
+    AbilityCost, ContinuousModification, CounterCostSelection, Duration, Effect, GameRestriction,
+    KeywordAction, ProhibitedActivity, RestrictionPlayerScope, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
 use crate::types::attribution::EffectRef;
@@ -48,9 +48,9 @@ use crate::types::display_only::{CanonicalDigest, DisplayOnly};
 use crate::types::events::{GameEvent, LifeProjection};
 use crate::types::format::{GameFormat, TurnStructure};
 use crate::types::game_state::{
-    CastingVariant, CombatDamageSplit, CombatDamageSubStep, DepartedStackSpell, GameState,
-    MemberOrderPurpose, PendingManaAbility, StackEntry, StackEntryKind, StackPaidSnapshot,
-    SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
+    CastingVariant, CombatDamageSplit, CombatDamageSubStep, CounterRemovalBudget,
+    DepartedStackSpell, GameState, MemberOrderPurpose, PayCostKind, PendingManaAbility, StackEntry,
+    StackEntryKind, StackPaidSnapshot, SyntheticTriggerProvenance, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::{InteractionId, InteractionSubmission};
@@ -1015,6 +1015,10 @@ pub struct DerivedViews {
     /// Sorted for stable serialization; absent when nothing is a copy.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copied_permanents: Vec<ObjectId>,
+
+    /// CR 601.2h + CR 101.2: Only removable counters are offered for a distribution cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub counter_removal_cost_budgets: Vec<CounterRemovalBudget>,
 
     /// The engine-classified identity for every current legend-rule candidate.
     /// This is intentionally scoped to the active choice so the client can
@@ -2236,7 +2240,29 @@ fn derive_views_with_authority(
 ) -> DerivedViews {
     let (priority_decision_bindings, pass_destination) = priority_window_view(authority, viewer);
     let (starting_life, shared_life) = life_views(state);
+    let counter_removal_cost_budgets = if let WaitingFor::PayCost {
+        kind:
+            PayCostKind::RemoveCounter {
+                counter_type,
+                selection: CounterCostSelection::AmongObjects,
+                ..
+            },
+        choices,
+        ..
+    } = &state.waiting_for
+    {
+        // The filtered board includes the payer's staged changes, just as
+        // it does for the opaque counter-distribution interaction.
+        super::effects::counters::counter_removal_budgets(
+            state,
+            choices.iter().copied(),
+            counter_type,
+        )
+    } else {
+        Vec::new()
+    };
     let mut views = DerivedViews {
+        counter_removal_cost_budgets,
         starting_life,
         shared_life,
         turn: turn_view(state),
@@ -3010,8 +3036,10 @@ pub fn derive_filtered_views(
     views.state_revision = Some(authoritative_state.state_revision);
     // Presentation identity: read from the authoritative state (never `filtered_state`, whose
     // in-process clone zeroes the count); the same value for every viewer and spectator.
+    // CR 708.5: a viewer who is shown ordinary priority while another seat announces a
+    // turn-up keeps the window's identity, so its absence does not reveal the prompt.
     views.priority_window_identity =
-        matches!(authoritative_state.waiting_for, WaitingFor::Priority { .. })
+        matches!(filtered_state.waiting_for, WaitingFor::Priority { .. })
             .then_some(authoritative_state.priority_windows_opened);
     views.debug_library_cards = debug_library_cards(authoritative_state, viewer);
     views.visible_exile_object_ids = visible_exile_object_ids(filtered_state);
@@ -6440,6 +6468,7 @@ mod tests {
                         ),
                     ),
                     granting_object: None,
+                    fixed_affected_set: None,
                 },
             )
             .expect("the fixture's duration begins");
@@ -8997,6 +9026,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         }
 

@@ -3295,7 +3295,7 @@ fn turn_face_up_restricted_mana_funds_special_action() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     )
     .expect("turn-face-up-restricted mana must fund the morph turn-up special action");
@@ -3341,7 +3341,7 @@ fn turn_face_up_empty_pool_cannot_pay_and_stays_face_down() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     );
     assert!(
@@ -3380,7 +3380,7 @@ fn turn_face_up_rejects_unlock_door_restricted_mana() {
         &mut state,
         GameAction::TurnFaceUp {
             object_id: morph,
-            x: 0,
+            x: Some(0),
         },
     );
     assert!(
@@ -3638,6 +3638,7 @@ fn set_priority_passing_mode_is_actor_scoped_sparse_and_any_state() {
         PlayerId(0),
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
     )
     .expect("non-priority actor may set their own mode");
@@ -3660,6 +3661,7 @@ fn set_priority_passing_mode_is_actor_scoped_sparse_and_any_state() {
         PlayerId(0),
         GameAction::SetPriorityPassingMode {
             mode: PriorityPassingMode::Standard,
+            boundary: None,
         },
     )
     .expect("Standard removes the sparse preference entry");
@@ -3899,6 +3901,7 @@ fn actor_scoped_preferences_do_not_advance_active_auto_pass() {
         },
         GameAction::SetPriorityPassingMode {
             mode: crate::types::game_state::PriorityPassingMode::SkipLowUseWindows,
+            boundary: None,
         },
         GameAction::SetPriorityYield {
             op: PriorityYieldOp::ClearAll,
@@ -3983,7 +3986,7 @@ fn actor_scoped_preferences_do_not_advance_active_auto_pass() {
                 Some(&stops),
                 "SetPhaseStops must persist the actor's stops"
             ),
-            GameAction::SetPriorityPassingMode { mode } => assert_eq!(
+            GameAction::SetPriorityPassingMode { mode, .. } => assert_eq!(
                 state.priority_passing_modes.get(&PlayerId(1)),
                 Some(&mode),
                 "SetPriorityPassingMode must persist the actor's mode"

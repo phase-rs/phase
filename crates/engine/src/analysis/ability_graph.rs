@@ -2776,7 +2776,7 @@ mod tests {
             counter_type: Some(CounterType::Plus1Plus1),
             count: fixed(3),
             target: default_target_filter_any(),
-            scope: crate::types::ability::EffectScope::Single,
+            scope: crate::types::ability::CounterRemovalScope::Single,
         };
         let Projection::Modeled { vector, .. } = effect_projection(&remove) else {
             panic!("modeled")
@@ -2790,21 +2790,22 @@ mod tests {
     /// negative amount, and a dynamic count stays one unit of consumption.
     #[test]
     fn remove_all_counters_sentinel_is_consumption() {
-        use crate::types::ability::EffectScope;
+        use crate::types::ability::CounterRemovalScope;
         let fate = CounterType::Generic("fate".to_string());
-        let removal = |counter_type: CounterType, count: QuantityExpr, scope: EffectScope| {
-            Effect::RemoveCounter {
-                counter_type: Some(counter_type),
-                count,
-                target: default_target_filter_any(),
-                scope,
-            }
-        };
+        let removal =
+            |counter_type: CounterType, count: QuantityExpr, scope: CounterRemovalScope| {
+                Effect::RemoveCounter {
+                    counter_type: Some(counter_type),
+                    count,
+                    target: default_target_filter_any(),
+                    scope,
+                }
+            };
         let fate_key = (
             CounterClass::from_counter_type(&fate),
             default_object_class(CounterClass::from_counter_type(&fate)),
         );
-        for scope in [EffectScope::All, EffectScope::Single] {
+        for scope in [CounterRemovalScope::All, CounterRemovalScope::Single] {
             let Projection::Modeled {
                 vector, produces, ..
             } = effect_projection(&removal(fate.clone(), fixed(-1), scope))
@@ -2819,9 +2820,11 @@ mod tests {
         }
 
         // "Remove two loyalty counters from each planeswalker" (Pestilent Haze).
-        let Projection::Modeled { vector, .. } =
-            effect_projection(&removal(CounterType::Loyalty, fixed(2), EffectScope::All))
-        else {
+        let Projection::Modeled { vector, .. } = effect_projection(&removal(
+            CounterType::Loyalty,
+            fixed(2),
+            CounterRemovalScope::All,
+        )) else {
             panic!("modeled")
         };
         let loyalty_key = (CounterClass::Loyalty, ObjectClass::Planeswalker);
@@ -2844,7 +2847,7 @@ mod tests {
             let Projection::Modeled { vector, .. } = effect_projection(&removal(
                 CounterType::Plus1Plus1,
                 count.clone(),
-                EffectScope::Single,
+                CounterRemovalScope::Single,
             )) else {
                 panic!("modeled")
             };

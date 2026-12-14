@@ -302,13 +302,14 @@ describe("hosted standing AutoPass", () => {
   it("retries the same offer after a queued pass gives way to a card lift", async () => {
     const { adapter, socket } = await host();
     vi.useFakeTimers();
-    usePreferencesStore.setState({ priorityPassingMode: "AutoPass", animationSpeedMultiplier: 1 });
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
     const view = recommendedPassView("t.0.1", 0);
     useGameStore.setState({ autoPassRecommended: true, viewerInteraction: view });
     // The local seat holds priority, so the controller treats the window as its own.
     const held = useGameStore.getState().gameState!;
     useGameStore.setState({
-      gameState: { ...held, priority_player: 0 },
+      // Auto-pass is the engine's, never a saved preference.
+      gameState: { ...held, priority_player: 0, priority_passing_modes: { 0: "AutoPass" } },
       waitingFor: { type: "Priority", data: { player: 0 } },
     });
     const controller = createGameLoopController({ mode: "online" });
