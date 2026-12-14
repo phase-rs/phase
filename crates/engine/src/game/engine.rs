@@ -2948,15 +2948,17 @@ pub(crate) fn finalize_persisted_restore(
             let reissued_capacities = super::combat::block_capacities(state, valid_block_targets);
             let reissued_rooms =
                 super::combat::block_draft_room_rows(&reissued_capacities, valid_block_targets);
-            if let WaitingFor::DeclareBlockers {
-                block_capacities,
-                block_draft_rooms,
-                ..
-            } = &mut state.waiting_for
-            {
-                *block_capacities = reissued_capacities;
-                *block_draft_rooms = reissued_rooms;
-            }
+            state.edit_waiting_for(|waiting_for| {
+                if let WaitingFor::DeclareBlockers {
+                    block_capacities,
+                    block_draft_rooms,
+                    ..
+                } = waiting_for
+                {
+                    *block_capacities = reissued_capacities;
+                    *block_draft_rooms = reissued_rooms;
+                }
+            });
         }
     }
     finalize_display_state(state);
@@ -12444,9 +12446,9 @@ fn settle_submitted_blocks(
 /// Returns the typed action-ingress failure when a pass settled a player-counter
 /// or energy change the engine cannot represent: the caller restores its boundary
 /// snapshot and rejects the action. So does an error from settling an automatic
-/// block declaration, as it would from a manual one. Every other error keeps
-/// the established policy (restore the iteration checkpoint and stop the
-/// drive).
+/// block declaration, as it would from a manual one; a departure the same
+/// action already committed still stands. Every other error keeps the
+/// established policy (restore the iteration checkpoint and stop the drive).
 fn run_auto_pass_loop(
     state: &mut GameState,
     result: &mut ActionResult,
