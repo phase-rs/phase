@@ -178,6 +178,14 @@ describe("attack step observers", () => {
     });
     expect(read).toHaveBeenCalledTimes(1);
     expect(rooms.map((room) => room.current.room)).toEqual([70, 70]);
+
+    // An uneven scale is a layout animation resizing a card: it is read.
+    read.mockClear();
+    await act(async () => {
+      neighbour.style.transform = "scale(1.2, 0.8)";
+      await frames();
+    });
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });
 

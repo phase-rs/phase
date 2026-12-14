@@ -125,12 +125,12 @@ export function freeAttackRoom(card: HTMLElement | null, direction: 1 | -1, turn
 
 /** Whether a mutation can change what the measurement reads. The attack chevrons are drawn inside their card and move nothing. A card
  * sliding up or down or growing in place (`translateY`, and on a card `scale`, inside `transform`: the attack step and lunge) cannot
- * either: every card is taken where its layout puts it, at its own size. */
+ * either: every card is taken where its layout puts it, at its own size. An uneven `scale(x, y)` is a layout animation, and counts. */
 function movesLayout(record: MutationRecord): boolean {
   const target = record.target as Element;
   if (target.closest?.("[data-attack-arrow]")) return false;
   if (record.type !== "attributes" || record.attributeName !== "style") return true;
-  const own = target.hasAttribute("data-permanent-card") ? /(?<![\w-])(translateY|scale)\([^)]*\)\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
+  const own = target.hasAttribute("data-permanent-card") ? /(?<![\w-])(translateY\([^)]*\)|scale\([^,)]*\))\s*/g : /(?<![\w-])translateY\([^)]*\)\s*/g;
   const still = (style: string | null) => (style ?? "")
     .replace(own, "")
     .replace(/(?<![\w-])transform:\s*(none)?\s*(;|$)/g, "")
