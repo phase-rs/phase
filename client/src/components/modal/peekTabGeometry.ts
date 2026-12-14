@@ -129,19 +129,19 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * above the board's middle instead (`data-log-open`), clear of the log's controls.
  *
  * The attack picker's tab is positioned in the board column, which the open log halves, so every
- * `top` here is also held inside its box.
+ * `top` here is also held inside its box, but never above the Game Menu button's foot (3rem).
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
-  `[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),calc(100%_-_2.75rem))]`,
+  `[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem_-_env(safe-area-inset-bottom,0px))),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
   `[@media(max-height:499px)]:right-auto [@media(max-height:499px)]:left-[env(safe-area-inset-left,0px)]`,
   `[@media(max-height:499px)]:h-11 [@media(max-height:499px)]:translate-y-0 [@media(max-height:499px)]:[&>svg]:rotate-0`,
   `[body:has([data-peek-yields])_&]:[@media(max-height:499px)]:invisible`,
   `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:left-[calc(3rem_+_env(safe-area-inset-left,0px))]`,
   // No bottom inset here: lifted by one, the tab would reach the power/toughness of the card above.
-  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem)),calc(100%_-_2.75rem))]`,
+  `[body:has([data-testid=stack-collapsed-tab][data-dock=left])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(100%_-_12.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]`,
   // Important, to outrank the stack tab's rule above.
-  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(50%_-_3.5rem)),calc(100%_-_2.75rem))]!`,
+  `max-lg:[body:has([data-log-open])_&]:[@media(max-height:499px)]:top-[min(max(4rem,calc(50%_-_3.5rem)),max(3rem_+_env(safe-area-inset-top,0px),100%_-_2.75rem))]!`,
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,

@@ -561,11 +561,12 @@ for (const height of [375, 498]) {
 
 // The attack picker draws its restore tab inside the board column, which the open log cuts to half
 // the screen and which clips what hangs below it.
-for (const { height, rootFont } of [{ height: 200, rootFont: 16 }, { height: 160, rootFont: 20 }]) {
+// On the shorter screen the tab stops under the Game Menu button, and only part of it shows.
+for (const { height, rootFont, shown } of [{ height: 200, rootFont: 16, shown: 43.5 }, { height: 160, rootFont: 20, shown: 19.5 }]) {
   test.describe(`coarse 812x${height} attack picker moved aside with the game log open`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
-    test("the restore tab stays whole and takes a touch", async ({ page }) => {
+    test("the game menu and the restore tab both take a touch", async ({ page }) => {
       await load(page, attack);
       await page.getByLabel(PEEK).tap();
       await page.getByRole("button", { name: "Game menu", exact: true }).tap();
@@ -575,9 +576,15 @@ for (const { height, rootFont } of [{ height: 200, rootFont: 16 }, { height: 160
       await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
       await page.setViewportSize({ width: 812, height });
       await page.waitForTimeout(700);
-      const tab = await probe(page, RESTORE);
-      expect(tab.drawn.bottom, "the tab stands above the log").toBeLessThanOrEqual((await log.boundingBox())!.y + 0.5);
-      await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
+      const menu = page.getByRole("button", { name: "Game menu", exact: true });
+      await menu.tap();
+      await expect(page.locator(".game-menu-scroll"), "the menu button is not under the tab").toBeVisible();
+      await menu.tap();
+      await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
+      const box = (await page.getByLabel(RESTORE).boundingBox())!;
+      const foot = Math.min(box.y + box.height, (await log.boundingBox())!.y);
+      expect(foot - box.y, "enough of the tab shows above the log").toBeGreaterThanOrEqual(shown);
+      await page.touchscreen.tap(box.x + box.width / 2, (box.y + foot) / 2);
       await expect(page.getByLabel(RESTORE)).toHaveCount(0);
       await expect(log, "the log stays open").toBeVisible();
     });
