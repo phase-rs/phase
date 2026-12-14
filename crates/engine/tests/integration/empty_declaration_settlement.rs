@@ -179,11 +179,9 @@ fn departure_during_a_block_tax_places_the_departure_trigger_first() {
     scenario.at_phase(Phase::PreCombatMain);
     let mage = add_port_mage(&mut scenario, P1);
     let spider = scenario
-        .add_creature_from_oracle(
-            P2,
-            "Giant Spider",
-            2,
-            4,
+        .add_creature(P2, "Giant Spider", 2, 4)
+        .from_oracle_text_with_keywords(
+            &["Reach"],
             "Reach (This creature can block creatures with flying.)",
         )
         .controlled_by(P1)

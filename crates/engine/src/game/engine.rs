@@ -12409,27 +12409,23 @@ fn departure_kept_declaration_open(before: &GameState, after: &GameState) -> boo
 }
 
 /// CR 704.3 + CR 603.3b: a block declaration the engine submits for a player
-/// settles before anyone receives priority, so state-based actions and waiting
-/// triggered abilities, such as what a departure left owed (CR 800.4a), are
-/// dealt with. The declaration's own triggers were already scanned by its
-/// handler, so the pipeline does not scan them again. CR 117.3a + CR 509.2: the
-/// active player is owed that priority, including after another player's
-/// trigger asks for a target or an order first. Such a prompt can come from the
-/// declaration's handler too, when placing a declaration trigger drains the
-/// waiting ones (CR 509.2a).
+/// settles as a manual one does, so state-based actions and waiting triggered
+/// abilities, such as what a departure left owed (CR 800.4a), are dealt with
+/// before anyone receives priority. The declaration's own triggers were
+/// already scanned by its handler, which also publishes any prompt they open,
+/// so the pipeline does not scan them again. The active player is the pass's
+/// named priority recipient (CR 117.3a + CR 509.2): another player's trigger
+/// prompt opened by this pass hands priority back to the active player.
 fn settle_submitted_blocks(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     waiting_for: WaitingFor,
 ) -> Result<WaitingFor, EngineError> {
     sync_waiting_for(state, &waiting_for);
-    let owed = Some(state.active_player);
     if !matches!(waiting_for, WaitingFor::Priority { .. }) {
-        // A no-op for any prompt that is not building a trigger, such as the
-        // next defender's declaration.
-        engine_priority::persist_carried_recipient_across_prompt(state, owed, None);
         return Ok(waiting_for);
     }
+    let owed = Some(state.active_player);
     let settled = engine_priority::run_post_action_pipeline_after_ordinary_action(
         state,
         events,
@@ -12447,8 +12443,10 @@ fn settle_submitted_blocks(
 ///
 /// Returns the typed action-ingress failure when a pass settled a player-counter
 /// or energy change the engine cannot represent: the caller restores its boundary
-/// snapshot and rejects the action. Every other error keeps the established
-/// policy (restore the iteration checkpoint and stop the drive).
+/// snapshot and rejects the action. So does an error from settling an automatic
+/// block declaration, as it would from a manual one. Every other error keeps
+/// the established policy (restore the iteration checkpoint and stop the
+/// drive).
 fn run_auto_pass_loop(
     state: &mut GameState,
     result: &mut ActionResult,

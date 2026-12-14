@@ -1395,7 +1395,7 @@ fn priority_recipient_after_departure(state: &GameState, recipient: Option<Playe
 /// `handle_order_triggers` consumes and then drops) and the durable recipient
 /// (which stays authoritative across every early return after that order
 /// carrier is taken).
-pub(super) fn persist_carried_recipient_across_prompt(
+fn persist_carried_recipient_across_prompt(
     state: &mut GameState,
     priority_recipient: Option<PlayerId>,
     completion_recipient: Option<PlayerId>,

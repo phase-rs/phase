@@ -659,6 +659,7 @@ fn pass_turn_submits_an_emptied_blocker_prompt_with_the_departure_trigger_first(
     assert!(armed.events.iter().any(|event| matches!(
         event, GameEvent::BlockersDeclared { assignments, .. } if assignments.is_empty()
     )));
+    assert_eq!(armed.waiting_for, WaitingFor::Priority { player: P0 });
     assert!(runner.state().stack.back().is_some_and(|entry| {
         entry.source_id == mage && matches!(entry.kind, StackEntryKind::TriggeredAbility { .. })
     }));
