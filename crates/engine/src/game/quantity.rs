@@ -7,7 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::game::arithmetic::{
-    i64_to_i32_saturating, sum_saturating_i32, u32_to_i32_saturating, usize_to_i32_saturating,
+    i64_to_i32_saturating, i64_to_u32_saturating, sum_exact_i64, sum_saturating_i32,
+    u32_to_i32_saturating, usize_to_i32_saturating,
 };
 use crate::game::extremum::{greatest, least};
 use crate::game::filter::{
@@ -3814,6 +3815,30 @@ fn fold_compose(expr: &QuantityExpr, recurse: impl Fn(&QuantityExpr) -> i32) -> 
     }
 }
 
+/// CR 107.1: an expression's exact value. Sums and exact leaves add in
+/// i64; every other operator is its i32 reading (`fallback`).
+fn exact_quantity(
+    expr: &QuantityExpr,
+    leaf: &impl Fn(&QuantityRef) -> i64,
+    fallback: &impl Fn(&QuantityExpr) -> i32,
+) -> i64 {
+    match expr {
+        QuantityExpr::Ref { qty } => leaf(qty),
+        QuantityExpr::Sum { exprs } => exprs.iter().fold(0i64, |total, term| {
+            total.saturating_add(exact_quantity(term, leaf, fallback))
+        }),
+        QuantityExpr::Fixed { .. }
+        | QuantityExpr::DivideRounded { .. }
+        | QuantityExpr::Offset { .. }
+        | QuantityExpr::ClampMin { .. }
+        | QuantityExpr::Multiply { .. }
+        | QuantityExpr::Power { .. }
+        | QuantityExpr::UpTo { .. }
+        | QuantityExpr::Difference { .. }
+        | QuantityExpr::Max { .. } => i64::from(fallback(expr)),
+    }
+}
+
 /// CR 603.4: Resolve a `QuantityExpr` for an intervening-if check using an
 /// explicit `trigger_event` override. `state.current_trigger_event` is not
 /// populated at trigger-detection time (it is only set at resolution via
@@ -4520,6 +4545,30 @@ fn ability_quantity_context(ability: &ResolvedAbility) -> QuantityContext<'_> {
         granting_object: None,
         source_incarnation: None,
     }
+}
+
+/// CR 107.1 + CR 107.1b: an ability's quantity as an amount: the exact
+/// total, or 0 if it is negative.
+pub(crate) fn resolve_amount_with_targets(
+    state: &GameState,
+    expr: &QuantityExpr,
+    ability: &ResolvedAbility,
+) -> u32 {
+    let controller = ability.original_controller.unwrap_or(ability.controller);
+    let leaf = |qty: &QuantityRef| {
+        resolve_ref_exact(
+            state,
+            qty,
+            controller,
+            ability_quantity_context(ability),
+            &ability.targets,
+            ability.chosen_x,
+            Some(ability),
+            None,
+        )
+    };
+    let fallback = |inner: &QuantityExpr| resolve_quantity_with_targets(state, inner, ability);
+    i64_to_u32_saturating(exact_quantity(expr, &leaf, &fallback))
 }
 
 /// CR 603.7a + CR 608.2h: The amount "that many" / "that much"
@@ -5642,8 +5691,34 @@ pub(crate) fn read_instruction_result_amount(
     }
 }
 
+/// The i32 reading of a quantity reference: its exact value, saturated.
 #[allow(clippy::too_many_arguments)]
 fn resolve_ref(
+    state: &GameState,
+    qty: &QuantityRef,
+    controller: PlayerId,
+    ctx: QuantityContext,
+    targets: &[TargetRef],
+    chosen_x: Option<u32>,
+    ability: Option<&ResolvedAbility>,
+    ability_targets: Option<ParkedTargets<'_>>,
+) -> i32 {
+    i64_to_i32_saturating(resolve_ref_exact(
+        state,
+        qty,
+        controller,
+        ctx,
+        targets,
+        chosen_x,
+        ability,
+        ability_targets,
+    ))
+}
+
+/// CR 107.1: a quantity reference's exact value. The power/toughness Sum
+/// aggregates are exact; every other arm is its i32 value, widened.
+#[allow(clippy::too_many_arguments)]
+fn resolve_ref_exact(
     state: &GameState,
     qty: &QuantityRef,
     controller: PlayerId,
@@ -5657,7 +5732,7 @@ fn resolve_ref(
     // `None` in every other context — in particular the combat-tax slice
     // entry keeps its own meaning for `targets` and never feeds this.
     ability_targets: Option<ParkedTargets<'_>>,
-) -> i32 {
+) -> i64 {
     // CR 614.12 + CR 614.1c: a quantity read for an ENTERING object's replacement
     // counts the pre-entry rules view, in which a permanent entering in the same
     // simultaneous event has no static effect yet (a co-entering March of the
@@ -5670,7 +5745,7 @@ fn resolve_ref(
                 crate::game::engine_replacement::pre_entry_rules_view(state, snapshot)
             })
         {
-            return resolve_ref(
+            return resolve_ref_exact(
                 &view,
                 qty,
                 controller,
@@ -5733,7 +5808,7 @@ fn resolve_ref(
         .entering
         .and(state.active_pre_entry_battlefield_snapshot());
     let player = state.players.iter().find(|p| p.id == controller);
-    match qty {
+    let value: i32 = match qty {
         // CR 402: hand size for the scoped player(s).
         QuantityRef::HandSize { player: scope } => {
             // CR 608.2e: a cross-player `AllPlayers` hand extremum is the
@@ -5747,7 +5822,7 @@ fn resolve_ref(
                     .as_ref()
                     .and_then(|s| s.get(qty))
                 {
-                    return v;
+                    return i64::from(v);
                 }
             }
             // CR 601.2a: a spell being cast has moved to the stack, though its
@@ -6344,7 +6419,14 @@ fn resolve_ref(
                     }
                 },
             );
-            reduce_property_values(values.into_iter(), aggregate.function())
+            // CR 107.1: a total of power and/or toughness is exact here;
+            // `resolve_ref` narrows it for i32 readers.
+            match aggregate.function() {
+                AggregateFunction::Sum => return sum_exact_i64(values),
+                function @ (AggregateFunction::Max | AggregateFunction::Min) => {
+                    reduce_property_values(values.into_iter(), function)
+                }
+            }
         }
         // CR 107.1 + CR 700.1: min/max across players of the count of
         // battlefield objects matching `filter` each player controls.
@@ -6362,7 +6444,7 @@ fn resolve_ref(
                 .as_ref()
                 .and_then(|s| s.get(qty))
             {
-                return v;
+                return i64::from(v);
             }
             // Battlefield-scoped: this variant carries no zone axis.
             let zone_ids = crate::game::targeting::zone_object_ids(
@@ -6801,7 +6883,7 @@ fn resolve_ref(
                 .as_ref()
                 .and_then(|s| s.get(qty))
             {
-                return v;
+                return i64::from(v);
             }
             match channel {
                 DamageChannel::Total => {
@@ -6871,7 +6953,7 @@ fn resolve_ref(
             if let Some(player) = ctx.scoped_player {
                 if let Some((generation, ids)) = state.scoped_reveal_sets.get(&player) {
                     if *generation == state.tracked_set_publication_generation {
-                        return usize_to_i32_saturating(ids.len());
+                        return i64::from(usize_to_i32_saturating(ids.len()));
                     }
                 }
             }
@@ -6901,9 +6983,9 @@ fn resolve_ref(
                     && destination.is_none()
             }) {
                 if **filter == TargetFilter::Typed(TypedFilter::card()) {
-                    return usize_to_i32_saturating(results.len());
+                    return i64::from(usize_to_i32_saturating(results.len()));
                 }
-                return usize_to_i32_saturating(
+                return i64::from(usize_to_i32_saturating(
                     results
                         .iter()
                         .filter_map(|result| result.public_departure.as_deref())
@@ -6916,7 +6998,7 @@ fn resolve_ref(
                             )
                         })
                         .count(),
-                );
+                ));
             }
             let scoped_ids = if caused_by.is_none() && destination.is_none() {
                 ctx.scoped_player.and_then(|player| {
@@ -7015,7 +7097,7 @@ fn resolve_ref(
                     }
                 });
                 if let Some(total) = cast_total {
-                    return total;
+                    return i64::from(total);
                 }
             }
             let cast_object = match scope {
@@ -7034,12 +7116,12 @@ fn resolve_ref(
                 // CR 602.2b: the payment record rides on the resolving
                 // activation, not on any object.
                 CastManaObjectScope::ResolvingActivation => {
-                    return resolve_activation_mana_spent_metric(
+                    return i64::from(resolve_activation_mana_spent_metric(
                         state,
                         ability,
                         metric,
                         &filter_ctx,
-                    );
+                    ));
                 }
             };
             cast_object
@@ -7524,7 +7606,9 @@ fn resolve_ref(
             match function {
                 AggregateFunction::Max => greatest(vals).unwrap_or(0),
                 AggregateFunction::Min => least(vals).unwrap_or(0),
-                AggregateFunction::Sum => sum_saturating_i32(vals),
+                // CR 107.1: a total of power and/or toughness is exact here;
+                // `resolve_ref` narrows it for i32 readers.
+                AggregateFunction::Sum => return sum_exact_i64(vals),
             }
         }
         // CR 120.1 + CR 120.9 + CR 603.4: Damage dealt this turn matching the
@@ -8035,7 +8119,8 @@ fn resolve_ref(
                     .count(),
             )
         }
-    }
+    };
+    i64::from(value)
 }
 
 fn scoped_player_or_controller(
@@ -17860,8 +17945,8 @@ mod tests {
     }
 
     /// CR 107.1: no rule bounds the total, so two death-time power snapshots
-    /// that each fit `i32` can sum past it; the total saturates at `i32::MAX`
-    /// instead of wrapping.
+    /// that each fit `i32` can sum past it; the i32 reading saturates for i32
+    /// readers; the amount reading is exact.
     ///
     /// Genesis of the Daleks, chapter IV: "Target opponent faces a villainous
     /// choice — Destroy all Dalek creatures and each of your opponents loses
@@ -17910,6 +17995,19 @@ mod tests {
         assert_eq!(
             resolve_quantity(&state, &sum, PlayerId(0), source),
             i32::MAX
+        );
+        let ability = ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: sum.clone(),
+                target: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&state, &sum, &ability),
+            2_684_354_560
         );
     }
 
@@ -23284,6 +23382,125 @@ mod tests {
             ),
         };
         assert_eq!(resolve_quantity(&state, &expr, PlayerId(0), source), 10);
+    }
+
+    /// Oversimplify: "Exile all creatures. Each player creates a 0/0 green and
+    /// blue Fractal creature token and puts a number of +1/+1 counters on it
+    /// equal to the total power of creatures they controlled that were exiled
+    /// this way." reads a `PropertyAggregate` Sum of power. CR 107.1: the total
+    /// is exact in the amount reading and saturates in the i32 reading. This
+    /// test checks the amount reading only.
+    #[test]
+    fn aggregate_sum_power_amount_is_exact_past_i32() {
+        use crate::types::ability::AggregateFunction;
+        use crate::types::ability::ObjectProperty;
+
+        let mut state = GameState::new_two_player(42);
+        for i in 0..2u64 {
+            let id = create_object(
+                &mut state,
+                CardId(i + 1),
+                PlayerId(0),
+                format!("Creature {i}"),
+                Zone::Battlefield,
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.power = Some(1_342_177_280);
+            obj.toughness = Some(1);
+            obj.card_types.core_types.push(CoreType::Creature);
+        }
+        let source = create_object(
+            &mut state,
+            CardId(10),
+            PlayerId(0),
+            "Source".to_string(),
+            Zone::Battlefield,
+        );
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::PropertyAggregate(
+                crate::types::ability::PropertyAggregate::new(
+                    AggregateFunction::Sum,
+                    ObjectProperty::Power,
+                    crate::types::ability::CardTypeSetSource::Objects {
+                        filter: TargetFilter::Typed(
+                            TypedFilter::creature().controller(ControllerRef::You),
+                        ),
+                    },
+                )
+                .expect("statically valid property aggregate"),
+            ),
+        };
+        assert_eq!(
+            resolve_quantity(&state, &expr, PlayerId(0), source),
+            i32::MAX
+        );
+        let ability = ResolvedAbility::new(
+            Effect::LoseLife {
+                amount: expr.clone(),
+                target: None,
+            },
+            vec![],
+            source,
+            PlayerId(0),
+        );
+        assert_eq!(
+            resolve_amount_with_targets(&state, &expr, &ability),
+            2_684_354_560
+        );
+    }
+
+    /// Phthisis: "Destroy target creature. Its controller loses life equal to
+    /// its power plus its toughness." is a `QuantityExpr::Sum`. CR 107.1b + the
+    /// Phthisis ruling ("If that total is negative, its controller doesn't gain
+    /// or lose any life."): a negative total is 0.
+    #[test]
+    fn amount_reading_sums_exactly_and_floors_at_zero() {
+        let mut state = GameState::new_two_player(42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Phthisis".to_string(),
+            Zone::Stack,
+        );
+        let fixed = |value: i32| QuantityExpr::Fixed { value };
+        let sum = |values: &[i32]| QuantityExpr::Sum {
+            exprs: values.iter().copied().map(fixed).collect(),
+        };
+        let amount = |expr: &QuantityExpr| {
+            let ability = ResolvedAbility::new(
+                Effect::LoseLife {
+                    amount: expr.clone(),
+                    target: None,
+                },
+                vec![],
+                source,
+                PlayerId(0),
+            );
+            resolve_amount_with_targets(&state, expr, &ability)
+        };
+
+        let two_max = sum(&[i32::MAX, i32::MAX]);
+        assert_eq!(amount(&two_max), 4_294_967_294);
+        assert_eq!(
+            resolve_quantity(&state, &two_max, PlayerId(0), source),
+            i32::MAX,
+            "the i32 reading of the same sum saturates"
+        );
+        assert_eq!(amount(&sum(&[i32::MAX, i32::MAX, i32::MAX])), u32::MAX);
+        // CR 107.1b: the release base wraps this total to a positive
+        // 1,610,612,736; the exact total is negative, so the amount is 0.
+        assert_eq!(amount(&sum(&[-1_342_177_280, -1_342_177_280])), 0);
+        assert_eq!(amount(&sum(&[-5, 2])), 0);
+        // Every operator other than `Sum` is its i32 reading.
+        assert_eq!(
+            amount(&QuantityExpr::Multiply {
+                factor: 2,
+                inner: Box::new(fixed(i32::MAX)),
+            }),
+            2_147_483_647
+        );
+        assert_eq!(amount(&fixed(7)), 7);
     }
 
     #[test]

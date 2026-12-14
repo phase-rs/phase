@@ -1,11 +1,15 @@
-//! CR 107.1: totals of power and/or toughness saturate at the engine's i32
-//! limits instead of wrapping. Every test reaches its numbers with printed
-//! cards: Beacon of Immortality ("Double target player's life total. Shuffle
-//! Beacon of Immortality into its owner's library.") doubles a 20 life total
-//! 26 times to 1,342,177,280, and Serra Avatar ("Serra Avatar's power and
-//! toughness are each equal to your life total. …") is then
-//! 1,342,177,280/1,342,177,280, so its power plus its toughness, or the power
-//! of two of them, is 2,684,354,560 > i32::MAX.
+//! CR 107.1: totals of power and/or toughness never overflow. i32 readers
+//! (thresholds, comparisons, P/T, crew and saddle totals) saturate at the i32
+//! limits. The life an effect makes a player lose (CR 119.3: Phthisis, Genesis
+//! of the Daleks) and the charge counters one Station activation places
+//! (CR 702.184a + CR 702.184c) receive the exact amount, up to u32::MAX. Every
+//! test reaches its numbers with printed cards: Beacon of Immortality ("Double
+//! target player's life total. Shuffle Beacon of Immortality into its owner's
+//! library.") doubles a 20 life total 26 times to 1,342,177,280, and Serra
+//! Avatar ("Serra Avatar's power and toughness are each equal to your life
+//! total. …") is then 1,342,177,280/1,342,177,280, so its power plus its
+//! toughness, or the power of two of them, is 2,684,354,560 > i32::MAX. The
+//! Station test reaches past i32::MAX with Bristly Bill's doubling.
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
@@ -18,12 +22,17 @@ use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::mana_sources::activatable_mana_options;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::static_abilities::object_crew_power_contribution;
+use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::visibility::filter_state_for_viewer;
 use engine::game::EngineError;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::counter::CounterType;
+use engine::types::game_state::{
+    CastPaymentMode, CounterCostChoice, CounterRemovalResponse, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionPreviewRequest, InteractionPreviewStatus,
@@ -33,6 +42,7 @@ use engine::types::interaction::{
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::statics::CrewAction;
 use engine::types::zones::Zone;
 
 /// 20 * 2^26.
@@ -188,8 +198,13 @@ fn cut_down_cannot_target_a_total_past_i32() {
 /// Wild Pair: "Whenever a creature enters, if you cast it from your hand, you
 /// may search your library for a creature card with the same total power and
 /// toughness, put it onto the battlefield, then shuffle."
+///
+/// This checks only that a total past i32::MAX does not overflow the
+/// comparison. Two equal library totals past i32::MAX are not claimed: the
+/// layer projection does not apply a characteristic-defining ability (CR 604.3)
+/// to a card in the library, which is pre-existing.
 #[test]
-fn wild_pair_compares_the_real_total() {
+fn wild_pair_compares_a_total_past_i32_without_overflow() {
     let (mut scenario, beacons) = scenario_with_beacons(20, 26);
     scenario.add_real_card(P0, "Wild Pair", Zone::Battlefield, db());
     let avatar = scenario.add_real_card(P0, "Serra Avatar", Zone::Hand, db());
@@ -221,7 +236,7 @@ fn wild_pair_compares_the_real_total() {
 /// Phthisis: "Destroy target creature. Its controller loses life equal to its
 /// power plus its toughness. …"
 #[test]
-fn phthisis_life_loss_saturates() {
+fn phthisis_life_loss_is_the_exact_total() {
     let (mut scenario, beacons) = scenario_with_beacons(20, 26);
     let avatar = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
     let phthisis = scenario.add_real_card(P0, "Phthisis", Zone::Hand, db());
@@ -229,11 +244,155 @@ fn phthisis_life_loss_saturates() {
     double_life(&mut runner, &beacons, HUGE_LIFE);
     assert_pt(&runner, avatar, HUGE_LIFE);
     add_mana(&mut runner, ManaType::Black, 7);
+    let before = runner.state().players[0].life_lost_this_turn;
 
     runner.cast(phthisis).target_object(avatar).resolve();
-    // CR 119.3 + CR 107.1: 1,342,177,280 + 1,342,177,280 clamps at i32::MAX,
-    // so P0 loses 2,147,483,647 life. CR 704.5a: P0 is then below 0.
-    assert_eq!(runner.life(P0), HUGE_LIFE - i32::MAX);
+    // CR 119.3 + CR 107.1: P0 loses the exact total, 1,342,177,280 +
+    // 1,342,177,280 = 2,684,354,560 life.
+    // 1,342,177,280 − 2,684,354,560:
+    assert_eq!(runner.life(P0), -1_342_177_280);
+    assert_eq!(
+        runner.state().players[0].life_lost_this_turn - before,
+        2_684_354_560u32
+    );
+    assert_ne!(zone(&runner, avatar), Zone::Battlefield);
+    // CR 704.5a: P0 is then below 0.
+    assert_eq!(runner.waiting_for_kind(), "GameOver");
+}
+
+/// Genesis of the Daleks ({4}{B}{B}, Enchantment — Saga), verbatim Oracle
+/// text. It is not in the committed fixture, so it is built from this text.
+const GENESIS_OF_THE_DALEKS: &str = "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after IV.)\nI, II, III \u{2014} Create a 3/3 black Dalek artifact creature token with menace for each lore counter on Genesis of the Daleks.\nIV \u{2014} Target opponent faces a villainous choice \u{2014} Destroy all Dalek creatures and each of your opponents loses life equal to the total power of Daleks that died this turn, or destroy all non-Dalek creatures.";
+
+/// Genesis of the Daleks chapter IV with two Serra Avatars that are Daleks
+/// under Maskwood Nexus ("Creatures you control are every creature type. The
+/// same is true for creature spells you control and creature cards you own
+/// that aren't on the battlefield."). The opponent chooses the branch that
+/// destroys all Daleks, and then loses life equal to their total power.
+#[test]
+fn genesis_of_the_daleks_opponent_loses_the_exact_total_power() {
+    let (mut scenario, beacons) = scenario_with_beacons(20, 26);
+    scenario.with_life(P1, HUGE_LIFE);
+    scenario.add_real_card(P0, "Maskwood Nexus", Zone::Battlefield, db());
+    let first = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let second = scenario.add_real_card(P0, "Serra Avatar", Zone::Battlefield, db());
+    let genesis = scenario
+        .add_creature(P0, "Genesis of the Daleks", 0, 0)
+        .as_enchantment()
+        .with_subtypes(vec!["Saga"])
+        .from_oracle_text(GENESIS_OF_THE_DALEKS)
+        .id();
+    let mut runner = scenario.build();
+    // Reach note: in a real game, card loading
+    // (`deck_loading::hydrate_loaded_game_from_card_db`) seeds the creature-type
+    // vocabulary that "every creature type" ranges over (CR 205.3m).
+    // GameScenario leaves it empty, so the test seeds the two types it reads.
+    runner.state_mut().all_creature_types = vec!["Avatar".into(), "Dalek".into()];
+    double_life(&mut runner, &beacons, HUGE_LIFE);
+
+    for avatar in [first, second] {
+        assert_pt(&runner, avatar, HUGE_LIFE);
+        assert!(
+            runner.state().objects[&avatar]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Dalek"),
+            "reach guard: Maskwood Nexus makes each Avatar a Dalek"
+        );
+    }
+    let triggers = &runner.state().objects[&genesis].trigger_definitions;
+    assert_eq!(
+        triggers.len(),
+        4,
+        "reach guard: Genesis has its four chapter triggers"
+    );
+    assert!(
+        triggers.iter_all().all(|trigger| trigger
+            .definition()
+            .execute
+            .as_ref()
+            .is_some_and(|execute| !matches!(*execute.effect, Effect::Unimplemented { .. }))),
+        "reach guard: every chapter parsed"
+    );
+
+    // CR 714.3c + CR 714.2b: after P0's draw step, the fourth lore counter
+    // triggers chapter IV.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&genesis)
+        .unwrap()
+        .counters
+        .insert(CounterType::Lore, 3);
+    {
+        let state = runner.state_mut();
+        state.turn_number = 2;
+        state.active_player = P0;
+        state.phase = Phase::Upkeep;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
+    runner.advance_to_phase(Phase::PreCombatMain);
+    assert_eq!(counter_count(&runner, genesis, &CounterType::Lore), 4);
+
+    let mut villainous_choice_seen = false;
+    for _ in 0..50 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::GameOver { .. } => break,
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Player(P1)),
+                    })
+                    .expect("the opponent is chapter IV's target");
+            }
+            WaitingFor::ChooseOneOfBranch {
+                player, branches, ..
+            } => {
+                // CR 701.55a: the target opponent makes the villainous choice.
+                assert_eq!(player, P1);
+                let index = branches
+                    .iter()
+                    .position(|branch| {
+                        matches!(*branch.effect, Effect::DestroyAll { .. })
+                            && branch
+                                .sub_ability
+                                .as_ref()
+                                .is_some_and(|sub| matches!(*sub.effect, Effect::LoseLife { .. }))
+                    })
+                    .expect("one branch destroys all Daleks and makes opponents lose life");
+                runner
+                    .act(GameAction::ChooseBranch { index })
+                    .expect("choose the Dalek branch");
+                villainous_choice_seen = true;
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            _ => panic!(
+                "unexpected prompt while resolving chapter IV: {}",
+                runner.waiting_for_kind()
+            ),
+        }
+    }
+
+    assert!(villainous_choice_seen, "the villainous choice was offered");
+    // CR 119.3 + CR 107.1: P1 loses the exact total power,
+    // 1,342,177,280 + 1,342,177,280 = 2,684,354,560.
+    // 1,342,177,280 − 2,684,354,560:
+    assert_eq!(runner.life(P1), -1_342_177_280);
+    assert_eq!(runner.state().players[1].life_lost_this_turn, 2_684_354_560);
+    assert_eq!(runner.life(P0), HUGE_LIFE);
+    // Not asserted to be in the graveyard: each Avatar's own trigger may
+    // shuffle it into its owner's library.
+    for avatar in [first, second] {
+        assert_ne!(zone(&runner, avatar), Zone::Battlefield);
+    }
+    // CR 704.5a: P1 is then below 0.
     assert_eq!(runner.waiting_for_kind(), "GameOver");
 }
 
@@ -382,6 +541,136 @@ fn crew_contribution_delta_saturates() {
         .expect("the Avatar alone crews Sky Skiff");
     runner.advance_until_stack_empty();
     assert!(runner.state().objects[&skiff]
+        .card_types
+        .core_types
+        .contains(&CoreType::Creature));
+}
+
+fn counter_count(runner: &GameRunner, id: ObjectId, counter: &CounterType) -> u32 {
+    runner.state().objects[&id]
+        .counters
+        .get(counter)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Station a Spacecraft with `creature` through the public actions and
+/// resolve the Station ability.
+fn station_with(runner: &mut GameRunner, spacecraft: ObjectId, creature: ObjectId) {
+    runner
+        .act(GameAction::ActivateStation {
+            spacecraft_id: spacecraft,
+            creature_id: None,
+        })
+        .expect("CR 702.184a: Station is activatable as a sorcery");
+    assert_eq!(runner.waiting_for_kind(), "StationTarget");
+    runner
+        .act(GameAction::ActivateStation {
+            spacecraft_id: spacecraft,
+            creature_id: Some(creature),
+        })
+        .expect("tap the chosen creature to station");
+    runner.advance_until_stack_empty();
+}
+
+/// Bristly Bill, Spine Sower: "Landfall — Whenever a land you control enters,
+/// put a +1/+1 counter on target creature.\n{3}{G}{G}: Double the number of
+/// +1/+1 counters on each creature you control." Heartless Act: "Choose one
+/// —\n• Destroy target creature with no counters on it.\n• Remove up to three
+/// counters from target creature." Dawnsire, Sunstar Dreadnought: "Station
+/// (Tap another creature you control: Put charge counters equal to its power
+/// on this Spacecraft. Station only as a sorcery. It's an artifact creature at
+/// 20+.) …" Under Stoic Star-Captain, Bill at power i32::MAX stations as
+/// though its power were i32::MAX + 2.
+#[test]
+fn station_places_the_exact_adjusted_contribution() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bill = scenario.add_real_card(P0, "Bristly Bill, Spine Sower", Zone::Battlefield, db());
+    let dawnsire =
+        scenario.add_real_card(P0, "Dawnsire, Sunstar Dreadnought", Zone::Battlefield, db());
+    let captain = scenario
+        .add_creature_from_oracle(P0, "Stoic Star-Captain", 2, 3, STOIC_STAR_CAPTAIN)
+        .id();
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Hand, db());
+    let heartless_act = scenario.add_real_card(P0, "Heartless Act", Zone::Hand, db());
+    let mut runner = scenario.build();
+    let p1p1 = CounterType::Plus1Plus1;
+    let charge = CounterType::Generic("charge".to_string());
+
+    // Landfall: one +1/+1 counter on Bill.
+    let card_id = runner.state().objects[&forest].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: forest,
+            card_id,
+        })
+        .expect("play the Forest");
+    assert_eq!(runner.waiting_for_kind(), "TriggerTargetSelection");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bill)),
+        })
+        .expect("Bill is a legal landfall target");
+    runner.advance_until_stack_empty();
+    assert_eq!(counter_count(&runner, bill, &p1p1), 1);
+
+    // 31 doublings: 2^31 counters.
+    for _ in 0..31 {
+        add_mana(&mut runner, ManaType::Green, 5);
+        runner.activate(bill, 0).resolve();
+    }
+    assert_eq!(counter_count(&runner, bill, &p1p1), 2_147_483_648);
+    assert_eq!(
+        counter_count(&runner, captain, &p1p1),
+        0,
+        "0 doubled stays 0"
+    );
+
+    // Heartless Act removes three: 2 + 2,147,483,645 is exactly i32::MAX.
+    add_mana(&mut runner, ManaType::Black, 2);
+    runner
+        .cast(heartless_act)
+        .modes(&[1])
+        .target_object(bill)
+        .resolve();
+    assert_eq!(runner.waiting_for_kind(), "RemoveCountersChoice");
+    runner
+        .act(GameAction::ChooseCountersToRemove {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: bill,
+                counter_type: p1p1.clone(),
+                count: 3,
+            }]),
+        })
+        .expect("remove three +1/+1 counters from Bill");
+    runner.advance_until_stack_empty();
+    mark_layers_full(runner.state_mut());
+    flush_layers(runner.state_mut());
+    assert_eq!(counter_count(&runner, bill, &p1p1), 2_147_483_645);
+    assert_eq!(
+        runner.state().objects[&bill].power,
+        Some(i32::MAX),
+        "reach guard: Bill's power is exactly i32::MAX"
+    );
+    assert_eq!(
+        object_crew_power_contribution(runner.state(), bill, CrewAction::Station),
+        i32::MAX,
+        "the i32 reading of Bill's contribution saturates"
+    );
+
+    // CR 702.184c: the Captain's +2 applies to Station, so 2 + 2.
+    station_with(&mut runner, dawnsire, captain);
+    assert_eq!(counter_count(&runner, dawnsire, &charge), 4);
+
+    // CR 702.184a + CR 702.184c: Bill adds i32::MAX + 2, exactly.
+    station_with(&mut runner, dawnsire, bill);
+    assert_eq!(counter_count(&runner, dawnsire, &charge), 4 + 2_147_483_649);
+
+    // CR 721.2b: at 20+ charge counters Dawnsire is an artifact creature.
+    mark_layers_full(runner.state_mut());
+    flush_layers(runner.state_mut());
+    assert!(runner.state().objects[&dawnsire]
         .card_types
         .core_types
         .contains(&CoreType::Creature));

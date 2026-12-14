@@ -3155,7 +3155,9 @@ pub enum KeywordAction {
     Station {
         spacecraft_id: ObjectId,
         paid_creature_id: ObjectId,
-        snapshot_power: i32,
+        /// CR 702.184a + CR 702.184c: the exact contribution, at least 0
+        /// (CR 107.1b); u32 like the charge counters it places.
+        snapshot_power: u32,
     },
 }
 

@@ -23786,7 +23786,7 @@ fn handle_station_activation(
 }
 
 /// CR 702.184a + CR 113.3b: Announce Station. Pays the cost (tap the chosen
-/// creature), snapshots its power per CR 113.7a, and pushes a
+/// creature), snapshots its exact contribution (CR 702.184c), and pushes a
 /// `KeywordAction::Station` stack entry. Charge counters are applied at
 /// stack resolution, after a priority window (CR 113.3b).
 fn handle_station_announcement(
@@ -23844,13 +23844,11 @@ fn handle_station_announcement(
         ));
     }
 
-    // CR 702.184a + CR 113.7a: Snapshot the creature's power BEFORE tapping —
-    // the counter count is determined at cost-payment time and survives the
-    // creature leaving the battlefield before resolution. CR 702.184c:
-    // static abilities may modify the contributed value ("stations
-    // permanents as though its power were N greater"); the helper applies any
-    // such modifier and otherwise reads `power`, the default per the rule.
-    let snapshot_power = super::static_abilities::object_crew_power_contribution(
+    // CR 702.184a + CR 702.184c: the number of charge counters is the tapped
+    // creature's exact contribution (its power, or the characteristic a static
+    // ability names, plus every delta), at least 0. It is read here, before the
+    // creature is tapped, and resolution places exactly this many.
+    let snapshot_power = super::static_abilities::object_crew_power_contribution_exact(
         state,
         creature_id,
         crate::types::statics::CrewAction::Station,

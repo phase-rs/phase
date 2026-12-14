@@ -4859,15 +4859,16 @@ fn resolve_keyword_action(
                 subject: None,
             });
         }
-        // CR 702.184a: Put charge counters equal to the tapped creature's power.
-        // The power reading was snapshot at announcement (CR 113.7a) so this is
-        // safe even if the paid creature has since left the battlefield.
+        // CR 702.184a + CR 702.184c: place exactly the snapshotted contribution
+        // (the tapped creature's power plus any static-ability delta), read at
+        // announcement, so this holds even if the paid creature has since left
+        // the battlefield.
         KeywordAction::Station {
             spacecraft_id,
             paid_creature_id,
             snapshot_power,
         } => {
-            let counters_added = snapshot_power.max(0) as u32;
+            let counters_added = snapshot_power;
             let spacecraft_controller = state
                 .objects
                 .get(&spacecraft_id)
