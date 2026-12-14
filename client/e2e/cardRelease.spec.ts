@@ -667,6 +667,32 @@ test.describe("short landscape with the game log stacked under the board", () =>
   });
 });
 
+test.describe("desktop with the game log docked beside the board", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a carried card passes behind the log, which keeps its own pointer hits", async ({ page }) => {
+    await loadHand(page, 2);
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(panel).toBeVisible();
+    const card = (await shownHand(page))[2];
+    await restingBox(page, card);
+    const from = await pointOn(page, card);
+    const to = (await panel.boundingBox())!;
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x + 4, to.y + to.height / 2, { steps: 12 });
+    await expect(page.locator("[data-card-carried]")).toHaveCount(1);
+    // The card follows the pointer onto the log's edge; the log stays the surface there.
+    await expect.poll(() => page.evaluate(({ x, y }) => {
+      const log = document.querySelector('[role="region"][aria-label="Game log panel"]')!;
+      return log.contains(document.elementFromPoint(x, y));
+    }, { x: to.x + 4, y: to.y + to.height / 2 })).toBe(true);
+    await page.mouse.up();
+  });
+});
+
 test.describe("desktop fan hit areas", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
