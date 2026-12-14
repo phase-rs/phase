@@ -10995,6 +10995,11 @@ fn extracted_supersedes_base(existing: &Keyword, extracted: &Keyword) -> bool {
         Keyword::Bloodthirst(_) | Keyword::StartingIntensity(_) => {
             std::mem::discriminant(existing) == std::mem::discriminant(extracted)
         }
+        // `Unknown` carries the printed line of a declaration the parser cannot type
+        // (an untyped "Gift a [something]"). It shares `KeywordKind::Unknown` with the
+        // ~60 keywords above, so only an identical base copy is replaced; the
+        // `kind()` fallback would delete every unrelated base keyword of that bucket.
+        Keyword::Unknown(_) => existing == extracted,
         // Everything else: an MTGJSON-derived default of the same `kind()` (e.g.
         // `Morph(zero)` for a parsed `Morph({2}{B}{G}{U})`) is this keyword's
         // placeholder and is replaced by the parser-extracted value.
@@ -11013,7 +11018,7 @@ fn extracted_supersedes_base(existing: &Keyword, extracted: &Keyword) -> bool {
 /// Fallback: if the parser found zero occurrences of a keyword, no rule runs for
 /// it, so the single MTGJSON copy is preserved — except Gift, whose MTGJSON bare
 /// name carries no kind (CR 702.174a/b); an unrecovered base Gift is dropped
-/// rather than defaulted.
+/// rather than defaulted (the parser's `Keyword::Unknown` gap marker stands in for it).
 pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>) {
     for extracted_kw in &extracted {
         base.retain(|existing| !extracted_supersedes_base(existing, extracted_kw));
@@ -11023,7 +11028,9 @@ pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>
     // want of a kind. Only the printed line recovers the kind, so a base Gift is never
     // authoritative: a recovered one already superseded it above, and an unrecovered one
     // ("Gift an Octopus", CR 702.174i, no `GiftKind` yet; "Gift a Rhystic Study") leaves no
-    // Gift at all rather than a fabricated card draw.
+    // typed Gift at all rather than a fabricated card draw. The parser leaves a
+    // `Keyword::Unknown` carrying the printed line for such a declaration
+    // (`parse_untyped_gift_declaration`), which keeps it visible as a coverage gap.
     base.retain(|existing| !matches!(existing, Keyword::Gift(_)));
     base.extend(extracted);
 }
@@ -24955,6 +24962,40 @@ mod bloodthirst_synthesis_tests {
             vec![Keyword::Spree, Keyword::StartingIntensity(2)],
             "the previous StartingIntensity parameter must be replaced and the \
              unrelated Unknown-kind base keyword kept"
+        );
+    }
+
+    /// Archival Whorl: "Gift a Rhystic Study" (MTGJSON keyword `Gift`). The parser
+    /// cannot type that line, so it extracts `Keyword::Unknown("Gift a Rhystic Study")`
+    /// as a coverage-gap marker. `Unknown` is the shared `KeywordKind::Unknown`
+    /// bucket, so the merge must replace only the base copy of the SAME marker and
+    /// keep every other base keyword of that bucket, while the bare MTGJSON `Gift`
+    /// is dropped (CR 702.174a/b) rather than defaulted.
+    ///
+    /// Hostile fixture, no printed card pairs a base `Storm` with an untyped gift
+    /// line, so the rule is pinned at the shared authority. Revert-red: with the
+    /// `Keyword::Unknown(_)` arm of `extracted_supersedes_base` removed, the
+    /// `kind()` fallback deletes the unrelated `Storm` base keyword.
+    #[test]
+    fn merge_extracted_keywords_unknown_marker_keeps_unrelated_unknown_kind_base_keywords() {
+        use crate::types::keywords::GiftKind;
+        let gap = Keyword::Unknown("Gift a Rhystic Study".to_string());
+
+        let mut base = vec![Keyword::Gift(GiftKind::Card), Keyword::Storm];
+        merge_extracted_keywords(&mut base, vec![gap.clone()]);
+        assert_eq!(
+            base,
+            vec![Keyword::Storm, gap.clone()],
+            "the unrelated Unknown-kind base keyword is kept, the bare Gift is dropped, \
+             and the marker is present"
+        );
+
+        let mut base = vec![gap.clone(), Keyword::Storm];
+        merge_extracted_keywords(&mut base, vec![gap.clone()]);
+        assert_eq!(
+            base,
+            vec![Keyword::Storm, gap],
+            "an identical base marker is replaced, not duplicated"
         );
     }
 

@@ -7727,6 +7727,12 @@ fn parse_normalized_oracle_ir(
             }
         }
 
+        if let Some(gift) = super::oracle_keyword::parse_untyped_gift_declaration(&line) {
+            emitter.keyword_at(item_line, gift);
+            i += 1;
+            continue;
+        }
+
         // Normalize card self-references for static parsing (replace card name with ~).
         let static_line = normalize_self_refs_for_static(&line, card_name);
         let static_line_lower = static_line.to_lowercase();

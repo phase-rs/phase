@@ -536,7 +536,7 @@ fn starforged_sword_equip_three_attaches_to_a_creature_you_control() {
 
 /// CR 702.174i: the engine has no Octopus gift, so Octomancer offers no gift
 /// and its entry gives nothing — no card draw standing in for the Octopus. The
-/// gift line stays an explicit unimplemented gap.
+/// gift line stays a coverage gap (`Keyword::Unknown`, reported as unsupported).
 #[test]
 fn octomancer_cannot_offer_or_deliver_a_gift() {
     let mut scenario = GameScenario::new();
@@ -591,11 +591,11 @@ fn octomancer_cannot_offer_or_deliver_a_gift() {
         obj.keywords
     );
     assert!(
-        obj.abilities
+        engine::game::coverage::unimplemented_mechanics(obj)
             .iter()
-            .any(|a| a.effect.unimplemented_description().is_some()),
-        "the gift line stays an explicit gap: {:?}",
-        obj.abilities
+            .any(|gap| gap == "Keyword: Gift an Octopus"),
+        "the gift line stays a coverage gap: {:?}",
+        engine::game::coverage::unimplemented_mechanics(obj)
     );
 }
 
@@ -666,12 +666,14 @@ fn has_gap(face: &CardFace) -> bool {
 /// CR 702.174a/b: the gift's effect is defined by the printed [something];
 /// MTGJSON's bare "Gift" carries none. A face gets a gift only from a printed
 /// line the parser types; an untyped line ("Gift an Octopus", CR 702.174i;
-/// "Gift a Rhystic Study") leaves no gift and an explicit gap.
+/// "Gift a Rhystic Study") leaves no gift and a `Keyword::Unknown` coverage gap,
+/// not a spell instruction.
 #[test]
 fn gift_kind_comes_only_from_the_printed_gift_line() {
-    for (name, cost, text, types, subtypes, power) in [
+    for (name, printed, cost, text, types, subtypes, power) in [
         (
             "Octomancer",
+            "Gift an Octopus",
             "{3}{G}{U}",
             OCTOMANCER,
             &["Creature"][..],
@@ -680,6 +682,7 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
         ),
         (
             "Archival Whorl",
+            "Gift a Rhystic Study",
             "{3}{U}{U}",
             ARCHIVAL_WHORL,
             &["Sorcery"][..],
@@ -698,7 +701,16 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
             ability_deliveries(&face).is_empty(),
             "{name}: no gift wrapper"
         );
-        assert!(has_gap(&face), "{name}: the gift line stays a gap");
+        assert!(
+            engine::game::coverage::card_face_gaps(&face).contains(&format!("Keyword:{printed}")),
+            "{name}: the gift line stays a coverage gap: {:?}",
+            engine::game::coverage::card_face_gaps(&face)
+        );
+        assert!(
+            !has_gap(&face) && !engine::game::coverage::card_face_has_unimplemented_parts(&face),
+            "{name}: the gap is the keyword, not a spell instruction: {:?}",
+            face.abilities
+        );
     }
 
     // The printed line the parser types keeps its gift, including a `Card`
@@ -756,4 +768,87 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
     );
     assert_eq!(gift_kinds(&perch), vec![GiftKind::ExtraTurn]);
     assert_eq!(ability_deliveries(&perch), vec![GiftKind::ExtraTurn]);
+}
+
+/// Archival Whorl {3}{U}{U}, Sorcery:
+/// "Gift a Rhystic Study
+/// Shuffle your hand and graveyard into your library, then draw seven cards. If
+/// the gift wasn't promised, each other player also shuffles their hand and
+/// graveyard into their library, then draws seven cards."
+///
+/// The engine has no Rhystic Study gift, so the cast offers none (the gift line
+/// stays a coverage gap), and the spell's own instructions still resolve in order
+/// (CR 608.2c). With no gift to promise the gift wasn't promised, so the other
+/// player's hand-to-library move and seven-card draw resolve too: the same
+/// outcome as the caster declining the gift. Only hand and library counts are
+/// asserted for the other player: the shuffles make the drawn cards random, and
+/// how "each other player" scopes the graveyard move and the shuffle is a
+/// separate, pre-existing parser limitation.
+#[test]
+fn archival_whorl_resolves_both_players_draw_seven_without_offering_its_gift() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let whorl = scenario
+        .add_spell_to_hand(P0, "Archival Whorl", false)
+        .from_oracle_text_with_keywords(&["Gift"], ARCHIVAL_WHORL)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue, ManaCostShard::Blue],
+            generic: 3,
+        })
+        .id();
+    scenario.add_card_to_hand(P0, "Old Hand 0");
+    scenario.add_card_to_hand(P1, "Old Hand 1a");
+    scenario.add_card_to_hand(P1, "Old Hand 1b");
+    scenario.with_graveyard(P0, &["Old Graveyard 0"]);
+    scenario.with_library_top(
+        P0,
+        &["A0", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9"],
+    );
+    scenario.with_library_top(
+        P1,
+        &["B0", "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9"],
+    );
+    scenario.with_mana_pool(
+        P0,
+        pool(&[
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Blue,
+            ManaType::Blue,
+        ]),
+    );
+    let mut runner = scenario.build();
+
+    let log = cast(&mut runner, whorl, None, &[]);
+    assert!(
+        log.gift_offers.is_empty() && log.gift_recipient_candidates.is_empty(),
+        "no gift is offered or asked for: {:?} {:?}",
+        log.gift_offers,
+        log.gift_recipient_candidates
+    );
+    all_pass(&mut runner);
+
+    assert_settled(&runner);
+    let state = runner.state();
+    // P0: the hand and graveyard were shuffled into the 10-card library (12
+    // cards), then seven were drawn.
+    assert_eq!(state.players[0].hand.len(), 7, "P0 drew seven cards");
+    assert_eq!(state.players[0].library.len(), 5);
+    assert_eq!(
+        state.players[0].graveyard.iter().collect::<Vec<_>>(),
+        vec![&whorl],
+        "P0's old graveyard went into the library; only the resolved Whorl is left"
+    );
+    // P1: the hand went into the 10-card library (12 cards), then seven were drawn.
+    assert_eq!(state.players[1].hand.len(), 7, "P1 drew seven cards");
+    assert_eq!(state.players[1].library.len(), 5);
+
+    // The gift line the engine cannot play stays visible to coverage.
+    assert!(
+        engine::game::coverage::unimplemented_mechanics(&runner.state().objects[&whorl])
+            .iter()
+            .any(|gap| gap == "Keyword: Gift a Rhystic Study"),
+        "the gift line stays a coverage gap"
+    );
 }

@@ -2191,8 +2191,11 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     // exactly as it does today. CR 702.174i's Octopus is the live case
     // (Octomancer, #5975) and has no `GiftKind` yet; folding it into the block
     // below would change its parse in a card this change has no business
-    // touching. Left untyped, the keyword merge drops MTGJSON's bare Gift
-    // rather than default it to `Card` (`merge_extracted_keywords`).
+    // touching. Left untyped here, the line is picked up by
+    // `parse_untyped_gift_declaration` (called from the oracle line loop before
+    // the spell/permanent catch-alls) as a `Keyword::Unknown` gap marker, and the
+    // keyword merge drops MTGJSON's bare Gift rather than default it to `Card`
+    // (`merge_extracted_keywords`).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift an ").parse(text) {
         use crate::types::keywords::GiftKind;
         if let Ok((remainder, _)) = terminated(
@@ -2785,6 +2788,25 @@ pub(crate) fn parse_router_keyword_fragment(lower: &str) -> Option<Keyword> {
     let (keyword, unconsumed) = parse_keyword_line_core(lower)?;
     let (modifiers, _had_terminal_punctuation) = parse_permitted_keyword_tail(unconsumed)?;
     apply_keyword_line_modifiers(keyword, &modifiers)
+}
+
+/// CR 702.174a: a printed "Gift a/an [something]" line whose [something] the router
+/// cannot type (`GiftKind` has no "Octopus", CR 702.174i, or "Rhystic Study").
+/// Returns `Keyword::Unknown` carrying the printed line, so the declaration stays a
+/// coverage gap without becoming a spell instruction.
+pub(crate) fn parse_untyped_gift_declaration(line: &str) -> Option<Keyword> {
+    let printed = strip_reminder_text(line.trim()).trim().to_string();
+    let lower = printed.to_lowercase();
+    preceded(
+        tag::<_, _, OracleError<'_>>("gift "),
+        alt((tag("an "), tag("a "))),
+    )
+    .parse(lower.as_str())
+    .ok()?;
+    if parse_router_keyword_line(line).is_some() {
+        return None;
+    }
+    Some(Keyword::Unknown(printed))
 }
 
 /// A candidate prefix matches only at a WORD BOUNDARY: the prefix must be followed
@@ -4925,6 +4947,42 @@ mod tests {
     #[test]
     fn parse_granted_keyword_fragment_gift_an_octopus_is_unchanged() {
         assert_eq!(parse_granted_keyword_fragment("gift an octopus"), None);
+    }
+
+    /// CR 702.174a: a printed "Gift a/an [something]" line the router cannot type
+    /// becomes a `Keyword::Unknown` carrying the printed line (reminder text
+    /// stripped): Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
+    /// Octopus (...)". A line the router types keeps its typed route, and a
+    /// non-gift line is never captured.
+    #[test]
+    fn parse_untyped_gift_declaration_captures_only_untyped_gift_lines() {
+        assert_eq!(
+            parse_untyped_gift_declaration("Gift a Rhystic Study"),
+            Some(Keyword::Unknown("Gift a Rhystic Study".to_string()))
+        );
+        assert_eq!(
+            parse_untyped_gift_declaration(
+                "Gift an Octopus (You may promise an opponent a gift as you cast this \
+                 spell. If you do, when it enters, they create an 8/8 blue Octopus \
+                 creature token.)"
+            ),
+            Some(Keyword::Unknown("Gift an Octopus".to_string()))
+        );
+        for typed in [
+            "Gift a card (You may promise an opponent a gift as you cast this spell. If you do, they draw a card before its other effects.)",
+            "Gift a Treasure",
+            "Gift a tapped Fish",
+            "Gift an extra turn",
+        ] {
+            assert_eq!(
+                parse_untyped_gift_declaration(typed),
+                None,
+                "{typed}: the router types it, so it keeps its typed route"
+            );
+        }
+        for other in ["Gifted Aetherborn", "Draw a card."] {
+            assert_eq!(parse_untyped_gift_declaration(other), None, "{other}");
+        }
     }
 
     #[test]
