@@ -82,7 +82,7 @@ describe("MobileHeldHandCard", () => {
     for (const next of [null, { ...gesture, phase: "preview" as const }]) {
       const { rerender, unmount } = render(<MobileHeldHandCard gesture={gesture} object={object} />);
       rerender(<MobileHeldHandCard gesture={next} object={object} />);
-      // A claim left behind suppresses the next card's inspection and keeps the board lifted.
+      // A claim left behind suppresses the next card's inspection.
       expect(claims()).toBe(0);
       unmount();
     }

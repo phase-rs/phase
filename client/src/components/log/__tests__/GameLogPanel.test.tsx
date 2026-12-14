@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngineSnapshot, GameLogEntry } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
+import { GAME_Z } from "../../../constants/ui.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import {
   buildGameState,
@@ -90,7 +91,8 @@ describe("GameLogPanel", () => {
 
     const drawer = screen.getByRole("heading", { name: "Game Log" }).closest("aside");
     expect(drawer).not.toBeNull();
-    expect(drawer).toHaveClass("relative", "z-40");
+    expect(drawer).toHaveClass("relative");
+    expect(drawer!.style.zIndex).toBe(String(GAME_Z.gameLog));
   });
 
   it("follows appended entries only when the reader is at the bottom", () => {
