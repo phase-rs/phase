@@ -504,6 +504,7 @@ mod wakka_devoted_guardian_end_step;
 mod wall_of_vapor_blocked_attacker_prevention;
 mod wand_of_denial_optional_life_move;
 mod wand_of_orcus_compound_subject_6965;
+mod warbriar_blessing_enchanted_fight;
 mod ward_discard_cost_shapes;
 mod ward_of_bones_relative_count_cast_prohibition;
 mod ward_of_bones_relative_count_land_prohibition;

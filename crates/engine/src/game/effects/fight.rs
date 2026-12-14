@@ -22,15 +22,18 @@ fn resolve_fight_subject(
         _ => return Ok(ability.source_id),
     };
     if refers_to_attached(subject) {
+        // CR 303.4b + CR 301.5f + CR 701.14a: "enchanted/equipped creature fights"
+        // names the creature the source is attached to. CR 608.2h: a source that
+        // left the battlefield is answered by its last known information, so the
+        // creature it was last attached to fights; CR 400.7 + CR 701.14b: a host
+        // that has itself left the battlefield since is gone and nothing fights.
+        // Single authority: `targeting::source_attachment_host` (live hosts only).
         // CR 303.4 + CR 701.14a: "Enchanted creature fights" requires an Object
         // host (a creature). If the source is attached to a player (CR 303.4 +
         // CR 702.5d, Curse cycle), there's no creature subject — surface the
         // same MissingParam error as the unattached case.
-        state
-            .objects
-            .get(&ability.source_id)
-            .and_then(|obj| obj.attached_to)
-            .and_then(|t| t.as_object())
+        crate::game::targeting::source_attachment_host(state, ability)
+            .map(|host| host.object_id)
             .ok_or_else(|| {
                 EffectError::MissingParam("Fight subject: source not attached to anything".into())
             })
