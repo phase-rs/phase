@@ -192,6 +192,8 @@ async function longNameRoll(page: Page) {
     return {
       long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
       inside: [heading, hint, caption, ...dice, ...names].map(inside),
+      // The room left above the heading and below the hint.
+      margin: Math.min(heading.getBoundingClientRect().top, window.innerHeight - hint.getBoundingClientRect().bottom),
       // Dice of one row share their middle to within the winner's scale-up.
       rows: new Set(dice.map((die) => {
         const { top, bottom } = die.getBoundingClientRect();
@@ -371,6 +373,7 @@ for (const { width, height } of PHONES) {
       const snapshot = await longNameRoll(page);
       expect(snapshot.long).toEqual(Array(seats - 1).fill("ellipsis"));
       expect(snapshot.inside.every(Boolean)).toBe(true);
+      expect(snapshot.margin).toBeGreaterThanOrEqual(8);
       // Two names to a row, where the row wraps.
       expect(snapshot.rows).toBeLessThanOrEqual(2);
       // With this seed an opponent wins the two-seat roll, so the caption carries the long name too.
