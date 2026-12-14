@@ -567,12 +567,15 @@ for (const height of [375, 498]) {
 // The attack picker draws its restore tab inside the board column, which the open log cuts to half
 // the screen and which clips what hangs below it.
 // On the shorter screen the column cannot hold the tab under the Game Menu button: it stands beside it.
-for (const { height, rootFont } of [{ height: 200, rootFont: 16 }, { height: 160, rootFont: 20 }]) {
-  test.describe(`coarse 812x${height} attack picker moved aside with the game log open`, () => {
+for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, { height: 160, rootFont: 20, top: 0 },
+  { height: 240, rootFont: 20, top: 32 }]) {
+  test.describe(`coarse 812x${height} attack picker moved aside with the game log open, top inset ${top}`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
-    test("the game menu and the restore tab both take a touch", async ({ page }) => {
+    test("the game menu and the restore tab both take a touch", async ({ page, context }) => {
       await load(page, attack);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top } });
       await page.getByLabel(PEEK).tap();
       await page.getByRole("button", { name: "Game menu", exact: true }).tap();
       await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
@@ -639,11 +642,17 @@ const abradeModes = (() => {
   } satisfies Scene;
 })();
 
-test.describe("coarse 812x375 modal spell beside the open tab", () => {
+// The second run has a larger browser default font, which moves every `rem` breakpoint but not the
+// width at which the tab turns into the narrow screen's square.
+for (const font of [16, 24]) test.describe(`coarse 812x375 modal spell beside the open tab, ${font}px default font`, () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
-  test("a mode's right edge takes its own touch, and the tab keeps 44px", async ({ page }) => {
+  test("a mode's right edge takes its own touch, and the tab keeps 44px", async ({ page, context }) => {
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Page.enable");
+    await cdp.send("Page.setFontSizes", { fontSizes: { standard: font } });
     const panics = await load(page, abradeModes);
+    expect(await page.evaluate(() => matchMedia("(min-width: 40rem)").matches), "the default font moved `sm`").toBe(font === 16);
     const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
     const tab = await probe(page, PEEK);
     const row = (await mode.boundingBox())!;

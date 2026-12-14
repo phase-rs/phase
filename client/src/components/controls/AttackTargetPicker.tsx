@@ -798,9 +798,10 @@ export function AttackTargetPicker({
           <PeekTab onClick={() => setPeeked(true)} placement="tight" />
         </div>
       </motion.div>
-      {/* The column's box as a size container, so the tab can tell how tall the column is. */}
+      {/* The column's box as a size container, so the tab can tell how tall the column is below the
+          top safe-area inset (the padding keeps the inset out of the queried height). */}
       {peeked && (
-        <div className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.floatingOverlay} [container-type:size]`}>
+        <div className={`pointer-events-none fixed inset-0 ${GAME_Z_LAYER.floatingOverlay} pt-[env(safe-area-inset-top,0px)] [container-type:size]`}>
           <RestoreTab onClick={() => setPeeked(false)} />
         </div>
       )}
@@ -840,7 +841,7 @@ function RestoreTab({ onClick }: { onClick: () => void }) {
         boxShadow: { duration: 2.4, repeat: Infinity, ease: "easeInOut" },
       }}
       data-peek-tab=""
-      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl [pointer-events:var(--tap-through-events,auto)] ${PEEK_RESTORE_TAB} ${PEEK_RESTORE_BESIDE_MENU} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
+      className={`fixed right-3 top-1/2 ${GAME_Z_LAYER.floatingOverlay} flex h-24 w-9 -translate-y-1/2 items-center justify-center rounded-2xl pointer-events-auto ${PEEK_RESTORE_TAB} ${PEEK_RESTORE_BESIDE_MENU} border border-cyan-400/40 bg-[#0b1020]/96 text-cyan-200 backdrop-blur-md transition-colors hover:bg-cyan-500/20 hover:text-white`}
     >
       <svg
         xmlns="http://www.w3.org/2000/svg"

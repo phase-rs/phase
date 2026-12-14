@@ -106,11 +106,11 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
-/** What a `DialogShell` body adds on its right while the open tab is beside it, on a touch screen
- * 640px or more wide, so a row there ends before the tab's touch area: the tab reaches up to 36px
- * into a card that fills the overlay (28px otherwise, and from `lg`), and the bodies already pad
- * 12px (20px from `lg`). */
-export const PEEK_BODY_CLEARANCE = "sm:pointer-coarse:pr-6 lg:pointer-coarse:pr-2";
+/** What a `DialogShell` body adds on its right while the open tab is beside it (not the narrow
+ * screen's square tab above it), on a touch screen, so a row there ends before the tab's touch area:
+ * the tab reaches up to 36px into a card that fills the overlay (28px otherwise, and from `lg`), and
+ * the bodies already pad 12px (20px from `lg`). */
+export const PEEK_BODY_CLEARANCE = "pointer-coarse:pr-6 lg:pointer-coarse:pr-2";
 
 /** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
  * 36x96. At 499px of height or less (a phone on its side, `useIsCompactHeight`'s

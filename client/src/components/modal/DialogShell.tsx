@@ -251,7 +251,7 @@ export function DialogShell({
               onHandlePointerDown={startHeaderDrag}
             />
             {onClose ? <CloseButton onClose={onClose} /> : null}
-            <div className={peek ? `${BODY_CLASS} ${PEEK_BODY_CLEARANCE}` : BODY_CLASS}>{children}</div>
+            <div className={peek && !isNarrow ? `${BODY_CLASS} ${PEEK_BODY_CLEARANCE}` : BODY_CLASS}>{children}</div>
             {footer ? (
               <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
                 {footer}
