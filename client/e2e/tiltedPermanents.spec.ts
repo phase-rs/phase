@@ -1793,6 +1793,29 @@ test("1920x1080: a running lunge and its chevrons leave the other cards unread",
   expect(reads.slice(0, 3), `${reads.length} reads of other cards from 160 ms to 960 ms`).toEqual([]);
 });
 
+// An opponent's chevrons point down, over the corner their power and toughness sit in: the numbers are painted on top.
+for (const [width, height] of [[1920, 1080], [390, 844]] as const) {
+  test(`${width}x${height}: an attacker's power and toughness are painted over its chevrons`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await loadBoard(page, { seats: 2, layout: "focused", display: "art_crop", tapRotation: "mtga", creatures: 6, tapped: "none", motion: true, attackingSeat: 1 });
+    const area = page.getByTestId("player-area-1");
+    await expect(area.locator("[data-attack-arrow]")).toHaveCount(3);
+    await page.waitForTimeout(2000);
+    // The chevrons take no pointer, so a hit test would pass over them wherever they were painted.
+    await page.addStyleTag({ content: "[data-attack-arrow], [data-attack-arrow] * { pointer-events: auto !important; }" });
+    const seen = await area.evaluate((seat) => Array.from(seat.querySelectorAll("[data-attack-arrow]"), (arrow) => {
+      const badge = arrow.closest("[data-permanent-card]")!.querySelector<HTMLElement>('[class*="-right-[3px]"]')!;
+      const a = arrow.getBoundingClientRect();
+      const b = badge.getBoundingClientRect();
+      const left = Math.max(a.left, b.left), right = Math.min(a.right, b.right);
+      const top = Math.max(a.top, b.top), bottom = Math.min(a.bottom, b.bottom);
+      const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+      return { overlaps: right - left >= 2 && bottom - top >= 2, badgeOnTop: badge.contains(hit) };
+    }));
+    expect(seen, "each chevron meets its card's numbers, which are on top").toEqual(Array.from({ length: 3 }, () => ({ overlaps: true, badgeOnTop: true })));
+  });
+}
+
 // The room shrinks while the lunge is winding up: the same run goes on, and the rest of it fits the new room.
 test("1920x1080: a card appearing in front mid wind-up holds the running lunge, which stays inside their own seat", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
