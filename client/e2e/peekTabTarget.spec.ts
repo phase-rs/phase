@@ -199,10 +199,14 @@ async function load(page: Page, scene: Scene): Promise<string[]> {
       },
     }));
   });
+  // The import dialog does not scroll: under 300px its Load button is off the screen.
+  const size = page.viewportSize()!;
+  if (size.height < 300) await page.setViewportSize({ width: size.width, height: 600 });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(scene.save);
   await page.getByRole("button", { name: "Load", exact: true }).click();
+  if (size.height < 300) await page.setViewportSize(size);
   await scene.open(page);
   // Let the entrance settle so the box measured is the resting one.
   await page.waitForTimeout(400);
