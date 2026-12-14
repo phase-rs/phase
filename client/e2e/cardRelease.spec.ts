@@ -54,7 +54,7 @@ function handObject(id: number, owner: number, key: string) {
   };
 }
 
-function handState(seats: number, localHand: readonly string[]) {
+function handState(seats: number, localHand: readonly string[], opponentGraveyard = false) {
   const objects: Record<number, ReturnType<typeof handObject>> = {};
   const hands: number[][] = [];
   let next = 1;
@@ -65,18 +65,23 @@ function handState(seats: number, localHand: readonly string[]) {
       hands[seat].push(next++);
     }
   }
+  const graveyards: number[][] = hands.map(() => []);
+  if (opponentGraveyard) {
+    objects[next] = { ...handObject(next, 1, "forest"), zone: "Graveyard" };
+    graveyards[1].push(next++);
+  }
   const ffa = seats > 2;
   return {
     ...native, rng_seed: 1, turn_number: 3, active_player: 0, phase: "PreCombatMain",
     format_config: { ...(native.format_config as object), format: ffa ? "FreeForAll" : "Standard", starting_life: ffa ? 40 : 20,
       min_players: 2, max_players: Math.max(seats, 2), team_based: false },
-    players: Array.from({ length: seats }, (_, id) => ({ ...playerDefaults, id, life: ffa ? 40 : 20, library: [], hand: hands[id], graveyard: [] })),
+    players: Array.from({ length: seats }, (_, id) => ({ ...playerDefaults, id, life: ffa ? 40 : 20, library: [], hand: hands[id], graveyard: graveyards[id] })),
     seat_order: Array.from({ length: seats }, (_, id) => id), objects, battlefield: [], stack: [], exile: [], command_zone: [],
     next_object_id: next, priority_player: 0, waiting_for: { type: "Priority", data: { player: 0 } },
   };
 }
 
-async function loadHand(page: Page, seats: number, localHand = HAND) {
+async function loadHand(page: Page, seats: number, localHand = HAND, opponentGraveyard = false) {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
@@ -93,7 +98,7 @@ async function loadHand(page: Page, seats: number, localHand = HAND) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand)));
+  await page.getByRole("textbox").fill(JSON.stringify(handState(seats, localHand, opponentGraveyard)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.getByTestId("player-area-0")).toBeVisible();
   // Sandbox tooltips can sit over the hand; they appear one after another.
@@ -696,15 +701,19 @@ test.describe("desktop with a pile widget moved over the docked log", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test("the log keeps its pointer hits from a board widget during a carry", async ({ page }) => {
-    await loadHand(page, 2);
+    await loadHand(page, 2, HAND, true);
     const panel = page.getByRole("region", { name: "Game log panel", exact: true });
     await expect(panel).toBeVisible();
     const log = (await panel.boundingBox())!;
     // A player can drag the pile widgets past the board's edge; nothing bounds their offset to it.
     const piles = page.locator('[data-flex-zone="opponentPiles"]');
-    const at = (await piles.boundingBox())!;
-    await piles.evaluate((el, dx) => { (el as HTMLElement).style.translate = `${dx}px 0`; }, log.x + 8 - at.x);
-    const probe = { x: log.x + 30, y: at.y + at.height / 2 };
+    // The graveyard pile is the widget's last button: an empty pile draws nothing.
+    const pile = piles.getByRole("button").last();
+    const at = (await pile.boundingBox())!;
+    await piles.evaluate((el, dx) => { (el as HTMLElement).style.translate = `${dx}px 0`; }, log.x + 16 - at.x);
+    const moved = (await pile.boundingBox())!;
+    const probe = { x: moved.x + moved.width / 2, y: moved.y + moved.height / 2 };
+    expect(probe.x).toBeGreaterThan(log.x);
     const logOwnsProbe = () => page.evaluate(({ x, y }) =>
       document.querySelector('[role="region"][aria-label="Game log panel"]')!.contains(document.elementFromPoint(x, y)), probe);
     expect(await logOwnsProbe()).toBe(true);
