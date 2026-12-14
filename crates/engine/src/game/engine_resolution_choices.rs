@@ -1991,6 +1991,7 @@ pub(crate) fn grant_search_found_permission_after_delivery(
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: crate::types::ability::TargetFilter::ParentTarget,
             grantee: crate::types::ability::PermissionGrantee::ParentTargetController,
@@ -9243,7 +9244,29 @@ pub(super) fn handle_resolution_choice(
                     // staged batch and on the member loop alike.
                     let enter_attached_to =
                         effects::change_zone::take_paused_pick_attach_host(state, source_id);
-                    let chosen_ids: Vec<_> = chosen.to_vec();
+                    // CR 608.2c + CR 603.2c: "you may exile this spell and four
+                    // cards named …" is ONE simultaneous action (CR 608.2f). The
+                    // counted pick owns the instruction; its committed
+                    // source-exile continuation joins this replacement-aware
+                    // batch so both halves settle as one logical zone-change
+                    // event (one batched trigger occurrence, not two), and the
+                    // consumed continuation is skipped on resume.
+                    let mut chosen_ids: Vec<_> = chosen.to_vec();
+                    let absorbed_source = state.active_ability_continuation().and_then(|pending| {
+                        effects::change_zone::absorbed_self_move_member(&pending.chain)
+                    });
+                    if let Some(source) = absorbed_source {
+                        if !chosen_ids.contains(&source) {
+                            chosen_ids.push(source);
+                        }
+                        // The source-exile instruction is consumed into this
+                        // batch; resume the chain at the instruction after it.
+                        if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                            if let Some(next) = frame.pending.chain.sub_ability.clone() {
+                                frame.pending.chain = next;
+                            }
+                        }
+                    }
                     if dest_zone == Zone::Battlefield {
                         let selected = chosen_ids
                             .iter()
@@ -16014,6 +16037,7 @@ mod tests {
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     invalidation: None,
+                    play_window: None,
                 },
                 target: TargetFilter::ParentTarget,
                 grantee: PermissionGrantee::AbilityController,

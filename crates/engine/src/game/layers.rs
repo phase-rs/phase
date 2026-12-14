@@ -344,7 +344,7 @@ pub(crate) fn core_type_subtype_set(core_type: CoreType) -> Option<SubtypeSet> {
 
 /// CR 205.3: The subtype set a subtype belongs to. The fixed noncreature lists
 /// are authoritative; every other subtype is a creature type (CR 205.3m).
-fn subtype_set_of(subtype: &str) -> SubtypeSet {
+pub(super) fn subtype_set_of(subtype: &str) -> SubtypeSet {
     noncreature_subtype_set(subtype).unwrap_or(SubtypeSet::Creature)
 }
 
@@ -356,14 +356,18 @@ pub(super) fn can_have_creature_subtypes(card_types: &CardType) -> bool {
         .any(|core_type| core_type_subtype_set(*core_type) == Some(SubtypeSet::Creature))
 }
 
-/// CR 702.73a: The self-defining static behind Changeling or an equivalent CDA.
+/// CR 702.73a + CR 604.3: The self-defining static behind Changeling or an equivalent CDA.
+pub(super) fn defines_all_creature_types(def: &StaticDefinition) -> bool {
+    def.characteristic_defining
+        && matches!(def.affected, Some(TargetFilter::SelfRef))
+        && def
+            .modifications
+            .contains(&ContinuousModification::AddAllCreatureTypes)
+}
+
 pub(super) fn has_creature_subtype_cda(obj: &GameObject) -> bool {
     obj.static_definitions.iter_all().any(|def| {
-        def.characteristic_defining
-            && matches!(def.affected, Some(TargetFilter::SelfRef))
-            && def
-                .modifications
-                .contains(&ContinuousModification::AddAllCreatureTypes)
+        defines_all_creature_types(def)
             && super::functioning_abilities::static_functions_in_zone(obj, def)
     })
 }
@@ -1595,6 +1599,10 @@ pub(crate) struct ConditionContext {
     /// deliberately differs from the live pass, whose `IsPresent` reads the
     /// source's current controller through `FilterContext::from_source`.
     pub ability_holder: Option<PlayerId>,
+    /// CR 400.7: the incarnation of `source_id` an effect latched when it was
+    /// created (a turn-window play grant's granting source). Forwarded to
+    /// `QuantityContext.source_incarnation`. `None` everywhere else.
+    pub source_incarnation: Option<u64>,
 }
 
 impl ConditionContext {
@@ -1603,6 +1611,7 @@ impl ConditionContext {
         recipient: None,
         declared_attack: None,
         ability_holder: None,
+        source_incarnation: None,
     };
 
     /// CR 611.3a recipient anchor only.
@@ -1611,6 +1620,7 @@ impl ConditionContext {
             recipient: Some(id),
             declared_attack: None,
             ability_holder: None,
+            source_incarnation: None,
         }
     }
 
@@ -1620,12 +1630,19 @@ impl ConditionContext {
             recipient: None,
             declared_attack: None,
             ability_holder: Some(player),
+            source_incarnation: None,
         }
     }
 
     /// Add the declaration-time attack target (CR 508.1a-c).
     pub(crate) const fn with_declared_attack(mut self, target: Option<AttackTarget>) -> Self {
         self.declared_attack = target;
+        self
+    }
+
+    /// CR 400.7: add the source incarnation an effect latched at creation.
+    pub(crate) const fn with_source_incarnation(mut self, incarnation: Option<u64>) -> Self {
+        self.source_incarnation = incarnation;
         self
     }
 
@@ -2924,6 +2941,7 @@ fn evaluate_condition_inner(
                     controller,
                     QuantityContext {
                         recipient: context.recipient,
+                        source_incarnation: context.source_incarnation,
                         ..QuantityContext::new(source_id)
                     },
                 )
@@ -2938,6 +2956,7 @@ fn evaluate_condition_inner(
                 controller,
                 QuantityContext {
                     recipient: context.recipient,
+                    source_incarnation: context.source_incarnation,
                     ..QuantityContext::new(source_id)
                 },
             );
@@ -5114,6 +5133,7 @@ fn quantity_ref_reads_zone(qty: &QuantityRef, zone: Zone) -> bool {
         | QuantityRef::TrackedSetSize
         | QuantityRef::FilteredTrackedSetSize { .. }
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -5524,6 +5544,7 @@ fn quantity_ref_reads_life(qty: &QuantityRef) -> bool {
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::PartySize { .. }
@@ -14079,6 +14100,7 @@ fn apply_continuous_effect_filtered(
     // `base_trigger_definitions`. Reads here (immutable) before we take the
     // per-object mutable borrow inside the loop. Cloning out the trigger keeps
     // the dispatch arm's mutation site free of nested borrows.
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_trigger = if let ContinuousModification::RetainPrintedTriggerFromSource {
         source_trigger_index,
     } = &effect.modification
@@ -14101,6 +14123,7 @@ fn apply_continuous_effect_filtered(
     // CR 707.9a: Pre-read the printed activated ability to retain from the
     // source object's `base_abilities`. Cloned before the per-object mutable
     // borrow inside the loop (mirrors the trigger retain pre-read above).
+    // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
     let retained_printed_ability = if let ContinuousModification::RetainPrintedAbilityFromSource {
         source_ability_index,
     } = &effect.modification
@@ -14808,6 +14831,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed trigger back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same trigger structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource { .. } => {
                 if let Some((trigger, source_base_set, source_printed_index)) =
                     retained_printed_trigger.clone()
@@ -14828,6 +14852,7 @@ fn apply_continuous_effect_filtered(
             // copied values, push the source's printed ability back so the
             // copy retains "this ability". Idempotent — duplicate retain calls
             // (same ability structurally) collapse into one.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource { .. } => {
                 if let Some(ability) = retained_printed_ability.clone() {
                     if !obj.abilities.iter().any(|a| a == &ability) {
@@ -14921,10 +14946,30 @@ pub(crate) fn apply_type_or_color_modification(
     all_creature_types: &[String],
     characteristic_defining: bool,
 ) -> TypeColorModification {
+    apply_type_or_color_values(
+        &mut obj.card_types,
+        &mut obj.color,
+        modification,
+        chosen_subtype,
+        chosen_color,
+        all_creature_types,
+        characteristic_defining,
+    )
+}
+
+pub(super) fn apply_type_or_color_values(
+    card_types: &mut CardType,
+    card_colors: &mut Vec<crate::types::mana::ManaColor>,
+    modification: &ContinuousModification,
+    chosen_subtype: Option<&str>,
+    chosen_color: Option<crate::types::mana::ManaColor>,
+    all_creature_types: &[String],
+    characteristic_defining: bool,
+) -> TypeColorModification {
     match modification {
         ContinuousModification::AddType { core_type } => {
-            if !obj.card_types.core_types.contains(core_type) {
-                obj.card_types.core_types.push(*core_type);
+            if !card_types.core_types.contains(core_type) {
+                card_types.core_types.push(*core_type);
             }
         }
         // CR 205.1a: removing a card type also removes its correlated subtypes
@@ -14932,28 +14977,28 @@ pub(crate) fn apply_type_or_color_modification(
         // object that stops being a creature has no creature types while it
         // isn't one. A later `AddType` never resurrects them (CR 613.7).
         ContinuousModification::RemoveType { core_type } => {
-            remove_core_type(&mut obj.card_types, *core_type);
+            remove_core_type(card_types, *core_type);
         }
         ContinuousModification::SetColor { colors } => {
-            obj.color = colors.clone();
+            *card_colors = colors.clone();
         }
         ContinuousModification::AddColor { color } => {
-            if !obj.color.contains(color) {
-                obj.color.push(*color);
+            if !card_colors.contains(color) {
+                card_colors.push(*color);
             }
         }
         ContinuousModification::AddSubtype { subtype } => {
-            if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                obj.card_types.subtypes.push(subtype.clone());
+            if !card_types.subtypes.iter().any(|s| s == subtype) {
+                card_types.subtypes.push(subtype.clone());
             }
         }
         ContinuousModification::RemoveSubtype { subtype } => {
-            obj.card_types.subtypes.retain(|s| s != subtype);
+            card_types.subtypes.retain(|s| s != subtype);
         }
         // CR 205.1a + CR 613.1d: Replace the entire core card-type set.
         ContinuousModification::SetCardTypes { core_types } => {
-            obj.card_types.core_types = core_types.clone();
-            obj.card_types
+            card_types.core_types = core_types.clone();
+            card_types
                 .subtypes
                 .retain(|subtype| subtype_matches_core_types(subtype, core_types));
         }
@@ -14962,19 +15007,19 @@ pub(crate) fn apply_type_or_color_modification(
         // against the runtime-populated `state.all_creature_types` — the
         // same source `AddAllCreatureTypes` uses below.
         ContinuousModification::RemoveAllSubtypes { set } => {
-            remove_subtype_set(&mut obj.card_types.subtypes, *set, all_creature_types);
+            remove_subtype_set(&mut card_types.subtypes, *set, all_creature_types);
         }
         // CR 205.4 + CR 707.9d: "in addition to its other types" — append
         // the supertype if absent. Idempotent.
         ContinuousModification::AddSupertype { supertype } => {
-            if !obj.card_types.supertypes.contains(supertype) {
-                obj.card_types.supertypes.push(*supertype);
+            if !card_types.supertypes.contains(supertype) {
+                card_types.supertypes.push(*supertype);
             }
         }
         // CR 205.4 + CR 707.9b: "isn't legendary" / "isn't basic" copy
         // exception. Strip the supertype from the layered view.
         ContinuousModification::RemoveSupertype { supertype } => {
-            obj.card_types.supertypes.retain(|s| s != supertype);
+            card_types.supertypes.retain(|s| s != supertype);
         }
         // CR 205.3d: An object can't gain a subtype that doesn't correspond to
         // one of its types. Only add creature types if the object currently has
@@ -14987,10 +15032,10 @@ pub(crate) fn apply_type_or_color_modification(
         // defines the characteristic in all zones. The guard only applies to
         // non-CDA grants (e.g., Volatile Claws, Mutavault animation).
         ContinuousModification::AddAllCreatureTypes => {
-            if characteristic_defining || can_have_creature_subtypes(&obj.card_types) {
+            if characteristic_defining || can_have_creature_subtypes(card_types) {
                 for subtype in all_creature_types {
-                    if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                        obj.card_types.subtypes.push(subtype.clone());
+                    if !card_types.subtypes.iter().any(|s| s == subtype) {
+                        card_types.subtypes.push(subtype.clone());
                     }
                 }
             }
@@ -14999,8 +15044,8 @@ pub(crate) fn apply_type_or_color_modification(
         ContinuousModification::AddAllBasicLandTypes => {
             for land_type in BasicLandType::all() {
                 let subtype = land_type.as_subtype_str().to_string();
-                if !obj.card_types.subtypes.iter().any(|s| s == &subtype) {
-                    obj.card_types.subtypes.push(subtype);
+                if !card_types.subtypes.iter().any(|s| s == &subtype) {
+                    card_types.subtypes.push(subtype);
                 }
             }
         }
@@ -15011,15 +15056,15 @@ pub(crate) fn apply_type_or_color_modification(
         // automatically via `apply_intrinsic_basic_land_mana_abilities`.
         ContinuousModification::AddAllLandTypes => {
             for subtype in crate::types::card_type::LAND_SUBTYPES {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push((*subtype).to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push((*subtype).to_string());
                 }
             }
         }
         ContinuousModification::AddChosenSubtype { .. } => {
             if let Some(subtype) = chosen_subtype {
-                if !obj.card_types.subtypes.iter().any(|s| s == subtype) {
-                    obj.card_types.subtypes.push(subtype.to_string());
+                if !card_types.subtypes.iter().any(|s| s == subtype) {
+                    card_types.subtypes.push(subtype.to_string());
                 }
             }
         }
@@ -15027,14 +15072,14 @@ pub(crate) fn apply_type_or_color_modification(
         // replaces prior colors; `Add` retains them (Painter's Servant
         // "in addition to their other colors").
         ContinuousModification::AddChosenColor { mode } => {
-            if let Some(color) = chosen_color {
+            if let Some(chosen) = chosen_color {
                 match mode {
                     crate::types::ability::ColorChangeMode::Set => {
-                        obj.color = vec![color];
+                        *card_colors = vec![chosen];
                     }
                     crate::types::ability::ColorChangeMode::Add => {
-                        if !obj.color.contains(&color) {
-                            obj.color.push(color);
+                        if !card_colors.contains(&chosen) {
+                            card_colors.push(chosen);
                         }
                     }
                 }
@@ -15307,6 +15352,7 @@ fn compute_copiable_values_where(
             // index, mirroring the write-side application in
             // `apply_continuous_effect`. Idempotent under stacking: a
             // structurally-equal trigger already present is not duplicated.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedTriggerFromSource {
                 source_trigger_index,
             } => {
@@ -15333,6 +15379,7 @@ fn compute_copiable_values_where(
             // that ability part of the copiable values of the copy. Read the
             // printed ability from the effect's source object by index,
             // mirroring the trigger retain path above.
+            // Legacy: `BecomeCopy` binds "this ability" at resolution (`become_copy::bind_this_ability`) and no longer installs this modification; this arm reads only copy effects installed before that change.
             ContinuousModification::RetainPrintedAbilityFromSource {
                 source_ability_index,
             } => {
@@ -29096,6 +29143,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_end_of_turn_casting_permissions(&mut state);
@@ -29459,6 +29507,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         };
 
         let permissions = &mut state.objects.get_mut(&exiled).unwrap().casting_permissions;
@@ -29534,6 +29583,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::PlayFromExile {
             graveyard_replacement: None,
@@ -29554,6 +29604,7 @@ mod tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         });
         perms.push(CastingPermission::AdventureCreature);
 
@@ -29613,6 +29664,7 @@ mod tests {
                     alt_ability_cost: None,
                     without_paying_mana_cost: false,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                    play_window: None,
                 });
         };
         let armed = |state: &GameState, exiled| {
@@ -29673,6 +29725,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         arm_grantee_next_turn_casting_permissions(&mut state, PlayerId(0));
@@ -29882,6 +29935,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Neither the grantee's untap step nor an OPPONENT's upkeep reaches it.
@@ -30063,6 +30117,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
         state
             .objects
@@ -30090,6 +30145,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         // Active player is P0 — only P0's permission should expire.
@@ -30150,6 +30206,7 @@ mod tests {
                         alt_ability_cost: None,
                         without_paying_mana_cost: false,
                         land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                        play_window: None,
                     });
             }
             (state, exiled)
@@ -30214,6 +30271,7 @@ mod tests {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+                play_window: None,
             });
 
         prune_untap_step_casting_permissions(&mut state, PlayerId(0));
@@ -40080,6 +40138,7 @@ mod object_sweep_sharing_tests {
             alt_ability_cost: None,
             without_paying_mana_cost: false,
             land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
+            play_window: None,
         }
     }
 

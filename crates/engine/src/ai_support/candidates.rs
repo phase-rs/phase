@@ -9,6 +9,7 @@ use crate::game::effects::prepare;
 use crate::game::keywords;
 use crate::game::mana_sources;
 use crate::game::mulligan;
+use crate::game::play_trace::AnswerOptionality;
 use crate::types::ability::{
     ChoiceType, ChooseFromZoneConstraint, CounterCostSelection, ObjectSelectionCardinality,
     SharedQuality, SharedQualityRelation, TapCreaturesSelectionMode, TargetRef,
@@ -22,9 +23,9 @@ use crate::types::card_type::CoreType;
 use crate::types::counter::CounterMatch;
 use crate::types::game_state::{
     CastOfferKind, CastPaymentMode, CastingVariant, CompanionDeclaration, ConvokeMode, CostResume,
-    CounterCostChoice, CounterMoveChoice, CounterRemoveChoice, GameState, MulliganDecisionPhase,
-    PayCostKind, PayableResource, PendingMulliganAction, RetargetScope, RetargetSlotAddress,
-    TargetSelectionSlot, WaitingFor,
+    CounterCostChoice, CounterMoveChoice, CounterRemovalBudget, CounterRemovalResponse, GameState,
+    MulliganDecisionPhase, PayCostKind, PayableResource, PendingMulliganAction, RetargetScope,
+    RetargetSlotAddress, TargetSelectionSlot, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::interaction::MAX_INTERACTION_LIST_LEN;
@@ -334,34 +335,33 @@ fn counter_move_distribution_candidates(
 // wants finer counter-shedding control.
 fn counter_removal_candidates(
     player: PlayerId,
-    available: &[(crate::types::counter::CounterType, u32)],
+    available: &[CounterRemovalBudget],
     max_total: Option<u32>,
+    optionality: AnswerOptionality,
 ) -> Vec<CandidateAction> {
-    let mut actions = vec![candidate(
-        GameAction::ChooseCountersToRemove { selections: vec![] },
-        TacticalClass::Selection,
-        Some(player),
-    )];
+    let make_candidate = |response| {
+        candidate(
+            GameAction::ChooseCountersToRemove { response },
+            TacticalClass::Selection,
+            Some(player),
+        )
+    };
+    let mut actions = vec![make_candidate(CounterRemovalResponse::Remove(Vec::new()))];
+    if optionality == AnswerOptionality::Optional {
+        actions.push(make_candidate(CounterRemovalResponse::Decline));
+    }
     let mut budget = max_total.unwrap_or(u32::MAX);
-    let remove_all: Vec<CounterRemoveChoice> = available
+    let remove_all: Vec<_> = available
         .iter()
-        .filter_map(|(counter_type, count)| {
-            let take = (*count).min(budget);
-            budget -= take;
-            (take > 0).then(|| CounterRemoveChoice {
-                counter_type: counter_type.clone(),
-                count: take,
-            })
+        .flat_map(CounterRemovalBudget::rows)
+        .filter_map(|row| {
+            let count = row.count.min(budget);
+            budget -= count;
+            (count > 0).then_some(CounterCostChoice { count, ..row })
         })
         .collect();
     if !remove_all.is_empty() {
-        actions.push(candidate(
-            GameAction::ChooseCountersToRemove {
-                selections: remove_all,
-            },
-            TacticalClass::Selection,
-            Some(player),
-        ));
+        actions.push(make_candidate(CounterRemovalResponse::Remove(remove_all)));
     }
     actions
 }
@@ -523,8 +523,9 @@ pub fn candidate_actions_exact(state: &GameState) -> Vec<CandidateAction> {
             player,
             available,
             max_total,
+            optionality,
             ..
-        } => counter_removal_candidates(*player, available, *max_total),
+        } => counter_removal_candidates(*player, available, *max_total, *optionality),
         // CR 603.3b: Trigger ordering enumeration. Full n! permutations explode
         // (8! = 40320) so cap at n <= 4 (24 perms); larger groups generate only
         // identity + reverse, which is enough variety for search lookahead to
@@ -6222,45 +6223,20 @@ fn remove_counter_cost_distribution_candidate(
 ) -> Vec<CandidateAction> {
     let mut remaining = count;
     let mut distribution = Vec::new();
-    for &object_id in cards {
+    for mut row in crate::game::effects::counters::counter_removal_budgets(
+        state,
+        cards.iter().copied(),
+        counter_type,
+    )
+    .iter()
+    .flat_map(CounterRemovalBudget::rows)
+    {
         if remaining == 0 {
             break;
         }
-        let Some(obj) = state.objects.get(&object_id) else {
-            continue;
-        };
-        let mut available: Vec<_> = match counter_type {
-            CounterMatch::OfType(counter_type) => obj
-                .counters
-                .get(counter_type)
-                .copied()
-                .into_iter()
-                .map(|count| (counter_type.clone(), count))
-                .collect(),
-            CounterMatch::Any => obj
-                .counters
-                .iter()
-                .map(|(counter_type, count)| (counter_type.clone(), *count))
-                .collect(),
-        };
-        // Issue #4878: `obj.counters` is a default-RandomState HashMap; sort by
-        // CounterType so the emitted distribution's content is a function of
-        // game state, not per-process hash iteration order.
-        available.sort_by(|a, b| a.0.cmp(&b.0));
-        for (counter_type, available) in available {
-            if remaining == 0 {
-                break;
-            }
-            let assigned = available.min(remaining);
-            if assigned > 0 {
-                distribution.push(CounterCostChoice {
-                    object_id,
-                    counter_type,
-                    count: assigned,
-                });
-                remaining -= assigned;
-            }
-        }
+        row.count = row.count.min(remaining);
+        remaining -= row.count;
+        distribution.push(row);
     }
     if remaining == 0 {
         vec![candidate(

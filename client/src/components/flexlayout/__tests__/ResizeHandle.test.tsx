@@ -90,4 +90,43 @@ describe("ResizeHandle", () => {
     fireEvent.pointerMove(grip, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "pen" });
     expect(scale()).toBeCloseTo(1.4, 5);
   });
+
+  it("ignores another pointer's move and release while the active one drags", () => {
+    render(<ResizeHandle scaleKey={SCALE_KEY} />);
+    const grip = screen.getByRole("slider", { name: "Resize" });
+
+    press(grip);
+    moveTo(grip, 18);
+    fireEvent.pointerMove(grip, { clientX: 300, clientY: 300, pointerId: 8, pointerType: "touch" });
+    expect(scale(), "another pointer's move leaves the size alone").toBeCloseTo(1.2, 5);
+    fireEvent.pointerUp(grip, { pointerId: 8, pointerType: "touch" });
+    expect(screen.queryByText("120%"), "another pointer's release leaves the drag running").not.toBeNull();
+    moveTo(grip, 36);
+    expect(scale()).toBeCloseTo(1.4, 5);
+  });
+
+  it("ends the drag when the primary button is released while another is held", () => {
+    render(<ResizeHandle scaleKey={SCALE_KEY} />);
+    const grip = screen.getByRole("slider", { name: "Resize" });
+    press(grip);
+    const before = scale();
+    fireEvent.pointerMove(grip, { clientX: 120, clientY: 120, pointerId: 7, buttons: 3 });
+    const size = scale();
+    expect(size, "both buttons held still resizes").toBeGreaterThan(before);
+    fireEvent.pointerMove(grip, { clientX: 160, clientY: 160, pointerId: 7, buttons: 2 });
+    // Pressing the primary button again over the held one arrives as a move too: the ended drag does not come back.
+    fireEvent.pointerMove(grip, { clientX: 180, clientY: 180, pointerId: 7, buttons: 3 });
+    expect(scale(), "moves after the release resize nothing").toBe(size);
+  });
+
+  it("ends the drag on a lost pointer capture and ignores a secondary button's press", () => {
+    render(<ResizeHandle scaleKey={SCALE_KEY} />);
+    const grip = screen.getByRole("slider", { name: "Resize" });
+    press(grip);
+    fireEvent.lostPointerCapture(grip, { pointerId: 7 });
+    expect(screen.queryByText("100%")).toBeNull();
+
+    fireEvent(grip, new MouseEvent("pointerdown", { bubbles: true, button: 2 }));
+    expect(screen.queryByText("100%"), "a right press starts no drag").toBeNull();
+  });
 });

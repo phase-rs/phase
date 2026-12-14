@@ -458,6 +458,7 @@ fn current_writer_save_resumes_in_the_explicit_runner() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -497,6 +498,7 @@ fn current_writer_save_resumes_in_the_explicit_runner() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .unwrap();
@@ -1289,6 +1291,7 @@ fn restored_stack_automation_resume_advances_the_identity_when_it_progresses() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::FullControl,
+                boundary: None,
             },
         )
         .unwrap();
@@ -1328,6 +1331,7 @@ fn restored_stack_automation_resume_advances_the_identity_when_it_progresses() {
             actor,
             GameAction::SetPriorityPassingMode {
                 mode: PriorityPassingMode::Standard,
+                boundary: None,
             },
         )
         .unwrap();

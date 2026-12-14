@@ -239,6 +239,8 @@
     "priorityTooltip": "Przekaż priorytet. Jeśli stos jest pusty, spowoduje to przejście przez bieżące okno priorytetu. Skrót: Spacja.",
     "pass": "Przekaż turę",
     "stopPassing": "Zatrzymaj przekazywanie",
+    "passHint": "Oddaj priorytet",
+    "spaceKey": "Spacja",
     "passToEndTooltip": "Automatycznie przekazuj priorytet aż do kroku końcowego, chyba że przerwie to wybór, zatrzymanie lub Pełna kontrola. Skrót: Enter.",
     "autoPassing": "Automatyczne przekazywanie do kroku końcowego...",
     "resolvingStack": "Rozpatrywanie stosu..."
@@ -2826,9 +2828,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Usuń znaczniki",
+    "remaining": "Pozostało: {{remaining}}",
+    "decline": "Odrzuć",
+    "removeLabel": "Usuń"
   },
   "coinFlip": {
     "keep": {
@@ -2928,6 +2931,7 @@
     "close": "Zamknij nakładkę decyzji SI"
   },
   "status": {
+    "chooseAttackers": "Wybierz atakujących",
     "yourPriority": "Twój priorytet",
     "yourPriorityReason": "Twój priorytet — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3199,8 +3203,8 @@
     "description": {
       "FullControl": "Zatrzymuje grę za każdym razem, gdy otrzymujesz priorytet.",
       "Standard": "Zatrzymuje grę, gdy możesz coś zrobić, oraz w wybranych przez ciebie krokach.",
-      "SkipLowUseWindows": "Dodatkowo pomija przy pustym stosie krok utrzymania, dobierania i końcowy w każdej turze, nawet gdy masz natychmiastowy czar lub zdolność do użycia. Twoje zatrzymania nadal działają.",
-      "AutoPass": "Przekazuje priorytet w każdym oknie, także w odpowiedzi na czary i zdolności przeciwników. Zatrzymuje się tylko przy decyzjach, których gra wymaga od ciebie, albo do wyłączenia trybu."
+      "SkipLowUseWindows": "Pomija puste kroki utrzymania, dobierania i końcowy, nawet gdy możesz działać. Twoje zatrzymania nadal działają.",
+      "AutoPass": "Przekazuje priorytet do początku twojej następnej tury, potem wraca poprzedni tryb."
     }
   },
   "playerBar": {

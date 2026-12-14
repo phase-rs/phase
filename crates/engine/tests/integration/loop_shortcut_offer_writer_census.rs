@@ -305,7 +305,12 @@ fn census(needle: &str) -> Vec<Hit> {
 /// already open: it mints no offer, certifies nothing, and cannot run unless the offer is open.
 /// A tenth benign read, `normalize_restored_loop_shortcut_offer` in `types/game_state.rs`, retires
 /// a restored offer that carries no measured headroom to ordinary priority: it reads an offer a
-/// save already holds, mints none, and cannot run unless one is open.
+/// save already holds, mints none, and cannot run unless one is open. An eleventh benign read,
+/// `WaitingFor::activation_announcement_stage` in `types/game_state.rs`, names the variant only in
+/// its exhaustive `=> FollowsAnnouncement` arm: a classifier taking `&self` that maps each prompt
+/// to its activation-announcement stage for the checked restore's refusal of legacy saves. It
+/// mints no offer, certifies nothing, reads none of the offer's fields, and its arm cannot run
+/// unless an offer is already open.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -338,7 +343,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (30, 24),
+        (31, 24),
         "CR 732.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -375,7 +380,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/play_trace.rs".to_string(), 1),
             ("engine/src/game/scenario.rs".to_string(), 1),
             ("engine/src/game/visibility.rs".to_string(), 3),
-            ("engine/src/types/game_state.rs".to_string(), 7),
+            ("engine/src/types/game_state.rs".to_string(), 8),
             ("phase-ai/src/decision_kind.rs".to_string(), 1),
             ("phase-ai/src/policies/loop_shortcut.rs".to_string(), 1),
             ("phase-ai/src/projection.rs".to_string(), 1),

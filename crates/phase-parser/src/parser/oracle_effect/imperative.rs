@@ -1764,7 +1764,7 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
                 counter_type: Some(crate::types::counter::CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: delta.abs() },
                 target: TargetFilter::SelfRef,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
                 exact_selection: None,
                 multi_target: None,
             },
@@ -13697,7 +13697,10 @@ fn filter_targets_stack(filter: &TargetFilter) -> bool {
 /// connective, possessor, and zone phrase remains for `parse_target_with_ctx`,
 /// the target grammar's single authority. `"that many"` preserves the dynamic
 /// event-context amount; a number word becomes `Fixed`.
-fn parse_exile_count_prefix<'a>(text: &'a str, lower: &str) -> Option<(QuantityExpr, &'a str)> {
+pub(super) fn parse_exile_count_prefix<'a>(
+    text: &'a str,
+    lower: &str,
+) -> Option<(QuantityExpr, &'a str)> {
     nom_on_lower(text, lower, |input| {
         let (input, quantity) = alt((
             value(
@@ -14572,12 +14575,32 @@ pub(super) fn parse_exile_ast(
     // classes.
     if let Some((count, target_text)) = parse_exile_count_prefix(rest_text, rest_lower) {
         let (target, remainder) = parse_target_with_ctx(target_text, ctx);
+        // CR 107.1 + CR 404.1: the printed card set may carry its source suffix
+        // ("four cards named … from your graveyard"); the shared exile-source
+        // composer folds that suffix into the filter's zone and owner. It
+        // consumes the suffix only as the operand's complete remainder, so any
+        // other tail still declines to the generic path below.
+        let unfolded = target.clone();
+        let (origin, target) = super::compose_exile_graveyard_origin_and_target(
+            super::infer_origin_zone(rest_lower),
+            target,
+            target_text,
+            remainder,
+            ctx,
+            EffectScope::Single,
+        );
+        let folded = target != unfolded;
+        let origin = if folded {
+            origin
+        } else {
+            target.extract_in_zone()
+        };
         let is_card_filter = matches!(
             &target,
             TargetFilter::Typed(filter) if filter.type_filters == vec![TypeFilter::Card]
         );
-        if is_card_filter && terminal_punctuation_only(remainder) {
-            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = target.extract_in_zone() {
+        if is_card_filter && (folded || terminal_punctuation_only(remainder)) {
+            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = origin {
                 // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
                 // way" the filter doesn't bind must refuse, not sweep.
                 if super::target_span_dropped_this_way_anaphor(target_text, &target) {
@@ -16844,6 +16867,33 @@ pub(super) fn parse_become_monarch(input: &str) -> OracleResult<'_, ImperativeFa
         (alt((tag("becomes"), tag("become"))), tag(" the monarch")),
     )
     .parse(input)
+}
+
+/// CR 107.1 + CR 608.2c: lower a counted untargeted zone exile ("exile four
+/// cards named … from your graveyard") through the typed exile grammar and
+/// return the clause carrying the exact `MultiTargetSpec` the grammar built.
+/// The compound splitter calls this for a verbless counted card-zone conjunct
+/// so the printed count and zone filter come from one authority — never from a
+/// post-parse text re-derivation that could attach a count another verb's
+/// grammar accepted.
+pub(super) fn parse_counted_exile_clause(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let lower = text.to_lowercase();
+    let ast = parse_exile_ast(text, &lower, ctx)?;
+    if !matches!(
+        &ast,
+        ZoneCounterImperativeAst::Exile {
+            multi_target: Some(_),
+            ..
+        }
+    ) {
+        return None;
+    }
+    Some(lower_imperative_family_ast(
+        ImperativeFamilyAst::ZoneCounter(ast),
+    ))
 }
 
 pub(super) fn parse_imperative_family_ast(
@@ -19643,7 +19693,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         }) => {
             // "each of N" is a `Chosen` lead in `try_parse_remove_counter`, so a
             // fixed exact selection is never a mass removal.
-            debug_assert_eq!(scope, EffectScope::Single);
+            debug_assert_eq!(scope, crate::types::ability::CounterRemovalScope::Single);
             let removal = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RemoveCounter {
@@ -19652,7 +19702,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     target: TargetFilter::TrackedSet {
                         id: crate::types::identifiers::TrackedSetId(0),
                     },
-                    scope: EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             );
             let mut clause = parsed_clause(Effect::ChooseObjectsIntoTrackedSet {
@@ -19893,7 +19943,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     ..
                 } => {
                     // "each of N target" is a `Chosen` lead, never a mass removal.
-                    debug_assert_eq!(*scope, EffectScope::Single);
+                    debug_assert_eq!(*scope, crate::types::ability::CounterRemovalScope::Single);
                     multi_target.clone()
                 }
                 _ => None,
@@ -37374,7 +37424,7 @@ mod loyalty_symbol_effect_tests {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             } if *value == count
         )
     }

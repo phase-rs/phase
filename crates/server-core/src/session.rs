@@ -3073,6 +3073,7 @@ pub fn generate_player_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use engine::types::game_state::CounterRemovalResponse;
     use std::collections::{BTreeMap, BTreeSet};
 
     use engine::ai_support::legal_actions_for_viewer;
@@ -4576,6 +4577,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("Standard preference route");
@@ -4589,6 +4591,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::SkipLowUseWindows,
+                    boundary: None,
                 },
             )
             .expect("low-use-window preference route");
@@ -4609,6 +4612,7 @@ mod tests {
                 &token0,
                 GameAction::SetPriorityPassingMode {
                     mode: PriorityPassingMode::Standard,
+                    boundary: None,
                 },
             )
             .expect("return to sparse Standard");
@@ -4619,6 +4623,61 @@ mod tests {
         assert_eq!(session.state.stack, stack_before);
         assert_eq!(session.state.priority_passes, pass_before);
         assert_eq!(session.takeback.history().len(), history_before);
+    }
+
+    /// A seat's standing Auto-pass ends when its turn begins, and the state each
+    /// seat is sent shows only that seat's own mode and return memory.
+    #[test]
+    fn auto_pass_expiry_reaches_each_seats_filtered_state_privately() {
+        use engine::types::game_state::PriorityPassingMode::{
+            AutoPass, FullControl, SkipLowUseWindows,
+        };
+
+        let (mgr, code, host, guest) = setup_two_player_game();
+        let mut session = mgr.try_session(&code).unwrap();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::End);
+        session.state = scenario.build().state().clone();
+        session.state.active_player = P1;
+        session.state.priority_player = P1;
+        session.state.waiting_for = WaitingFor::Priority { player: P1 };
+        bind_fresh_interaction_session(&mut session.state, &code);
+        for (token, seat, mode) in [
+            (&host, P0, FullControl),
+            (&host, P0, AutoPass),
+            (&guest, P1, SkipLowUseWindows),
+            (&guest, P1, AutoPass),
+        ] {
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
+        }
+
+        // The guest passes its end step; the host's standing pass closes it.
+        session
+            .handle_action(&guest, GameAction::PassPriority)
+            .unwrap();
+        assert_eq!(session.state.active_player, P0, "reach guard: turn changed");
+        assert_eq!(
+            session.state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
+
+        let host_view = filter_state_for_player(&session.state, P0);
+        assert_eq!(
+            host_view.priority_passing_modes,
+            HashMap::from([(P0, FullControl)])
+        );
+        assert!(host_view.priority_passing_returns.is_empty());
+        let guest_view = filter_state_for_player(&session.state, P1);
+        assert_eq!(
+            guest_view.priority_passing_modes,
+            HashMap::from([(P1, AutoPass)])
+        );
+        assert_eq!(guest_view.priority_passing_returns.len(), 1);
+        assert_eq!(
+            guest_view.priority_passing_returns.get(&P1),
+            Some(&SkipLowUseWindows)
+        );
     }
 
     /// `ReorderHand` succeeds even when the sender is not the priority holder.
@@ -4755,13 +4814,13 @@ mod tests {
         session.state.priority_player = P1;
         session.state.waiting_for = WaitingFor::Priority { player: P1 };
         bind_fresh_interaction_session(&mut session.state, &code);
-        for (token, mode) in [
-            (&host, PriorityPassingMode::FullControl),
-            (&guest, PriorityPassingMode::AutoPass),
+        for (token, seat, mode) in [
+            (&host, P0, PriorityPassingMode::FullControl),
+            (&guest, P1, PriorityPassingMode::SkipLowUseWindows),
+            (&guest, P1, PriorityPassingMode::AutoPass),
         ] {
-            session
-                .handle_action(token, GameAction::SetPriorityPassingMode { mode })
-                .unwrap();
+            let pick = GameAction::pick_priority_passing_mode(&session.state, seat, mode);
+            session.handle_action(token, pick).unwrap();
         }
         let view = |state: &GameState, seat| {
             derive_viewer_interaction(state, &filter_state_for_player(state, seat), seat)
@@ -4839,14 +4898,22 @@ mod tests {
             session.state.priority_passing_mode(P0),
             PriorityPassingMode::FullControl
         );
+        // A live AutoPass ends with its game; the mode held before it carries.
         assert_eq!(
             session.state.priority_passing_mode(P1),
-            PriorityPassingMode::AutoPass
+            PriorityPassingMode::SkipLowUseWindows
         );
         assert!(session.state.priority_passing_interrupted.is_empty());
         assert!(
             session.state.auto_pass.is_empty() && session.state.stack_resolution_session.is_none()
         );
+        // Chosen again by the seat that does not start, so it lasts into turn 1.
+        let pick = GameAction::pick_priority_passing_mode(
+            &session.state,
+            P1,
+            PriorityPassingMode::AutoPass,
+        );
+        session.handle_action(&guest, pick).unwrap();
         for token in [&host, &guest] {
             session
                 .handle_action(
@@ -8178,7 +8245,7 @@ mod tests {
             Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
         };
         use engine::types::counter::CounterType;
-        use engine::types::game_state::{CounterRemoveChoice, GameState, WaitingFor};
+        use engine::types::game_state::{CounterCostChoice, GameState, WaitingFor};
         use engine::types::identifiers::CardId;
         use engine::types::zones::Zone;
 
@@ -8204,7 +8271,7 @@ mod tests {
                 counter_type: None,
                 count: QuantityExpr::up_to(QuantityExpr::Fixed { value: -1 }),
                 target: TargetFilter::SelfRef,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             },
             vec![TargetRef::Object(bearer)],
             bearer,
@@ -8213,10 +8280,13 @@ mod tests {
         state.priority_player = PlayerId(0);
         state.waiting_for = WaitingFor::RemoveCountersChoice {
             player: PlayerId(0),
-            source_id: bearer,
-            counter_type: None,
-            available: vec![(CounterType::Plus1Plus1, 3)],
+            available: vec![engine::types::game_state::CounterRemovalBudget {
+                object_id: bearer,
+                counters: vec![(CounterType::Plus1Plus1, 3)],
+            }],
             max_total: None,
+            optionality: Default::default(),
+            result_producer: None,
             pending_effect: Box::new(pending),
         };
         mgr.try_session(&code).unwrap().state = state;
@@ -8225,10 +8295,11 @@ mod tests {
         // candidate set ({[], remove-all}) but is legal under the engine's
         // structural validation.
         let intermediate_removal = GameAction::ChooseCountersToRemove {
-            selections: vec![CounterRemoveChoice {
+            response: CounterRemovalResponse::Remove(vec![CounterCostChoice {
+                object_id: bearer,
                 counter_type: CounterType::Plus1Plus1,
                 count: 2,
-            }],
+            }]),
         };
         let session = mgr.try_session(&code).unwrap();
         let (candidates, _, _) = engine_legal_actions_full(&session.state);
