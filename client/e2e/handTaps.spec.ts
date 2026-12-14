@@ -352,6 +352,19 @@ test.describe("the hand's own gestures, iPad portrait", () => {
 
   test("a rail control that covers a hand card keeps its own tap", async ({ page }) => {
     await loadBoard(page, 12);
+    // Portrait now reserves a separate row. Move the rail over the fan
+    // through the editor so all four controls really compete for the tap.
+    const rail = page.locator('[data-flex-zone="actionRail"]');
+    await page.keyboard.press("Control+Shift+L");
+    await expect(rail.getByRole("slider")).toBeVisible();
+    const box = (await rail.boundingBox())!;
+    const from = { x: box.x + box.width / 2, y: box.y + box.height - 30 };
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 360, { steps: 16 });
+    await page.mouse.up();
+    await page.keyboard.press("Escape");
+    await expect(rail.getByRole("slider")).toHaveCount(0);
     // Every enabled rail button that shares area with a fanned card, at a point inside both.
     const readShared = () => page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('[data-flex-zone="actionRail"] button'))
       .filter((button) => button.checkVisibility() && !button.disabled)

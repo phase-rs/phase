@@ -63,11 +63,12 @@ export function handFanGeometry(
   sections = 1,
 ) {
   const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
-  const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
+  const maxOverlap = maximumOverlap(totalCards);
+  const edge = edgeReserve(totalCards);
   // Tighten spacing within the same budget that caps the card widths: each run
   // takes one whole card, and the rest share what is left.
   const overlap = cardWidthVar === "--hand-card-w" && totalCards > sections
-    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar})${sections > 1 ? ` * ${sections}` : ""}) / ${totalCards - sections} - var(${cardWidthVar})))))`
+    ? `calc(max(calc(var(${cardWidthVar}) * -${maxOverlap}), min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - var(${cardWidthVar}) * ${sections + edge}) / ${totalCards - sections} - var(${cardWidthVar})))))`
     : geometry.overlap;
   return {
     ...geometry,
@@ -76,12 +77,20 @@ export function handFanGeometry(
   };
 }
 
+function maximumOverlap(count: number): number {
+  return Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(count)).toFixed(4));
+}
+
+function edgeReserve(count: number): number {
+  const edge = fanGeometry(count, "--hand-card-w", "wide").rotation(0);
+  return rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
+}
+
 /** Include both outside corners, not just the distance between layout boxes.
  * The edge cards have the largest tilt. A lifted edge grows about its centre. */
 export function paintedSpread(totalCards: number, sections: number): number {
   const spread = spreadFactor(totalCards, "wide") + Math.max(0, sections - 1) * profileOverlap(totalCards);
-  const edge = fanGeometry(totalCards, "--hand-card-w", "wide").rotation(0);
-  return spread + rotatedCardSize(1, HAND_CARD_HEIGHT_SCALE, edge, 1.08).width - 1;
+  return spread + edgeReserve(totalCards);
 }
 
 /** Distance above the untransformed top edge (negative when all the cards
@@ -117,7 +126,11 @@ export interface HandDemand {
 /** Preserve the responsive card size until the painted fan exceeds its slot. */
 export function playerHandFanSizingStyle(totalCards: number, sections = 1): CSSProperties {
   const spread = paintedSpread(totalCards, sections);
-  const widthCap = `calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(spread * 1000) / 1000})`;
+  // Keep the wide profile's face size as the rail grows. The actual slot
+  // still caps the tightest fan, including seams and both lifted corners.
+  const tight = spread - Math.max(0, totalCards - sections) * (maximumOverlap(totalCards) - profileOverlap(totalCards));
+  const preferred = `calc((${HAND_FAN_WIDTH_BUDGET} + var(--hand-fan-tightening, 0px)) / ${Math.ceil(spread * 1000) / 1000})`;
+  const widthCap = `min(${preferred}, calc(${HAND_FAN_WIDTH_BUDGET} / ${Math.ceil(tight * 1000) / 1000}))`;
   return {
     "--hand-card-w": `min(calc(var(--card-w) * var(--hand-card-scale)), ${widthCap})`,
     "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,

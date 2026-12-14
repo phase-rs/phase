@@ -1,3 +1,5 @@
+import { useLayoutEffect, useRef } from "react";
+
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
@@ -9,16 +11,52 @@ import { MayTriggerAutoChoiceList } from "./MayTriggerAutoChoiceList.tsx";
 import { PriorityYieldList } from "./PriorityYieldList.tsx";
 
 /** Wrap inside the allocated dock. Portrait renders these chips on the left. */
-export function ActionRailStatusRow() {
+export function ActionRailStatusRow({ playerHud }: { playerHud?: HTMLElement | null }) {
   const isMobile = useIsMobile();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.
   // Desktop keeps the full row, however short the window.
   const compact = isMobile && isCompactHeight;
+  const rowRef = useRef<HTMLDivElement>(null);
+
+  // The automatic dock is clear of the plate. A custom translation of
+  // either widget can bring them level again on a short landscape screen.
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    const rail = row?.closest<HTMLElement>('[data-flex-zone="actionRail"]');
+    const hud = playerHud?.closest<HTMLElement>('[data-flex-zone="playerHud"]');
+    if (!compact || !row || !rail || !hud || !playerHud) return;
+    const measure = () => {
+      const plate = playerHud.getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      const scale = rail.getBoundingClientRect().width / rail.offsetWidth;
+      const room = (box.right - plate.right - 6) / scale;
+      const level = box.bottom > plate.top && box.top < plate.bottom;
+      const limit = level && room > 0 ? `min(100%, ${Math.floor(room)}px)` : "";
+      if (row.style.maxWidth !== limit) row.style.maxWidth = limit;
+    };
+    const moves = new MutationObserver(measure);
+    const sizes = new ResizeObserver(measure);
+    for (const el of [rail, hud]) {
+      moves.observe(el, { attributes: true, attributeFilter: ["style"] });
+      sizes.observe(el);
+    }
+    sizes.observe(row);
+    // The in-flow edit toolbar moves the plate without resizing the widget.
+    const field = hud.closest('[data-flex-zone="battlefield"]');
+    if (field) sizes.observe(field);
+    measure();
+    return () => {
+      moves.disconnect();
+      sizes.disconnect();
+      row.style.removeProperty("max-width");
+    };
+  }, [compact, playerHud]);
 
   return (
     <div
+      ref={rowRef}
       data-testid="action-rail-status-row"
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot

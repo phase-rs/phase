@@ -670,7 +670,7 @@ test("F1: compact Japanese trigger controls have separate touch hit areas", asyn
 });
 
 for (const dock of ["left", "right"] as const) {
-  test(`F2: ${dock} collapsed tab ignores outward saved translation and restores it on expand`, async ({ page }) => {
+  test(`F2: ${dock} collapsed tab ignores outward saved translation and restores the fitted position on expand`, async ({ page }) => {
     const viewport = { width: 1700, height: 1000 };
     await page.setViewportSize(viewport);
     const dx = dock === "left" ? -60 : 60;
@@ -710,22 +710,22 @@ for (const dock of ["left", "right"] as const) {
     await expect.poll(async () => {
       expanded = await measureExpanded();
       return expanded.before.x - expanded.homeX;
-    }).toBeCloseTo(dx, 1);
+    }).toBeCloseTo(0, 1);
     const before = expanded.before;
-    // Storage alone proves nothing: require the rendered, unclamped saved offset
-    // relative to the untransformed dock anchor before testing its suspension.
+    // The reserved dock is flush with the edge: the stored outward offset
+    // must be fitted to zero even before collapsing.
     expect(expanded.boardLeft).toBeCloseTo(0, 3);
     expect(expanded.boardRight).toBeCloseTo(viewport.width, 3);
-    expect(expanded.inset).toBeCloseTo(112, 3);
-    expect(expanded.dx).toBeCloseTo(dx, 3);
+    expect(expanded.inset).toBeCloseTo(0, 3);
+    expect(expanded.dx).toBeCloseTo(0, 3);
     expect(expanded.dy).toBeCloseTo(0, 3);
     expect(before.x).toBeGreaterThanOrEqual(0);
     expect(before.x + before.width).toBeLessThanOrEqual(viewport.width);
-    // Reviewed head: collapse removes the inset and retains this measured dx.
+    // Applying the saved dx to the collapsed tab would hide it entirely.
     // Its settled 44px tab would be [-60,-16] or [1716,1760], entirely offscreen.
     const oldTabLeft = dock === "left"
-      ? expanded.boardLeft + expanded.dx
-      : expanded.boardRight + expanded.dx - 44;
+      ? expanded.boardLeft + dx
+      : expanded.boardRight + dx - 44;
     if (dock === "left") expect(oldTabLeft + 44).toBeLessThan(0);
     else expect(oldTabLeft).toBeGreaterThan(viewport.width);
     const scrollOffsets = () => panel.evaluate((element) => {
@@ -969,6 +969,7 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
     .toBeLessThan(await next.evaluate((element) => Number(getComputedStyle(element).zIndex)));
   await expect(shock).toContainText("Shock");
   const tag = shock.getByRole("button", { name: longControllerName, exact: true });
+  await tag.scrollIntoViewIfNeeded();
   const box = await rectangle(tag);
   // The old name tooltip worked, but this production trigger was only 16px tall.
   expect(box.width).toBeGreaterThanOrEqual(43.99); // Subpixel layout noise.
@@ -985,8 +986,9 @@ test("review F4: covered Shock exposes a full 44px controller trigger without st
   await expect(shock.getByTestId("stack-targets-chip")).toHaveText("→ You");
   await expect(shock.getByText(/Player \d/)).toHaveCount(0);
   const targets = shock.getByRole("button", { name: "All targets", exact: true });
+  await targets.scrollIntoViewIfNeeded();
   const targetBox = await rectangle(targets);
-  expect(box.y + box.height).toBeLessThanOrEqual(targetBox.y);
+  expect((await rectangle(tag)).y + box.height).toBeLessThanOrEqual(targetBox.y);
   await hitTest(targets);
   await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
   await tap(page, targets);
@@ -1399,6 +1401,7 @@ for (const targetCount of [1, 2] as const) {
         }).toBeLessThanOrEqual(0.05);
       }
       const all = entry.getByRole("button", { name: "All targets", exact: true });
+      await all.scrollIntoViewIfNeeded();
       const control = await rectangle(all);
       expect(control.width).toBeGreaterThanOrEqual(43.99);
       expect(control.height).toBeGreaterThanOrEqual(43.99);
@@ -1412,6 +1415,7 @@ for (const targetCount of [1, 2] as const) {
         ...await modes.locator("li").all(),
       ];
       for (const text of texts) {
+        await entry.getByTestId("stack-spell-details").scrollIntoViewIfNeeded();
         expect(await text.evaluate((element) => {
           const viewport = element.closest<HTMLElement>('[data-testid="stack-spell-details"]')!;
           const box = viewport.getBoundingClientRect();
@@ -1439,6 +1443,7 @@ for (const targetCount of [1, 2] as const) {
         })).toBe(true);
       }
       await page.evaluate(() => { (window as unknown as EngineObservation).stackReviewMessages = []; });
+      await all.scrollIntoViewIfNeeded();
       await tap(page, all);
       const dialog = page.getByRole("dialog", { name: "All targets", exact: true });
       await expect(dialog.locator("li")).toHaveText(expectedTargets.map((label) => `→ ${label}`));
@@ -1718,17 +1723,9 @@ for (const dock of ["left", "right"] as const) {
     // below the 400px board, while scrollEnd incorrectly remains zero.
     await expectBoundedHeader(page, 0, "2");
     const nextController = entries[1].getByTestId("stack-controller-name");
-    // This touch viewport gives the rail's combat steps 44px targets, so the
-    // right dock (which stops at the rail's top) holds the pile shorter and the
-    // second controller starts below the fold: it stays reachable by scrolling
-    // (with the two-row corner panel it starts 42px below it). Docked left the
-    // two 48px rows and their card fit whole.
-    if (dock === "right") {
-      await expectReachableInPile(page, nextController, { clippedAtStart: true });
-    } else {
-      await expect(page.getByTestId("stack-pile-scroller")).toHaveCSS("overflow-y", "hidden");
-      expect(await clippedByPile(nextController), "premise: the whole pile fits docked left").toBe(0);
-    }
+    // The hand now reserves the lower band on both sides. The right dock
+    // also shares its track with the rail.
+    await expectReachableInPile(page, nextController, { clippedAtStart: dock === "right" });
     await tap(page, nextController);
     await expect(entries[1].getByRole("tooltip")).toHaveText(await nextController.getAttribute("aria-label") ?? "");
     // Leave the panel less room than the two compact entries (one 48px name strip and a
@@ -1838,7 +1835,11 @@ for (const dock of ["left", "right"] as const) {
       // a tap on the trigger opens its bubble (below or above the panel) without the inspector.
       const openTrigger = async () => {
         await expect(shownCallout(page)).toHaveCount(0);
-        await tap(page, trigger);
+        // The log leaves only a slice of the card in the pile. Press its
+        // visible strip, not the centre of a potentially clipped face.
+        await trigger.getByTestId("stack-controller-name").scrollIntoViewIfNeeded();
+        const point = await stripPoint(trigger);
+        await page.touchscreen.tap(point.x, point.y);
         await expect(shownCallout(page)).toContainText(triggerText);
         await expect(page.locator("[data-card-preview]")).toHaveCount(0);
         await waitForStill(shownCallout(page));
@@ -1936,7 +1937,11 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
   // No bubble fits beside the panel here, so none opens unasked over the header or the pile.
   await expect(shownCallout(page)).toHaveCount(0);
   await hitTest(page.getByRole("button", { name: "Collapse stack panel", exact: true }));
-  for (const entry of entries) await hitTest(entry.getByTestId("stack-controller-name"));
+  for (const entry of entries) {
+    const name = entry.getByTestId("stack-controller-name");
+    await name.scrollIntoViewIfNeeded();
+    await hitTest(name);
+  }
   // Every ability carries its bolt tab; the covered ones are those without the Next badge.
   const covered = [];
   for (const entry of entries) {
@@ -1946,6 +1951,7 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
   expect(covered.length).toBeGreaterThan(0);
   for (const entry of covered) {
     // First tap on the strip opens this entry's bubble, without the inspector.
+    await entry.getByTestId("stack-controller-name").scrollIntoViewIfNeeded();
     const point = await stripPoint(entry);
     await page.touchscreen.tap(point.x, point.y);
     const bubble = shownCallout(page);
@@ -1972,7 +1978,8 @@ test("sixth review: a covered ability's strip opens its bubble on a 320px screen
 });
 
 test("sixth review: the game menu opens over an open bubble and stays usable", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  // Align the reserved stack row's bubble with the Open Game Log item.
+  await page.setViewportSize({ width: 390, height: 768 });
   await loadBoard(page, { scale: 1, logPanelLastChoice: "closed" });
   const bubble = shownCallout(page);
   await expect(bubble).toContainText(triggerText);
@@ -2654,9 +2661,14 @@ test("fifth review F1: crossing the menu preserves a held stack drag and saves t
   const panel = page.getByTestId("stack-panel");
   const widget = page.locator('[data-flex-zone="stackPanel"]');
   await waitForStill(panel);
+  // The editor now reserves its own toolbar above the grid. Exercise menu
+  // clearance with the menu at the grid's top, as it is outside the editor.
+  const board = await rectangle(page.locator("[data-board-grid]"));
+  await page.addStyleTag({ content: `[data-game-menu-anchor] { translate: 0 ${board.y}px; }` });
+  await page.setViewportSize({ width: 901, height: page.viewportSize()!.height });
+  await waitForStill(panel);
   const start = await rectangle(panel);
   const menu = await rectangle(page.locator("[data-game-menu-anchor]"));
-  const board = await rectangle(widget.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " contain-paint ")][1]'));
   // Guard the precise regression: initially overlap the menu, then clear it by
   // more than 10px, without hitting a board edge or the magnetic home threshold.
   expect(menu.x + menu.width - start.x).toBeGreaterThan(10);
@@ -2719,7 +2731,7 @@ test("fifth review F1: crossing the menu preserves a held stack drag and saves t
   const freedHeight = beforeCrossing.y - boardFloor;
   const dy = Math.round(boardFloor + freedHeight / 3 - start.y);
   const heldTop = start.y + dy;
-  const dropTop = Math.round(boardFloor + freedHeight * 2 / 3);
+  const dropTop = board.y + Math.round(boardFloor + freedHeight * 2 / 3 - board.y);
   expect(heldTop - boardFloor).toBeGreaterThan(10);
   expect(dropTop - heldTop).toBeGreaterThan(10);
   expect(beforeCrossing.y - dropTop).toBeGreaterThan(10);
@@ -2749,12 +2761,12 @@ test("fifth review F1: crossing the menu preserves a held stack drag and saves t
     const saved = await savedOffset();
     return Math.max(Math.abs(saved.dx - expectedDrop.dx), Math.abs(saved.dy - expectedDrop.dy));
   }).toBeLessThan(0.05);
-  await done.click();
-  await expect(done).toHaveCount(0);
   await waitForStill(panel);
   const dropped = await rectangle(panel);
   expect(Math.abs(dropped.x - start.x - 80)).toBeLessThan(1);
   expect(Math.abs(dropped.y - dropTop)).toBeLessThan(1);
+  await done.click();
+  await expect(done).toHaveCount(0);
   expect(beforeCrossing.y - dropped.y).toBeGreaterThan(10);
   await expectBoundedHeader(page);
   const saved = await savedOffset();
@@ -2763,7 +2775,7 @@ test("fifth review F1: crossing the menu preserves a held stack drag and saves t
 });
 
 test("sixth review F1: menu-anchored short stack keeps screen position across both anchor axes", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 360 });
+  await page.setViewportSize({ width: 900, height: 475 });
   await loadBoard(page, { dock: "left", scale: 0.5, shockOnly: true, logPanelLastChoice: "closed" });
   await page.getByRole("button", { name: "Game menu", exact: true }).click();
   await page.getByRole("button", { name: "Settings", exact: true }).click();
@@ -2776,9 +2788,14 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   const panel = page.getByTestId("stack-panel");
   const widget = page.locator('[data-flex-zone="stackPanel"]');
   await waitForStill(panel);
+  // The editor now reserves its own toolbar above the grid. Exercise menu
+  // clearance with the menu at the grid's top, as it is outside the editor.
+  const board = await rectangle(page.locator("[data-board-grid]"));
+  await page.addStyleTag({ content: `[data-game-menu-anchor] { translate: 0 ${board.y}px; }` });
+  await page.setViewportSize({ width: 901, height: page.viewportSize()!.height });
+  await waitForStill(panel);
   const start = await rectangle(panel);
   const menu = await rectangle(page.locator("[data-game-menu-anchor]"));
-  const board = await rectangle(widget.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " contain-paint ")][1]'));
   // Unlike the tall-window case, the menu must actually determine CSS top.
   expect(Math.abs(start.y - menu.y - menu.height - 8)).toBeLessThan(1);
   expect(menu.x + menu.width - start.x).toBeGreaterThan(10);
@@ -2830,7 +2847,9 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   expect(await savedOffset()).toEqual({ dx: 0, dy: 0 });
 
   // The same invariant must cover horizontal anchor changes, not just menu top.
-  await widget.evaluate((element) => element.style.setProperty("--stack-safe-left", "32px"));
+  // Simulate an anchor shift, not a narrower stack. The game grid already
+  // excludes native safe areas before allocating its 200px header track.
+  await widget.evaluate((element) => { element.style.left = "32px"; });
   const shiftedError = await heldError(start.x + 80);
   const shiftedAnchor = await cssAnchor();
   expect(shiftedAnchor.x - clearedAnchor.x).toBeGreaterThan(10);
@@ -2842,12 +2861,12 @@ test("sixth review F1: menu-anchored short stack keeps screen position across bo
   const expectedDrop = { dx: Math.round(start.x + 96 - board.x - dropAnchor.x), dy: Math.round(start.y - board.y - dropAnchor.y) };
   await page.mouse.up();
   await expect.poll(savedOffset).toEqual(expectedDrop);
-  await done.click();
-  await expect(done).toHaveCount(0);
   await waitForStill(panel);
   const dropped = await rectangle(panel);
   expect(Math.abs(dropped.x - start.x - 96)).toBeLessThan(1);
   expect(Math.abs(dropped.y - start.y)).toBeLessThan(1);
+  await done.click();
+  await expect(done).toHaveCount(0);
   expect(await savedOffset()).toEqual(expectedDrop);
   await expectBoundedHeader(page);
 });

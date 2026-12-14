@@ -36,9 +36,9 @@ export function boardColumnInsets(element: HTMLElement): { left: number; right: 
 export function usePublishBoardInsets(
   boardRef: RefObject<HTMLElement | null>,
   targetRef: RefObject<HTMLElement | null>,
-  // Swapping equal-width left/right stack docks moves the field without
-  // a resize. Reattach on that origin change as well.
-  originX = 0,
+  // Publish in the same commit as a track change. A ResizeObserver alone
+  // misses an origin-only swap and runs after animation frame readers.
+  gridColumns?: string,
 ) {
   useLayoutEffect(() => {
     let frame = 0;
@@ -75,5 +75,5 @@ export function usePublishBoardInsets(
       cancelAnimationFrame(frame);
       detach();
     };
-  }, [boardRef, targetRef, originX]);
+  }, [boardRef, targetRef, gridColumns]);
 }

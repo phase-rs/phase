@@ -475,7 +475,11 @@ export function PlayerArea({
           : contentWidth(probe.parentElement!);
         // A single group always has the existing fitted row / scroller; its
         // summary with a selector would be taller than the single card.
-        return Math.max(1, inlineGroupCapacity(width, area.clientHeight * middleFraction,
+        // A focused opponent's paint row fits wrapped faces down to its
+        // readable floor. Budgeting unzoomed faces hides cards before the
+        // fitter ever gets to measure them. The viewer has no row fitter.
+        const zoom = mode === "focused" && !splitOverview ? MIN_WRAPPED_ROW_ZOOM : 1;
+        return Math.max(1, inlineGroupCapacity(width / zoom, area.clientHeight * middleFraction / zoom,
           probe.offsetWidth, probe.offsetHeight, ROW_GAP_PX));
       };
       const aspect = battlefieldCardDisplay === "art_crop" ? ART_CROP_AR : FULL_CARD_AR;

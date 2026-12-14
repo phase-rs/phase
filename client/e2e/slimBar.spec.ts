@@ -168,8 +168,12 @@ for (const [width, height] of [[1024, 768], [1024, 1366]] as const) {
     });
     await load(page, width, height, "open", 7, 4);
     const rail = page.locator('[data-flex-zone="actionRail"]');
-    // Drawn, not doubled: the saved 200% would take 400px of this 704px board.
-    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(260);
+    // The empty piles now cost only their padding. Measure the actual
+    // reservation: a full 400px rail must still yield to the 265px bar.
+    await expect.poll(async () => (await rail.boundingBox())!.width).toBeLessThan(400);
+    const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
+    expect(bar.width).toBeGreaterThanOrEqual(265);
+    expect(bar.x + bar.width).toBeLessThanOrEqual((await rail.boundingBox())!.x - 6);
     for (const control of [
       page.getByTestId("bar-manual"),
       page.locator('[data-player-bar-layout] [aria-label^="Priority control"]'),
@@ -266,6 +270,12 @@ for (const touch of [false, true]) test.describe(`Undo without jumping (${touch 
       await expect(host).toBeHidden();
       // Wait for the initial fit, then take the unchanged baseline.
       expect(await barLayouts(page)).toHaveLength(1);
+      // The staggered hand entrance is independent of the bar's fit.
+      // Do not mistake a still-settling outer card for motion caused by Undo.
+      await expect.poll(async () => {
+        const frames = await chromeBoxes(page, 5);
+        return frames.every((frame) => JSON.stringify(frame) === JSON.stringify(frames[0]));
+      }).toBe(true);
       const [before] = await chromeBoxes(page, 1);
       expect(before.bar).toHaveLength(1);
       expect(before.hand).toHaveLength(1);

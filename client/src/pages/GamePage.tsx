@@ -1301,7 +1301,7 @@ function GamePageContent({
     !multiplayerSplitLayoutNudgeDismissed;
   const layout = useGameLayout(splitBoardActive, isMobile, isCompactHeight);
   const { plan } = layout;
-  usePublishBoardInsets(layout.battlefield, overlayRootRef, plan.battlefield.x);
+  usePublishBoardInsets(layout.battlefield, overlayRootRef, plan.gridTemplateColumns);
   const { gridTemplateRows, gridTemplateColumns, stack, rail } = plan;
   // The table wash is painted in the battlefield row's box and starts at the
   // screen's bottom: publish the room between that row and the grid's bottom.
@@ -1630,6 +1630,7 @@ function GamePageContent({
       ? isMobile ? "4.25rem" : "4.75rem"
       : "0.25rem",
     "--hand-fan-width-budget": `${plan.fanWidth}px`,
+    "--hand-fan-tightening": `${plan.fanTightening}px`,
     "--hand-piles-reserve": `${plan.pileWidth}px`,
   } as CSSProperties & Record<`--${string}`, string>;
   const playerZoneRailStyle: ZoneRailStyle = isMobile
@@ -1820,7 +1821,7 @@ function GamePageContent({
       <div
         data-board-grid=""
         className={`relative ${boardChoiceLayerActive && !isReconnecting ? GAME_Z_LAYER.boardChoiceGrid : GAME_Z_LAYER.board} grid min-h-0 min-w-0 flex-1${isReconnecting ? " pointer-events-none [--tap-through-events:none]" : ""}`}
-        style={{ gridTemplateRows, gridTemplateColumns, height: plan.frameHeight }}
+        style={{ gridTemplateRows, gridTemplateColumns, height: plan.frameScroll ? plan.frameHeight : "100%" }}
       >
         {/* Background layer for the table wash: the battlefield row's own box,
             painted under every row, so the wash sits behind the hand, the slim
@@ -2097,7 +2098,7 @@ function GamePageContent({
               <div data-tap-through className="hidden max-lg:portrait:block max-lg:portrait:w-full">
                 <TurnStatusLine />
               </div>
-              <ActionRailStatusRow />
+              <ActionRailStatusRow playerHud={playerHudElement} />
               <div
                 ref={actionColumnRef}
                 data-testid="action-column"
@@ -3656,7 +3657,7 @@ export function GameOverScreen({
       <div
         role="region"
         aria-label={t("gamePage.gameOver.reviewBanner")}
-        className={`game-board-center-x fixed ${GAME_Z_LAYER.dialogHost} flex max-w-[calc(100vw_-_var(--game-board-left,0px)_-_var(--game-board-right,0px)_-_7rem)] -translate-x-1/2 items-center gap-3 rounded-[10px] border border-white/10 bg-slate-950/90 py-1.5 pl-4 pr-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.38)] backdrop-blur-sm`}
+        className={`game-board-center-x fixed ${GAME_Z_LAYER.dialogHost} flex max-w-[calc(100vw_-_var(--game-board-left,0px)_-_var(--game-board-right,0px)_-_7rem*var(--screen-scale))] -translate-x-1/2 items-center gap-3 rounded-[10px] border border-white/10 bg-slate-950/90 py-1.5 pl-4 pr-1.5 shadow-[0_12px_32px_rgba(0,0,0,0.38)] backdrop-blur-sm`}
         // Placed where the targeting prompt is: the page's top offset clears
         // the split layout's seat panes. The width cap keeps clear of the game
         // menu trigger at the top left, which stays usable beside it. In a

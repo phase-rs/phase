@@ -39,6 +39,7 @@ export interface LayoutPlan {
   fanAnchor: number;
   fanReach: number;
   fanWidth: number;
+  fanTightening: number;
   pileWidth: number;
   pileScale: number;
   bandHeight: number;
@@ -112,8 +113,13 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // without losing another column, even when the field is narrower than 320.
   const stackBelow = stackWidth > 0 && !stackSharesRail
     && (width - rightDock < 320 + Math.min(200, stackWidth) || (!stackOnRight && height - handFloor < STACK_MIN_DOCK_PX + 60));
+  // In portrait, use spare height for the pile before scrolling it. A 160px
+  // dock shows only the foot of even a minimum-size card, hiding its controls.
+  const stackBudget = height - railBelow - handFloor;
   const stackRow = stackBelow
-    ? Math.min(160, Math.max(STACK_MIN_DOCK_PX, Math.floor((height - railBelow - handFloor) / 3))) : 0;
+    ? Math.max(STACK_MIN_DOCK_PX, portrait
+      ? Math.min(320, stackBudget - fieldMinimum - topMin)
+      : Math.min(160, Math.floor(stackBudget / 3))) : 0;
   const stackRoom = stackSharesRail ? Math.max(rightDock, width - 320) : width - rightDock - 320;
   const stackInline = stackBelow ? 0 : Math.max(0, Math.min(stackWidth, stackRoom, Math.max(200, Math.floor(width * 0.3))));
   const left = stackOnRight ? 0 : stackInline;
@@ -146,6 +152,8 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
     fanAnchor, fanReach, fanWidth, pileWidth, pileScale, bandHeight,
+    // Extra corner chrome above 1080p should cost spacing before card size.
+    fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,
     gridTemplateRows: `${top}px minmax(0,1fr) ${stackRow}px ${bottom}px ${railBelow}px`,
   };

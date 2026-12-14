@@ -128,6 +128,9 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
     const originTop = boardRect?.top ?? 0;
     const width = boardRect?.width ?? viewport.width;
     const height = boardRect?.height ?? viewport.height;
+    // The dock sizes and anchors the panel, but is normally exactly as wide
+    // as it. An explicit Flex Layout move can use the rest of the game grid.
+    const grid = dock?.closest("[data-board-grid]")?.getBoundingClientRect();
     const inset = dock ? Math.min(VERTICAL_VIEWPORT_INSET, Math.max(0, (height - STACK_MIN_PANEL_PX) / 2))
       : VERTICAL_VIEWPORT_INSET;
     const style = getComputedStyle(panel);
@@ -144,13 +147,13 @@ function useStackBoardBounds(panel: HTMLElement | null, onChange?: () => void): 
       // Persistent chrome paints above the stack. A shortened board or saved
       // horizontal offset must not put the header behind its menu/badge row.
       top: Math.max(
-        dock ? inset : Math.max(0, -originTop) + Math.max(inset, safe("top")),
+        (dock ? 0 : Math.max(0, -originTop)) + Math.max(inset, safe("top")),
         menuRect && menuRect.left < panelRect.right && menuRect.right > panelRect.left
           ? menuRect.bottom - originTop + TARGETING_PROMPT_GAP : 0,
       ),
-      bottom: dock ? height - inset : Math.min(height, viewport.height - originTop) - Math.max(inset, safe("bottom")),
-      left: Math.max(0, -originLeft) + safe("left"),
-      right: Math.min(width, viewport.width - originLeft) - safe("right"),
+      bottom: (dock ? height : Math.min(height, viewport.height - originTop)) - Math.max(inset, safe("bottom")),
+      left: Math.max(0, grid?.left ?? originLeft) - originLeft + safe("left"),
+      right: Math.min(grid?.right ?? originLeft + width, viewport.width) - originLeft - safe("right"),
       // Resolved CSS edges retain fractions that offsetLeft rounds away.
       anchorLeft: Number.isFinite(left) ? left
         : Number.isFinite(right) ? width - right - panelRect.width : panel.offsetLeft,

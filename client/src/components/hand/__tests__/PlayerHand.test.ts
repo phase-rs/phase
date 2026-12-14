@@ -53,8 +53,9 @@ describe("player hand fan presentation", () => {
   });
 
   it("budgets a whole card at the start of every run in the row", () => {
-    expect(String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap))
-      .toContain("(var(--hand-fan-width-budget, 92vw) - var(--hand-card-w) * 2) / 6");
+    const margin = String(handFanGeometry(8, "--hand-card-w", 1, 2).overlap);
+    const reserved = Number(/ - var\(--hand-card-w\) \* ([\d.]+)\) \/ 6/.exec(margin)?.[1]);
+    expect(reserved).toBeCloseTo(1 + 1.08 * (Math.cos(Math.PI / 15) + 1.4 * Math.sin(Math.PI / 15)));
     // Every card its own run: nothing left to tighten.
     expect(handFanGeometry(3, "--hand-card-w", 1, 3).overlap).not.toContain("--hand-fan-width-budget");
   });

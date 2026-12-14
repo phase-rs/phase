@@ -40,24 +40,23 @@ async function openSave(page: Page, fixture: unknown, options: { cards?: unknown
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
-// Live board cues sit in a portal that spans the window, but the board is the
-// column left of a docked game log: they centre on the column, not the window.
-// The page publishes the column's edges on that portal for them to read.
+// The game column excludes the docked log. Within it, the battlefield also
+// excludes side tracks (stack and rail). The portal publishes the latter.
 const SIZES = [[1920, 1080], [3840, 2160], [1180, 820], [1024, 768]] as const;
 
 const boardEdges = (page: Page) => page.evaluate(() => {
-  const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+  const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
   const portal = document.querySelector<HTMLElement>("[style*='--game-board-left']");
   return {
     publishedLeft: portal ? Number.parseFloat(portal.style.getPropertyValue("--game-board-left")) - board.left : Number.NaN,
     publishedRight: portal ? Number.parseFloat(portal.style.getPropertyValue("--game-board-right")) - (window.innerWidth - board.right) : Number.NaN,
-    logWidth: window.innerWidth - board.right,
+    logWidth: window.innerWidth - document.querySelector("[data-game-board-column]")!.getBoundingClientRect().right,
   };
 });
 
 /** How far the cue's centre sits from the board column's; `text` picks the match that carries it. */
 const offBoard = (page: Page, cue: string, text?: string) => page.evaluate(({ cue, text }) => {
-  const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+  const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
   const match = Array.from(document.querySelectorAll(cue)).find((element) => !text || element.textContent?.includes(text));
   const box = match?.getBoundingClientRect();
   return box ? box.left + box.width / 2 - (board.left + board.width / 2) : Number.NaN;
@@ -226,14 +225,15 @@ for (const [width, height] of SIZES) {
     expect(injected).toBeGreaterThan(300);
     const menu = (await page.getByRole("button", { name: "Game menu", exact: true }).boundingBox())!;
     await expect.poll(() => page.evaluate(({ strip, menuRight }) => {
-      const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+      const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
       const box = document.querySelector(strip)!.getBoundingClientRect();
       return {
         clearOfMenu: box.left >= menuRight,
         insideBoard: box.left >= board.left && box.right <= board.right + 0.5,
         centred: Math.abs(box.left + box.width / 2 - (board.left + board.width / 2)) <= 1,
-        // The cap is what holds the strip: it is exactly the board's width less 7rem (112px), not the window's.
-        capped: Math.abs(box.width - (board.width - 112)) <= 1,
+        // The menu scales with the chrome. Reserve the same 7rem of chrome
+        // across the two gutters, never a fixed number of viewport pixels.
+        capped: Math.abs(box.width - (board.width - 112 * Number(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")))) <= 1,
       };
     }, { strip, menuRight: menu.x + menu.width })).toEqual({ clearOfMenu: true, insideBoard: true, centred: true, capped: true });
   });
@@ -253,7 +253,7 @@ test("an always-mounted board cue spans exactly the board as the log docks, clos
   const cue = "[data-testid='un-action-overlay']";
   await expect(page.locator(cue)).toBeAttached({ timeout: 30_000 });
   const band = () => page.evaluate((cue) => {
-    const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+    const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
     const box = document.querySelector(cue)?.getBoundingClientRect();
     return box ? { left: box.left - board.left, right: box.right - board.right } : null;
   }, cue);
@@ -296,7 +296,7 @@ for (const [width, height] of [...SIZES, [420, 800]] as const) {
     await page.keyboard.press("Space");
     await page.setViewportSize({ width, height });
     const row = () => page.evaluate(() => {
-      const board = document.querySelector("[data-game-board-column]")?.getBoundingClientRect();
+      const board = document.querySelector('[data-flex-zone="battlefield"]')?.getBoundingClientRect();
       const band = document.querySelector("svg.text-amber-300")?.closest(".fixed");
       const strip = band?.firstElementChild?.getBoundingClientRect();
       const box = band?.getBoundingClientRect();
@@ -399,7 +399,7 @@ for (const banner of BANNER_CASES) {
           const ray = Array.from(document.querySelectorAll<HTMLElement>("[role=status] div"))
             .find((element) => element.style.background.includes("radial-gradient("));
           const dim = document.querySelector<HTMLElement>("[role=status] .bg-black\\/60");
-          const column = document.querySelector("[data-game-board-column]");
+          const column = document.querySelector('[data-flex-zone="battlefield"]');
           if (ray && dim && column) {
             const box = ray.getBoundingClientRect();
             let left = box.left, right = box.right;
@@ -449,8 +449,13 @@ for (const banner of BANNER_CASES) {
         const state = await page.evaluate(() => {
           const sampledFrames = (window as unknown as { __rayFrames: RayFrame[] }).__rayFrames;
           const headlines = new Set(sampledFrames.filter((frame) => frame.headline).map((frame) => frame.text));
-          // A headline's punch-in was seen: some frame has it scaled up from its resting size.
-          const punched = [...headlines].filter((text) => sampledFrames.some((frame) => frame.text === text && frame.scale >= 1.05));
+          // A fitted name can already fill the line at 1x. In that case
+          // require the inward part of the punch instead of impossible growth.
+          const punched = [...headlines].filter((text) => sampledFrames.some((frame) =>
+            frame.text === text && (frame.scale >= 1.05 || (
+              frame.scale < 0.99 && frame.scale >= 0.95 &&
+              frame.lineWidth * frame.scale < (frame.titleRawRight - frame.titleRawLeft) * 1.05
+            ))));
           // ... and it was seen settled, which the assertions measure its resting width from.
           const settled = [...headlines].filter((text) => sampledFrames.some((frame) => frame.text === text && Math.abs(frame.scale - 1) <= 0.01));
           return {
@@ -504,9 +509,9 @@ for (const banner of BANNER_CASES) {
         expect(own.length, text).toBeGreaterThan(0);
         const rest = own.find((frame) => Math.abs(frame.scale - 1) <= 0.01);
         expect(rest, `${text} settled`).toBeDefined();
-        const restingWidth = rest!.titleRawRight - rest!.titleRawLeft;
+        const restingWidth = (rest!.titleRawRight - rest!.titleRawLeft) / rest!.scale;
         // The headline is a block filling its line, so its layout width is the line it has to fit (the gutters included).
-        const fitScale = rest!.lineWidth / restingWidth;
+        const fitScale = Math.max(1, Math.floor(rest!.lineWidth / restingWidth * 100) / 100);
         const peak = Math.max(...own.map((frame) => frame.scale));
         // Never started past the scale that fits its line (a name too long for the board at 1.6x starts smaller), and
         // punched in at least half-way to it, so a short name keeps its punch-in too.
