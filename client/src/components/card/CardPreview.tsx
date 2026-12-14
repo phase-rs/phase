@@ -265,6 +265,7 @@ export function CardPreview({
           objectId: handSourceObjectId,
           sessionGeneration: inspectionRef.current.generation,
           ...heldSourceOrigin,
+          boardRight: window.innerWidth - (source ? dockedLogWidth(source) : 0),
         },
         artSrc,
       });
