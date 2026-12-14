@@ -812,6 +812,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
       // made a configured hover delay uniquely vulnerable to transient leaves.
       if (leavingCardId !== null && get().previewOwner === hoverOwner(leavingCardId)) pendingLeaveIsShownCards = true;
       if (pendingClearTimer != null) return; // already scheduled
+      // Read now: the finger may lift before the clear runs.
+      const heldAtLeave = get().touchHoldObjectId != null;
       pendingClearTimer = setTimeout(() => {
         pendingClearTimer = null;
         const leftShownCard = pendingLeaveIsShownCards;
@@ -821,9 +823,10 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // traverse the gap from the card to the panel and click "Report a Problem"
         // or scroll rulings. Toggling Alt off (or a click outside) still dismisses.
         if (get().altHeld) return;
-        // A finger still holds a card: a pointer leaving something else (a second input
+        // While a finger holds a card, a pointer leaving something else (a second input
         // dragging another card) takes away neither its view nor a later deliberate one.
-        if (get().touchHoldObjectId != null && get().previewSticky) {
+        // The shown card's own leave still closes it.
+        if (heldAtLeave && get().previewSticky && !leftShownCard) {
           cancelPendingShow();
           return;
         }

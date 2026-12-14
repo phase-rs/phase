@@ -52,8 +52,8 @@ function stateWithPiles(cards: number) {
   };
 }
 
-// The 60-card hand at 1024px is past what overlap alone can fit: its faces shrink.
-for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 768, 60]] as const) {
+// The 60- and 90-card hands at 1024px are past what overlap alone can fit.
+for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 768, 60], [1024, 768, 90]] as const) {
   test(`${width}x${height}: a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -138,15 +138,15 @@ const kaheera = {
   keywords: ["Vigilance"], abilities: [], triggers: [], static_abilities: [], replacements: [],
 };
 
-function stateWithWings(cards: number, flashbacks = 1) {
+function stateWithWings(cards: number, flashbacks = 1, islands = 3) {
   const state = stateWithHand(cards);
   const hand = state.objects as unknown as Record<number, Record<string, unknown>>;
   const object = (id: number, zone: string, face: { name: string; mana_cost: unknown; card_type: unknown; keywords: unknown; abilities: unknown }) => ({
     ...hand[1], id, card_id: id, timestamp: id, zone, name: face.name, mana_cost: face.mana_cost,
     card_types: face.card_type, keywords: face.keywords, base_keywords: face.keywords, abilities: face.abilities,
   });
-  const lands = [cards + 1, cards + 2, cards + 3];
-  const graveyard = Array.from({ length: flashbacks }, (_, index) => cards + 4 + index);
+  const lands = Array.from({ length: islands }, (_, index) => cards + 1 + index);
+  const graveyard = Array.from({ length: flashbacks }, (_, index) => cards + islands + 1 + index);
   return {
     ...state,
     objects: {
@@ -155,7 +155,7 @@ function stateWithWings(cards: number, flashbacks = 1) {
       ...Object.fromEntries(graveyard.map((id) => [id, object(id, "Graveyard", thinkTwice)])),
     },
     battlefield: lands,
-    next_object_id: cards + 4 + flashbacks,
+    next_object_id: cards + islands + flashbacks + 1,
     players: state.players.map((player, seat) => seat === 0
       ? { ...player, graveyard, companion: { card: { card: kaheera, count: 1 }, used: false } }
       : player),
@@ -183,14 +183,14 @@ test.describe("touch tablet", () => {
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-    await page.getByRole("textbox").fill(JSON.stringify(stateWithWings(14, 6)));
+    await page.getByRole("textbox").fill(JSON.stringify(stateWithBothWings(14, 6, 8)));
     await page.getByRole("button", { name: "Load", exact: true }).click();
     await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(6);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
 
     await page.getByRole("button", { name: /View full hand/ }).tap();
     const targets = page.getByRole("dialog").locator("button[data-object-id]");
-    await expect(targets).toHaveCount(20);
+    await expect(targets).toHaveCount(21);
     for (const target of await targets.all()) {
       await target.scrollIntoViewIfNeeded();
       // The whole 44px square in the card's middle belongs to that card.
@@ -204,22 +204,36 @@ test.describe("touch tablet", () => {
     }
 
     // A tap selects exactly the card under the finger: a hand land is played,
-    // then a flashback card is cast from the graveyard wing.
-    const tapped = (id: string | null) => page.locator(`[data-player-hand] [data-object-id="${id}"]`);
+    // then a card from each wing is cast and lands on the stack under its own id.
     const handCard = targets.nth(9);
     const handId = await handCard.getAttribute("data-object-id");
     await handCard.tap();
-    await expect(tapped(handId)).toHaveCount(0);
+    await expect(page.locator(`[data-player-hand] [data-object-id="${handId}"]`)).toHaveCount(0);
     await expect(page.locator("[data-hand-card]")).toHaveCount(13);
 
-    await page.getByRole("button", { name: /View full hand/ }).tap();
-    const wingCard = page.getByRole("dialog").locator('[data-drawer-wing="graveyard"] button').nth(2);
-    const wingId = await wingCard.getAttribute("data-object-id");
-    await wingCard.tap();
-    await expect(tapped(wingId)).toHaveCount(0);
-    await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(5);
+    for (const zone of ["graveyard", "exile"]) {
+      await page.getByRole("button", { name: /View full hand/ }).tap();
+      const wingCard = page.getByRole("dialog").locator(`[data-drawer-wing="${zone}"] button`).last();
+      const wingId = await wingCard.getAttribute("data-object-id");
+      await wingCard.tap();
+      await expect(page.locator(`[data-stack-entry="${wingId}"]`)).toHaveCount(1);
+    }
   });
 });
+
+/** `stateWithWings` with one exiled adventurer the engine lets its owner cast. */
+function stateWithBothWings(cards: number, flashbacks: number, islands: number) {
+  const state = stateWithWings(cards, flashbacks, islands);
+  const id = state.next_object_id;
+  const hand = state.objects as unknown as Record<number, Record<string, unknown>>;
+  const cardTypes = { supertypes: [], core_types: ["Creature"], subtypes: ["Faerie", "Rogue"] };
+  const exiled = {
+    ...hand[1], id, card_id: id, timestamp: id, zone: "Exile", name: "Brazen Borrower", card_types: cardTypes,
+    mana_cost: { type: "Cost", generic: 1, shards: ["Blue", "Blue"] },
+    keywords: ["Flash", "Flying"], base_keywords: ["Flash", "Flying"], casting_permissions: [{ type: "AdventureCreature" }],
+  };
+  return { ...state, objects: { ...state.objects, [id]: exiled }, exile: [id], next_object_id: id + 1 };
+}
 
 // Many bordered cards at the width cap: any width a card adds of its own adds up.
 for (const [width, height, hand, flashbacks] of [[1024, 768, 7, 1], [1280, 800, 1, 40]] as const) test(`an unused companion, ${hand} in hand and ${flashbacks} flashback stay inside the slot`, async ({ page }) => {

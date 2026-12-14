@@ -258,6 +258,27 @@ describe("slim hand drag band", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    { name: "keeps a newer inspection when the finger lifts before the clear runs", left: null, shown: HAND[2] },
+    { name: "still closes the shown card when the pointer leaves it", left: HAND[2], shown: null },
+  ])("$name", ({ left, shown }) => {
+    setHand();
+    const inspect = (id: number) =>
+      useUiStore.getState().inspectObjectSticky(id, undefined, "cursor", undefined, "playerHand", hoverOwner(id));
+    vi.useFakeTimers();
+    inspect(HAND[1]);
+    useUiStore.getState().beginTouchHold(HAND[1]);
+    inspect(HAND[2]);
+
+    // Another card's release clears with no owner; a leave names the card left.
+    if (left == null) useUiStore.getState().inspectObject(null);
+    else useUiStore.getState().leaveInspect(left);
+    if (left == null) useUiStore.getState().endTouchHold(HAND[1]);
+    vi.advanceTimersByTime(200);
+
+    expect(useUiStore.getState().inspectedObjectId).toBe(shown);
+  });
+
   it("still ends the dragged card's own touch hold", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);
