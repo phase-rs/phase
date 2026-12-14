@@ -120,7 +120,12 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const shared = Math.max(handFloor, bandPixels(input.bands.bottom, height, scale, compact));
   const sideDock = !portrait && (mobile || compact || railHeight > shared + (input.previousSideDock ? 8 : 24));
   const rightDock = sideDock ? dockedRailWidth : 0;
-  const stackSharesRail = stackOnRight && sideDock;
+  // Sharing the rail's side track is a real conflict only while the rail is
+  // actually sitting there. Detached, there is no shared track to avoid, so
+  // the narrow-stack fallback below must still be able to engage (Astra
+  // R3-F1, 2026-12-14: with this left gated on sideDock alone, a detached
+  // rail kept forcing stackBelow off and could collapse stackRoom to 0).
+  const stackSharesRail = stackOnRight && sideDock && railDocked;
   // A short landscape phone can put the stack directly above the rail
   // without losing another column, even when the field is narrower than 320.
   const stackBelow = stackWidth > 0 && !stackSharesRail

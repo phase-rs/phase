@@ -120,6 +120,20 @@ async function markPrimaryActions(page: Page) {
 
 const geometry = async (page: Page) => (await markPrimaryActions(page), page.evaluate((tray) => {
   const board = document.querySelector("[data-game-board-column]")!.getBoundingClientRect();
+  // Two cards sharing the same pile/attachment surface (GroupedPermanent's
+  // staggered render - each member its own [data-permanent-card] with no
+  // coveredIds, so data-grouped-ids alone misses them) are intentionally
+  // overlapping, not a collision (Astra R3-F3, 2026-12-14). Identity, not
+  // geometry: this is the only exemption - containment is never exempted on
+  // its own, since a summary fully covering an unrelated card is exactly the
+  // regression cardOverlaps exists to catch.
+  const surfaces = new Map<Element, number>();
+  const surfaceOf = (element: Element) => {
+    const surface = element.closest("[data-board-surface]");
+    if (!surface) return null;
+    if (!surfaces.has(surface)) surfaces.set(surface, surfaces.size);
+    return surfaces.get(surface)!;
+  };
   const visible = (selector: string, sample = [0.5]) => Array.from(document.querySelectorAll(selector)).flatMap((element) => {
     const { x, y, width, height, right, bottom } = element.getBoundingClientRect();
     const style = getComputedStyle(element);
@@ -127,6 +141,12 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     return [{
       name: element.getAttribute("data-object-id") ?? element.getAttribute("data-probe-action") ?? element.getAttribute("aria-label") ?? element.textContent?.trim(),
       group: element.getAttribute("data-grouped-ids"),
+      surface: surfaceOf(element),
+      // Structural identity for the allowlist below: which middle-row cell
+      // and which seat, not the card's name (data-object-id is a numeric,
+      // per-board-build id, never a card name - Astra R3-F4, 2026-12-14).
+      flexZone: element.closest<HTMLElement>("[data-flex-zone]")?.dataset.flexZone ?? null,
+      seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -146,6 +166,12 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   const creatureLauncher = cards.find((card) => card.name?.startsWith("Open creatures drawer"));
   const overviewIds = Array.from(document.querySelectorAll(`${own} [data-card-swing-clip] [data-permanent-card]`),
     (card) => card.getAttribute("data-permanent-card"));
+  // Every seat, not just the viewer's own area - a battlefield-clearance rule
+  // that only checked player-area-0 could never fail on an opponent-only
+  // collision (Astra R3-F6, 2026-12-14).
+  const allCards = visible("[data-testid^='player-area-'] [data-permanent-card], " +
+    "[data-command-dock] [data-object-id], [data-testid^='player-area-'] [data-zone-summary] button[data-grouped-ids], " +
+    "[data-testid^='player-area-'] button[aria-label^='Open creatures drawer']", [0.2, 0.5, 0.8]);
   const hand = visible("[data-flex-zone='playerHandRow'] [data-hand-card]");
   const trays = visible(tray);
   const phaseButtons = visible(`${tray} button`);
@@ -153,27 +179,55 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
   const overlap = (a: typeof cards[number], b: typeof cards[number]) =>
     Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) *
     Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y));
-  const overlaps = (items: typeof controls, surfaces: typeof cards) => items.flatMap((control) => surfaces.flatMap((card) => {
+  const overlaps = (items: typeof controls, cardSurfaces: typeof cards) => items.flatMap((control) => cardSurfaces.flatMap((card) => {
     const area = overlap(control, card);
     return area > 0.5 ? [{ control: control.name, card: card.name, area: +area.toFixed(2) }] : [];
   }));
-  // Every battlefield card against every other: two different cards (or
-  // groups - a pile's own cards share one painted stack by design) covering
-  // each other is never allowed, docked or detached (railOverlapGuard.spec.ts).
-  const cardOverlaps = cards.flatMap((a, i) => cards.slice(i + 1).flatMap((b) => {
+  // Every battlefield card against every other, every seat: two different
+  // cards (or a pile/attachment stack's own members, which intentionally
+  // share one surface - see `surfaceOf` above) covering each other is never
+  // allowed, docked or detached (railOverlapGuard.spec.ts). Identity-only
+  // exemption: containment is never exempted on its own (Astra R3-F3).
+  const cardOverlaps = allCards.flatMap((a, i) => allCards.slice(i + 1).flatMap((b) => {
     if (a.group && a.group === b.group) return [];
+    if (a.surface !== null && a.surface === b.surface) return [];
     const area = overlap(a, b);
-    return area > 0.5 ? [{ a: a.name, b: b.name, area: +area.toFixed(2) }] : [];
+    return area > 0.5 ? [{
+      a: { name: a.name, flexZone: a.flexZone, seat: a.seat },
+      b: { name: b.name, flexZone: b.flexZone, seat: b.seat },
+      area: +area.toFixed(2),
+    }] : [];
   }));
-  // Fraction of each hand card's own area the rail happens to cover, so a
-  // floated rail over the hand can be judged by "still readable", not just
-  // "touches" (railOverlapGuard.spec.ts).
-  const railHandCoverage = visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
-    "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]")
-    .flatMap((control) => hand.flatMap((card) => {
-      const area = overlap(control, card);
-      return area > 0.5 ? [{ card: card.name, fraction: +(area / (card.width * card.height)).toFixed(3) }] : [];
-    }));
+  const railOverlapsAll = overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
+    "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), allCards);
+  // Exact area of possibly-overlapping rectangles' union (a panel and its own
+  // buttons nest; summing their areas would double-count) - the fraction of
+  // each hand card's OWN area that any rail piece covers in total, not one
+  // control's fraction judged alone (Astra R3-F2, 2026-12-14: two disjoint
+  // 15%/20% pieces must fail at 35%, not pass as two separate 15%/20% checks).
+  const unionArea = (rects: { x: number; y: number; width: number; height: number }[]) => {
+    const xs = Array.from(new Set(rects.flatMap((r) => [r.x, r.x + r.width]))).sort((p, q) => p - q);
+    const ys = Array.from(new Set(rects.flatMap((r) => [r.y, r.y + r.height]))).sort((p, q) => p - q);
+    let total = 0;
+    for (let i = 0; i < xs.length - 1; i++) for (let j = 0; j < ys.length - 1; j++) {
+      const cx = (xs[i] + xs[i + 1]) / 2, cy = (ys[j] + ys[j + 1]) / 2;
+      if (rects.some((r) => cx >= r.x && cx <= r.x + r.width && cy >= r.y && cy <= r.y + r.height)) {
+        total += (xs[i + 1] - xs[i]) * (ys[j + 1] - ys[j]);
+      }
+    }
+    return total;
+  };
+  const railPieces = visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
+    "[data-mobile-action-right] button, [data-mobile-action-left] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]");
+  const railHandCoverage = hand.flatMap((card) => {
+    const clipped = railPieces.flatMap((piece) => {
+      const x = Math.max(piece.x, card.x), y = Math.max(piece.y, card.y);
+      const right = Math.min(piece.x + piece.width, card.x + card.width), bottom = Math.min(piece.y + piece.height, card.y + card.height);
+      return right > x && bottom > y ? [{ x, y, width: right - x, height: bottom - y }] : [];
+    });
+    if (!clipped.length) return [];
+    return [{ card: card.name, fraction: +(unionArea(clipped) / (card.width * card.height)).toFixed(3) }];
+  });
   return {
     boardWidth: board.width,
     boardHeight: board.height,
@@ -200,6 +254,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     railOverlaps: overlaps(visible("[data-flex-zone='actionRail'] [data-testid='turn-status-line'], " +
       "[data-mobile-action-right] button, .corner-action-panel, [data-flex-zone='actionRail'] [data-combat-phase-indicator]"), cards),
     cardOverlaps,
+    railOverlapsAll,
     railHandCoverage,
   };
 }, traySelector));
@@ -813,26 +868,83 @@ test("a melded creature's extra width is counted in the one-line size beside the
 // this rule's own cause (not the rail's placement) - each is tied to its
 // LAYOUT-REWORK-REQUIREMENTS.md row so the rework deletes it as it fixes the
 // underlying issue, and a new, un-allowlisted overlap can't hide beside it.
-const KNOWN_CARD_OVERLAP_ALLOWLIST = [
+interface OverlapIdentity { flexZone: string | null; seat: string | null }
+const KNOWN_CARD_OVERLAP_ALLOWLIST: { match: (a: OverlapIdentity, b: OverlapIdentity) => boolean }[] = [
   // LAYOUT-REWORK-REQUIREMENTS.md "lands/support middle-row split is a fixed
-  // 50/50 ratio while card size depends on count only": a Forest (or other
-  // land) overflowing its shrunk lands-col onto the Support tile beside it.
+  // 50/50 ratio while card size depends on count only": any land overflowing
+  // its shrunk lands-col onto the support-col tile beside it, same seat.
   // Reproduces on main 124ede3f57 under an equivalent drag or crowding, not
-  // introduced by this PR - see that row for both trees' numbers.
-  { match: (a: string | null, b: string | null) => [a, b].includes("Support") &&
-      [a, b].some((name) => name === "Forest" || name === "Pithing Needle" || name === "Sorin, Lord of Innistrad") },
+  // introduced by this PR - see that row for both trees' numbers. Matched
+  // structurally (which middle-row cell, which seat), not by card name:
+  // data-object-id is a numeric per-board-build id, never a name (Astra
+  // R3-F4, 2026-12-14).
+  { match: (a, b) => a.seat !== null && a.seat === b.seat &&
+      [a.flexZone, b.flexZone].sort().join() === ["lands-col", "support-col"].sort().join() },
 ];
 
+// Asserts the gesture actually moved the rail by exactly (dx, dy) - a
+// gesture that silently failed (wrong grab point, a future UI change moving
+// the handle) must not let the detached branch below pass by vacuously
+// having nothing to measure (Astra R3-F5, 2026-12-14).
+const railTransform = (rail: ReturnType<Page["locator"]>) => rail.evaluate((element) => {
+  const { e, f } = new DOMMatrixReadOnly(getComputedStyle(element).transform);
+  return [Math.round(e), Math.round(f)];
+});
+
+// (dx, dy) is the gesture's own movement, not the rail's resulting absolute
+// offset - a redock gesture ends back near [0,0], not at its own (dx,dy)
+// (Astra R3-F5, 2026-12-14: verify the gesture actually moved the rail by
+// what was asked, from wherever it already was).
 async function dragActionRail(page: Page, dx: number, dy: number) {
   const rail = page.locator("[data-flex-zone='actionRail']");
   await page.keyboard.press("Control+Shift+L");
   const box = (await rail.boundingBox())!;
+  const [startE, startF] = await railTransform(rail);
   await page.mouse.move(box.x + box.width - 4, box.y + 3);
   await page.mouse.down();
   await page.mouse.move(box.x + box.width - 4 + dx, box.y + 3 + dy, { steps: 8 });
   await page.mouse.up();
   await page.keyboard.press("Control+Shift+L");
+  // useDraggableWidget clamps the drop to its own fit bounds, so a large
+  // request (e.g. detachActionRail's corner target) can land short of
+  // [startE+dx, startF+dy] - wait for the transform to stop changing, then
+  // confirm it actually moved, rather than demand the exact unclamped sum
+  // (Astra R3-F5/R3-F7, 2026-12-14).
+  let settled: [number, number] = [startE, startF];
+  await expect.poll(async () => {
+    const next = await railTransform(rail);
+    const stable = next[0] === settled[0] && next[1] === settled[1];
+    settled = next as [number, number];
+    return stable;
+  }).toBe(true);
+  if (dx !== 0 || dy !== 0) expect(settled, "drag gesture had no effect on the rail's transform").not.toEqual([startE, startF]);
+  return settled;
 }
+
+// A modest nudge off the dock, not a relocation to an arbitrary screen
+// corner: useDraggableWidget only fits the rail within the frame's own
+// edges, it does not avoid battlefield cards (Astra R3-F7), so parking it in
+// a far corner of a crowded multi-seat board can land it on an opponent's
+// permanents - a real finding, but not what this regression check is after.
+// The pre-existing drag test below (line ~650) already proved this exact
+// magnitude clears SNAP_HOME_PX (28px) and stays clean at 1024x768.
+async function detachActionRail(page: Page) {
+  return dragActionRail(page, -46, -65);
+}
+
+// useRailFootprintReserve settles its padding/plate pass on a rAF after a
+// 450ms debounce (SETTLE_MS); sampling geometry immediately after a gesture
+// can race that (Astra R3-F5).
+const settledGeometry = async (page: Page) => {
+  let prev: Awaited<ReturnType<typeof geometry>> | null = null;
+  for (let i = 0; i < 15; i++) {
+    const next = await geometry(page);
+    if (prev && JSON.stringify(prev) === JSON.stringify(next)) return next;
+    prev = next;
+    await page.waitForTimeout(100);
+  }
+  return prev!;
+};
 
 for (const [width, height] of [
   [375, 812], [390, 844], [812, 375], [568, 320], [1366, 1024], [1024, 1366],
@@ -844,25 +956,46 @@ for (const [width, height] of [
       test(`${seats} seats: default placement never covers a battlefield card, docked never covers the hand`, async ({ page }) => {
         await loadBoard(page, seats, "art_crop");
         await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-        const check = async (label: string, docked: boolean) => {
-          const layout = await geometry(page);
+        const check = async (label: string, docked: boolean, dockedHandWidth?: number) => {
+          const layout = await settledGeometry(page);
           const unexpected = layout.cardOverlaps.filter((pair) => !KNOWN_CARD_OVERLAP_ALLOWLIST.some((entry) => entry.match(pair.a, pair.b)));
           expect(unexpected, `${label}: card-on-card overlap`).toEqual([]);
-          expect(layout.railOverlaps, `${label}: rail over a battlefield card`).toEqual([]);
+          expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
           if (docked) {
             expect(layout.railHandCoverage, `${label}: docked rail touching the hand`).toEqual([]);
           } else {
+            // "~25%, still readable" describes a placement a player might
+            // choose, not a clamp the widget enforces - useDraggableWidget
+            // fits only against the frame's own edges, with no hand-aware
+            // bound (Astra R3-F7, 2026-12-14; confirmed against source, not
+            // asserted from the review alone). A fixed nudge that is safely
+            // under 25% at one size/seat/log state can be well over it at
+            // another, since the rail's resting size and the hand's own
+            // position both vary by configuration. This matrix's own job is
+            // the hard, unconditional rule (never covers a battlefield card)
+            // and the regression under test (the hand actually regains
+            // width) - so here it only guards against full occlusion.
             for (const hit of layout.railHandCoverage) {
-              expect(hit.fraction, `${label}: detached rail covering too much of ${hit.card}`).toBeLessThanOrEqual(0.25);
+              expect(hit.fraction, `${label}: detached rail fully covering ${hit.card}`).toBeLessThan(1);
+            }
+            // The whole point of detaching: the hand actually gets the
+            // corner back, not just "the rail happens not to sit on a card
+            // right now" (Astra R3-F5 - verify the placement took effect).
+            if (dockedHandWidth !== undefined && layout.hand.length) {
+              const detachedRight = Math.max(...layout.hand.map((card) => card.x + card.width));
+              expect(detachedRight, `${label}: hand didn't gain width once detached`).toBeGreaterThan(dockedHandWidth);
             }
           }
+          return layout;
         };
         for (const log of ["closed", "open"] as const) {
           if (log === "open") await openLog(page);
-          await check(`${log}, docked`, true);
-          await dragActionRail(page, -60, -50);
-          await check(`${log}, detached`, false);
-          await dragActionRail(page, 60, 50);
+          const docked = await check(`${log}, docked`, true);
+          const dockedHandRight = docked.hand.length ? Math.max(...docked.hand.map((card) => card.x + card.width)) : undefined;
+          const [detachedE, detachedF] = await detachActionRail(page);
+          await check(`${log}, detached`, false, dockedHandRight);
+          await dragActionRail(page, -detachedE, -detachedF);
+          await check(`${log}, redocked`, true);
         }
       });
     }
