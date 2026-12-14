@@ -2034,10 +2034,10 @@ function GamePageContent({
         />
 
         {/* Row 1: Opponent hand + zone piles. When the page draws the opponent's command
-            dock under the piles, the dock reaches down into the battlefield's rows, so the
-            piles widget (which holds it) rises to z-[31] above the battlefield (z-30) and the
-            row gives up its own z-20 so that rise is not trapped under it; the hand is
-            isolated, which keeps its per-card z-indexes inside its own box. With no dock the
+            dock under the piles, the dock reaches down into the battlefield's rows, so it
+            rises to z-[31] above the battlefield (z-30) and the row gives up its own z-20 so
+            that rise is not trapped under it; the pile row takes that z-20 itself, and the hand
+            is isolated, which keeps its per-card z-indexes inside its own box. With no dock the
             row is exactly as it was. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
@@ -2056,7 +2056,7 @@ function GamePageContent({
               <DraggableWidget
                 target={{ kind: "widget", key: "opponentPiles" }}
                 flexZone="opponentPiles"
-                // Raised over the board, the widget takes taps only where it draws: the dock is narrower than
+                // With the dock over the board, the widget takes taps only where it draws: the dock is narrower than
                 // the pile row above it, and the room beside it belongs to the battlefield. The board's reconnect
                 // gate (`--tap-through-events`) keeps what it draws switched off too.
                 className={`${opponentDockDrawn ? "pointer-events-none *:[pointer-events:var(--tap-through-events,auto)] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
