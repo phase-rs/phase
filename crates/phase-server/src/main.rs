@@ -3289,7 +3289,8 @@ type DraftSeatGrant = (
 /// A reattach on the socket that already holds the seat, while the seat is
 /// attached and nothing is held, is granted nothing: it is answered with the
 /// seat's current generation and writes nothing.
-/// The caller owns the returned draft lease through its bootstrap enqueue.
+/// The caller owns the returned draft lease through its bootstrap enqueue,
+/// and runs the pod's match step only when the returned attachment committed.
 #[allow(clippy::too_many_arguments)]
 async fn reconnect_draft_seat(
     scheduler: &fifo_scheduler::FifoScheduler,
@@ -3303,7 +3304,7 @@ async fn reconnect_draft_seat(
     (
         tokio::sync::OwnedMutexGuard<DraftSessionManager>,
         server_core::draft_session::SeatPublication,
-        Option<DraftSeatGrant>,
+        fifo_scheduler::SeatAttached,
     ),
     String,
 > {
@@ -3336,7 +3337,6 @@ async fn reconnect_draft_seat(
     )
     .await?;
     let seat = attached.seat;
-    let grant = Some((attached.generation, attached.outcome));
     install_draft_sender_while_state_locked(connections, &draft_code, seat, tx).await;
     if seat == DRAFT_HOST_SEAT {
         let (host_version, host_build_commit) = identity
@@ -3363,7 +3363,7 @@ async fn reconnect_draft_seat(
     identity.draft_token = Some(player_token);
     // Keep the draft lease through Full reattachment and bootstrap enqueue.
     // Otherwise a newer draft view can overtake this captured reconnect view.
-    Ok((manager, publication, grant))
+    Ok((manager, publication, attached))
 }
 
 /// Attach an authenticated draft seat to its current spawned Full game.
@@ -10380,13 +10380,16 @@ mod fifo_scheduler {
         },
     }
 
-    /// An accepted attachment: the seat, its token, the generation it was
-    /// granted, and the asked command's outcome.
+    /// An accepted attachment: the seat, its token, the generation it answers
+    /// with (its new grant, or the seat's current generation when it
+    /// committed nothing), the asked command's outcome, and what the
+    /// attachment committed.
     pub(super) struct SeatAttached {
         pub(super) seat: usize,
         pub(super) token: String,
         pub(super) generation: DraftStreamGeneration,
         pub(super) outcome: Option<PendingCommandOutcome>,
+        pub(super) dispatch: SeatCommandDispatch,
     }
 
     /// The socket a seat's reattach arrives on.
@@ -11186,15 +11189,17 @@ mod fifo_scheduler {
         }
     }
 
-    /// What one seat command's dispatch committed.
+    /// What one seat dispatch committed: a seat command, or a seat's
+    /// attachment.
     #[must_use]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) enum SeatCommandDispatch {
-        /// This dispatch committed a result: the command's own, or a held
-        /// result it saved first.
+        /// This dispatch committed: the command's result, a held result it
+        /// saved first, or an attachment's saved grant.
         Committed,
-        /// It committed nothing: a refusal, a receipt's answer, or a result
-        /// whose save failed.
+        /// It committed nothing: a refusal, a receipt's answer, a result
+        /// whose save failed, or a reattach on the socket that holds its seat
+        /// that changed nothing.
         NothingCommitted,
     }
 
@@ -11425,6 +11430,7 @@ mod fifo_scheduler {
             token,
             generation,
             outcome,
+            dispatch: SeatCommandDispatch::Committed,
         })
     }
 
@@ -11442,6 +11448,8 @@ mod fifo_scheduler {
     /// where its disconnect put it. A code no pod holds is refused as an
     /// unknown token, except that a seat of a saved row the restore refused
     /// for what this server does not serve is answered with that refusal.
+    /// The attachment carries what it committed: a granted return committed
+    /// its grant, and a return granted nothing committed nothing.
     pub(super) async fn reattach_seat_locked(
         manager: &mut DraftSessionManager,
         scheduler: &FifoScheduler,
@@ -11487,6 +11495,9 @@ mod fifo_scheduler {
     /// reattach has been answered or refused, and only the socket that holds
     /// the seat can command the seat's current generation. `None` when any of
     /// these does not hold: the reattach is then granted.
+    /// It commits nothing (`SeatCommandDispatch::NothingCommitted`), so the
+    /// socket runs no match step after it: a match the pod owes is started
+    /// by the reaper's tick or by the pod's next dispatch that commits.
     fn redundant_attachment(
         manager: &DraftSessionManager,
         draft_code: &str,
@@ -11518,6 +11529,7 @@ mod fifo_scheduler {
             token: token.to_string(),
             generation,
             outcome,
+            dispatch: SeatCommandDispatch::NothingCommitted,
         }))
     }
 
@@ -15700,7 +15712,7 @@ mod fifo_scheduler_tests {
     }
 
     /// The Full lifetimes still active in storage.
-    fn active_key_rows(path: &Path) -> i64 {
+    pub(super) fn active_key_rows(path: &Path) -> i64 {
         rusqlite::Connection::open(path)
             .unwrap()
             .query_row(
@@ -25286,14 +25298,20 @@ async fn handle_client_message(
             .await;
 
             match result {
-                Ok((draft_manager, draft_publication, grant)) => {
+                Ok((draft_manager, draft_publication, attached)) => {
+                    let fifo_scheduler::SeatAttached {
+                        generation,
+                        outcome,
+                        dispatch,
+                        ..
+                    } = attached;
                     // The reattach committed its grant, or was redundant and
                     // kept the seat's generation: the attachment answers every
                     // outcome itself, with that generation.
                     attach_current_draft_match(
                         draft_manager,
                         draft_publication,
-                        grant,
+                        Some((generation, outcome)),
                         state,
                         game_db,
                         connections,
@@ -25311,18 +25329,31 @@ async fn handle_client_message(
                     )
                     .await;
 
-                    // The pod's match step follows its seat's accepted reattach.
-                    let matches = fifo_scheduler::FifoMatchContext {
-                        game_state: state.clone(),
-                        executor: context.game_executor.clone(),
-                        db: db.clone(),
-                        combos: combos.clone(),
-                    };
-                    let draft = draft_state.clone().lock_owned().await;
-                    drop(
-                        fifo_scheduler::draft_match_step(draft, &scheduler, &matches, &draft_code)
-                            .await,
-                    );
+                    // The pod's match step follows only a reattach that
+                    // committed its grant; one that granted nothing leaves a
+                    // match its pod owes to the reaper's tick or the pod's next
+                    // committed dispatch.
+                    match dispatch {
+                        fifo_scheduler::SeatCommandDispatch::Committed => {
+                            let matches = fifo_scheduler::FifoMatchContext {
+                                game_state: state.clone(),
+                                executor: context.game_executor.clone(),
+                                db: db.clone(),
+                                combos: combos.clone(),
+                            };
+                            let draft = draft_state.clone().lock_owned().await;
+                            drop(
+                                fifo_scheduler::draft_match_step(
+                                    draft,
+                                    &scheduler,
+                                    &matches,
+                                    &draft_code,
+                                )
+                                .await,
+                            );
+                        }
+                        fifo_scheduler::SeatCommandDispatch::NothingCommitted => {}
+                    }
 
                     info!(draft = %draft_code, "draft reconnect succeeded");
                 }
@@ -38091,6 +38122,173 @@ mod issue_4548_full_create_tests {
             assert_eq!(row_matches(&app, &code).len(), 2);
             let starts = seat_match_starts(&mut pod, Vec::new()).await;
             assert!(starts.iter().all(|starts| starts.len() == 1));
+        })
+        .await;
+    }
+
+    /// A reattach on the socket that holds its seat, while the seat is
+    /// attached and the pod owes its match step, commits nothing and runs no
+    /// match step: however often it
+    /// repeats, it is answered with the seat's current generation and
+    /// attempts no match persistence. A genuine replacement is granted, saves
+    /// its grant before its reply and runs the step once; the reaper's tick
+    /// launches the owed matches once the record can be saved.
+    #[tokio::test]
+    async fn repeated_same_socket_reattaches_leave_an_owed_match_to_the_reaper() {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            let path = db_path(&dir);
+            // Only the row that binds the pod's matches fails to save; a
+            // grant's row, which binds none, is saved.
+            let record = super::fifo_scheduler_tests::fault_when(
+                &path,
+                &code,
+                "(SELECT count(*) FROM json_each(NEW.session_json, '$.active_matches')) > 0",
+            );
+            let keys_start = game_rows(&path);
+            let frames = submit_last_deck(&mut pod).await;
+            // `act` advanced the request id before it sent the deck.
+            let deck_key = command_key(pod.seats[3].generation, pod.seats[3].next_id);
+            // The command's guard is held through its match step: taking it
+            // waits for the step to finish.
+            drop(app.draft_sessions.lock().await);
+            assert!(match_starts(&frames).is_empty());
+            // Reach: the failed step allocated a lifetime per pairing, then
+            // retired every one when the record's save failed.
+            let per_attempt = game_rows(&path) - keys_start;
+            assert!(per_attempt > 0, "the failed step allocated lifetimes");
+            assert_eq!(super::fifo_scheduler_tests::active_key_rows(&path), 0);
+            {
+                let drafts = app.draft_sessions.lock().await;
+                assert!(drafts.owes_match_step(&code), "the pod owes its match step");
+                assert!(drafts.pending_row(&code).is_none(), "nothing is held");
+                assert!(drafts.sessions[&code].connected[pod.seats[1].seat]);
+                assert!(drafts.sessions[&code].connected[pod.seats[3].seat]);
+            }
+            for seat in pod.seats.iter_mut() {
+                seat.drain().await;
+            }
+            let before = saved_row(&app, &code);
+            let keys_before = game_rows(&path);
+
+            let token1 = pod.seats[1].token.clone();
+            let generation1 = pod.seats[1].generation;
+            for _ in 0..3 {
+                let frames =
+                    exchange(&mut pod.seats[1].sock, &reattach(&code, &token1, None)).await;
+                assert_eq!(granted(&reconnect_result(&frames)), generation1);
+                let after = pod.seats[1].drain().await;
+                assert!(match_starts(&after).is_empty());
+                assert_eq!(
+                    game_rows(&path),
+                    keys_before,
+                    "no match persistence attempted"
+                );
+                assert_eq!(saved_row(&app, &code), before);
+            }
+
+            // Seat 3's holding socket names its deck: the answer is read from
+            // the seat's own stream, and still nothing is attempted.
+            let token3 = pod.seats[3].token.clone();
+            let seat3 = pod.seats[3].seat;
+            let generation3 = pod.seats[3].generation;
+            let frames = exchange(
+                &mut pod.seats[3].sock,
+                &reattach(&code, &token3, Some(deck_key)),
+            )
+            .await;
+            let result = reconnect_result(&frames);
+            assert_eq!(granted(&result), generation3);
+            assert_eq!(
+                committed_outcome(&result),
+                row_receipt(&app, &code, seat3, deck_key)
+            );
+            let after = pod.seats[3].drain().await;
+            assert!(match_starts(&after).is_empty());
+            assert_eq!(game_rows(&path), keys_before);
+            assert_eq!(saved_row(&app, &code), before);
+
+            // A genuine replacement: seat 3 returns on a new socket naming
+            // its deck, whose answer that socket never read.
+            let mut fresh = connect_as(&url, "build-a").await;
+            let frames = exchange(&mut fresh, &reattach(&code, &token3, Some(deck_key))).await;
+            let result = reconnect_result(&frames);
+            let fresh_generation = granted(&result);
+            assert_eq!(fresh_generation, generation3 + 1);
+            // Read when the reply is read: the grant was saved before it.
+            assert_eq!(row_generation(&app, &code, seat3), Some(fresh_generation));
+            assert_eq!(
+                committed_outcome(&result),
+                row_receipt(&app, &code, seat3, deck_key)
+            );
+            let after = frames_until_lobby_snapshot(&mut fresh).await;
+            assert!(match_starts(&after).is_empty());
+            assert_eq!(
+                game_rows(&path),
+                keys_before + per_attempt,
+                "the granted reattach's step attempted the record"
+            );
+            {
+                let drafts = app.draft_sessions.lock().await;
+                assert!(drafts.owes_match_step(&code), "the pod still owes its step");
+            }
+            assert!(row_matches(&app, &code).is_empty());
+
+            // The reaper's tick serves the pod once the record can be saved.
+            super::fifo_scheduler_tests::release(record);
+            let mut displaced = std::mem::replace(&mut pod.seats[3].sock, fresh);
+            pod.seats[3].generation = fresh_generation;
+            super::fifo_scheduler::step_owing_pods(
+                &private_scheduler(&app),
+                &fifo_match_context(&app),
+            )
+            .await;
+            assert_eq!(row_matches(&app, &code).len(), 2);
+            let starts = seat_match_starts(&mut pod, Vec::new()).await;
+            assert!(starts.iter().all(|starts| starts.len() == 1));
+            assert!(match_starts(&frames_until_lobby_snapshot(&mut displaced).await).is_empty());
+        })
+        .await;
+    }
+
+    /// A reattach on the socket that holds its seat is granted while the pod
+    /// holds a result; it saves that result, then its grant, and runs the
+    /// pod's match step.
+    #[tokio::test]
+    async fn a_same_socket_reattach_granted_after_a_held_result_runs_the_match_step() {
+        let (url, server, dir, app) = spawn_fifo_server().await;
+        timed(server, async {
+            let mut pod = pod_before_its_last_deck(&url, &app).await;
+            let code = pod.code.clone();
+            let conn = super::fifo_scheduler_tests::fault(&db_path(&dir), Some(&code));
+            let seat = pod.seats[3].seat;
+            assert!(matches!(
+                answer(&pod.seats[3].act(&code, basic_deck(seat)).await),
+                ServerMessage::DraftCommandRefused {
+                    refusal: DraftCommandRefusal::ResultUnsaved,
+                    ..
+                }
+            ));
+            assert!(
+                app.draft_sessions.lock().await.pending_row(&code).is_some(),
+                "reach: the pod holds the result"
+            );
+            super::fifo_scheduler_tests::release(conn);
+            for seat in pod.seats.iter_mut() {
+                seat.drain().await;
+            }
+            let token = pod.seats[3].token.clone();
+            let generation = pod.seats[3].generation;
+            let frames = exchange(&mut pod.seats[3].sock, &reattach(&code, &token, None)).await;
+            assert_eq!(granted(&reconnect_result(&frames)), generation + 1);
+            let starts = seat_match_starts(&mut pod, Vec::new()).await;
+            assert!(
+                starts.iter().all(|starts| starts.len() == 1),
+                "the reattach's step announced every match"
+            );
+            assert_eq!(row_matches(&app, &code).len(), 2);
         })
         .await;
     }
