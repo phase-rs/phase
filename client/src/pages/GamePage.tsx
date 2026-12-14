@@ -2059,7 +2059,7 @@ function GamePageContent({
               <div aria-hidden />
               {/* Isolated: each hand card carries its own z-index, which must stay inside this row
                   now that the row is no stacking context of its own. */}
-              <div className={`min-w-0${opponentDockDrawn ? " isolate" : ""}`}>
+              <div className={`min-w-0 ${opponentDockDrawn ? "isolate" : ""}`}>
                 <OpponentHand />
               </div>
               <DraggableWidget
@@ -2073,7 +2073,7 @@ function GamePageContent({
               >
                 {activeOpponentId != null ? (
                   <>
-                    <div data-pile-row="" className={`flex items-start gap-1.5${opponentDockDrawn ? " relative z-20" : ""}`}>
+                    <div data-pile-row="" className={`flex items-start gap-1.5 ${opponentDockDrawn ? "relative z-20" : ""}`}>
                     <ExilePile
                       playerId={activeOpponentId}
                       size={pileSize}
@@ -2108,7 +2108,7 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried]:not([data-command-card-home]))_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end ${opponentDockRoom == null ? "" : "thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"} ${opponentDockRoom?.more ? "[mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { "data-opponent-dock-scroller": "", role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >

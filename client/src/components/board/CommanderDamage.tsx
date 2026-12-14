@@ -92,7 +92,7 @@ export function CommanderDamage({ playerId, compact = false, fitCard = false }: 
                   className={compact ? "h-1 w-1 shrink-0 rounded-full" : "h-1.5 w-1.5 shrink-0 rounded-full"}
                   style={{ backgroundColor: attackerSeatColor }}
                 />
-                <span className={compact ? "max-w-[4rem] truncate" : `max-w-[7rem] truncate${fitCard ? " max-xl:max-w-[calc(var(--damage-column)_-_1.25rem)]" : ""}`}>
+                <span className={compact ? "max-w-[4rem] truncate" : `max-w-[7rem] truncate ${fitCard ? "max-xl:max-w-[calc(var(--damage-column)_-_1.25rem)]" : ""}`}>
                   {attackerLabel}
                 </span>
               </span>
@@ -127,7 +127,7 @@ export function CommanderDamage({ playerId, compact = false, fitCard = false }: 
                   className={`${
                     compact
                       ? "w-[4.75rem] rounded border px-1 py-0.5 text-[9px] shadow-sm"
-                      : `w-[8.75rem] rounded-md border px-2 py-1 text-[10px] shadow-md${fitCard ? " max-xl:w-[calc(var(--damage-column)_-_0.375rem)] max-xl:px-1.5" : ""}`
+                      : `w-[8.75rem] rounded-md border px-2 py-1 text-[10px] shadow-md ${fitCard ? "max-xl:w-[calc(var(--damage-column)_-_0.375rem)] max-xl:px-1.5" : ""}`
                   } overflow-hidden ${tone.card}`}
                   title={t("player.commanderDamageFrom", { source: name, damage: view.damage, threshold })}
                 >
