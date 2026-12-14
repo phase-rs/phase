@@ -706,6 +706,10 @@ fn a_creature_spell_spend_permission_does_not_offer_an_unpayable_turn_up() {
             shards: vec![engine::types::mana::ManaCostShard::Green],
             generic: 3,
         });
+    let swamps = [
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black),
+        scenario.add_basic_land(P0, engine::types::mana::ManaColor::Black),
+    ];
     let mut runner = scenario.build();
     play_face_down(&mut runner, bane);
     let turn_up = GameAction::TurnFaceUp {
@@ -713,13 +717,28 @@ fn a_creature_spell_spend_permission_does_not_offer_an_unpayable_turn_up() {
         x: None,
     };
     add_mana(&mut runner, ManaType::Blue, 3);
+    let set_tapped = |runner: &mut engine::game::scenario::GameRunner, tapped: bool| {
+        for swamp in swamps {
+            runner.state_mut().objects.get_mut(&swamp).unwrap().tapped = tapped;
+        }
+    };
 
+    set_tapped(&mut runner, true);
     assert!(!engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
     assert!(runner.act(turn_up.clone()).is_err());
 
-    // Reach: the same board offers the turn-up once the black pips are payable.
-    add_mana(&mut runner, ManaType::Black, 2);
+    // Reach: with the Swamps untapped, they pay {B}{B} beside the floating blue mana.
+    set_tapped(&mut runner, false);
     assert!(engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+    runner.act(turn_up).expect("open the morph X prompt");
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 0 })
+        .expect("the Swamps pay both black pips");
+    assert!(!runner.state().objects[&bane].face_down);
+    assert!(swamps
+        .iter()
+        .all(|swamp| runner.state().objects[swamp].tapped));
+    assert_eq!(pool_total(&runner), 3);
 }
 
 /// CR 118.3 + CR 614.1a: K'rrik lets P0 pay 2 life for each {B}, and Bloodletter
@@ -753,11 +772,20 @@ fn a_turn_up_whose_payment_would_fail_is_not_offered() {
             .iter()
             .any(|candidate| candidate.action == turn_up)
     );
+    let contract = engine::ai_support::AiDecisionContract::issue(runner.state(), P0);
+    assert!(!contract.permits(runner.state(), P0, &turn_up));
     assert!(runner.act(turn_up.clone()).is_err());
 
     // Reach: the same board offers it once both life payments are affordable.
     runner.state_mut().players[0].life = 20;
     assert!(engine::ai_support::legal_actions(runner.state()).contains(&turn_up));
+    let contract = engine::ai_support::AiDecisionContract::issue(runner.state(), P0);
+    assert!(contract.permits(runner.state(), P0, &turn_up));
+    runner.act(turn_up).expect("open the morph X prompt");
+    runner
+        .act(GameAction::SubmitPayAmount { amount: 0 })
+        .expect("life pays both black pips");
+    assert!(!runner.state().objects[&bane].face_down);
 }
 
 /// CR 708.5: the non-controller's interaction view must not advertise a
