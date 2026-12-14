@@ -639,7 +639,8 @@ const abradeModes = (() => {
       const size = page.viewportSize()!;
       // Under the mobile breakpoint a hand card takes no double click: cast at a desktop width.
       await page.setViewportSize({ width: 1280, height: 800 });
-      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible();
+      // The engine starts and restores the save before the board shows.
+      await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
       const card = page.locator('[data-hand-card][data-object-id="301"]');
       const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
       // A play the board receives before it settles is dropped, so play again until the prompt is up.
@@ -673,7 +674,10 @@ for (const font of [16, 24]) test.describe(`coarse 812x375 modal spell beside th
     expect(tab.reach.w, "the tab keeps 44px of reach").toBeGreaterThanOrEqual(43.5);
     expect(tab.stolen, "its added area covers no control").toEqual([]);
     expect(row.x + row.width, "the mode ends short of the tab's touch area").toBeLessThanOrEqual(tab.area.left);
-    await page.touchscreen.tap(row.x + row.width - 2, (top + bottom) / 2);
+    const point = { x: row.x + row.width - 2, y: (top + bottom) / 2 };
+    expect(await mode.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), point),
+      "the mode itself takes the touch on its right edge").toBe(true);
+    await page.touchscreen.tap(point.x, point.y);
     await expect(mode, "the touch chose the mode").toHaveCount(0);
     await expect(page.getByLabel(RESTORE), "and did not move the dialog").toHaveCount(0);
     expect(panics, "the engine accepts the scene's state").toEqual([]);
