@@ -56,6 +56,17 @@ describe("useMeasuredChild", () => {
     await waitFor(() => expect(boxes.at(-1), "a child that goes away leaves nothing").toEqual({ w: 0, h: 0 }));
   });
 
+  it("never reports one seat's size for another", () => {
+    const seen: [number, number][] = [];
+    const probe = (seat: number, w: number) => (
+      <Probe seat={seat} onBox={(box) => seen.push([seat, box.w])}><div data-w={w} data-h="100" /></Probe>
+    );
+    const { rerender } = render(probe(1, 69));
+    rerender(probe(2, 40));
+    expect(seen.filter(([seat]) => seat === 2).map(([, w]) => w).filter((w) => w !== 0 && w !== 40)).toEqual([]);
+    expect(seen.at(-1)).toEqual([2, 40]);
+  });
+
   it("follows a resize of the child and a replacement of the child", async () => {
     const boxes: MeasuredBox[] = [];
     const { container, rerender } = render(<Probe seat={1} onBox={(b) => boxes.push(b)}><div data-testid="a" data-w="50" data-h="60" /></Probe>);

@@ -4118,6 +4118,23 @@ test("opponent command dock stays inline where the seat strip cannot give up its
   await expect(follow).toHaveAttribute("aria-pressed", pressed === "true" ? "false" : "true");
   await page.setViewportSize({ width: 1920, height: 1080 });
   await expect(raised, "the dock is raised again where there is room").toHaveCount(1);
+  // A narrower dock at one window size: the compact thumbnail fits where the full dock does not.
+  await page.setViewportSize({ width: 1144, height: 720 });
+  await expect(raised).toHaveCount(0);
+  const pick = async (choice: "Compact" | "Inline") => {
+    await page.getByRole("button", { name: "Game menu", exact: true }).click();
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings", exact: true });
+    await settings.getByText("Command Zone", { exact: true }).locator("..").getByRole("button", { name: choice, exact: true }).click();
+    await page.keyboard.press("Escape");
+    await expect(settings).toHaveCount(0);
+  };
+  await pick("Compact");
+  await expect(raised, "the compact thumbnail fits under the piles").toHaveCount(1);
+  await page.waitForTimeout(700);
+  expect(await takesPointer(), "Follow takes a pointer beside the thumbnail").toBe(true);
+  await pick("Inline");
+  await expect(raised).toHaveCount(0);
 });
 
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles

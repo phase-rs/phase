@@ -1297,9 +1297,12 @@ function GamePageContent({
     [s.flexLayout.widgets.opponentPiles, s.flexLayout.opponentHudByTableSize[seatCount === 2 ? "oneVsOne" : "multiplayer"]]
       .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
   // And where the seat strip cannot give up the dock's width (many seats on a narrow board).
-  const stripRoom = useStripRoom(
-    [activeOpponentId, seatCount, gameState?.eliminated_players?.length, effectiveMultiplayerBoardLayout, slimBar].join(":"),
-  );
+  // The key is everything the dock is drawn from, so a narrower dock gets another look.
+  const dockPreferences = usePreferencesStore((s) => [s.commandZoneDisplay, s.cardSize, s.battlefieldCardDisplay].join());
+  const stripRoom = useStripRoom([
+    activeOpponentId, seatCount, gameState?.eliminated_players?.length, effectiveMultiplayerBoardLayout, slimBar,
+    dockPreferences, gameState?.command_zone?.join(), gameState?.commander_damage?.length,
+  ].join(":"));
   const opponentDockPlayerId =
     renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy && stripRoom.fits
       ? activeOpponentId : null;
@@ -1307,12 +1310,13 @@ function GamePageContent({
   // on the opponent's rows the dock reaches; their own command cell is left empty.
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);
   const opponentDockBox = useMeasuredChild(opponentDockHost, opponentDockPlayerId);
-  stripRoom.noteDockWidth(opponentDockBox.w);
   const opponentDockDrawn = opponentDockPlayerId != null && opponentDockBox.w > 0;
   // A dock taller than what is left of the opponent's half (many commander-damage badges, a short
   // window) scrolls inside that room, where `main`'s dock sat, instead of running off the board.
   // The half's height does not follow its cards, so an empty board does not squeeze the dock.
   const opponentDockRoom = useDockRoom(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"]`, opponentDockPlayerId);
+  // The width the strip will be asked for, scrollbar included.
+  stripRoom.noteDockWidth(opponentDockBox.w > 0 ? opponentDockBox.w + (opponentDockRoom?.scrollbar ?? 0) : 0);
   // Its creature row lies under the bottom of a tall dock; only then does that row give up the width too.
   const opponentDockReachesCreatures = useReachesRow(opponentDockHost, `[data-play-surface="${opponentDockPlayerId}"] [data-creature-row]`, opponentDockPlayerId);
   const handleToggleMultiplayerBoardLayout = useCallback(() => {

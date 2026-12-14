@@ -15,11 +15,13 @@ const EMPTY: MeasuredBox = { w: 0, h: 0 };
  *
  * It reads before the first paint, and again whenever `host` or `key` changes
  * (pass the seat, so another seat's dock is read afresh even when React reuses
- * the node), so a caller never paints a frame with another child's size. Without `ResizeObserver` the child is still
+ * the node), and until then the size is 0 x 0: a caller never sees another host's or seat's size. Without `ResizeObserver` the child is still
  * read on mount and whenever it is replaced, just not when it resizes.
  */
 export function useMeasuredChild(host: HTMLElement | null, key?: unknown): MeasuredBox {
-  const [box, setBox] = useState<MeasuredBox>(EMPTY);
+  const [measured, setMeasured] = useState<{ host: HTMLElement | null; key: unknown; box: MeasuredBox }>(
+    { host: null, key: undefined, box: EMPTY },
+  );
 
   useLayoutEffect(() => {
     if (!host) return;
@@ -27,7 +29,8 @@ export function useMeasuredChild(host: HTMLElement | null, key?: unknown): Measu
     const read = () => {
       const rect = host.firstElementChild?.getBoundingClientRect();
       const next = { w: Math.ceil(rect?.width ?? 0), h: Math.ceil(rect?.height ?? 0) };
-      setBox((prev) => (prev.w === next.w && prev.h === next.h ? prev : next));
+      setMeasured((prev) => (prev.host === host && Object.is(prev.key, key) && prev.box.w === next.w && prev.box.h === next.h
+        ? prev : { host, key, box: next }));
     };
     const attach = () => {
       resize?.disconnect();
@@ -47,5 +50,5 @@ export function useMeasuredChild(host: HTMLElement | null, key?: unknown): Measu
     };
   }, [host, key]);
 
-  return host ? box : EMPTY;
+  return host && measured.host === host && Object.is(measured.key, key) ? measured.box : EMPTY;
 }
