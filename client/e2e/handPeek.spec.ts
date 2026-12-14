@@ -99,7 +99,7 @@ for (const [width, height] of [[1440, 900], [2000, 860], [1024, 1366], [3840, 21
             const exposed = Math.min(barTop, box.bottom) - Math.max(0, box.top);
             expect(exposed, "the card has a visible portion above the bar").toBeGreaterThan(8);
             if (width > height) {
-              expect(exposed, "resting peek height").toBeLessThanOrEqual(height * 0.13 + 4);
+              expect(exposed, "resting peek height").toBeLessThanOrEqual(height * 0.144 + 4);
             } else {
               expect(box.top, "the entire tilted card fits on screen").toBeGreaterThanOrEqual(0);
               expect(box.bottom, "the entire tilted card fits above the bar").toBeLessThanOrEqual(barTop + 1);
@@ -125,39 +125,21 @@ for (const [width, height] of [[1440, 900], [2000, 860], [1024, 1366], [3840, 21
         }, bar), { message: "hand content bottom is the bar top" }).toBeLessThanOrEqual(1);
       });
 
-      await test.step("no resting card can be hit or painted below the bar edge", async () => {
+      await test.step("resting cards run on behind the bar, and its controls still win", async () => {
         const { barTop, boxes } = await restingGeometry();
-        const left = Math.max(0, Math.floor(Math.min(...boxes.map((box) => box.left))) - 8);
-        const right = Math.min(width, Math.ceil(Math.max(...boxes.map((box) => box.right))) + 8);
-        const top = Math.ceil(barTop);
-        expect(await page.evaluate(({ hand, left, right, top, height }) => {
-          for (let y = top + 0.5; y < height; y += 2) {
-            for (let x = left + 0.5; x < right; x += 4) {
-              const hit = document.elementFromPoint(x, y);
-              if (hit?.closest(hand) || document.elementsFromPoint(x, y).some((node) => node.closest(hand))) {
-                return { x, y };
-              }
-            }
-          }
-          return null;
-        }, { hand, left, right, top, height }), "resting hand hit under the bar").toBeNull();
-
-        // Remove only the bar's paint for both captures. An opaque bar could
-        // otherwise cover an unclipped card and make the negative check pass.
-        const compare = async (y: number, stripHeight: number) => {
-          const options = {
-            animations: "disabled", scale: "css", clip: { x: left, y, width: right - left, height: stripHeight },
-          } as const;
-          const unmasked = await page.screenshot({ ...options, style: `${bar} { opacity: 0 !important; }` });
-          const masked = await page.screenshot({ ...options, style: `${bar}, ${hand} { opacity: 0 !important; }` });
-          return unmasked.equals(masked);
-        };
-        const middle = boxes[1];
-        const inside = Math.ceil((middle.top + Math.min(middle.bottom, barTop)) / 2);
-        expect(await compare(inside, 4), "positive control: the resting face paints above the bar").toBe(false);
-        await expect.poll(() => compare(top, height - top), {
-          message: "masking the resting hand must not change any pixel below the bar",
-        }).toBe(true);
+        if (width > height) {
+          expect(Math.max(...boxes.map((box) => box.bottom)), "a resting card continues past the bar top")
+            .toBeGreaterThan(barTop + 1);
+        }
+        expect(await page.locator(`${bar} button`).evaluateAll((buttons) => buttons
+          .filter((button) => {
+            const box = button.getBoundingClientRect();
+            if (box.width === 0 || box.height === 0) return false;
+            const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+            return hit?.closest("[data-hand-card]") != null;
+          })
+          .map((button) => button.getAttribute("aria-label") ?? button.textContent)),
+        "bar controls a hand card takes the tap from").toEqual([]);
       });
 
       await test.step("hover lifts the whole card without clipping its face", async () => {

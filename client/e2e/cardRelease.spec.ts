@@ -370,9 +370,6 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
           const rect = face.getBoundingClientRect();
           const right = Math.min(rect.right, innerWidth);
           const bottom = Math.min(rect.bottom, innerHeight);
-          // A resting layer is cut at the bar's edge, so the overlap is read from the boxes; the
-          // hit test below still fails a card that paints over the bar.
-          if (bottom > bar.getBoundingClientRect().top + 1) seen.overlappingBar = true;
           for (let fy = 0.1; fy < 1; fy += 0.15) {
             for (let fx = 0.1; fx < 1; fx += 0.15) {
               const layers = document.elementsFromPoint(
@@ -381,7 +378,10 @@ test("4-player 4K: the moving return paints above the fan but below the overlapp
               const moving = layers.findIndex((node) => face.contains(node));
               if (moving < 0) continue;
               const barIndex = layers.findIndex((node) => bar.contains(node));
-              if (barIndex > moving) seen.wrongOrder = true;
+              if (barIndex >= 0) {
+                seen.overlappingBar = true;
+                if (barIndex > moving) seen.wrongOrder = true;
+              }
               const neighbor = layers.findIndex((node) => {
                 const handFace = node.closest("[data-hand-card-face]");
                 return handFace !== null && handFace !== face;

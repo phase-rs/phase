@@ -1071,7 +1071,8 @@ select.select-dark option {
 
 [data-slim-player-hand] {
   --hand-card-viewport-cap: calc(22dvh / 1.4 * var(--card-size-scale));
-  --hand-card-peek: min(13dvh, calc(var(--hand-card-h) * 0.6));
+  /* How much of a resting card stands above the bar; the rest runs behind it. */
+  --hand-card-peek: min(14.4dvh, var(--hand-card-h));
 }
 
 @media (orientation: portrait) {
@@ -1079,11 +1080,6 @@ select.select-dark option {
     /* Clear the fan's deepest arc and the bottom corners of its tilted cards. */
     --hand-card-peek: calc(var(--hand-card-h) + var(--hand-card-w) * 0.105 + var(--hand-fan-max-arc));
   }
-}
-
-/* Cut at the bar edge without cutting tilted top corners or side shadows. */
-[data-hand-peek="resting"] {
-  clip-path: inset(-100vmax -100vmax 0);
 }
 
 [data-hand-peek] > * {
