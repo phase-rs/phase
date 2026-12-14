@@ -253,6 +253,7 @@ const database = {
   "nightveil specter": printedCard("nightveil specter"),
   "sorin, lord of innistrad": printedCard("sorin, lord of innistrad"),
   progenitus: printedCard("progenitus"),
+  "atraxa, praetors' voice": printedLayoutCard("atraxa, praetors' voice"),
   "lightning bolt": printedCard("lightning bolt"),
   "song of the dryads": printedCard("song of the dryads"),
   island: printedLayoutCard("island"),
@@ -3819,10 +3820,14 @@ const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDispla
 
 // A ten-symbol cost is wider than a small commander card. Beside the seat strip it wraps on the card,
 // below the ribbon, and the name moves clear of it.
-for (const cardSize of ["small", "medium"] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${cardSize} cards`, async ({ page }) => {
+for (const { cardSize, casts } of [
+  { cardSize: "small", casts: 0 }, { cardSize: "small", casts: 1 }, { cardSize: "medium", casts: 0 },
+] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${cardSize} cards, ${casts} casts`, async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 520 });
   const state = boardState(6, false, "commanders");
   for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("progenitus", 160 + seat, seat, "Command", { is_commander: true });
+  // One earlier cast adds {2} of commander tax: an eleventh symbol and the tax badge.
+  if (casts) Object.assign(state, { commander_cast_count: Object.fromEntries([161, 162, 163, 164, 165].map((id) => [id, casts])) });
   await loadBoard(page, {
     seats: 6, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
@@ -3834,34 +3839,46 @@ for (const cardSize of ["small", "medium"] as const) test(`opponent command dock
     const card = holder.getBoundingClientRect();
     const pips = Array.from(node.parentElement!.children).filter((child) => child !== node);
     const boxes = pips.map((pip) => pip.getBoundingClientRect());
-    const covered = (other: DOMRect) => boxes.filter((r) => r.left < other.right - 0.5 && r.right > other.left + 0.5
-      && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5).length;
+    const overlaps = (r: DOMRect, other: DOMRect) => r.left < other.right - 0.5 && r.right > other.left + 0.5
+      && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5;
+    const covered = (other: DOMRect) => boxes.filter((r) => overlaps(r, other)).length;
+    const name = holder.querySelector('[role="img"]')!.getBoundingClientRect();
+    const tax = holder.querySelector(".-bottom-1")?.getBoundingClientRect();
     return {
       pips: pips.length,
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
       underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
-      overName: covered(holder.querySelector('[role="img"]')!.getBoundingClientRect()),
+      overName: covered(name),
+      tax: tax ? (overlaps(name, tax) ? "over the name" : "clear") : "none",
     };
-  }), { message: "every pip is on the card and readable" }).toEqual({ pips: 10, outside: 0, underRibbon: 0, overName: 0 });
+  }), { message: "every pip is on the card and readable" }).toEqual({
+    pips: casts ? 11 : 10, outside: 0, underRibbon: 0, overName: 0, tax: casts ? "clear" : "none",
+  });
 });
 
 // A cost of up to four symbols keeps main's one row at the top of the card.
-test("opponent command dock leaves a short commander cost where an inline dock has it", async ({ page }) => {
+test("opponent command dock leaves a four-symbol commander cost in one row at the top of its card", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 520 });
+  const state = boardState(6, false, "commanders");
+  for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("atraxa, praetors' voice", 160 + seat, seat, "Command", { is_commander: true });
   await loadBoard(page, {
-    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open", dismissedHints: ["flow", "sandbox", "report"],
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
   await expect(backdrop).toBeVisible();
   expect(await backdrop.evaluate((node) => {
     const card = node.closest("[data-object-id]")!.getBoundingClientRect();
     const row = node.parentElement!;
+    const box = row.getBoundingClientRect();
     return {
+      pips: row.children.length - 1,
       wrap: getComputedStyle(row).flexWrap,
-      atTop: Math.abs(row.getBoundingClientRect().top - card.top) < card.height * 0.06,
+      atTop: Math.abs(box.top - card.top) < card.height * 0.06,
+      onCard: box.left >= card.left - 1 && box.right <= card.right + 1,
     };
-  })).toEqual({ wrap: "nowrap", atTop: true });
+  })).toEqual({ pips: 4, wrap: "nowrap", atTop: true, onCard: true });
 });
 
 // What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.

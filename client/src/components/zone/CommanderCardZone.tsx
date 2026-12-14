@@ -93,6 +93,7 @@ function CommanderCard({
   const isSignatureSpell = commander.signature_spell != null;
   const displayName = useLocalizedCardName(commander.name) ?? commander.name;
   const isCompactHeight = useIsCompactHeight();
+  const cardSize = usePreferencesStore((s) => s.cardSize);
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const effectiveCost = useGameStore(
     (s) => s.spellCosts[String(commander.id)],
@@ -180,6 +181,8 @@ function CommanderCard({
   const displayCost = effectiveCost ?? commander.mana_cost;
   // Up to four symbols fit in one row; a longer cost in the raised dock wraps.
   const wrapCost = fitCard && displayCost != null && manaCostToShards(displayCost).length > 4;
+  // A Small card fits only three 12px symbols a row, which leaves the name no room below them.
+  const tightCost = wrapCost && cardSize === "small";
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -393,7 +396,7 @@ function CommanderCard({
             name={displayName}
             variant="artCrop"
             // A wrapped cost takes the card's upper part, so the name sits at the bottom.
-            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end ${tax > 0 ? "[&>div]:pb-2" : ""}` : ""}`}
+            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end ${tax > 0 ? "[&>div]:pb-2" : ""} ${tightCost ? "[&_[role=img]]:truncate" : ""}` : ""}`}
           />
         )}
 
@@ -439,7 +442,7 @@ function CommanderCard({
         <ManaCostPips
           cost={displayCost}
           isReduced={false}
-          size={splitOverview || isCompactHeight ? "2xs" : "xs"}
+          size={splitOverview || isCompactHeight || tightCost ? "2xs" : "xs"}
           className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? "top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : "top-[2%]"}`}
         />
       )}
