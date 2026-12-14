@@ -18749,6 +18749,32 @@ mod tests {
         );
     }
 
+    /// A held pre-payment board never distinguishes two loop positions: the
+    /// hand `PartialEq` skips it and so does the hand `Debug` the repetition
+    /// census classifies, so twins differing only in the held board compare
+    /// equal and render identically (CR 104.4b loop frames).
+    #[test]
+    fn repetition_ignores_held_pre_payment_board() {
+        let mut state = setup();
+        state.combat = Some(CombatState::default());
+        let mut twin = state.clone();
+        hold_pre_payment_board(&mut twin);
+        let twin_combat = twin.combat.as_ref().expect("twin holds combat");
+        assert!(
+            twin_combat.pre_payment_board.is_some(),
+            "reach-guard: the twin actually holds a board"
+        );
+        assert!(
+            crate::analysis::repetition_delta::repetition_states_equal(&state, &twin),
+            "a held board never distinguishes loop positions"
+        );
+        assert_eq!(
+            format!("{:?}", state.combat.as_ref().unwrap()),
+            format!("{:?}", twin.combat.as_ref().unwrap()),
+            "combat rendering omits the held board"
+        );
+    }
+
     /// Revert-failing CR 508.1d perf guard for the declare-attackers PROMPT.
     ///
     /// On an uncoupled go-wide board the prompt answers every (attacker, target)

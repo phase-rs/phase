@@ -135,6 +135,22 @@ pub enum PositionRead {
     Unread,
 }
 
+/// Member types the strict `CombatState` comparison actually reads, in first-use
+/// order: every compared field's leaf types except the transient pre-payment
+/// board, which both `PartialEq` and `Debug` skip. Shared by both censuses so
+/// the two classifications cannot disagree about the comparison surface.
+const COMBAT_STATE_THROUGH: &[&str] = &[
+    "AttackerInfo",
+    "ObjectId",
+    "ObjectIncarnationRef",
+    "AttackedPermanentKinds",
+    "PlayerId",
+    "GameEvent",
+    "BlockHistoryPair",
+    "RemovedAttackerDefender",
+    "DamageAssignment",
+];
+
 /// Every hand-written `Debug` impl in `crates/engine/src` and `crates/phase-ast/src`: its class,
 /// and what its rendering omits with what the comparator does about each.
 pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
@@ -197,8 +213,8 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     (
         "CombatState",
-        PositionRead::Fieldwise,
-        "skips pre_payment_board, the transient unpaid board its PartialEq also skips",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "renders the compared member types; skips pre_payment_board like PartialEq",
     ),
 ];
 
@@ -218,8 +234,8 @@ pub const PARTIAL_EQ_CENSUS: &[(&str, PositionRead, &str)] = &[
     ),
     (
         "CombatState",
-        PositionRead::Fieldwise,
-        "skips the damage-step working state",
+        PositionRead::Through(COMBAT_STATE_THROUGH),
+        "skips the damage-step working state and the transient pre_payment_board",
     ),
     (
         "LifeTotalReading",
@@ -978,7 +994,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
         active_spend_only_on_x_count, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
-        stack, exile, command_zone, rng_seed, waiting_for, game_end,
+        stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
         stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
         foreign_library_look_snapshot, allows_cancel_cast, lands_played_this_turn,
@@ -1101,7 +1117,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         legacy_unmarked_placement_queue,
     );
     compare!(by_render:
-        combat, pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
+        pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
         precast_shortcut_runtime, life_safety_probe, card_db, clause_minimum_snapshot,
         liminal_entries, active_library_searches, active_search_decision_controls,
         interaction_session_id, payment_transaction, spell_cast_reversal, activation_reversal,
