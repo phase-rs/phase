@@ -610,6 +610,103 @@ fn undergrowth_champion_removes_its_landfall_counter_for_unpreventable_damage() 
     assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
 }
 
+fn warden_with_two_shield_counters() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = crate::support::shared_card_db().expect("integration card database");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Leyline of Punishment", Zone::Battlefield, db);
+    let warden = scenario
+        .add_creature_to_hand(P0, "Sanctuary Warden", 5, 5)
+        .from_oracle_text_with_keywords(
+            &["Flying"],
+            "Flying\nThis creature enters with two shield counters on it.\nWhenever this creature enters or attacks, you may remove a counter from a creature or planeswalker you control. If you do, draw a card and create a 1/1 green and white Citizen creature token.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 4,
+            shards: vec![ManaCostShard::White; 2],
+        })
+        .id();
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    let steam_blast = scenario.add_real_card(P0, "Steam Blast", Zone::Hand, db);
+    for _ in 0..8 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario.add_basic_land(P0, ManaColor::Red);
+    let mut runner = scenario.build();
+    cast(&mut runner, warden, vec![]);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let mut events = runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("decline the Warden's counter removal")
+        .events;
+    drive(&mut runner, &mut vec![], &mut events);
+    assert_settled(&runner);
+    assert_eq!(
+        runner.state().objects[&warden].counters[&CounterType::Shield],
+        2
+    );
+    (runner, warden, shock, steam_blast)
+}
+
+fn assert_warden_shield_removed_after_damage(
+    runner: &GameRunner,
+    warden: ObjectId,
+    spell: ObjectId,
+    expected_recipients: usize,
+    events: &[GameEvent],
+) {
+    assert_settled(runner);
+    assert_eq!(prevented(events), 0);
+    let removals = removed_counters(events, warden, &CounterType::Shield);
+    let [(removal, 1)] = removals.as_slice() else {
+        panic!("expected one shield counter removal, got {removals:?}");
+    };
+    let hits = dealt(events, spell, warden);
+    let [(hit, 2)] = hits.as_slice() else {
+        panic!("expected one 2-damage hit on the Warden, got {hits:?}");
+    };
+    assert!(
+        hit < removal,
+        "damage at {hit}, shield removal at {removal}"
+    );
+    let damage_positions: Vec<_> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| {
+            matches!(event, GameEvent::DamageDealt { source_id, amount: 2, .. } if *source_id == spell)
+                .then_some(index)
+        })
+        .collect();
+    assert_eq!(damage_positions.len(), expected_recipients);
+    assert!(damage_positions.iter().all(|position| position < removal));
+    let warden = &runner.state().objects[&warden];
+    assert_eq!(warden.zone, Zone::Battlefield);
+    assert_eq!(warden.damage_marked, 2);
+    assert_eq!(warden.counters[&CounterType::Shield], 1);
+}
+
+/// CR 122.1c + CR 615.5 + CR 615.12: the two damage is dealt before the shield counter comes off.
+#[test]
+fn unpreventable_shock_deals_damage_before_removing_wardens_shield_counter() {
+    let (mut runner, warden, shock, _) = warden_with_two_shield_counters();
+    let events = cast(&mut runner, shock, vec![TargetRef::Object(warden)]);
+    assert_warden_shield_removed_after_damage(&runner, warden, shock, 1, &events);
+}
+
+/// CR 615.5: the shield's additional effect follows the entire damage event.
+#[test]
+fn unpreventable_steam_blast_hits_all_recipients_before_removing_wardens_shield_counter() {
+    let (mut runner, warden, _, steam_blast) = warden_with_two_shield_counters();
+    let events = cast(&mut runner, steam_blast, vec![]);
+    assert_warden_shield_removed_after_damage(&runner, warden, steam_blast, 3, &events);
+}
+
 /// CR 615.5 + CR 615.12: Gloom Surgeon exiles cards equal to the damage offered.
 #[test]
 fn gloom_surgeon_exiles_for_unpreventable_malignus_damage() {
@@ -957,20 +1054,19 @@ fn one_shield_counter_is_removed_for_simultaneous_damage_to_palace_guard() {
             )));
             assert_eq!(prevented(&combat.events), 1);
         }
-        let removals: Vec<_> = combat
-            .events
-            .iter()
-            .filter_map(|event| match event {
-                GameEvent::CounterRemoved {
-                    object_id,
-                    counter_type: CounterType::Shield,
-                    count,
-                    ..
-                } if *object_id == guard => Some(*count),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(removals, vec![1], "unpreventable: {unpreventable}");
+        let removals = removed_counters(&combat.events, guard, &CounterType::Shield);
+        let [(removal, 1)] = removals.as_slice() else {
+            panic!("unpreventable: {unpreventable}, removals: {removals:?}");
+        };
+        if unpreventable {
+            for attacker in [first, second] {
+                let hits = dealt(&combat.events, attacker, guard);
+                assert!(
+                    matches!(hits.as_slice(), [(hit, 1)] if hit < removal),
+                    "{hits:?}"
+                );
+            }
+        }
         let guard = &runner.state().objects[&guard];
         assert_eq!(guard.counters.get(&CounterType::Shield), Some(&1));
         assert_eq!(guard.zone, Zone::Battlefield);
@@ -8958,16 +9054,24 @@ fn resolve_polukranos_witness_stomp(runner: &mut GameRunner, giant: ObjectId, am
 }
 
 fn removed_plus_counters(events: &[GameEvent], host: ObjectId) -> Vec<(usize, u32)> {
+    removed_counters(events, host, &CounterType::Plus1Plus1)
+}
+
+fn removed_counters(
+    events: &[GameEvent],
+    host: ObjectId,
+    counter_type: &CounterType,
+) -> Vec<(usize, u32)> {
     events
         .iter()
         .enumerate()
         .filter_map(|(index, event)| match event {
             GameEvent::CounterRemoved {
                 object_id,
-                counter_type: CounterType::Plus1Plus1,
+                counter_type: removed_type,
                 count,
                 ..
-            } if *object_id == host => Some((index, *count)),
+            } if *object_id == host && removed_type == counter_type => Some((index, *count)),
             _ => None,
         })
         .collect()

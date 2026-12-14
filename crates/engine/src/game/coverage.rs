@@ -5104,13 +5104,15 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
     // Incubate def carries that repeat count, so admitting it moves only the cards the
     // suffix lift newly reaches; other effects' `EventContextAmount` repeats (rider
     // forms) stay unprojected for the same global-migration reason.
+    // Also expose the damage basis on repeated counter placement in prevention
+    // riders. The basis distinguishes offered damage from damage actually prevented.
     // COUPLING: if either lift's eligible quantity or effect set ever widens (e.g. the
     // Gap B leading-adjective fix for `for_each_repeatable_repeat_for`, or a new
     // effect reaching `strip_repeat_count_suffix` with "that many times"), this scope
     // MUST widen in lockstep, or the new lift class becomes false-green in the
     // parse-diff.
     if let Some(rf) = &def.repeat_for {
-        let is_lift_shape = matches!(
+        let projects_repeat = matches!(
             (&*def.effect, rf),
             (
                 Effect::Investigate,
@@ -5122,9 +5124,14 @@ fn ability_details(def: &AbilityDefinition) -> Vec<(String, String)> {
                 QuantityExpr::Ref {
                     qty: QuantityRef::EventContextAmount,
                 },
+            ) | (
+                Effect::PutCounter { .. },
+                QuantityExpr::Ref {
+                    qty: QuantityRef::PreventionDamageAmount { .. },
+                },
             )
         );
-        if is_lift_shape {
+        if projects_repeat {
             d.push(("repeat_for".into(), fmt_quantity(rf)));
         }
     }
@@ -20533,6 +20540,33 @@ mod tests {
             per_object, terminal,
             "per-object and terminal library shuffles must not collapse in coverage"
         );
+    }
+
+    #[test]
+    fn counter_placement_signature_exposes_prevention_damage_repeat_basis() {
+        use crate::types::ability::PreventionDamageBasis;
+        use crate::types::counter::CounterType;
+
+        let mut rider = AbilityDefinition::new(
+            AbilityKind::Spell,
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::ParentTarget,
+            },
+        );
+        for (basis, expected) in [
+            (
+                PreventionDamageBasis::Offered,
+                "damage offered to prevention",
+            ),
+            (PreventionDamageBasis::Prevented, "damage prevented"),
+        ] {
+            rider.repeat_for = Some(QuantityExpr::Ref {
+                qty: QuantityRef::PreventionDamageAmount { basis },
+            });
+            assert!(ability_details(&rider).contains(&("repeat_for".into(), expected.into())));
+        }
     }
 
     #[test]

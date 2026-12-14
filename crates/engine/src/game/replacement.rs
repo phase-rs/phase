@@ -8869,6 +8869,27 @@ pub(crate) fn damage_may_have_unpreventable_rider(
             }
         )
     });
+    // CR 122.1c + CR 615.5 + CR 615.12: shield counters have no stored
+    // replacement definition. Open the batch so their additional effect
+    // drains from the prevention tally after the damage is dealt.
+    if could_be_unpreventable
+        && state.battlefield.iter().copied().any(|id| {
+            object_has_shield_counter(state, id)
+                && state
+                    .objects
+                    .get(&id)
+                    .is_some_and(|object| object.is_phased_in_permanent())
+                && damage_prevention_disabled(
+                    state,
+                    source,
+                    source_incarnation,
+                    &TargetRef::Object(id),
+                    false,
+                )
+        })
+    {
+        return true;
+    }
     let has_noncombat_rider = |definition: &ReplacementDefinition| {
         definition
             .combat_scope
