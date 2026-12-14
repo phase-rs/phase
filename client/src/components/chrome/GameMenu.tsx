@@ -180,9 +180,10 @@ export function GameMenu({
           onClick={() => {
             setOpen(!open);
           }}
-          // The phone tap area reaches up and to the right: below the button is the first
-          // opponent tab, which keeps its own taps.
-          className={`phone-hit touch-phone:before:!-left-[5px] touch-phone:before:!-top-[17px] touch-phone:before:!-right-[13px] touch-phone:before:!-bottom-px touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
+          // The phone tap area starts at the button's left edge: a tap in the screen's corner is
+          // how a player dismisses things. Portrait: it reaches right and down. Landscape: the
+          // first opponent tab is just below and keeps its own taps, so it reaches right and up.
+          className={`phone-hit touch-phone:before:!left-0 touch-phone:before:!top-0 touch-phone:before:!-right-[17px] touch-phone:before:!-bottom-[17px] touch-phone:landscape:before:!-top-[17px] touch-phone:landscape:before:!-bottom-px touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
             open
               ? "border-cyan-200/80 bg-cyan-300/18 text-cyan-50"
               : "border-white/15 bg-white/7 text-gray-100 hover:border-cyan-200/70 hover:bg-cyan-300/14"
