@@ -143,6 +143,8 @@ interface HandPreviewOrigin {
   centerX: number;
   rotation: number;
   width: number;
+  /** The board's right edge: the window less the docked game log. */
+  boardRight: number;
   /** The game session the inspection of this card began in. */
   sessionGeneration: number;
 }
@@ -173,6 +175,15 @@ function findHandSource(objectId: number) {
   return document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${objectId}"]`);
 }
 
+/** The width the docked game log takes from the board's right side. */
+function dockedLogWidth(source: HTMLElement): number {
+  const value = getComputedStyle(source).getPropertyValue("--game-log-width").trim();
+  const length = Number.parseFloat(value) || 0;
+  return value.endsWith("rem")
+    ? length * (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16)
+    : length;
+}
+
 function measureHandOrigin(
   objectId: number,
   source: HTMLElement,
@@ -186,6 +197,7 @@ function measureHandOrigin(
     centerX: rect.left + rect.width / 2,
     rotation: Number.isFinite(rotation) ? rotation : 0,
     width: source.offsetWidth || rect.width,
+    boardRight: window.innerWidth - dockedLogWidth(source),
     sessionGeneration,
   };
 }
@@ -903,28 +915,24 @@ function CardPreviewInner({
         }
       : undefined;
 
-  // A held card is centred within the safe area. Framer owns the transform, so
-  // the centring offset lives in the box model. Its x/y are numeric, so the
-  // grow-from-card start is measured against an un-inset centre — exact when
-  // the insets are symmetric (their usual state) and off by at most half of
-  // their difference otherwise.
-  const touchHoldLeft = touchHoldCard
-    ? `calc(50% + (env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 - ${previewWidth / 2}px)`
-    : 0;
-  const touchHoldTop = touchHoldCard
-    ? `calc(50% + (env(safe-area-inset-top) - env(safe-area-inset-bottom)) / 2 - ${previewHeight / 2}px)`
-    : 0;
-  const touchHoldRestLeft = touchHoldCard
-    ? Math.max(margin, (viewportWidth - previewWidth) / 2)
-    : 0;
-  const touchHoldRestTop = touchHoldCard
-    ? Math.max(margin, (viewportHeight - previewHeight) / 2)
-    : 0;
+  // A held card sits at the bottom of the screen, over the card it came from
+  // and left of the docked log. A wing has no measured origin and is centred
+  // across the safe area instead.
+  const touchHoldRestLeft = !touchHoldCard
+    ? 0
+    : handOrigin
+      ? Math.max(margin, Math.min(handOrigin.centerX - previewWidth / 2, handOrigin.boardRight - previewWidth - margin))
+      : Math.max(margin, (viewportWidth - previewWidth) / 2);
+  const touchHoldLeft = !touchHoldCard
+    ? 0
+    : handOrigin
+      ? touchHoldRestLeft
+      : `calc(50% + (env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 - ${previewWidth / 2}px)`;
   const touchHoldX = touchHoldCard && handOrigin
     ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
     : 0;
   const touchHoldY = touchHoldCard && handOrigin
-    ? handOrigin.bottom - (touchHoldRestTop + previewHeight)
+    ? handOrigin.bottom - viewportHeight
     : 0;
   const touchHoldScale = touchHoldCard && handOrigin
     ? Math.min(1, Math.max(0.1, handOrigin.width / previewWidth))
@@ -946,7 +954,7 @@ function CardPreviewInner({
   const style: React.CSSProperties = touchHoldCard
     ? {
         left: touchHoldLeft,
-        top: touchHoldTop,
+        bottom: "env(safe-area-inset-bottom)",
       }
     : handPreview
     ? {
@@ -1280,9 +1288,8 @@ function CardPreviewInner({
               if (liveOrigin.width > 0) destination = liveOrigin;
             }
           }
-          // The hand zoom is bottom-anchored; the centred hold rests mid-screen.
+          // The hand zoom and the hold are both bottom-anchored.
           const restLeft = touchHoldCard ? touchHoldRestLeft : handPreviewLeft;
-          const restBottom = touchHoldCard ? touchHoldRestTop + previewHeight : viewportHeight;
           return {
             left: destination && !touchHoldCard ? handPreviewLeft : undefined,
             opacity: animatePreview && !destination ? 0 : 1,
@@ -1291,7 +1298,7 @@ function CardPreviewInner({
               ? Math.min(1, Math.max(0.1, destination.width / previewWidth))
               : movePreview ? 0.985 : 1,
             x: destination ? destination.centerX - (restLeft + previewWidth / 2) : 0,
-            y: destination ? destination.bottom - restBottom : movePreview ? 3 : 0,
+            y: destination ? destination.bottom - viewportHeight : movePreview ? 3 : 0,
             transition: {
               duration: (
                 shouldReduceMotion ? 0.08 : handPreview || touchHoldCard ? 0.18 : 0.15

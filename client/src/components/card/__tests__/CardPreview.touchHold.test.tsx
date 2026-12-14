@@ -77,11 +77,11 @@ afterEach(() => {
 
 describe("CardPreview touch hold", () => {
   it.each([
-    { name: "portrait phone", width: 390, height: 844, drawn: 337.6, long: 472.64 },
-    { name: "portrait tablet", width: 820, height: 1180, drawn: 354, long: 495.6 },
-    { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286, long: 335.4 },
-    { name: "landscape tablet", width: 1180, height: 820, drawn: 410, long: 574 },
-  ])("centres and sizes a $name hold from the viewport", ({ width, height, drawn, long }) => {
+    { name: "portrait phone", width: 390, height: 844, drawn: 337.6 },
+    { name: "portrait tablet", width: 820, height: 1180, drawn: 354 },
+    { name: "landscape phone", width: 844, height: 390, drawn: 239.5714286 },
+    { name: "landscape tablet", width: 1180, height: 820, drawn: 410 },
+  ])("bottom-anchors and sizes a $name hold from the viewport", ({ width, height, drawn }) => {
     setViewport(width, height);
     const object = cardIn("Hand");
     loadCard(object);
@@ -95,7 +95,8 @@ describe("CardPreview touch hold", () => {
     // Safe-area centring is a box-model offset: Framer owns the transform.
     expect(preview!.style.left).toContain("calc(50%");
     expect(holdOffset(preview!.style.left)).toBeCloseTo(drawn / 2 + 1, 5);
-    expect(holdOffset(preview!.style.top)).toBeCloseTo(long / 2 + 1, 5);
+    expect(preview!.style.bottom).toBe("env(safe-area-inset-bottom)");
+    expect(preview!.style.top).toBe("");
 
     const { width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(drawn, 5);
@@ -115,7 +116,7 @@ describe("CardPreview touch hold", () => {
     const { face, width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(351, 5);
     expect(face.style.aspectRatio).toBe("7 / 5");
-    expect(holdOffset(preview.style.top)).toBeCloseTo((351 * 5) / 7 / 2 + 1, 5);
+    expect(preview.style.bottom).toBe("env(safe-area-inset-bottom)");
   });
 
   it("keeps the 90vw width cap without distorting the card", () => {
@@ -128,7 +129,6 @@ describe("CardPreview touch hold", () => {
 
     const { width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(288, 5);
-    expect(holdOffset(container.querySelector<HTMLElement>("[data-card-preview]")!.style.top)).toBeCloseTo(403.2 / 2 + 1, 5);
   });
 
   it("centres a held exile/graveyard wing, which has no hand-source measurement", () => {
@@ -157,6 +157,31 @@ describe("CardPreview touch hold", () => {
     expect(preview.style.left).toContain("calc(50%");
     expect(preview.style.right).toBe("");
     expect(preview.style.transformOrigin).toBe("50% 50%");
+  });
+
+  it.each([
+    { name: "centred over the held card", left: 400, expected: 450 - 412 / 2 },
+    { name: "kept left of the docked log", left: 800, expected: 1180 - 320 - 412 - 16 },
+  ])("places a hand card's hold $name", ({ left, expected }) => {
+    setViewport(1180, 820);
+    const object = cardIn("Hand");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+    const source = document.createElement("div");
+    source.dataset.handCard = "";
+    source.dataset.objectId = String(object.id);
+    source.style.setProperty("--game-log-width", "320px");
+    Object.defineProperty(source, "offsetWidth", { configurable: true, value: 100 });
+    source.getBoundingClientRect = () => ({
+      bottom: 800, height: 140, left, right: left + 100, top: 660, width: 100, x: left, y: 660, toJSON: () => ({}),
+    });
+    document.body.appendChild(source);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    expect(Number.parseFloat(preview.style.left)).toBeCloseTo(expected, 0);
+    expect(preview.style.transformOrigin).toBe("50% 100%");
   });
 
   it("leaves the mouse hand hover bottom-anchored when the store names another card", () => {
