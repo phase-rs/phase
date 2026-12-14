@@ -469,18 +469,14 @@ test("one corner scale drives the overlay, the restore tab and the corner contro
   const screenScale = await page.evaluate(() =>
     Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
   expect(screenScale).toBeGreaterThan(1);
-  // No hand fan in this fixture: pin the cap high so the no-pressure branch is
-  // deterministic rather than dependent on rail/fan geometry.
-  await setColumnProperty(page, "--corner-grow-cap", "99");
-  await expectSameZoom(overlay, restore, corner);
-  expect(await zoomOf(overlay)).toBeGreaterThan(1);
+  await expectSameZoom(overlay, restore, corner, 1 + (screenScale - 1) * 0.6);
 
   // All three consumers must read the shared --corner-zoom, not a private copy.
   await setColumnProperty(page, "--corner-zoom", "1.07");
   await expectSameZoom(overlay, restore, corner, 1.07);
 });
 
-test("the corner cap binds the one scale and an overflowing dialog keeps the 85% height cap", async ({ page }) => {
+test("the corner scale follows resize and an overflowing dialog keeps the 85% height cap", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const height = await page.evaluate(() => innerHeight);
   const dialog = await openPicker(page, 6, 3, "docked");
@@ -490,9 +486,6 @@ test("the corner cap binds the one scale and an overflowing dialog keeps the 85%
   const screenScale = await page.evaluate(() =>
     Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--screen-scale")) || 1);
   expect(screenScale).toBeGreaterThan(1);
-  // No hand fan in this fixture: lift the layout cap so the six-player dialog
-  // overflows for a deterministic reason and the 85% bound is the scaled one.
-  await setColumnProperty(page, "--corner-grow-cap", "99");
   await expect.poll(() => body.evaluate((element) => element.scrollHeight > element.clientHeight + 1)).toBe(true);
   // Without a scale above 1 the height check would pass with no division at all.
   expect(await zoomOf(dialog.locator("xpath=.."))).toBeGreaterThan(1);
@@ -503,24 +496,16 @@ test("the corner cap binds the one scale and an overflowing dialog keeps the 85%
   await dialog.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore dialog", exact: true })).toBeVisible();
 
-  // Sample the binding branch in one task: setting a cap below --corner-scale
-  // resizes the rail, and GamePage's ResizeObserver then republishes its own
-  // cap, so the stable state cannot hold this one. The computed values are read
-  // synchronously, before that republish, and must still agree.
-  const zooms = await page.locator("[data-game-board-column]").evaluate((column, cap: string) => {
-    (column as HTMLElement).style.setProperty("--corner-grow-cap", cap);
-    const overlay = document.querySelector('[role="dialog"]')?.parentElement ?? null;
-    const restore = document.querySelector('[aria-label="Restore dialog"]');
-    const corner = document.querySelector("[data-corner-controls]");
-    return [overlay, restore, corner].map((node) => {
-      if (node === null) return null;
-      const zoom = Number.parseFloat(getComputedStyle(node).getPropertyValue("zoom"));
-      return Number.isFinite(zoom) ? zoom : 1;
-    });
-  }, "1.05");
-  const numeric = zooms.filter((zoom): zoom is number => zoom !== null);
-  expect(numeric).toHaveLength(3);
-  for (const zoom of numeric) expect(zoom).toBeCloseTo(1.05, 3);
+  // Widget fit limits the rail's transform, not the shared chrome zoom.
+  // Resize the real viewport to 13/12 of reference size: 1 + 0.6/12 = 1.05.
+  await page.setViewportSize({ width: 2080, height: 1170 });
+  await expectSameZoom(
+    dialog.locator("xpath=.."),
+    page.getByRole("button", { name: "Restore dialog", exact: true }),
+    page.locator("[data-corner-controls]"),
+    1.05,
+  );
+  expect((await card.boundingBox())!.height).toBeCloseTo(0.85 * 1170, 0);
 });
 
 test("with the game log docked, the dialog is centred in the play area beside it", async ({ page }) => {
