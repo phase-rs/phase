@@ -3868,6 +3868,35 @@ test("a carried commander paints over the opponent command dock under the piles"
   }, target), { message: "the carried card is above the dock where they cross" }).toBe(true);
   await page.mouse.up();
 });
+
+test("a carried commander refused without motion leaves the raised dock taking the pointer", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  state.next_object_id = 901;
+  await loadBoard(page, {
+    seats: 2, layout: "focused", ...dockScenes, motion: "reduced",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const under = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-object-id]').first();
+  await expect(under).toBeVisible();
+  const card = page.locator('[data-commander-cast-frame="900"] [data-command-card]');
+  await card.hover();
+  const from = (await card.boundingBox())!;
+  const to = (await under.boundingBox())!;
+  const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(from.x + from.width / 2, from.y - 120, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(() => under.evaluate((node, at) => ({
+    refusing: document.querySelector("[data-command-card-carried]") !== null,
+    dockTakes: node.contains(document.elementFromPoint(at.x, at.y)),
+  }), target), { intervals: [50], message: "the dock takes the pointer while the refusal still shows" })
+    .toEqual({ refusing: true, dockTakes: true });
+});
 for (const [seats, anchor, dx, dy, width, height] of [
   [4, "opponentPiles", -240, 0, 1920, 1080],
   [4, "opponentPiles", -240, 0, 1180, 820],

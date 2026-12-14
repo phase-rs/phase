@@ -283,6 +283,8 @@ function CommanderCard({
       style={{ width: "var(--card-w)", height: "var(--card-h)" }}
       data-commander-cast-frame={commander.id}
       data-command-card-carried={gesture.phase !== "Idle" || undefined}
+      // A refusal without motion has already snapped home while its rose edge still shows.
+      data-command-card-home={(gesture.refusing && !carry.enabled) || undefined}
     >
     <CommanderCastAffordance
       active={castActive}
