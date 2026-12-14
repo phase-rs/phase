@@ -28,6 +28,7 @@ mod replacement_mill_trigger_collection;
 mod replicate_non_mana_costs;
 mod repro_pilot_crew;
 mod resolution_cast_triggered_mana_settlement;
+mod resolution_choice_completion_triggers;
 mod resolution_optional_payments;
 mod resolution_tap_x_binding;
 mod resolved_restriction_ability_removal;

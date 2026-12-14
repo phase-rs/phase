@@ -9,9 +9,9 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    CastTimingRoute, CollectEvidenceResume, GameState, PendingCast, PendingCastStage,
-    PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal, SpellCastUndo,
-    WaitingFor,
+    ActivationReversal, CastTimingRoute, CollectEvidenceResume, GameState, PendingCast,
+    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal,
+    SpellCastUndo, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -390,16 +390,40 @@ pub(super) fn remember_cast_start(
 ) -> Result<(), EngineError> {
     CAST_START_BOUNDARIES.with(|boundaries| {
         if let Some(frame) = boundaries.borrow_mut().last_mut() {
+            let members = CastUndoMembers::changed(state, &frame.action_boundary, &[]);
+            let build = |side: &GameState, form| {
+                let value = cast_undo_projected_value(side, &members, form)?;
+                #[cfg(feature = "test-support")]
+                super::perf_counters::record_cast_start_bytes(
+                    serde_json::to_vec(&value).map_or(0, |bytes| bytes.len()),
+                );
+                Ok(value)
+            };
             // A fresh descriptor follows this call, and it always carries a
             // comparison list.
-            let identity = ComparisonIdentity::Projected;
-            let cast_start = CastUndoValues::capture(state, identity)?;
-            let action_boundary = CastUndoValues::capture(&frame.action_boundary, identity)?;
+            let lists: Result<CastUndoLists, EngineError> = (|| {
+                Ok(CastUndoLists {
+                    restoration: cast_undo_edits(state, &frame.action_boundary, &[], |side| {
+                        build(side, CastUndoForm::Exact)
+                    })?,
+                    comparison: Some(cast_undo_edits(
+                        state,
+                        &frame.action_boundary,
+                        &[],
+                        |side| build(side, CastUndoForm::Rules),
+                    )?),
+                })
+            })();
+            #[cfg(feature = "test-support")]
+            check_cast_start_reference(state, &frame.action_boundary, &lists);
+            let lists = lists?;
+            #[cfg(feature = "test-support")]
+            super::perf_counters::record_cast_start_boundary();
             // Synchronous completed casts no longer need their checkpoints.
             frame.cast_start = Some(CastStartBoundary {
                 object_id,
                 journal_start: state.resolved_rules_journal.entries().len(),
-                from_action_boundary: CastUndoLists::between(&cast_start, &action_boundary),
+                from_action_boundary: lists,
             });
         }
         Ok(())
@@ -446,23 +470,31 @@ pub(super) fn restore_spell_cast_before_cancel(
         ));
     }
     super::play_trace::cast_mana_abilities_reversed(state);
-    restore_sparse_cast_fields(state, &reversal, parent)
+    restore_sparse_cast_fields(state, &reversal.undo, parent)
 }
 
-fn restore_sparse_cast_fields(
+pub(super) fn restore_sparse_cast_fields(
     state: &mut GameState,
-    reversal: &crate::types::game_state::SpellCastReversal,
+    undo: &[SpellCastUndo],
     parent: Option<ObjectId>,
 ) -> Result<(), EngineError> {
     // CR 733.1: cancellation applies the restoration list only.
     let mut value = cast_undo_value(state, CastUndoForm::Exact)?;
     let mut changed = std::collections::BTreeSet::new();
-    for edit in reversal.undo.iter().rev() {
+    for edit in undo.iter().rev() {
         let Some(field) = edit.path().first() else {
             return Err(EngineError::InvalidAction("Empty cast undo path".into()));
         };
         changed.insert(field.clone());
         apply_cast_undo(&mut value, edit)?;
+    }
+    // CR 601.2 + CR 733.1: records made after the inverse's base, by the abandoned proposal or
+    // the cancel, survive its splices but lie past the allocators it restores.
+    if let Some(journal) = value.get_mut(JOURNAL_KEY) {
+        crate::types::resolved_commands::ResolvedRulesJournal::retain_allocated_serialized(journal)
+            .map_err(|error| {
+                EngineError::InvalidAction(format!("Invalid cast undo journal: {error}"))
+            })?;
     }
     // CR 606.3: the ordinary object decoder skips per-permanent rule state.
     // Each serialized object carries it beside itself (`cast_undo_value`), so
@@ -507,7 +539,8 @@ fn restore_sparse_cast_fields(
     // started long before the canceled cast.
     crate::game::effects::attach::migrate_legacy_protection_start_snapshots(&mut restored);
     state.restore_cast_fields(restored, &changed);
-    state.layers_dirty.mark_full();
+    // Restored members are decoded content, whose first derivation records no settle point.
+    state.layers_dirty.mark_restored();
     Ok(())
 }
 
@@ -517,7 +550,10 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
         .entries_since(journal_start)
         .iter()
         .any(|entry| match entry.command.as_ref() {
-            Some(crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(_)) => true,
+            Some(
+                crate::types::resolved_commands::ResolvedRulesCommand::LibraryShuffle(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::LibraryArrangement(_),
+            ) => true,
             Some(crate::types::resolved_commands::ResolvedRulesCommand::ZoneChange(change)) => {
                 change.to == Zone::Library
                     || (change.from == Zone::Library && change.to != Zone::Stack)
@@ -535,7 +571,7 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 crate::types::resolved_commands::ResolvedRulesCommand::ManaInsert(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ManaSpend(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::PlayerEdit(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectStatus(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectEdit(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCounter(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectTransform(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::Attachment(_)
@@ -543,17 +579,23 @@ fn cast_has_library_barrier(state: &GameState, journal_start: usize) -> bool {
                 | crate::types::resolved_commands::ResolvedRulesCommand::ContinuousEffect(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::CombatMembership(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ControllerOverride(_)
-                | crate::types::resolved_commands::ResolvedRulesCommand::EntryProvenance(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ObjectProvenance(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::ObjectCease(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::PlayerLeave(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::TokenCreation(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::CopyCreation(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::LedgerEdit(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::RandomDraw(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::FrameTransition(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::PromptTransition(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::TriggerCollection(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackPush(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryFinalize(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::UncommittedTriggerRemoval(_)
                 | crate::types::resolved_commands::ResolvedRulesCommand::StackRemoval(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::StackEntryEdit(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ZoneRecord(_)
+                | crate::types::resolved_commands::ResolvedRulesCommand::ManaPoolEdit(_)
             ) => false,
         })
 }
@@ -611,15 +653,21 @@ pub(super) fn record_spell_cast_undo(
         state,
         folded.iter().chain(comparison.into_iter().flatten()),
     );
+    let build = |side: &GameState, form| {
+        let value = cast_undo_projected_value(side, &members, form)?;
+        #[cfg(feature = "test-support")]
+        count_cast_undo_value(&value);
+        Ok(value)
+    };
     let edits: Result<CastUndoLists, EngineError> = (|| {
         Ok(CastUndoLists {
             restoration: cast_undo_edits(before, state, folded, |side| {
-                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+                build(side, CastUndoForm::Exact)
             })?,
             comparison: match (identity, comparison) {
                 (ComparisonIdentity::Projected, Some(folded)) => {
                     Some(cast_undo_edits(before, state, folded, |side| {
-                        cast_undo_projected_value(side, &members, CastUndoForm::Rules)
+                        build(side, CastUndoForm::Rules)
                     })?)
                 }
                 (ComparisonIdentity::Projected, None) | (ComparisonIdentity::Legacy, _) => None,
@@ -642,6 +690,29 @@ pub(super) fn record_spell_cast_undo(
         action_start,
         edits,
     );
+    Ok(())
+}
+
+/// CR 602.2b + CR 733.1: fold one admitted action into the inverse back to an open
+/// activation's proposal start, or drop the inverse once the activation is not `open`.
+pub(super) fn settle_activation_reversal(
+    state: &mut GameState,
+    before: &GameState,
+    open: bool,
+) -> Result<(), EngineError> {
+    if !open {
+        state.activation_reversal = None;
+        return Ok(());
+    }
+    let folded = before
+        .activation_reversal
+        .as_deref()
+        .map_or(&[][..], |reversal| reversal.undo.as_slice());
+    let members = CastUndoMembers::changed(before, state, folded);
+    let undo = cast_undo_edits(before, state, folded, |side| {
+        cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+    })?;
+    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
     Ok(())
 }
 
@@ -696,8 +767,6 @@ pub(super) fn preserve_independent_cast_action(
         return Ok(());
     }
     let identity = ComparisonIdentity::of(root);
-    let mut retained = before.clone();
-    retained.spell_cast_reversal = None;
     let parent = before.active_cast_announcement().and_then(|cast| {
         let index = cast.casting_permission_index?;
         (cast.object_id == root.object_id
@@ -710,9 +779,10 @@ pub(super) fn preserve_independent_cast_action(
         .then(|| before.resolving_stack_entry.as_ref().map(|entry| entry.id))
         .flatten()
     });
-    restore_sparse_cast_fields(&mut retained, root, parent)?;
-    super::engine::apply_admitted_recorded_action(
-        &mut retained,
+    let retained = independent_action_on_inverse_base(
+        before,
+        &root.undo,
+        parent,
         authenticated_actor,
         semantic_owner,
         action,
@@ -727,6 +797,63 @@ pub(super) fn preserve_independent_cast_action(
     Ok(())
 }
 
+/// CR 733.1 + CR 800.4a: a concession is independent of an open activation. Rebase its inverse
+/// through the ordinary reducer, so reversing the activation can never restore a departed
+/// player or remove the departure's journal entries.
+pub(super) fn preserve_independent_activation_action(
+    state: &mut GameState,
+    before: &GameState,
+    open: bool,
+    authenticated_actor: PlayerId,
+    semantic_owner: PlayerId,
+    action: crate::types::actions::GameAction,
+) -> Result<(), EngineError> {
+    if !open {
+        state.activation_reversal = None;
+        return Ok(());
+    }
+    let Some(root) = before.activation_reversal.as_deref() else {
+        return Ok(());
+    };
+    let retained = independent_action_on_inverse_base(
+        before,
+        &root.undo,
+        None,
+        authenticated_actor,
+        semantic_owner,
+        action,
+    )?;
+    let undo = cast_undo_edits(&retained, state, &[], |side| {
+        cast_undo_value(side, CastUndoForm::Exact)
+    })?;
+    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
+    Ok(())
+}
+
+/// `before` returned to an inverse's base by `undo`, with an independent action re-applied
+/// there. The result is local to its caller, never part of a descriptor.
+fn independent_action_on_inverse_base(
+    before: &GameState,
+    undo: &[SpellCastUndo],
+    parent: Option<ObjectId>,
+    authenticated_actor: PlayerId,
+    semantic_owner: PlayerId,
+    action: crate::types::actions::GameAction,
+) -> Result<GameState, EngineError> {
+    let mut retained = before.clone();
+    retained.spell_cast_reversal = None;
+    retained.activation_reversal = None;
+    restore_sparse_cast_fields(&mut retained, undo, parent)?;
+    super::engine::apply_admitted_recorded_action(
+        &mut retained,
+        authenticated_actor,
+        semantic_owner,
+        action,
+        super::engine::AnswerJournal::Record,
+    )?;
+    Ok(retained)
+}
+
 fn cast_undo_value(
     state: &GameState,
     form: CastUndoForm,
@@ -737,10 +864,11 @@ fn cast_undo_value(
     // fragments are already-erased JSON that a rules projection cannot see a
     // printing inside. No extra GameState clone is needed for this
     // serialization boundary.
-    value
+    let members = value
         .as_object_mut()
-        .expect("GameState serializes as an object")
-        .remove(REVERSAL_KEY);
+        .expect("GameState serializes as an object");
+    members.remove(REVERSAL_KEY);
+    members.remove(ACTIVATION_REVERSAL_KEY);
     carry_object_rules(state, &mut value, form)?;
     Ok(value)
 }
@@ -752,10 +880,15 @@ const DECK_POOLS_KEY: &str = "deck_pools";
 /// Serialized `GameState` key of the reversal descriptor, never part of a
 /// cast-undo value.
 const REVERSAL_KEY: &str = "spell_cast_reversal";
+/// Serialized `GameState` key of the open activation's inverse, never part of a cast-undo value.
+const ACTIVATION_REVERSAL_KEY: &str = "activation_reversal";
 
 fn cannot_record_cast_undo(error: serde_json::Error) -> EngineError {
     EngineError::InvalidAction(format!("Cannot record cast undo: {error}"))
 }
+
+/// Serialized `GameState` key of the resolved-rules journal, a cast-undo value member.
+const JOURNAL_KEY: &str = "resolved_rules_journal";
 
 /// CR 733.1: the members of a pair of game states a cast's inverse can need.
 /// A member the two states hold in the same allocations serializes identically
@@ -763,7 +896,15 @@ fn cannot_record_cast_undo(error: serde_json::Error) -> EngineError {
 #[derive(Debug, PartialEq, Eq)]
 struct CastUndoMembers {
     objects: CastUndoObjects,
-    deck_pools: CastUndoDeckPools,
+    /// The journal entries below this index are the same allocations in both
+    /// states and are named by no folded edit.
+    journal_entries_from: usize,
+    /// The journal's settlement nodes below this index are equal in both
+    /// states and are named by no folded edit.
+    journal_nodes_from: usize,
+    /// Top-level members, by serialized key, both states hold in the same
+    /// storage and no folded edit addresses.
+    shared: BTreeSet<&'static str>,
 }
 
 /// The game objects a cast-undo value serializes.
@@ -774,15 +915,6 @@ enum CastUndoObjects {
     /// Only these ids. Every other object is the same allocation in both
     /// states and is named by no folded edit.
     Only(BTreeSet<ObjectId>),
-}
-
-/// Whether a cast-undo value serializes the deck pools.
-#[derive(Debug, PartialEq, Eq)]
-enum CastUndoDeckPools {
-    Serialized,
-    /// Both states hold every pool in the same storage and no folded edit
-    /// addresses the pools.
-    Shared,
 }
 
 /// Whether one top-level serialized entry belongs to a cast-undo value.
@@ -817,21 +949,39 @@ impl CastUndoMembers {
         after: &GameState,
         folded: impl IntoIterator<Item = &'a SpellCastUndo>,
     ) -> Self {
+        let (before_journal, after_journal) = (
+            &before.resolved_rules_journal,
+            &after.resolved_rules_journal,
+        );
         let mut members = Self {
             objects: CastUndoObjects::Only(before.objects.unshared_ids(&after.objects)),
-            deck_pools: if deck_pools_share_storage(&before.deck_pools, &after.deck_pools) {
-                CastUndoDeckPools::Shared
-            } else {
-                CastUndoDeckPools::Serialized
-            },
+            journal_entries_from: before_journal
+                .entries()
+                .iter()
+                .zip(after_journal.entries())
+                .take_while(|(before, after)| std::sync::Arc::ptr_eq(before, after))
+                .count(),
+            journal_nodes_from: before_journal
+                .nodes()
+                .iter()
+                .zip(after_journal.nodes())
+                .take_while(|(before, after)| before == after)
+                .count(),
+            shared: storage_shared_members(before, after),
         };
         for edit in folded {
+            if let Some(bound) = journal_window_bound(edit, "entries") {
+                members.journal_entries_from = members.journal_entries_from.min(bound);
+            }
+            if let Some(bound) = journal_window_bound(edit, "nodes") {
+                members.journal_nodes_from = members.journal_nodes_from.min(bound);
+            }
+            if let Some(member) = edit.path().first() {
+                members.shared.remove(member.as_str());
+            }
             match edit.path() {
                 [member, key, ..] if member == OBJECTS_KEY => members.objects.include_key(key),
                 [member, ..] if member == OBJECTS_KEY => members.objects = CastUndoObjects::All,
-                [member, ..] if member == DECK_POOLS_KEY => {
-                    members.deck_pools = CastUndoDeckPools::Serialized;
-                }
                 _ => {}
             }
         }
@@ -841,18 +991,158 @@ impl CastUndoMembers {
     /// Whether the top-level serialized entry `key` belongs to the value.
     fn fate(&self, key: &str) -> EntryFate {
         match key {
-            REVERSAL_KEY => EntryFate::Omitted,
+            REVERSAL_KEY | ACTIVATION_REVERSAL_KEY => EntryFate::Omitted,
             OBJECTS_KEY => match self.objects {
                 CastUndoObjects::All => EntryFate::Kept,
                 CastUndoObjects::Only(_) => EntryFate::Omitted,
             },
-            DECK_POOLS_KEY => match self.deck_pools {
-                CastUndoDeckPools::Serialized => EntryFate::Kept,
-                CastUndoDeckPools::Shared => EntryFate::Omitted,
-            },
+            key if self.shared.contains(key) => EntryFate::Omitted,
+            JOURNAL_KEY if self.journal_entries_from > 0 || self.journal_nodes_from > 0 => {
+                EntryFate::Omitted
+            }
             _ => EntryFate::Kept,
         }
     }
+}
+
+/// The least index of the journal's `list` that `edit` addresses: the splice's
+/// index, the item a path runs through, or 0 for the journal or the list whole.
+fn journal_window_bound(edit: &SpellCastUndo, list: &str) -> Option<usize> {
+    match (edit, edit.path()) {
+        (SpellCastUndo::Splice { index, .. }, [member, field])
+            if member == JOURNAL_KEY && field == list =>
+        {
+            Some(*index)
+        }
+        (_, [member, field, item, ..]) if member == JOURNAL_KEY && field == list => {
+            Some(item.parse().unwrap_or(0))
+        }
+        (_, [member]) if member == JOURNAL_KEY => Some(0),
+        (_, [member, field]) if member == JOURNAL_KEY && field == list => Some(0),
+        _ => None,
+    }
+}
+
+/// The resolved-rules journal in its serialized shape, with each entry below
+/// `entries_from` and each node below `nodes_from` written `null`.
+struct JournalWindow<'a> {
+    journal: &'a crate::types::resolved_commands::ResolvedRulesJournal,
+    entries_from: usize,
+    nodes_from: usize,
+}
+
+/// A list with each item below `from` written `null`.
+struct ItemsFrom<'a, T> {
+    items: &'a im::Vector<T>,
+    from: usize,
+}
+
+impl<T: Serialize + Clone> Serialize for ItemsFrom<'_, T> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| (index >= self.from).then_some(item)),
+        )
+    }
+}
+
+impl Serialize for JournalWindow<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let journal = self.journal;
+        let settles = !journal.settles().is_empty();
+        let mut wire =
+            serializer.serialize_struct("ResolvedRulesJournalWire", 6 + usize::from(settles))?;
+        wire.serialize_field("next_command_ordinal", &journal.next_command_ordinal())?;
+        wire.serialize_field(
+            "next_settlement_node_ordinal",
+            &journal.next_settlement_node_ordinal(),
+        )?;
+        wire.serialize_field(
+            "entries",
+            &ItemsFrom {
+                items: journal.entries(),
+                from: self.entries_from,
+            },
+        )?;
+        wire.serialize_field(
+            "nodes",
+            &ItemsFrom {
+                items: journal.nodes(),
+                from: self.nodes_from,
+            },
+        )?;
+        wire.serialize_field("produced_mana", journal.produced_mana())?;
+        wire.serialize_field("spent_mana", journal.spent_mana())?;
+        if settles {
+            wire.serialize_field("settles", journal.settles())?;
+        }
+        wire.end()
+    }
+}
+
+/// The persistent top-level members `before` and `after` hold in the same
+/// storage, by serialized key. A member missing from the list is always
+/// serialized, which costs bytes and never an edit.
+fn storage_shared_members(before: &GameState, after: &GameState) -> BTreeSet<&'static str> {
+    macro_rules! ptr_eq_members {
+        ($($field:ident),* $(,)?) => {
+            [$((stringify!($field), before.$field.ptr_eq(&after.$field))),*]
+        };
+    }
+    ptr_eq_members!(
+        battlefield,
+        stack,
+        exile,
+        command_zone,
+        transient_continuous_effects,
+        attribution,
+        tracked_object_sets,
+        tracked_set_member_causes,
+        tracked_set_member_origins,
+        activated_abilities_this_turn,
+        activated_abilities_this_game,
+        departed_activated_abilities_this_turn,
+        departed_activated_abilities_this_game,
+        ability_resolutions_this_turn,
+        created_tokens_this_turn,
+        counter_added_this_turn,
+        sacrificed_permanents_this_turn,
+        zone_changes_this_turn,
+        battlefield_entry_observations,
+        batched_zone_change_trigger_fired,
+        battlefield_entries_this_turn,
+        damage_dealt_this_turn,
+        creatures_exploited_this_turn,
+        creature_types_dealt_combat_damage_this_turn,
+        last_vote_ballots,
+        replacement_continuations,
+        lki_cache,
+        lki_copiable_values,
+        lki_by_incarnation,
+        lki_copiable_values_by_incarnation,
+        departed_stack_spells,
+        departed_activated_abilities,
+        planar_deck,
+        scheme_deck,
+        boss_deck,
+    )
+    .into_iter()
+    .chain([
+        (
+            DECK_POOLS_KEY,
+            deck_pools_share_storage(&before.deck_pools, &after.deck_pools),
+        ),
+        (
+            JOURNAL_KEY,
+            before
+                .resolved_rules_journal
+                .shares_storage_with(&after.resolved_rules_journal),
+        ),
+    ])
+    .filter_map(|(key, shared)| shared.then_some(key))
+    .collect()
 }
 
 /// True when both states hold the same seats' pools, pairwise in the same
@@ -894,8 +1184,31 @@ fn cast_undo_projected_value(
                 .insert(OBJECTS_KEY.into(), objects);
         }
     }
+    if (members.journal_entries_from > 0 || members.journal_nodes_from > 0)
+        && !members.shared.contains(JOURNAL_KEY)
+    {
+        // CR 733.1: items both states hold unchanged produce no edit, and `collect_cast_undo`
+        // never splices inside a common prefix, so writing them null in both values keeps every
+        // edit.
+        let journal = form
+            .to_value(&JournalWindow {
+                journal: &state.resolved_rules_journal,
+                entries_from: members.journal_entries_from,
+                nodes_from: members.journal_nodes_from,
+            })
+            .map_err(cannot_record_cast_undo)?;
+        value
+            .as_object_mut()
+            .expect("GameState serializes as an object")
+            .insert(JOURNAL_KEY.into(), journal);
+    }
     carry_object_rules(state, &mut value, form)?;
-    #[cfg(feature = "test-support")]
+    Ok(value)
+}
+
+/// Counts one changed-member value `record_spell_cast_undo` built.
+#[cfg(feature = "test-support")]
+fn count_cast_undo_value(value: &serde_json::Value) {
     super::perf_counters::record_cast_undo_value(
         value
             .get(OBJECTS_KEY)
@@ -905,8 +1218,14 @@ fn cast_undo_projected_value(
             .get(DECK_POOLS_KEY)
             .and_then(serde_json::Value::as_array)
             .map_or(0, Vec::len),
+        value
+            .get(JOURNAL_KEY)
+            .and_then(|journal| journal.get("entries"))
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, |entries| {
+                entries.iter().filter(|entry| !entry.is_null()).count()
+            }),
     );
-    Ok(value)
 }
 
 /// Serializes a `GameState` as a cast-undo value holding only the top-level
@@ -1257,6 +1576,33 @@ fn check_cast_undo_reference(
     }
 }
 
+/// CR 733.1 + CR 601.2a: under [`CastUndoReferenceCheck`], compare the
+/// cast-start boundary built from changed members with the one the
+/// complete-state comparison builds.
+#[cfg(feature = "test-support")]
+fn check_cast_start_reference(
+    state: &GameState,
+    action_boundary: &GameState,
+    lists: &Result<CastUndoLists, EngineError>,
+) {
+    if CAST_UNDO_REFERENCE_DEPTH.with(std::cell::Cell::get) == 0 {
+        return;
+    }
+    let reference: Result<CastUndoLists, EngineError> = (|| {
+        let identity = ComparisonIdentity::Projected;
+        Ok(CastUndoLists::between(
+            &CastUndoValues::capture(state, identity)?,
+            &CastUndoValues::capture(action_boundary, identity)?,
+        ))
+    })();
+    assert_eq!(
+        lists.as_ref().map_err(ToString::to_string),
+        reference.as_ref().map_err(ToString::to_string),
+        "CR 733.1: the changed-member cast-start boundary diverged from the complete-state boundary"
+    );
+    super::perf_counters::record_cast_start_boundary_check();
+}
+
 /// Adds each serialized object's `UndecodedObjectRules`, which the ordinary
 /// object serializer skips, beside the object (`CAST_UNDO_OBJECT_RULES`).
 fn carry_object_rules(
@@ -1507,13 +1853,15 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                         if object.object_id == root.object_id),
                 Some(
                     C::PlayerEdit(_)
-                    | C::ObjectStatus(_)
+                    | C::ObjectEdit(_)
                     | C::ObjectCounter(_)
                     | C::ZoneChange(_)
                     | C::Attachment(_)
                     | C::ObjectTransform(_)
                     | C::ControllerOverride(_)
-                    | C::ObjectCease(_),
+                    | C::ObjectCease(_)
+                    | C::CopyCreation(_)
+                    | C::ManaPoolEdit(_),
                 ) => true,
                 None
                 | Some(
@@ -1521,18 +1869,23 @@ pub(super) fn note_spell_cost_mutations(state: &mut GameState, action_start: usi
                     | C::DelayedTriggerInstall(_)
                     | C::ContinuousEffect(_)
                     | C::CombatMembership(_)
-                    | C::EntryProvenance(_)
+                    | C::ObjectProvenance(_)
                     | C::PlayerLeave(_)
                     | C::TokenCreation(_)
                     | C::Information(_)
                     | C::LedgerEdit(_)
                     | C::LibraryShuffle(_)
+                    | C::RandomDraw(_)
+                    | C::LibraryArrangement(_)
                     | C::FrameTransition(_)
+                    | C::PromptTransition(_)
                     | C::TriggerCollection(_)
                     | C::StackPush(_)
                     | C::StackEntryFinalize(_)
                     | C::UncommittedTriggerRemoval(_)
-                    | C::StackRemoval(_),
+                    | C::StackRemoval(_)
+                    | C::StackEntryEdit(_)
+                    | C::ZoneRecord(_),
                 ) => false,
             }
         });
@@ -1663,10 +2016,11 @@ pub(crate) fn restore_legacy_cast_timing_routes(
         None if proposal_open && !timing_open_without_flash => {
             // CR 601.3 + CR 733.1: nothing allows this cast to begin now, so the incomplete
             // proposal is reversed.
-            state.waiting_for = cancel_pending_cast(state, player, &pending, &mut Vec::new())
-                .map_err(|error| {
+            let next =
+                cancel_pending_cast(state, player, &pending, &mut Vec::new()).map_err(|error| {
                     PersistedRestoreError::LegacyPendingCastNotRestorable(error.to_string())
                 })?;
+            state.set_waiting_for(next);
             if !state.live_pending_cast_owners().is_empty() {
                 return Err(PersistedRestoreError::LegacyPendingCastNotRestorable(
                     "a pending cast owner survived the reversal".to_string(),
@@ -1688,9 +2042,7 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                             grant.once_per_turn_source,
                         );
                     }
-                    if let Some(slot) = state.pending_cast_at_mut(owner) {
-                        *slot = live;
-                    }
+                    state.edit_pending_cast_at(owner, |slot| *slot = live);
                 }
             }
             if paid_alternative.is_some()
@@ -1705,7 +2057,7 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                     .expect("the legacy cast's owner is live");
                 let mut next = state.clone();
                 let mut events = Vec::new();
-                next.waiting_for = casting_costs::finish_pending_cost_or_cast(
+                let waiting = casting_costs::finish_pending_cost_or_cast(
                     &mut next,
                     player,
                     accepted.clone(),
@@ -1714,16 +2066,17 @@ pub(crate) fn restore_legacy_cast_timing_routes(
                 .map_err(|error| {
                     PersistedRestoreError::LegacyPendingCastNotRestorable(error.to_string())
                 })?;
+                next.set_waiting_for(waiting);
                 if events.is_empty() {
                     *state = next;
                 } else {
                     // CR 601.2g: a cast whose next step acts waits at its mana-payment window, so
                     // that step runs as the player's next action.
                     state.pending_cast = Some(Box::new(accepted));
-                    state.waiting_for = WaitingFor::ManaPayment {
+                    state.set_waiting_for(WaitingFor::ManaPayment {
                         player,
                         convoke_mode: None,
-                    };
+                    });
                 }
             }
         }
@@ -1784,13 +2137,15 @@ pub(crate) fn restore_legacy_pitch_cost_resume(state: &mut GameState) {
         return;
     };
     let spell = spell.clone();
-    if let WaitingFor::PayCost { resume, .. } = &mut state.waiting_for {
-        *resume = CostResume::SpellCost {
-            spell,
-            cost: Box::new(leg),
-            source: SpellCostSource::Other,
-        };
-    }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::PayCost { resume, .. } = waiting {
+            *resume = CostResume::SpellCost {
+                spell,
+                cost: Box::new(leg),
+                source: SpellCostSource::Other,
+            };
+        }
+    });
 }
 
 /// Whether the caster lost energy to a cost of `pending` within its reversal window.
@@ -2723,6 +3078,152 @@ mod tests {
         assert_eq!(members.fate("players"), EntryFate::Kept);
     }
 
+    /// CR 733.1: a folded edit that addresses a journal item lowers that list's
+    /// window to it, so the windowed edits equal the complete ones.
+    #[test]
+    fn changed_members_window_the_journal_below_a_folded_edit() {
+        let mut before = GameState::new_two_player(1);
+        for _ in 0..4 {
+            before.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let mut after = before.clone();
+        after.resolved_rules_journal.begin_proposal().unwrap();
+        let entries = before.resolved_rules_journal.entries().len();
+        let nodes = before.resolved_rules_journal.nodes().len();
+        let inserted = serde_json::to_value(&before.resolved_rules_journal.entries()[0])
+            .expect("an entry serializes");
+        let splice = SpellCastUndo::Splice {
+            path: vec![JOURNAL_KEY.into(), "entries".into()],
+            index: 2,
+            remove: 0,
+            insert: vec![inserted],
+        };
+        let node_write = SpellCastUndo::Value {
+            path: vec![
+                JOURNAL_KEY.into(),
+                "nodes".into(),
+                "1".into(),
+                "journal_ordinals".into(),
+            ],
+            before: Some(serde_json::json!([])),
+        };
+
+        for (folded, bounds) in [(splice, (2, nodes)), (node_write, (entries, 1))] {
+            let folded = [folded];
+            let members = CastUndoMembers::changed(&before, &after, &folded);
+            let windowed = cast_undo_edits(&before, &after, &folded, |side| {
+                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+            })
+            .expect("the windowed edits build");
+            let complete = cast_undo_edits(&before, &after, &folded, |side| {
+                cast_undo_value(side, CastUndoForm::Exact)
+            })
+            .expect("the complete edits build");
+            assert_eq!(windowed, complete);
+            assert_eq!(members.fate(JOURNAL_KEY), EntryFate::Omitted);
+            assert_eq!(
+                (members.journal_entries_from, members.journal_nodes_from),
+                bounds
+            );
+        }
+    }
+
+    /// CR 733.1: a journal item changed below both states' lengths starts its
+    /// list's window, so the windowed edits equal the complete ones.
+    #[test]
+    fn changed_members_window_the_journal_at_an_item_changed_in_place() {
+        use crate::types::identifiers::TrackedSetId;
+        use crate::types::resolved_commands::{
+            ResolvedLedgerEdit, ResolvedLedgerEditCommand, TrackedSetRow,
+        };
+
+        let mut before = GameState::new_two_player(1);
+        let nodes: Vec<_> = (0..4)
+            .map(|_| before.resolved_rules_journal.begin_proposal().unwrap())
+            .collect();
+        // An action-retained command under `cause`.
+        let tracked_set = |cause| ResolvedLedgerEditCommand {
+            edit: ResolvedLedgerEdit::TrackedSet {
+                set: TrackedSetId(1),
+                expected_old: Box::default(),
+                resulting: Box::new(TrackedSetRow {
+                    members: Some(Vec::new()),
+                    ..TrackedSetRow::default()
+                }),
+            },
+            cause,
+        };
+
+        // (a) A command recorded under node 1 grows that node in place.
+        let mut grown = before.clone();
+        grown
+            .resolved_rules_journal
+            .record_ledger_edit(tracked_set(nodes[1]))
+            .unwrap();
+
+        // (b) Retiring the command at entry 4 moves the proposal after it down
+        // to index 4, below both lengths.
+        let mut recorded = before.clone();
+        recorded
+            .resolved_rules_journal
+            .record_ledger_edit(tracked_set(nodes[3]))
+            .unwrap();
+        recorded.resolved_rules_journal.begin_proposal().unwrap();
+        let mut retired = recorded.clone();
+        retired.resolved_rules_journal.retire_action_scoped_since(4);
+        assert_eq!(
+            (
+                recorded.resolved_rules_journal.entries().len(),
+                retired.resolved_rules_journal.entries().len()
+            ),
+            (6, 5),
+            "reach: the retirement drops one entry and keeps the one after it"
+        );
+
+        for (leg, before, after, bounds) in [
+            ("node grown in place", &before, &grown, (4, 1)),
+            ("entries moved down", &recorded, &retired, (4, 3)),
+        ] {
+            let members = CastUndoMembers::changed(before, after, &[]);
+            let windowed = cast_undo_edits(before, after, &[], |side| {
+                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+            })
+            .expect("the windowed edits build");
+            let complete = cast_undo_edits(before, after, &[], |side| {
+                cast_undo_value(side, CastUndoForm::Exact)
+            })
+            .expect("the complete edits build");
+            assert_eq!(windowed, complete, "{leg}");
+            assert_eq!(members.fate(JOURNAL_KEY), EntryFate::Omitted);
+            assert_eq!(
+                (members.journal_entries_from, members.journal_nodes_from),
+                bounds,
+                "{leg}"
+            );
+        }
+    }
+
+    /// The window at zero mirrors the journal's serialized wire in both forms.
+    #[test]
+    fn journal_window_at_zero_serializes_as_the_journal() {
+        let mut state = GameState::new_two_player(1);
+        for _ in 0..2 {
+            state.resolved_rules_journal.begin_proposal().unwrap();
+        }
+        let journal = &state.resolved_rules_journal;
+        let window = JournalWindow {
+            journal,
+            entries_from: 0,
+            nodes_from: 0,
+        };
+        for form in [CastUndoForm::Exact, CastUndoForm::Rules] {
+            assert_eq!(
+                form.to_value(&window).expect("the window serializes"),
+                form.to_value(journal).expect("the journal serializes")
+            );
+        }
+    }
+
     /// A folded edit that addresses the whole store, or a key that names no
     /// object, makes every object part of the value.
     #[test]
@@ -2776,20 +3277,79 @@ mod tests {
             before: Some(serde_json::json!(0)),
         };
 
-        let unchanged = CastUndoMembers::changed(&before, &shared, &[]);
-        assert_eq!(unchanged.deck_pools, CastUndoDeckPools::Shared);
-        assert_eq!(unchanged.fate(DECK_POOLS_KEY), EntryFate::Omitted);
         assert_eq!(
-            CastUndoMembers::changed(&before, &written, &[]).deck_pools,
-            CastUndoDeckPools::Serialized
+            CastUndoMembers::changed(&before, &shared, &[]).fate(DECK_POOLS_KEY),
+            EntryFate::Omitted
         );
         assert_eq!(
-            CastUndoMembers::changed(&before, &fewer, &[]).deck_pools,
-            CastUndoDeckPools::Serialized
+            CastUndoMembers::changed(&before, &written, &[]).fate(DECK_POOLS_KEY),
+            EntryFate::Kept
         );
-        let folded = CastUndoMembers::changed(&before, &shared, &[pool_edit]);
-        assert_eq!(folded.deck_pools, CastUndoDeckPools::Serialized);
-        assert_eq!(folded.fate(DECK_POOLS_KEY), EntryFate::Kept);
+        assert_eq!(
+            CastUndoMembers::changed(&before, &fewer, &[]).fate(DECK_POOLS_KEY),
+            EntryFate::Kept
+        );
+        assert_eq!(
+            CastUndoMembers::changed(&before, &shared, &[pool_edit]).fate(DECK_POOLS_KEY),
+            EntryFate::Kept
+        );
+    }
+
+    /// CR 733.1: a member both states hold in the same storage is omitted; one
+    /// written since, or named by a folded edit, is kept. The changed-member
+    /// edits equal the complete ones in each case.
+    #[test]
+    fn changed_members_omit_storage_shared_members_unless_written_or_folded() {
+        const ZONE_CHANGES: &str = "zone_changes_this_turn";
+        let (mut before, ids) = state_with_objects(&[(PlayerId(0), Zone::Battlefield); 2]);
+        let record = zone_change_record(&before, ids[0], "SZZZ");
+        before.zone_changes_this_turn.push_back(record.clone());
+        before.resolved_rules_journal.begin_proposal().unwrap();
+        let shared = before.clone();
+        let mut written = before.clone();
+        written.zone_changes_this_turn.push_back(record);
+        let fold = SpellCastUndo::Value {
+            path: vec![ZONE_CHANGES.into()],
+            before: Some(serde_json::json!([])),
+        };
+        let edits_equal_complete = |after: &GameState, folded: &[SpellCastUndo]| {
+            let members = CastUndoMembers::changed(&before, after, folded);
+            let changed = cast_undo_edits(&before, after, folded, |side| {
+                cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+            })
+            .expect("the changed-member edits build");
+            let complete = cast_undo_edits(&before, after, folded, |side| {
+                cast_undo_value(side, CastUndoForm::Exact)
+            })
+            .expect("the complete edits build");
+            assert_eq!(changed, complete);
+            (members, complete)
+        };
+        let names_zone_changes = |edits: &[SpellCastUndo]| {
+            edits
+                .iter()
+                .any(|edit| matches!(edit.path(), [member, ..] if member == ZONE_CHANGES))
+        };
+
+        let (unchanged, unchanged_edits) = edits_equal_complete(&shared, &[]);
+        assert_eq!(unchanged.fate(ZONE_CHANGES), EntryFate::Omitted);
+        assert_eq!(unchanged.fate(JOURNAL_KEY), EntryFate::Omitted);
+        assert!(unchanged_edits.is_empty());
+
+        let (after_write, write_edits) = edits_equal_complete(&written, &[]);
+        assert_eq!(after_write.fate(ZONE_CHANGES), EntryFate::Kept);
+        assert_eq!(after_write.fate(JOURNAL_KEY), EntryFate::Omitted);
+        assert!(
+            names_zone_changes(&write_edits),
+            "reach-guard: the write is recorded"
+        );
+
+        let (after_fold, fold_edits) = edits_equal_complete(&shared, &[fold]);
+        assert_eq!(after_fold.fate(ZONE_CHANGES), EntryFate::Kept);
+        assert!(
+            names_zone_changes(&fold_edits),
+            "reach-guard: the folded edit is undone"
+        );
     }
 
     /// The projection keeps every kept top-level entry exactly as
@@ -2832,7 +3392,9 @@ mod tests {
 
         let every_member = CastUndoMembers {
             objects: CastUndoObjects::All,
-            deck_pools: CastUndoDeckPools::Serialized,
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
+            shared: BTreeSet::new(),
         };
         assert_eq!(
             cast_undo_projected_value(&state, &every_member, CastUndoForm::Exact)
@@ -2843,7 +3405,9 @@ mod tests {
         let kept = ids[1].0.to_string();
         let changed_members = CastUndoMembers {
             objects: CastUndoObjects::Only(BTreeSet::from([ids[1]])),
-            deck_pools: CastUndoDeckPools::Shared,
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
+            shared: BTreeSet::from([DECK_POOLS_KEY]),
         };
         let mut expected = complete.clone();
         let fields = expected.as_object_mut().expect("the value is an object");
@@ -2903,7 +3467,9 @@ mod tests {
 
         let identity_only = CastUndoMembers {
             objects: CastUndoObjects::Only(boundary.objects.unshared_ids(&after.objects)),
-            deck_pools: CastUndoDeckPools::Shared,
+            journal_entries_from: 0,
+            journal_nodes_from: 0,
+            shared: storage_shared_members(&boundary, &after),
         };
         let without_fold = cast_undo_edits(&boundary, &after, &folded, |side| {
             cast_undo_projected_value(side, &identity_only, CastUndoForm::Exact)

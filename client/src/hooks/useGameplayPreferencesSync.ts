@@ -78,12 +78,9 @@ function successfulSendFor(adapter: EngineAdapter, generation: number, claim: nu
 /** Whether the engine takes a preference action from this client right now. */
 function preferencesCanBeSent(): boolean {
   const game = useGameStore.getState();
-  const { adapter, gameState, gameMode, pendingUndoId, viewerInteraction } = game;
+  const { adapter, gameState, gameMode, pendingUndoId } = game;
   if (!adapter || !gameState || isEngineRecovering(game)) return false;
-  if (adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null) return false;
-  // The engine refuses preference changes while a shortcut offer is open; the commit that
-  // closes it re-runs this sync.
-  return !viewerInteraction?.waitingForKind.preferencesFrozen;
+  return !(adapter.mutateLocal && !isAuthorityRemote(gameMode) && pendingUndoId !== null);
 }
 
 function dropStalePriorityModeRequest(): void {
