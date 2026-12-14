@@ -62,8 +62,9 @@ export function UnActionsMenu() {
   return (
     // On a short screen a moved-aside dialog's restore tab is on the left edge, and on a narrow one the
     // square tab is. Either can reach this button, so while a restore tab is up (`data-peek-tab`) it
-    // stands clear, past a left-docked stack's tab too; 6rem still fits the menu on a 320px screen.
-    <div className="fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 [body:has([data-peek-tab])_&]:[@media(max-height:499px)]:left-[calc(6rem_+_env(safe-area-inset-left,0px))] [body:has([data-peek-tab])_&]:[@media_not_all_and_(min-width:640px)]:left-[calc(6rem_+_env(safe-area-inset-left,0px))]">
+    // stands clear: 4px past the furthest a tab reaches (5.25rem and 8px, past a left-docked stack's tab) at
+    // any root font size. At the default size the menu still fits a 320px screen.
+    <div className="fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 [body:has([data-peek-tab])_&]:[@media(max-height:499px)]:left-[calc(5.25rem_+_12px_+_env(safe-area-inset-left,0px))] [body:has([data-peek-tab])_&]:[@media_not_all_and_(min-width:640px)]:left-[calc(5.25rem_+_12px_+_env(safe-area-inset-left,0px))]">
       <AnimatePresence>
         {open && (
           <motion.div
