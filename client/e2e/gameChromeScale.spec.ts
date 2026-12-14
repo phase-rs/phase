@@ -4079,15 +4079,17 @@ test("opponent command dock stays inline beside an Archenemy scheme panel", asyn
   await expect(card).toBeVisible();
   await page.waitForTimeout(1000);
   await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]'), "the dock is not raised over the board").toHaveCount(0);
-  const onTop = (locator: typeof name) => locator.evaluate((node) => {
+  // What takes a pointer at the middle of each, when it is not the thing itself.
+  const cover = (locator: typeof name) => locator.evaluate((node) => {
     const box = node.getBoundingClientRect();
-    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+    return node.contains(hit) ? "" : `${Math.round(box.left)},${Math.round(box.top)} under ${hit?.outerHTML.slice(0, 300)}`;
   });
-  expect(await onTop(name), "nothing covers the scheme's name").toBe(true);
+  expect(await cover(name), "nothing covers the scheme's name").toBe("");
   // The thumbnail beside the name opens the scheme's preview.
   const panel = page.getByText("Active scheme", { exact: true }).locator("xpath=ancestor::div[contains(@class,'absolute')][1]");
-  expect(await onTop(panel.locator(":scope > div").first()), "nothing covers the scheme's thumbnail").toBe(true);
-  expect(await onTop(card), "the opponent's commander takes a pointer").toBe(true);
+  expect(await cover(panel.locator(":scope > div").first()), "nothing covers the scheme's thumbnail").toBe("");
+  expect(await cover(card), "the opponent's commander takes a pointer").toBe("");
 });
 
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
