@@ -765,6 +765,8 @@ pub enum InteractionRoleCode {
     CastingCost,
     VoteOption,
     VoteCandidate,
+    /// An object one repetition of a loop shortcut changes.
+    Changed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1077,6 +1079,10 @@ pub enum InteractionResponseSpec {
     /// The doc lives on the VARIANT rather than on `preview`: ts_rs emits field docs into
     /// the generated bindings as JSDoc but drops variant docs, and a comment block in the
     /// middle of a union keeps that file from being one declaration per line.
+    ///
+    /// `period` states one repetition — its net change (`None` without a signature), the objects
+    /// it changes and the cards whose abilities make it up — and is absent when the offer states
+    /// none of these.
     Shortcut {
         count: InteractionShortcutCountSpec,
         points: Vec<InteractionShortcutPoint>,
@@ -1087,6 +1093,8 @@ pub enum InteractionResponseSpec {
         /// `None` where no ending the picker admits reaches one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<InteractionShortcutOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        period: Option<InteractionShortcutPeriod>,
         confirm: ConfirmSemantics,
     },
     /// CR 732.2b + CR 732.2c: the proposal this player is being asked to accept, published so
@@ -1171,6 +1179,45 @@ pub enum InteractionShortcutOutcomeKind {
 pub struct InteractionShortcutOutcome {
     pub count: Option<u32>,
     pub kind: InteractionShortcutOutcomeKind,
+}
+
+/// CR 732.2a: what one repetition of the offered period does — its net change, the objects it
+/// changes and the cards whose abilities make it up.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
+pub struct InteractionShortcutPeriod {
+    pub entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+    pub changes: Vec<InteractionShortcutObjectChange>,
+    pub sources: Vec<InteractionPresentationSurface>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "interaction-bindings", ts(rename_all = "camelCase"))]
+pub struct InteractionShortcutObjectChange {
+    pub object: InteractionPresentationSurface,
+    pub change: InteractionShortcutObjectChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "interaction-bindings", derive(ts_rs::TS))]
+#[serde(
+    tag = "type",
+    content = "data",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(
+    feature = "interaction-bindings",
+    ts(rename_all = "camelCase", rename_all_fields = "camelCase")
+)]
+pub enum InteractionShortcutObjectChangeKind {
+    DamageMarked { amount: i32 },
+    Counters { counter_type: String, amount: i32 },
+    Remade,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

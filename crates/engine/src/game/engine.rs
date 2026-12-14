@@ -4256,6 +4256,7 @@ fn mandatory_outcome(
             period,
             count,
             signature,
+            objects,
         } => {
             super::play_trace::note_offered(state, span);
             offer_draw(
@@ -4266,6 +4267,7 @@ fn mandatory_outcome(
                 *period,
                 count,
                 signature.map(|signature| *signature),
+                objects,
             );
             true
         }
@@ -4329,6 +4331,7 @@ fn decide_mandatory_span(
                 period: Box::new(period),
                 count: reading.offered.count(state, span, &reading.delta),
                 signature: reading.signature.clone().map(Box::new),
+                objects: reading.objects.clone(),
             }
         } else {
             Witnessed::Refused
@@ -4361,7 +4364,9 @@ fn decide_mandatory_span(
 
 /// CR 732.2a + CR 732.5: offers the priority holder `count` repetitions of a recurring period nobody
 /// is forced to stop, a draw only when `count` is `WithoutEnd` (CR 104.4b). `period` is the one its
-/// take performs and `signature` what one repetition of it moves.
+/// take performs, `signature` what one repetition of it moves and `objects` what that repetition
+/// names.
+#[allow(clippy::too_many_arguments)]
 fn offer_draw(
     state: &mut GameState,
     result: &mut ActionResult,
@@ -4370,6 +4375,7 @@ fn offer_draw(
     period: super::period_confirm::ConfirmedPeriod,
     count: crate::analysis::decision_template::IterationCount,
     signature: Option<crate::analysis::resource::PeriodSignature>,
+    objects: crate::analysis::resource::PeriodObjects,
 ) {
     let WaitingFor::Priority { player: proposer } = state.waiting_for else {
         unreachable!("the recorded block only runs during priority")
@@ -4385,6 +4391,7 @@ fn offer_draw(
             mandatory: false,
             residual_board_delta: residual,
             per_cycle: signature,
+            period_objects: objects,
         },
         schema: build_shortcut_schema(Vec::new(), count, None),
         declaration: None,
@@ -4441,8 +4448,10 @@ fn build_cert(
         // The offer is only reached for an OPTIONAL loop.
         mandatory: false,
         residual_board_delta: crate::analysis::resource::board_delta(prior, state),
-        // CR 732.2a: a producer that states a per-period signature sets it at its own call site.
+        // CR 732.2a: a producer that states a per-period signature or its objects sets them at
+        // its own call site.
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -7592,7 +7601,7 @@ fn new_battlefield_ids(before: &GameState, after: &GameState) -> Vec<ObjectId> {
 
 /// CR 111.7 + CR 111.3: each battlefield object of `before` that has ceased to exist in `after`,
 /// with one object `after` made that has its tapped status, its content and its copiable values.
-fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
+pub(crate) fn remade_tokens(before: &GameState, after: &GameState) -> Vec<(ObjectId, ObjectId)> {
     let spent: Vec<_> = before
         .battlefield
         .iter()
@@ -7711,13 +7720,15 @@ fn try_offer_object_growth_shortcut(
     })?;
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
-    if let Some(parts) = confirmation.bounded {
+    if let Some(mut parts) = confirmation.bounded {
+        parts.certificate.period_objects = confirmation.objects;
         super::play_trace::note_offered(state, span);
         return Some((parts, confirmation.period));
     }
     let [s_n1, s_n2] = *confirmation.frames;
     let certificate = crate::analysis::loop_check::LoopCertificate {
         per_cycle: confirmation.signature,
+        period_objects: confirmation.objects,
         ..build_cert(
             &s_n1,
             &s_n2,
@@ -7980,6 +7991,7 @@ pub(crate) fn counted_offer(
                 zero_lifetimes: Vec::new(),
             },
         }),
+        period_objects: Default::default(),
     };
     let schema = build_shortcut_schema(
         points,
@@ -26263,6 +26275,7 @@ mod stage2_injector_tests {
                 mandatory: false,
                 residual_board_delta: BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema,
             declaration: None,

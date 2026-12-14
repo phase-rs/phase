@@ -369,6 +369,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -387,6 +388,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -415,6 +417,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(
         matches!(
@@ -434,6 +437,7 @@ fn classify_status_compares_against_spec_not_rubber_stamp() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     assert!(matches!(
         corpus::classify_status(row, Some(ends_nothing(ResourceAxis::Mana(ManaType::Green)))),

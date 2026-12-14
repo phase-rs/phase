@@ -2039,6 +2039,7 @@ fn loop_shortcut_acting_player_reads_proposer() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     let wf_a = WaitingFor::LoopShortcut {
         proposer: P1,
@@ -2430,6 +2431,7 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     }
 }
 
@@ -4170,6 +4172,7 @@ fn loop_shortcut_schema_redacts_hidden_targets_for_non_controller() {
         mandatory: false,
         residual_board_delta: BoardDelta::default(),
         per_cycle: None,
+        period_objects: Default::default(),
     };
     runner.state_mut().waiting_for = WaitingFor::LoopShortcut {
         proposer: P0,

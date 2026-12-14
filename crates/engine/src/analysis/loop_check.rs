@@ -198,6 +198,13 @@ pub struct LoopCertificate {
     /// [`PeriodSignature::bounding`]: crate::analysis::resource::PeriodSignature::bounding
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_cycle: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 732.2a: the objects one repetition names, by offer-frame identity; empty for a producer
+    /// that states none and for every save written before this field existed.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::analysis::resource::PeriodObjects::is_empty"
+    )]
+    pub period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 impl LoopCertificate {
@@ -579,6 +586,7 @@ pub fn detect_loop(
         // CR 732.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
         // per-period signature either.
         per_cycle: None,
+        period_objects: Default::default(),
     })
 }
 
@@ -1345,6 +1353,7 @@ mod tests {
             mandatory: true,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         };
         assert!(cert.covers(&[ResourceAxis::DamageDealt(pid(1))]));
         assert!(cert.covers(&[

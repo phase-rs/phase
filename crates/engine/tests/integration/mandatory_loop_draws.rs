@@ -1076,6 +1076,28 @@ fn worldgorger_with_an_optional_action_is_not_a_draw() {
             preview.is_empty(),
             "{drive:?}: a draw without end states no count"
         );
+        // CR 400.7: every card the repetition moves comes back a new object, so none is changed.
+        let period = crate::loop_period_remade_token_source::p0_period(run.state())
+            .expect("the draw states its period");
+        assert_eq!(period.entries, Some(Vec::new()), "{drive:?}");
+        assert!(period.changes.is_empty(), "{drive:?}: {period:?}");
+        assert_eq!(
+            crate::loop_period_remade_token_source::names(&period.sources),
+            ["Worldgorger Dragon", "Animate Dead"],
+            "{drive:?}"
+        );
+        // CR 400.2: the Dragon is stated from the graveyard, a public zone.
+        assert!(
+            matches!(
+                period.sources[0],
+                engine::types::interaction::InteractionPresentationSurface::Object {
+                    zone: Some(engine::types::interaction::InteractionZoneCode::Graveyard),
+                    ..
+                }
+            ),
+            "{drive:?}: {:?}",
+            period.sources[0]
+        );
     }
     for drive in EVERY_DRIVE {
         let Some(run) = run(board, LoopDetectionMode::Off, drive, 40) else {
@@ -4298,12 +4320,13 @@ fn offered_residual(state: &GameState) -> &engine::analysis::resource::BoardDelt
 /// Asserts every drive at `board`, whose loop flips a coin or rolls a die each cycle, stops at
 /// P0's offer of a draw without end with counted take `take`, publishing no residual, after at
 /// least `tokens` tokens entered; that every player accepting it draws the game; and that Off runs
-/// on.
-fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
-    let Some(offered) = offered_on_every_drive(board, &[Pick::First], "OrderTriggers", 1, take)
-    else {
-        return;
-    };
+/// on. Returns the period statement P0's view of the offer publishes.
+fn a_random_outcome_is_offered(
+    board: Board,
+    take: CountedTake,
+    tokens: usize,
+) -> Option<engine::types::interaction::InteractionShortcutPeriod> {
+    let offered = offered_on_every_drive(board, &[Pick::First], "OrderTriggers", 1, take)?;
     let state = offered.state();
     assert!(
         state.rng.outcome_draws() > 0,
@@ -4321,12 +4344,17 @@ fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
         offered_residual(state),
         &engine::analysis::resource::BoardDelta::default()
     );
+    // CR 705.1 + CR 706.1: no net change is claimed for one outcome of many.
+    let period = crate::loop_period_remade_token_source::p0_period(state)
+        .expect("the offer states its cards");
+    assert_eq!(period.entries, None);
     offer_accepted_is_a_draw(offered);
     for drive in EVERY_DRIVE {
         if run_off(board, drive, 40).is_none() {
-            return;
+            break;
         }
     }
+    Some(period)
 }
 
 const FIRECAT: Board = Board {
@@ -4386,13 +4414,21 @@ fn a_coin_flip_no_player_can_stop_is_a_draw() {
 /// loop is offered.
 #[test]
 fn a_coin_flip_beside_an_out_is_offered() {
-    a_random_outcome_is_offered(
+    let Some(period) = a_random_outcome_is_offered(
         Board {
             optional: true,
             ..FIRECAT
         },
         CountedTake::Performs,
         0,
+    ) else {
+        return;
+    };
+    // CR 400.7: the Firecat's counters change, but it re-enters each repetition a new object.
+    assert!(period.changes.is_empty(), "{period:?}");
+    assert_eq!(
+        crate::loop_period_remade_token_source::names(&period.sources),
+        ["Worldgorger Dragon", "Crazed Firecat", "Animate Dead"]
     );
 }
 

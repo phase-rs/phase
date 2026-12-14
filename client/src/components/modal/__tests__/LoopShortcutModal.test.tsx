@@ -6,9 +6,11 @@ import type {
   InteractionChoice,
   InteractionChoiceId,
   InteractionId,
+  InteractionPresentationSurface,
   InteractionPreview,
   InteractionPreviewRequest,
   InteractionResponseSpec,
+  InteractionShortcutPeriod,
   InteractionShortcutPin,
   InteractionShortcutPoint,
   InteractionShortcutPreview,
@@ -44,6 +46,18 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => ({
 }));
 
 const dispatchMock = vi.fn();
+
+const useManaSymbolImage = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../hooks/useFixedVisualImage.ts", () => ({
+  useManaSymbolImage,
+}));
+
+useManaSymbolImage.mockImplementation((shard: string | null) => ({
+  src: shard ? `visual-pack://mana/${encodeURIComponent(shard)}` : null,
+  isLoading: false,
+  advanceFailedSource: vi.fn(),
+}));
 
 type ShortcutSpec = Extract<InteractionResponseSpec, { type: "shortcut" }>["data"];
 type ShortcutReplySpec = Extract<InteractionResponseSpec, { type: "shortcutReply" }>["data"];
@@ -2867,5 +2881,124 @@ describe("LoopShortcutModal — a proposal without end", () => {
       type: "RespondToShortcut",
       data: { response: "Accept" },
     });
+  });
+});
+
+describe("LoopShortcutModal period statement", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  const object = (
+    role: "source" | "changed",
+    reference: string,
+    name: string | null,
+  ): InteractionPresentationSurface => ({
+    type: "object",
+    data: { role, index: null, reference, name, zone: "battlefield", controller: 0, power: null, tapped: null },
+  });
+
+  const statement: InteractionShortcutPeriod = {
+    entries: [{ family: "mana", player: null, amount: 1 }],
+    changes: [
+      { object: object("changed", "1", "Smaug the Impenetrable"), change: { type: "damageMarked", data: { amount: 1 } } },
+      { object: object("changed", "4", "Crazed Firecat"), change: { type: "counters", data: { counterType: "P1P1", amount: 2 } } },
+      { object: object("changed", "7", "Treasure"), change: { type: "remade" } },
+    ],
+    sources: [
+      object("source", "1", "Smaug the Impenetrable"),
+      object("source", "2", "Mayhem Devil"),
+      object("source", "7", "Treasure"),
+    ],
+  };
+
+  const colorCandidate: InteractionChoice = {
+    id: cid("k0"),
+    surfaces: [
+      { type: "summary", data: { code: "candidate" } },
+      { type: "mana", data: { role: "color", index: null, symbols: ["R"], restrictions: [] } },
+    ],
+    status: { type: "available" },
+  };
+
+  function renderPeriod(
+    period: InteractionShortcutPeriod | undefined,
+    points: InteractionShortcutPoint[] = [],
+    candidates: InteractionChoice[] = [],
+  ) {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      {},
+      shortcutInteraction({ count: fixedCount(1, 5, 5), points, period }, "session.0.1", candidates),
+    );
+    render(<DeclareShortcutModal />);
+  }
+
+  it("renders one repetition's statement and the recorded mana color", () => {
+    renderPeriod(statement, [{ ...readOnlyPoint(3, "manaColor"), candidateIds: [cid("k0")] }], [colorCandidate]);
+
+    expect(screen.getByText("One repetition:")).toBeInTheDocument();
+    expect(screen.getByText("1 mana")).toBeInTheDocument();
+    expect(screen.getByText("Smaug the Impenetrable: 1 damage marked")).toBeInTheDocument();
+    expect(screen.getByText("Crazed Firecat: 2 +1/+1 counters")).toBeInTheDocument();
+    expect(screen.queryByText(/P1P1/)).toBeNull();
+    expect(screen.getByText("Treasure is spent and made again")).toBeInTheDocument();
+    expect(screen.getByText("Made of:")).toBeInTheDocument();
+    for (const name of ["Smaug the Impenetrable", "Mayhem Devil", "Treasure"]) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.queryByText("No net change.")).toBeNull();
+    expect(screen.getByText("Mana color:")).toBeInTheDocument();
+    expect(screen.getByAltText("R")).toBeInTheDocument();
+  });
+
+  it("states no net change only for an empty net change with no object changed", () => {
+    renderPeriod({ entries: [], changes: [], sources: statement.sources });
+    expect(screen.getByText("No net change.")).toBeInTheDocument();
+
+    cleanup();
+    renderPeriod({ entries: null, changes: [statement.changes[2]], sources: [] });
+    expect(screen.getByText("Treasure is spent and made again")).toBeInTheDocument();
+    expect(screen.queryByText("No net change.")).toBeNull();
+    expect(screen.queryByText("Made of:")).toBeNull();
+  });
+
+  it("labels an unnamed object by its published reference", () => {
+    renderPeriod({
+      entries: null,
+      changes: [{ object: object("changed", "9", null), change: { type: "remade" } }],
+      sources: [],
+    });
+    expect(screen.getByText("9 is spent and made again")).toBeInTheDocument();
+  });
+
+  it("renders nothing of a statement the engine did not publish", () => {
+    renderPeriod(undefined);
+    expect(screen.getByText("Repeat at most 5 times.")).toBeInTheDocument();
+    expect(screen.queryByText("One repetition:")).toBeNull();
+    expect(screen.queryByText("Mana color:")).toBeNull();
+  });
+
+  it("keeps the statement under a custom distribution", () => {
+    seed(
+      buildLoopShortcutWaitingFor({ schema: { iteration_count: { Fixed: 5 } } }),
+      {},
+      shortcutInteraction(
+        {
+          count: fixedCount(1, 5, 5),
+          points: [targetsPoint(2, ["k4", "k5"])],
+          preview: [element(5, [amt("k4", 4), amt("k5", 1)], [{ family: "life", player: 1, amount: -2 }])],
+          period: statement,
+        },
+        "session.0.1",
+        [seatCandidate("k4", 1), seatCandidate("k5", 2)],
+      ),
+    );
+    render(<DeclareShortcutModal />);
+    fireEvent.change(allocationRow("P2"), { target: { value: "3" } });
+    fireEvent.change(allocationRow("P3"), { target: { value: "2" } });
+    expect(screen.getByText(/custom distribution/i)).toBeInTheDocument();
+    expect(screen.getByText("One repetition:")).toBeInTheDocument();
+    expect(screen.getByText("Smaug the Impenetrable: 1 damage marked")).toBeInTheDocument();
   });
 });

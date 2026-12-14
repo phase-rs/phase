@@ -832,6 +832,8 @@ pub(crate) struct Confirmation {
     /// CR 732.2a: the unbounded road's per-repetition signature; `None` on every other road and
     /// for a multiplying period.
     pub(crate) signature: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 732.2a: what the first compared repetition names, on every road.
+    pub(crate) objects: crate::analysis::resource::PeriodObjects,
 }
 
 impl Confirmation {
@@ -3902,6 +3904,8 @@ struct ReplayedPeriod {
     events: Vec<GameEvent>,
     first_from: usize,
     second_from: usize,
+    /// What the first compared repetition, `s_n → s_n1`, names among the frame's objects.
+    objects: crate::analysis::resource::PeriodObjects,
     /// Every frame above is read inside the probe.
     _probe: SimulationProbeGuard,
 }
@@ -4041,7 +4045,7 @@ fn replay_period(
     // outcomes made, so the compared cycles start after a lead-in, under one outcome sequence.
     let pinned = (outcomes_admitted() && replay.rng.outcome_draws() != s_n.rng.outcome_draws())
         .then(|| s_n.rng.get_word_pos());
-    let mut first_from = 0;
+    let (mut first_from, mut first_frame) = (0, 0);
     #[cfg_attr(not(any(test, feature = "test-support")), allow(unused_variables))]
     let performed = match (lead_in, pinned) {
         (Ok(performed), None) => performed,
@@ -4061,7 +4065,7 @@ fn replay_period(
             s_n.rng.set_word_pos(at);
             replay = s_n.clone();
             choices.clear();
-            first_from = events.len();
+            (first_from, first_frame) = (events.len(), frames.len());
             let performed = replay_cycle_ordered(
                 &mut replay,
                 &items,
@@ -4085,7 +4089,16 @@ fn replay_period(
     if let Some(at) = pinned {
         replay.rng.set_word_pos(at);
     }
-    let second_from = events.len();
+    let (second_from, second_frame) = (events.len(), frames.len());
+    let objects = crate::analysis::resource::PeriodObjects::measure(
+        frame,
+        &executed_sources(
+            &frames[first_frame..second_frame],
+            &events[first_from..second_from],
+        ),
+        &s_n,
+        &s_n1,
+    );
     let second = end.repeat(
         &mut replay,
         &items,
@@ -4114,6 +4127,7 @@ fn replay_period(
         events,
         first_from,
         second_from,
+        objects,
         _probe: probe,
     })
 }
@@ -4183,6 +4197,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         events,
         first_from,
         second_from,
+        objects,
         _probe,
     } = replayed;
     // CR 603.3d + CR 732.2a: the confirmer's selections, its floors' third cycle included, are
@@ -4213,6 +4228,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed,
             parts,
+            objects,
         ));
     }
     // A period whose second cycle did not come round has one pair of frames, read as any pair is;
@@ -4543,6 +4559,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
                 #[cfg(any(test, feature = "test-support"))]
                 performed.clone(),
                 parts,
+                objects.clone(),
             ));
         }
         let parts = counted_offer(
@@ -4564,6 +4581,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             #[cfg(any(test, feature = "test-support"))]
             performed.clone(),
             parts,
+            objects.clone(),
         ))
     };
     let mut performed_reaches = Vec::new();
@@ -4878,6 +4896,7 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         multiplying,
         representable,
         signature,
+        objects,
     })
 }
 
@@ -4902,8 +4921,8 @@ fn period_signature(
 }
 
 /// CR 732.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
-/// `pair` the frames its delta is read across and `records` the performances of the declaration it
-/// publishes.
+/// `pair` the frames its delta is read across, `records` the performances of the declaration it
+/// publishes and `objects` what its first compared repetition names.
 #[allow(clippy::too_many_arguments)]
 fn counted_confirmation(
     items: Vec<PeriodItem>,
@@ -4915,6 +4934,7 @@ fn counted_confirmation(
     records: Vec<PerformedReach>,
     #[cfg(any(test, feature = "test-support"))] performed: Vec<String>,
     parts: BoundedOfferParts,
+    objects: crate::analysis::resource::PeriodObjects,
 ) -> Confirmation {
     Confirmation {
         period: ConfirmedPeriod {
@@ -4939,6 +4959,7 @@ fn counted_confirmation(
         multiplying: None,
         representable: None,
         signature: None,
+        objects,
     }
 }
 
@@ -5216,6 +5237,8 @@ pub(crate) struct MandatoryReading {
     /// CR 732.2a: one repetition's signature; `None` when the replay drew a random outcome, even
     /// one a certificate covers (CR 705.1, CR 706.1).
     pub(crate) signature: Option<crate::analysis::resource::PeriodSignature>,
+    /// CR 732.2a: what the first cycle names among the frame's objects.
+    pub(crate) objects: crate::analysis::resource::PeriodObjects,
 }
 
 /// The outcomes a mandatory reading kept that open a named choice, and whether the replay showed
@@ -5268,16 +5291,23 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
     outcomes.follow_writes();
     let mut replay = without_standing_passes(frame.clone());
     let end = FrameEnd::of(&replay, holder, span.reach);
+    let (mut first_frames, mut first_events) = (Vec::new(), Vec::new());
     replay_cycle(
         &mut replay,
         &items,
         &end,
         &mut Vec::new(),
-        None,
-        &mut Vec::new(),
+        Some(&mut first_frames),
+        &mut first_events,
     )
     .ok()?;
     let s1 = replay.clone();
+    let objects = crate::analysis::resource::PeriodObjects::measure(
+        frame,
+        &executed_sources(&first_frames, &first_events),
+        frame,
+        &s1,
+    );
     let mut frames = Vec::new();
     let mut events = Vec::new();
     outcomes.second_cycle();
@@ -5366,6 +5396,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
             unforceable,
         },
         signature,
+        objects,
     })
 }
 

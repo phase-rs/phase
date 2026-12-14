@@ -541,6 +541,7 @@ mod tests {
             mandatory: false,
             residual_board_delta: BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         }
     }
 

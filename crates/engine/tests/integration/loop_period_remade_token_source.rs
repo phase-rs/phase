@@ -32,8 +32,10 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
-    InteractionOpportunityResponse, InteractionResponseSpec, InteractionShortcutCountSpec,
-    InteractionShortcutOutcome, InteractionShortcutOutcomeKind, InteractionShortcutPreview,
+    InteractionChoice, InteractionOpportunityResponse, InteractionPresentationSurface,
+    InteractionResponseSpec, InteractionRoleCode, InteractionShortcutCountSpec,
+    InteractionShortcutObjectChangeKind, InteractionShortcutOutcome,
+    InteractionShortcutOutcomeKind, InteractionShortcutPeriod, InteractionShortcutPreview,
     InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
 };
 use engine::types::log::{LogCategory, LogImportance, LogSegment};
@@ -238,14 +240,8 @@ fn offer(state: &GameState) -> (&LoopCertificate, &ShortcutDecisionSchema) {
     (certificate, schema)
 }
 
-/// The shortcut P0's view of the standing offer publishes: its count, preview and outcome.
-pub(crate) fn p0_shortcut(
-    state: &GameState,
-) -> (
-    InteractionShortcutCountSpec,
-    Vec<InteractionShortcutPreview>,
-    Option<InteractionShortcutOutcome>,
-) {
+/// The shortcut spec P0's view of the standing offer publishes, with its candidates.
+pub(crate) fn p0_offer(state: &GameState) -> (InteractionResponseSpec, Vec<InteractionChoice>) {
     let mut state = state.clone();
     engine::game::interaction::bind_interaction_authority(
         &mut state,
@@ -258,18 +254,53 @@ pub(crate) fn p0_shortcut(
         .into_iter()
         .find_map(|opportunity| match opportunity.response {
             InteractionOpportunityResponse::Schema {
-                spec:
-                    InteractionResponseSpec::Shortcut {
-                        count,
-                        preview,
-                        outcome,
-                        ..
-                    },
-                ..
-            } => Some((count, preview, outcome)),
+                spec: spec @ InteractionResponseSpec::Shortcut { .. },
+                candidates,
+            } => Some((spec, candidates)),
             _ => None,
         })
         .expect("P0 is offered a shortcut")
+}
+
+/// The shortcut P0's view of the standing offer publishes: its count, preview and outcome.
+pub(crate) fn p0_shortcut(
+    state: &GameState,
+) -> (
+    InteractionShortcutCountSpec,
+    Vec<InteractionShortcutPreview>,
+    Option<InteractionShortcutOutcome>,
+) {
+    let InteractionResponseSpec::Shortcut {
+        count,
+        preview,
+        outcome,
+        ..
+    } = p0_offer(state).0
+    else {
+        unreachable!("a shortcut spec")
+    };
+    (count, preview, outcome)
+}
+
+/// The period statement P0's view of the standing offer publishes.
+pub(crate) fn p0_period(state: &GameState) -> Option<InteractionShortcutPeriod> {
+    let InteractionResponseSpec::Shortcut { period, .. } = p0_offer(state).0 else {
+        unreachable!("a shortcut spec")
+    };
+    period
+}
+
+/// Each surface's card name, in order.
+pub(crate) fn names(surfaces: &[InteractionPresentationSurface]) -> Vec<&str> {
+    surfaces
+        .iter()
+        .map(|surface| match surface {
+            InteractionPresentationSurface::Object {
+                name: Some(name), ..
+            } => name.as_str(),
+            other => panic!("not a named object: {other:?}"),
+        })
+        .collect()
 }
 
 /// Declares the standing offer at `count`, and every seat asked accepts it.
@@ -772,6 +803,145 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     );
 }
 
+/// CR 732.2a: the Smaug offer states one repetition. The Treasure ("{T}, Sacrifice this token: Add
+/// one mana of any color.") adds the recorded red (CR 111.10a); its sacrifice triggers Mayhem Devil,
+/// which deals Smaug 1 damage that stays marked on the indestructible dragon (CR 702.12b +
+/// CR 120.3e); Smaug makes a Treasure, so the one spent is remade (CR 111.7 + CR 111.1).
+/// Bonesplitter ("Equipped creature gets +2/+0.\nEquip {1}") is never activated and is no part of it.
+#[test]
+fn the_smaug_offer_states_what_one_repetition_does() {
+    use engine::analysis::resource::{ObjectChange, PeriodObjectChange, PeriodObjects};
+    use engine::types::interaction::InteractionShortcutPointKind;
+
+    let db = shared_card_db().expect("the card fixture");
+    let (mut scenario, smaug) = smaug_scenario(db);
+    let bonesplitter = scenario.add_real_card(P0, "Bonesplitter", Zone::Battlefield, db);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
+    };
+    let mut live = in_mode(&built(scenario, 1), LoopDetectionMode::Interactive);
+    let devil = live
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| live.objects[id].name == "Mayhem Devil")
+        .expect("Mayhem Devil");
+    treasure_cycle(&mut live, &answers);
+    let [treasure] = tokens(&live, "Treasure")[..] else {
+        panic!("one Treasure at the offer")
+    };
+    let (certificate, schema) = offer(&live);
+    assert_eq!(
+        (schema.iteration_count.clone(), schema.deliverable_capacity),
+        (IterationCount::Fixed(1_000), 1_000)
+    );
+    assert_eq!(
+        certificate.period_objects,
+        PeriodObjects {
+            sources: vec![smaug, devil, treasure],
+            changes: vec![
+                PeriodObjectChange {
+                    object: smaug,
+                    change: ObjectChange::DamageMarked { amount: 1 },
+                },
+                PeriodObjectChange {
+                    object: treasure,
+                    change: ObjectChange::Remade,
+                },
+            ],
+        }
+    );
+    assert!(!certificate.period_objects.sources.contains(&bonesplitter));
+
+    let (spec, candidates) = p0_offer(&live);
+    let InteractionResponseSpec::Shortcut {
+        count,
+        outcome,
+        period,
+        points,
+        ..
+    } = spec
+    else {
+        unreachable!("a shortcut spec")
+    };
+    assert_eq!(
+        (count, outcome),
+        (
+            InteractionShortcutCountSpec::Fixed {
+                min: 1,
+                max: 1_000,
+                suggested: 1_000
+            },
+            Some(InteractionShortcutOutcome {
+                count: None,
+                kind: InteractionShortcutOutcomeKind::Advantage,
+            })
+        )
+    );
+    let period = period.expect("the offer states its period");
+    assert_eq!(
+        period.entries,
+        Some(vec![InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Mana,
+            player: None,
+            amount: 1,
+        }])
+    );
+    assert_eq!(
+        names(&period.sources),
+        ["Smaug the Impenetrable", "Mayhem Devil", "Treasure"]
+    );
+    let surface = |surface: &InteractionPresentationSurface| match surface {
+        InteractionPresentationSurface::Object {
+            role, reference, ..
+        } => (*role, reference.clone()),
+        other => panic!("not an object: {other:?}"),
+    };
+    assert_eq!(
+        period.sources.iter().map(surface).collect::<Vec<_>>(),
+        [smaug, devil, treasure].map(|id| (InteractionRoleCode::Source, id.0.to_string()))
+    );
+    assert_eq!(
+        period
+            .changes
+            .iter()
+            .map(|changed| (surface(&changed.object), changed.change.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                (InteractionRoleCode::Changed, smaug.0.to_string()),
+                InteractionShortcutObjectChangeKind::DamageMarked { amount: 1 }
+            ),
+            (
+                (InteractionRoleCode::Changed, treasure.0.to_string()),
+                InteractionShortcutObjectChangeKind::Remade
+            ),
+        ]
+    );
+    // CR 111.10a + CR 732.2a: the color the shortcut repeats is the recorded choice, read only.
+    let color = points
+        .iter()
+        .find(|point| point.kind == InteractionShortcutPointKind::ManaColor)
+        .expect("a mana-color point");
+    assert!(color.read_only);
+    let symbols: Vec<_> = (color.candidate_ids.iter())
+        .flat_map(|id| {
+            let choice = candidates.iter().find(|choice| &choice.id == id);
+            choice
+                .into_iter()
+                .flat_map(|choice| choice.surfaces.clone())
+        })
+        .filter_map(|surface| match surface {
+            InteractionPresentationSurface::Mana { symbols, .. } => Some(symbols),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(symbols, [vec!["R".to_string()]]);
+}
+
 /// CR 702.12b + CR 704.5g + CR 732.2a: the damage Mayhem Devil ("Whenever a player sacrifices a
 /// permanent, this creature deals 1 damage to any target.") marks on Smaug the Impenetrable
 /// ("Flying, indestructible, haste\nWhenever Smaug is dealt noncombat damage, create that many
@@ -1109,6 +1279,59 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
             "count {n}"
         );
     }
+    // CR 732.2a: one repetition's statement is the count-1 element, and its Treasure is the one
+    // the live cycle made, which the next repetition spends.
+    let period = p0_period(&live).expect("the offer states its period");
+    assert_eq!(
+        period.entries.as_ref(),
+        preview
+            .iter()
+            .find(|element| element.count == 1)
+            .map(|element| &element.entries)
+    );
+    assert_eq!(period.entries.as_deref().map(<[_]>::len), Some(3), "reach");
+    assert_eq!(
+        names(&period.sources),
+        [
+            "Mayhem Devil",
+            "Mirkwood Bats",
+            "Smaug the Impenetrable",
+            "Treasure"
+        ]
+    );
+    let made: Vec<ObjectId> = tokens(&live, "Treasure")
+        .into_iter()
+        .filter(|id| !board.objects.contains_key(id))
+        .collect();
+    let [made] = made[..] else {
+        panic!("the live cycle made one Treasure: {made:?}")
+    };
+    let reference_of = |surface: &InteractionPresentationSurface| match surface {
+        InteractionPresentationSurface::Object { reference, .. } => reference.clone(),
+        other => panic!("not an object: {other:?}"),
+    };
+    assert_eq!(
+        reference_of(&period.sources[3]),
+        made.0.to_string(),
+        "the Treasure the next repetition spends"
+    );
+    assert_eq!(
+        period
+            .changes
+            .iter()
+            .map(|changed| (reference_of(&changed.object), changed.change.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                smaug.0.to_string(),
+                InteractionShortcutObjectChangeKind::DamageMarked { amount: 1 }
+            ),
+            (
+                made.0.to_string(),
+                InteractionShortcutObjectChangeKind::Remade
+            ),
+        ]
+    );
 
     for (count, reference) in &references {
         let mut taken = live.clone();

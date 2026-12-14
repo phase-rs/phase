@@ -3635,6 +3635,7 @@ fn loop_shortcut_zero_deliverable_capacity_is_rejected_not_clamped() {
                 mandatory: false,
                 residual_board_delta: engine::analysis::resource::BoardDelta::default(),
                 per_cycle: None,
+                period_objects: Default::default(),
             },
             schema: engine::analysis::decision_template::ShortcutDecisionSchema {
                 iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
@@ -3701,6 +3702,7 @@ fn loop_shortcut_narrowed_capacity_bounds_the_picker() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             // A NARROWED offer, i.e. what a producer that measured a threshold on a real board
@@ -3758,6 +3760,7 @@ fn loop_shortcut_number_schema_accepts_a_fixed_count_above_one() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: engine::analysis::decision_template::ShortcutDecisionSchema {
             iteration_count: engine::analysis::decision_template::IterationCount::Fixed(2),
@@ -3864,6 +3867,7 @@ fn preview_offer_with_points(
                     zero_lifetimes: Vec::new(),
                 },
             }),
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             iteration_count,
@@ -4312,6 +4316,12 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
          over this span would be unwritable and therefore vacuous — the pin is the guard"
     );
     assert_eq!(
+        params_of("loop_shortcut_net_change"),
+        "projection: &LoopShortcutProjection, preview: &[InteractionShortcutPreview]",
+        "type-level pin: one repetition's net change is read from the projection and the \
+         published preview alone, neither of which reaches a `GameState`"
+    );
+    assert_eq!(
         params_of("declared_shortcut_projection"),
         "waiting_for: &WaitingFor",
         "type-level pin: the respond-side decode reads the already-redacted WAITING-FOR state \
@@ -4520,6 +4530,7 @@ fn the_preview_list_and_its_allocation_default_when_absent_and_are_omitted_when_
         preview,
         outcome: None,
         confirm: engine::types::interaction::ConfirmSemantics::Explicit,
+        period: None,
     };
 
     assert_defaulting_list_carrier(
@@ -7252,6 +7263,7 @@ fn loop_shortcut_schema_and_materializer_cover_every_decision_point_kind() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -7486,6 +7498,7 @@ fn loop_shortcut_human_ingress_emits_the_target_class_spelling_for_a_submitted_s
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -7631,6 +7644,7 @@ fn loop_shortcut_human_ingress_states_the_read_only_cleanup_discard_pin() {
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,
@@ -8932,6 +8946,7 @@ fn stage_sequenced_offer(
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
             per_cycle: None,
+            period_objects: Default::default(),
         },
         schema: ShortcutDecisionSchema {
             suggested_declaration: None,

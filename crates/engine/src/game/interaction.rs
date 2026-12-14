@@ -53,13 +53,15 @@ use crate::types::interaction::{
     InteractionPreviewStatus, InteractionProgress, InteractionReasonCode,
     InteractionRelationConstraint, InteractionRelationSourceConstraint, InteractionResponse,
     InteractionResponseSpec, InteractionRoleCode, InteractionSessionId,
-    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutOutcome,
-    InteractionShortcutOutcomeKind, InteractionShortcutPin, InteractionShortcutPoint,
-    InteractionShortcutPointKind, InteractionShortcutPreview, InteractionShortcutPreviewEntry,
-    InteractionShortcutPreviewFamily, InteractionShortcutReply, InteractionShortcutResponseCode,
-    InteractionSlotKind, InteractionSubmission, InteractionSummaryCode, InteractionWaitingForCode,
-    InteractionWaitingForKind, InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind,
-    ViewerInteraction, MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
+    InteractionShortcutCountSpec, InteractionShortcutDecision, InteractionShortcutObjectChange,
+    InteractionShortcutObjectChangeKind, InteractionShortcutOutcome,
+    InteractionShortcutOutcomeKind, InteractionShortcutPeriod, InteractionShortcutPin,
+    InteractionShortcutPoint, InteractionShortcutPointKind, InteractionShortcutPreview,
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily, InteractionShortcutReply,
+    InteractionShortcutResponseCode, InteractionSlotKind, InteractionSubmission,
+    InteractionSummaryCode, InteractionWaitingForCode, InteractionWaitingForKind,
+    InteractionZoneCode, SelectionConstraint, SimultaneousDecisionKind, ViewerInteraction,
+    MAX_INTERACTION_LIST_LEN, MAX_SHORTCUT_PREVIEW_ELEMENTS,
 };
 use crate::types::mana::{
     AbilityActivationScope, ManaColor, ManaCost, ManaPipId, ManaPool, ManaRestriction, ManaType,
@@ -1657,6 +1659,8 @@ struct LoopShortcutProjection {
     /// CR 732.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
     /// `None` on a responder's copy, whose outcome rides `ShortcutReply` instead.
     outcome: Option<InteractionShortcutOutcome>,
+    /// CR 732.2a: the objects one repetition names; empty on a responder's copy.
+    period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 #[derive(Debug, Clone)]
@@ -4345,6 +4349,7 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             suggestion: None,
             leading_aims: proposal.leading_aims.clone(),
             outcome: None,
+            period_objects: Default::default(),
         },
         segments,
     })
@@ -4719,7 +4724,72 @@ fn loop_shortcut_projection(
         suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
+        period_objects: certificate.period_objects.clone(),
     })
+}
+
+/// CR 732.2a: one repetition's net change — the published count-1 element when the signature
+/// states every repetition, else the signature folded once; `None` without a signature.
+fn loop_shortcut_net_change(
+    projection: &LoopShortcutProjection,
+    preview: &[InteractionShortcutPreview],
+) -> Option<Vec<InteractionShortcutPreviewEntry>> {
+    let signature = projection.per_cycle.as_ref()?;
+    let published = signature
+        .every_repetition()
+        .and_then(|_| preview.iter().find(|element| element.count == 1));
+    Some(match published {
+        Some(element) => element.entries.clone(),
+        None => shortcut_preview_entries(&signature.period, 1, None),
+    })
+}
+
+/// CR 732.2a: the statement of one repetition, its objects minted from `filtered_state`, which
+/// skips any whose identity the viewer may not see; `None` when it states nothing.
+fn loop_shortcut_period(
+    filtered_state: &GameState,
+    projection: &LoopShortcutProjection,
+    entries: Option<Vec<InteractionShortcutPreviewEntry>>,
+) -> Option<InteractionShortcutPeriod> {
+    use crate::analysis::resource::ObjectChange;
+    let amount = |amount: i64| amount.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let objects = &projection.period_objects;
+    let changes: Vec<_> = (objects.changes.iter())
+        .filter_map(|changed| {
+            Some(InteractionShortcutObjectChange {
+                object: object_surface(
+                    filtered_state,
+                    changed.object,
+                    InteractionRoleCode::Changed,
+                )?,
+                change: match &changed.change {
+                    ObjectChange::DamageMarked { amount: marked } => {
+                        InteractionShortcutObjectChangeKind::DamageMarked {
+                            amount: amount(*marked),
+                        }
+                    }
+                    ObjectChange::Counters {
+                        counter_type,
+                        amount: moved,
+                    } => InteractionShortcutObjectChangeKind::Counters {
+                        counter_type: counter_type.as_str().into_owned(),
+                        amount: amount(*moved),
+                    },
+                    ObjectChange::Remade => InteractionShortcutObjectChangeKind::Remade,
+                },
+            })
+        })
+        .collect();
+    let sources: Vec<_> = (objects.sources.iter())
+        .filter_map(|&id| object_surface(filtered_state, id, InteractionRoleCode::Source))
+        .collect();
+    (entries.is_some() || !changes.is_empty() || !sources.is_empty()).then_some(
+        InteractionShortcutPeriod {
+            entries,
+            changes,
+            sources,
+        },
+    )
 }
 
 /// The projection-layer code for a loop's classified outcome. Exhaustive, so a new `WinKind`
@@ -9631,6 +9701,11 @@ fn opportunity_for_slot(
             // AFTER the point projection, deliberately: the allocation speaks the very
             // choice ids that loop runs over.
             let preview = loop_shortcut_preview(&slot.interaction_id, &projection);
+            let period = loop_shortcut_period(
+                filtered_state,
+                &projection,
+                loop_shortcut_net_change(&projection, &preview),
+            );
             let pin_minimum = projection
                 .points
                 .iter()
@@ -9653,6 +9728,7 @@ fn opportunity_for_slot(
                             allow_decline: true,
                             preview,
                             outcome: projection.outcome,
+                            period,
                             confirm: ConfirmSemantics::Explicit,
                         },
                         candidates,
@@ -10735,7 +10811,10 @@ fn bound_outbound_spec(
             }
         }
         InteractionResponseSpec::Shortcut {
-            points, preview, ..
+            points,
+            preview,
+            period,
+            ..
         } => {
             budget.list(points.len())?;
             for point in points {
@@ -10751,6 +10830,26 @@ fn bound_outbound_spec(
             for element in preview {
                 budget.list(element.entries.len())?;
                 budget.list(element.allocation.len())?;
+            }
+            if let Some(period) = period {
+                if let Some(entries) = &period.entries {
+                    budget.list(entries.len())?;
+                }
+                budget.list(period.changes.len())?;
+                for changed in &period.changes {
+                    bound_outbound_surface(&changed.object, budget)?;
+                    match &changed.change {
+                        InteractionShortcutObjectChangeKind::Counters { counter_type, .. } => {
+                            budget.string(counter_type)?;
+                        }
+                        InteractionShortcutObjectChangeKind::DamageMarked { .. }
+                        | InteractionShortcutObjectChangeKind::Remade => {}
+                    }
+                }
+                budget.list(period.sources.len())?;
+                for source in &period.sources {
+                    bound_outbound_surface(source, budget)?;
+                }
             }
         }
         // CR 732.2b: the responder's copy of the declaration is the same shape of outbound list
@@ -13475,6 +13574,7 @@ mod tests {
             preview,
             outcome: None,
             confirm: ConfirmSemantics::Explicit,
+            period: None,
         };
         let element = |count: u32, allocation: Vec<AmountAssignment>| InteractionShortcutPreview {
             count,
@@ -13551,6 +13651,88 @@ mod tests {
             "CR 601.2c: each element's allocation is a third published list and is charged \
              separately from its entries"
         );
+    }
+
+    /// CR 732.2a: the period statement's lists and its counter-type strings are charged to the
+    /// outbound budget, each separately.
+    #[test]
+    fn the_shortcut_period_statement_is_counted_against_the_outbound_budget() {
+        let spec = |period| InteractionResponseSpec::Shortcut {
+            count: InteractionShortcutCountSpec::WithoutEnd,
+            points: Vec::new(),
+            allow_decline: true,
+            preview: Vec::new(),
+            outcome: None,
+            period,
+            confirm: ConfirmSemantics::Explicit,
+        };
+        let surface = |role| InteractionPresentationSurface::Object {
+            role,
+            index: None,
+            reference: "7".to_string(),
+            name: None,
+            zone: Some(InteractionZoneCode::Battlefield),
+            controller: Some(0),
+            power: None,
+            tapped: None,
+        };
+        let changed = |change| InteractionShortcutObjectChange {
+            object: surface(InteractionRoleCode::Changed),
+            change,
+        };
+        let period = |entries, changes, sources| {
+            Some(InteractionShortcutPeriod {
+                entries,
+                changes,
+                sources,
+            })
+        };
+        let at_budget = |free_slots: usize, free_bytes: usize| OutboundBudget {
+            entries: MAX_INTERACTION_LIST_LEN - free_slots,
+            string_bytes: MAX_INTERACTION_LIST_LEN * MAX_INTERACTION_STRING_LEN - free_bytes,
+        };
+        let fits = |spec: &InteractionResponseSpec, free_slots, free_bytes| {
+            bound_outbound_spec(spec, &mut at_budget(free_slots, free_bytes))
+        };
+        let refused = Err(InteractionReasonCode::PayloadTooLarge);
+        let entry = InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Mana,
+            player: None,
+            amount: 1,
+        };
+
+        assert_eq!(fits(&spec(None), 0, 0), Ok(()));
+
+        let entries = spec(period(Some(vec![entry; 2]), Vec::new(), Vec::new()));
+        assert_eq!(fits(&entries, 1, 0), refused);
+        assert_eq!(fits(&entries, 2, 0), Ok(()));
+
+        let changes = spec(period(
+            None,
+            vec![changed(InteractionShortcutObjectChangeKind::Remade)],
+            Vec::new(),
+        ));
+        assert_eq!(fits(&changes, 0, 1), refused);
+        assert_eq!(fits(&changes, 1, 1), Ok(()));
+
+        let sources = spec(period(
+            None,
+            Vec::new(),
+            vec![surface(InteractionRoleCode::Source)],
+        ));
+        assert_eq!(fits(&sources, 0, 1), refused);
+        assert_eq!(fits(&sources, 1, 1), Ok(()));
+
+        let counters = spec(period(
+            None,
+            vec![changed(InteractionShortcutObjectChangeKind::Counters {
+                counter_type: "charge".to_string(),
+                amount: 1,
+            })],
+            Vec::new(),
+        ));
+        assert_eq!(fits(&counters, 1, 1 + "charge".len() - 1), refused);
+        assert_eq!(fits(&counters, 1, 1 + "charge".len()), Ok(()));
     }
 
     /// F5 — the offer channel and the HUD channel must SPELL each display family identically.
@@ -13735,6 +13917,7 @@ mod tests {
                     mandatory: false,
                     residual_board_delta: BoardDelta::default(),
                     per_cycle: None,
+                    period_objects: Default::default(),
                 },
                 schema: ShortcutDecisionSchema {
                     iteration_count,
