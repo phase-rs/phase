@@ -157,7 +157,7 @@ fn start_dungeon_and_enter(
 }
 
 /// CR 309.7: Complete a dungeon — remove from game, record completion.
-fn complete_dungeon(
+pub(crate) fn complete_dungeon(
     state: &mut GameState,
     player: PlayerId,
     dungeon: DungeonId,
@@ -167,6 +167,11 @@ fn complete_dungeon(
     progress.current_dungeon = None;
     progress.current_room = 0;
     progress.completed.insert(dungeon);
+    // CR 309.7 + CR 611.3a: a static reading "completed a dungeon" applies at once.
+    crate::game::layers::mark_layers_full_if_dimension_read_live(
+        state,
+        crate::game::layers::LayerInvalidationDimension::DungeonCompletion,
+    );
 
     events.push(GameEvent::DungeonCompleted {
         player_id: player,

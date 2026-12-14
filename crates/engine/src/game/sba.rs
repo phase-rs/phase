@@ -2929,16 +2929,8 @@ fn check_dungeon_completion(
         .collect();
 
     for (player, dungeon_id) in to_complete {
-        if let Some(progress) = state.dungeon_progress.get_mut(&player) {
-            progress.current_dungeon = None;
-            progress.current_room = 0;
-            progress.completed.insert(dungeon_id);
-            events.push(GameEvent::DungeonCompleted {
-                player_id: player,
-                dungeon: dungeon_id,
-            });
-            *any_performed = true;
-        }
+        crate::game::effects::venture::complete_dungeon(state, player, dungeon_id, events);
+        *any_performed = true;
     }
 }
 

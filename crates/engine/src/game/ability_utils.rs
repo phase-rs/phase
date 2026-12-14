@@ -7754,7 +7754,7 @@ fn target_filter_contains_quantity_scope(filter: &TargetFilter, scope: ObjectSco
 }
 
 /// EXHAUSTIVE over `FilterProp` with NO wildcard, mirroring
-/// `layers::filter_prop_reads_life` — a future quantity-carrying prop must be
+/// `layers::filter_prop_reads_player_state` — a future quantity-carrying prop must be
 /// classified here rather than silently defaulting to "carries no threshold".
 fn filter_prop_contains_quantity_scope(prop: &FilterProp, scope: ObjectScope) -> bool {
     match prop {

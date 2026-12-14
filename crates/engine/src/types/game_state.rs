@@ -46337,7 +46337,8 @@ impl GameState {
     /// field first (`players::spread_life_change`), and adds the rules amount to
     /// the acting player's per-turn gained or lost counter, saturating at
     /// `u32::MAX`, so a life change never fails here. Energy and player counters
-    /// keep the checked edit.
+    /// keep the checked edit. A counter, energy or speed edit escalates layers
+    /// when a live continuous static reads it.
     pub fn apply_resolved_player_edit(
         &mut self,
         command: &ResolvedPlayerEditCommand,
@@ -46409,6 +46410,20 @@ impl GameState {
                 }
                 player.speed = *new;
             }
+        }
+        // CR 611.3a + CR 122.1 + CR 702.179: a continuous static reading this counter or speed applies to the new value at once.
+        let dimension = match &command.edit {
+            ResolvedPlayerEdit::Counter { .. } | ResolvedPlayerEdit::Energy { .. } => {
+                Some(crate::game::layers::LayerInvalidationDimension::PlayerCounters)
+            }
+            ResolvedPlayerEdit::Speed { .. } => {
+                Some(crate::game::layers::LayerInvalidationDimension::Speed)
+            }
+            // CR 119: the life-change sites escalate `LifeTotal`; escalating here too would scan twice.
+            ResolvedPlayerEdit::Life { .. } => None,
+        };
+        if let Some(dimension) = dimension {
+            crate::game::layers::mark_layers_full_if_dimension_read_live(self, dimension);
         }
         Ok(())
     }
