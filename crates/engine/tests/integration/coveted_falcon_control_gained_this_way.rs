@@ -100,7 +100,7 @@ fn falcon(phase_b: bool) -> FalconOutcome {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: falcon,
-            x: 0,
+            x: Some(0),
         })
         .unwrap();
     let mut picks = [a, b].into_iter();

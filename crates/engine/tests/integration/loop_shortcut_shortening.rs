@@ -852,6 +852,85 @@ fn place_zero_is_answered_on_every_proposal_whose_range_holds_a_place() {
     }
 }
 
+/// CR 723.5 + CR 723.5a + CR 732.2c: P0 makes the loop responder's decisions,
+/// but P1 still owns the priority window and pays for its Lightning Bolt.
+#[test]
+fn a_controlled_loop_responder_can_shorten_and_cast_its_bolt() {
+    use engine::game::scenario::P1;
+    use engine::types::ability::TargetRef;
+    use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+
+    let (mut runner, _, _) = reach_2p_blight_priest_drain_offer();
+    runner
+        .act(GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(2),
+            template: None,
+        })
+        .expect("P0 declares the drain loop");
+    let state = runner.state_mut();
+    assert_eq!(window(state), (P1, vec![]));
+
+    // Seed an ongoing turn-control window at place zero: no recorded loop
+    // cycle will run before P1 gets priority. Bolt is P1's only available cast.
+    state.active_player = P1;
+    state.turn_decision_controller = Some(P0);
+    let bolt = state.players[1].hand[0];
+    // The fixture's Bolt carries no cost; give it the printed {R} so casting
+    // it has to spend P1's mana.
+    let cost = ManaCost::Cost {
+        shards: vec![ManaCostShard::Red],
+        generic: 0,
+    };
+    let card = state.objects.get_mut(&bolt).expect("P1's Lightning Bolt");
+    card.base_mana_cost = cost.clone();
+    card.mana_cost = cost;
+    let mountain = state
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| state.objects[id].controller == P1)
+        .expect("P1's Mountain");
+    state.objects.get_mut(&mountain).unwrap().tapped = true;
+    state
+        .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, mountain, false, vec![]))
+        .expect("P1 gets one red mana");
+    let waiting = state.waiting_for.clone();
+    engine::game::public_state::sync_waiting_for(state, &waiting);
+    engine::game::public_state::bump_state_revision(state);
+
+    apply(
+        state,
+        P0,
+        GameAction::RespondToShortcut {
+            response: ShortcutResponse::Shorten { at_iteration: 0 },
+        },
+    )
+    .expect("P0 can name the place where P1 can cast its Bolt");
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P1 });
+    assert!(apply(state, P0, GameAction::PassPriority).is_err());
+    let (actions, _, _) = engine::ai_support::legal_actions_for_viewer(state, P0);
+    let cast = actions
+        .into_iter()
+        .find(|action| {
+            matches!(action, GameAction::CastSpell { object_id, .. } if *object_id == bolt)
+        })
+        .expect("P0 is offered P1's Bolt");
+    apply(state, P0, cast).expect("P0 casts P1's Bolt");
+    apply(
+        state,
+        P0,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P0)),
+        },
+    )
+    .expect("P0 targets themself for P1");
+    assert_eq!(state.players[1].mana_pool.total(), 0);
+    let spell = state.stack.last().expect("the Bolt is on the stack");
+    assert_eq!(spell.source_id, bolt);
+    assert_eq!(spell.controller, P1);
+    apply(state, P0, GameAction::PassPriority).expect("P0 can pass for P1 after the Bolt");
+}
+
 /// The `[min, max]` the interaction layer publishes to the seat it is polling.
 fn published_ends(state: &GameState) -> (u32, u32) {
     let (responder, _) = window(state);

@@ -110,7 +110,7 @@ fn flip(runner: &mut GameRunner, id: ObjectId) {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up");
     assert!(

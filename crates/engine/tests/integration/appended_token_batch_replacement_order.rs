@@ -875,7 +875,7 @@ fn flip_printlifter(runner: &mut GameRunner, printlifter: ObjectId) -> Vec<GameE
     let mut events = runner
         .act(GameAction::TurnFaceUp {
             object_id: printlifter,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up")
         .events;
