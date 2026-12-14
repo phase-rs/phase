@@ -96,6 +96,21 @@ export function readSeat(area: Element): SeatCard[] {
   });
 }
 
+const readings = new Map<Element, SeatCard[]>();
+
+/** A seat's reading for measurements taken outside its watcher: attackers that start together (every one picked at once) measure in
+ * one go, before anything can move, and share it. */
+export function seatNow(card: Element | null): SeatCard[] | undefined {
+  const area = card?.closest(AREA);
+  if (!area) return undefined;
+  const known = readings.get(area);
+  if (known) return known;
+  if (!readings.size) queueMicrotask(() => readings.clear());
+  const cards = readSeat(area);
+  readings.set(area, cards);
+  return cards;
+}
+
 /**
  * How far, in the card's own CSS pixels, it can step up (-1) or down (1) before
  * it leaves its own area, whose edge on that side is the line between the seats.
@@ -223,8 +238,8 @@ export function useAttackRoom(card: RefObject<HTMLElement | null>, active: boole
     setMeasured((was) => (was.room === room && was.half === half ? was : { room, half }));
   }, [card, direction, turnedDeg]);
   useLayoutEffect(() => {
-    if (active) measure();
-  }, [active, measure]);
+    if (active) measure(seatNow(card.current));
+  }, [card, active, measure]);
   useEffect(() => {
     const el = card.current;
     const area = el?.closest(AREA);

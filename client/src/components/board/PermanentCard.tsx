@@ -27,7 +27,7 @@ import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { attackLungeBand } from "../../animation/attackLunge.ts";
-import { attackSlidePx, attackStepPx, freeAttackRoom, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
+import { attackSlidePx, attackStepPx, freeAttackRoom, seatNow, shapeLunge, turnedHalfHeight, useAttackRoom } from "../../animation/attackSlide.ts";
 import {
   forgetEndedAttacks,
   lungeRecord,
@@ -794,7 +794,7 @@ export const PermanentCard = memo(function PermanentCard({
       // The thrust and the rest both stop at the edge of the card's own area, the line between the seats.
       // An attacker picked but not yet declared is measured already turned: a small tilt arrives with the declaration.
       const turn = obj.tapped || tapAngle <= 45 ? tapAngle : 0;
-      const room = freeAttackRoom(cardRef.current, direction, turn);
+      const room = freeAttackRoom(cardRef.current, direction, turn, seatNow(cardRef.current));
       const half = turnedHalfHeight(cardRef.current, turn);
       const intent = { band, direction, from: currentTranslateY(cardRef.current), durationMs: band.durationMs * Math.min(multiplier, 1) } as const;
       const next = shapeLunge(intent, room, half, attackSlidePx(isCompactHeight));

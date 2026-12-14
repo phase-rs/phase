@@ -134,6 +134,21 @@ describe("attack step observers", () => {
     document.body.replaceChildren();
   });
 
+  it("reads a seat once for attackers that start together", async () => {
+    area(1, { left: 0, top: 0, right: 800, bottom: 300 });
+    const first = permanent(1, 100, 100);
+    const second = permanent(1, 300, 100);
+    const neighbour = permanent(1, 500, 100);
+    const read = vi.spyOn(neighbour, "getBoundingClientRect");
+    const refs = [{ current: first }, { current: second }];
+    const { result } = renderHook(() => refs.map((ref) => useAttackRoom(ref, true, 1, 0).room));
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(result.current).toEqual([120, 120]);
+    // The watcher's own first look, shared as well.
+    await act(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
   it("reads a seat once per change for all its attackers, and not at all while cards only slide, grow or draw chevrons", async () => {
     const box = { left: 0, top: 0, right: 800, bottom: 300 };
     area(1, box);

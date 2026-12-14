@@ -619,6 +619,22 @@ describe("PermanentCard committed-attacker lunge", () => {
     }
   });
 
+  it("reads another card once when an attacker is picked", () => {
+    const seat = <div data-testid="player-area-0">{view([])}</div>;
+    const { container } = render(seat);
+    const other = document.createElement("div");
+    other.dataset.permanentCard = "";
+    container.querySelector('[data-testid="player-area-0"]')!.append(other);
+    const read = vi.spyOn(other, "getBoundingClientRect");
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+    try {
+      choose([OBJECT]);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      width.mockRestore();
+    }
+  });
+
   it("gives a squeezed lunge its strike back when room returns before the strike is due", async () => {
     const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const [left, top, width, height] = JSON.parse(this.dataset.box ?? (this.dataset.permanentCard !== undefined ? "[350,300,100,80]" : "[0,0,800,600]"));
