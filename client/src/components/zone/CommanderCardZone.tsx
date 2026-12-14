@@ -432,7 +432,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className={`game-scaled-chrome absolute right-[4%] top-[2%]${fitCard ? " [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : ""}`}
+          className={`game-scaled-chrome absolute right-[4%] top-[2%] ${fitCard ? "[&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : ""}`}
         />
       )}
       </CardCarrySurface>

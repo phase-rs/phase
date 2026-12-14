@@ -3831,14 +3831,14 @@ test("opponent command dock keeps a ten-pip commander cost on its card, off the 
   await expect.poll(() => backdrop.evaluate((node) => {
     const card = node.closest("[data-object-id]")!.getBoundingClientRect();
     const pips = Array.from(node.parentElement!.children).filter((child) => child !== node);
+    const boxes = pips.map((pip) => pip.getBoundingClientRect());
     return {
       pips: pips.length,
-      outside: pips.filter((pip) => {
-        const r = pip.getBoundingClientRect();
-        return r.left < card.left - 1 || r.right > card.right + 1;
-      }).length,
+      outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
+        || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
+      startsAtTop: boxes.length > 0 && boxes[0].top - card.top < card.height / 4,
     };
-  }), { message: "every pip is on the card" }).toEqual({ pips: 10, outside: 0 });
+  }), { message: "every pip is on the card, from its top" }).toEqual({ pips: 10, outside: 0, startsAtTop: true });
 });
 
 // What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
