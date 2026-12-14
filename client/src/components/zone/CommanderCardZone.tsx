@@ -37,6 +37,7 @@ import { commandZoneBosses, commandZoneConspiracies, commandZoneLeaders } from "
 import { CardArtFallback } from "../card/CardArtFallback.tsx";
 import { getCardImageSrcSetProps } from "../card/cardImageSrcSet.ts";
 import { ManaCostPips } from "../mana/ManaCostPips.tsx";
+import { manaCostToShards } from "../../viewmodel/costLabel.ts";
 
 interface CommanderCardZoneProps {
   playerId: PlayerId;
@@ -45,8 +46,8 @@ interface CommanderCardZoneProps {
    *  the wordmark (the amber frame + dock position + tooltip still mark the
    *  commander) and shrink the pips so the cost reads instead. */
   splitOverview?: boolean;
-  /** The page's dock beside the seat strip: a long cost wraps on the card
-   *  instead of running out over the strip's controls. */
+  /** The page's dock beside the seat strip: a long cost wraps on the card,
+   *  below the ribbon, instead of running out over the strip's controls. */
   fitCard?: boolean;
 }
 
@@ -177,6 +178,8 @@ function CommanderCard({
     }
   };
   const displayCost = effectiveCost ?? commander.mana_cost;
+  // Up to four symbols fit in one row; a longer cost in the raised dock wraps.
+  const wrapCost = fitCard && displayCost != null && manaCostToShards(displayCost).length > 4;
   // canCast is engine-authoritative: the action is in legalActions only when
   // priority + mana + timing all permit the cast. Reuse it as the drag gate
   // rather than threading a separate hasPriority check through.
@@ -386,7 +389,12 @@ function CommanderCard({
         ) : (
           /* `artCrop` centres and wraps the name; `fullCard` top-aligns and
              truncates it, which this tile is too narrow to read. */
-          <CardArtFallback name={displayName} variant="artCrop" className="h-full w-full" />
+          <CardArtFallback
+            name={displayName}
+            variant="artCrop"
+            // A wrapped cost takes the card's upper part, so the name sits at the bottom.
+            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end ${tax > 0 ? "[&>div]:pb-2" : ""}` : ""}`}
+          />
         )}
 
         {/* Translucent overlay — amber tint, lighter when actionable (castable
@@ -432,7 +440,7 @@ function CommanderCard({
           cost={displayCost}
           isReduced={false}
           size={splitOverview || isCompactHeight ? "2xs" : "xs"}
-          className={`game-scaled-chrome absolute right-[4%] top-[2%] ${fitCard ? "[&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : ""}`}
+          className={`game-scaled-chrome absolute right-[4%] ${wrapCost ? "top-[10px] [&>div]:flex-wrap [&>div]:justify-end [&_[data-mana-cost-backdrop]]:rounded-lg" : "top-[2%]"}`}
         />
       )}
       </CardCarrySurface>

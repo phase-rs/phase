@@ -3817,28 +3817,51 @@ async function measureDock(page: Page): Promise<DockMeasure> {
 
 const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
 
-// A ten-symbol cost is wider than a small commander card. Beside the seat strip it wraps on the card.
-test("opponent command dock keeps a ten-pip commander cost on its card, off the seat strip", async ({ page }) => {
+// A ten-symbol cost is wider than a small commander card. Beside the seat strip it wraps on the card,
+// below the ribbon, and the name moves clear of it.
+for (const cardSize of ["small", "medium"] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${cardSize} cards`, async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 520 });
   const state = boardState(6, false, "commanders");
   for (let seat = 1; seat < 6; seat++) state.objects[160 + seat] = boardObject("progenitus", 160 + seat, seat, "Command", { is_commander: true });
   await loadBoard(page, {
-    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open",
+    seats: 6, layout: "focused", ...dockScenes, cardSize, logPanelLastChoice: "open",
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
   await expect(backdrop).toBeVisible();
   await expect.poll(() => backdrop.evaluate((node) => {
-    const card = node.closest("[data-object-id]")!.getBoundingClientRect();
+    const holder = node.closest("[data-object-id]")!;
+    const card = holder.getBoundingClientRect();
     const pips = Array.from(node.parentElement!.children).filter((child) => child !== node);
     const boxes = pips.map((pip) => pip.getBoundingClientRect());
+    const covered = (other: DOMRect) => boxes.filter((r) => r.left < other.right - 0.5 && r.right > other.left + 0.5
+      && r.top < other.bottom - 0.5 && r.bottom > other.top + 0.5).length;
     return {
       pips: pips.length,
       outside: boxes.filter((r) => r.left < card.left - 1 || r.right > card.right + 1
         || r.top < card.top - 1 || r.bottom > card.bottom + 1).length,
-      startsAtTop: boxes.length > 0 && boxes[0].top - card.top < card.height / 4,
+      underRibbon: covered(holder.querySelector(".-top-1")!.getBoundingClientRect()),
+      overName: covered(holder.querySelector('[role="img"]')!.getBoundingClientRect()),
     };
-  }), { message: "every pip is on the card, from its top" }).toEqual({ pips: 10, outside: 0, startsAtTop: true });
+  }), { message: "every pip is on the card and readable" }).toEqual({ pips: 10, outside: 0, underRibbon: 0, overName: 0 });
+});
+
+// A cost of up to four symbols keeps main's one row at the top of the card.
+test("opponent command dock leaves a short commander cost where an inline dock has it", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 520 });
+  await loadBoard(page, {
+    seats: 6, layout: "focused", ...dockScenes, logPanelLastChoice: "open", dismissedHints: ["flow", "sandbox", "report"],
+  });
+  const backdrop = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-mana-cost-backdrop]');
+  await expect(backdrop).toBeVisible();
+  expect(await backdrop.evaluate((node) => {
+    const card = node.closest("[data-object-id]")!.getBoundingClientRect();
+    const row = node.parentElement!;
+    return {
+      wrap: getComputedStyle(row).flexWrap,
+      atTop: Math.abs(row.getBoundingClientRect().top - card.top) < card.height * 0.06,
+    };
+  })).toEqual({ wrap: "nowrap", atTop: true });
 });
 
 // What the scrolling dock hides is not on screen, so the first-run Flow hint does not yield to it.
