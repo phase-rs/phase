@@ -692,6 +692,26 @@ test.describe("desktop with the game log docked beside the board", () => {
   });
 });
 
+test.describe("desktop armed drag", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("an armed card carries the cue and the board draws none", async ({ page }) => {
+    await loadHand(page, 2);
+    const forest = (await shownHand(page))[1];
+    await restingBox(page, forest);
+    const from = await pointOn(page, forest);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x, from.y - 420, { steps: 12 });
+    const surface = page.locator("[data-play-surface][data-play-drag-over]");
+    await expect(surface).toHaveCount(1);
+    await expect(surface).toHaveCSS("outline-style", "none");
+    await expect(surface).toHaveCSS("box-shadow", "none");
+    await expect(page.locator("[data-play-drag-over]:not([data-play-surface])")).toHaveCSS("filter", /drop-shadow/);
+    await page.mouse.up();
+  });
+});
+
 test.describe("desktop fan hit areas", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
