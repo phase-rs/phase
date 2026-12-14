@@ -1705,10 +1705,14 @@ async function followLunge(page: Page, setup: Setup, pick: "front" | "rear" | "l
       const matrix = new DOMMatrixReadOnly(getComputedStyle(self).transform);
       // "In front" is judged from the card's slot, so a card struck straight through still counts.
       const slot = box.top + box.height / 2 - matrix.m42;
+      // So is its column: the card's own width. At its peak a lunge grows a few pixels past it on each side, beside a neighbour.
+      const scale = Math.hypot(matrix.a, matrix.b);
+      const middle = box.left + box.width / 2;
+      const [left, right] = [middle - box.width / scale / 2, middle + box.width / scale / 2];
       const obstacle = Math.max(-Infinity, ...Array.from(area.querySelectorAll<HTMLElement>("[data-permanent-card]")).map((other) => {
         const next = Element.prototype.getBoundingClientRect.call(other);
         const ahead = other !== self && !self.contains(other) && !other.contains(self) && next.width > 0
-          && Math.min(next.right, box.right) - Math.max(next.left, box.left) >= 1 && next.top + next.height / 2 < slot - box.height / 2;
+          && Math.min(next.right, right) - Math.max(next.left, left) >= 1 && next.top + next.height / 2 < slot - box.height / 2;
         return ahead ? next.bottom - box.top : -Infinity;
       }));
       const reach = -matrix.m42 + (Math.hypot(matrix.a, matrix.b) - 1) * self.offsetHeight / 2;
@@ -1834,11 +1838,14 @@ test("1920x1080: a card appearing in front mid wind-up holds the running lunge, 
 // attacker strikes after that. The card that appears above holds a running lunge to new room with no slide in the way.
 test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and strikes inside its new room", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  // 120 px of clearance for the full strike a 9-power attacker asks for, and lines set 70 px apart once it wraps, so that
+  // behind a card of the front line it still has room well past its resting step.
   const frames = await followLunge(page, { ...lungeBoard, creatures: 6, lastCreature: "yargle" }, "last", async () => {
+    await page.addStyleTag({ content: '[data-testid="player-area-0"] [data-battlefield-row="creatures"] { row-gap: 70px !important; }' });
     await page.setViewportSize({ width: 375, height: 812 });
     // The board measures its rows and the card its room over the next frames.
     await page.clock.runFor(80);
-  }, 40, 20);
+  }, 120, 20);
   await expect(page.locator('[data-testid="player-area-0"] [data-permanent-card]').filter({ hasText: "Yargle" }), "the attacker is on the board").toHaveCount(1);
   // Frame `index` is taken (index + 1) * 20 ms after the pick, and 80 ms later still from the resize (index 7) on.
   const index = (ms: number) => (ms - 80) / 20 - 1;
@@ -1848,6 +1855,9 @@ test("1920x1080 to 375x812 mid wind-up: a lunge whose row wraps goes on and stri
   expect(Math.min(...reach(380, 460)), "it is still winding up after the wrap").toBeLessThan(rest - 10);
   // A restarted lunge is still pulled back when the strike is due.
   expect(Math.max(...reach(500, 560)), "it comes forward on schedule").toBeGreaterThan(rest - 1);
+  // A lunge that only returns from its wind-up to rest has not struck: with this much room ahead the strike shows past rest.
+  expect(rest - frames.at(-1)!.obstacle, "there is room ahead well past the resting step").toBeGreaterThan(rest + 10);
+  expect(Math.max(...reach(500, 660)), "it strikes past its resting step on schedule").toBeGreaterThan(rest + 5);
   expect(Math.min(...frames.slice(index(560)).map((frame) => frame.reach)), "it does not wind up a second time").toBeGreaterThan(rest - 3);
   const landed = frames.slice(index(440));
   expect(landed.every((frame) => Number.isFinite(frame.obstacle)), "a card is in front after the wrap").toBe(true);
