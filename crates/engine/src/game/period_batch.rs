@@ -523,7 +523,7 @@ impl Until {
             (Self::PastDepartures(n), None) => {
                 (n.min(MAX_SHORTCUT_CYCLES) > at).then(|| Self::PastDepartures(n - at))
             }
-            // CR 800.4a: past a departure the bound is the cap in all.
+            // After a departure, the remaining run is bounded by the engine-wide repetition cap.
             (Self::PastDepartures(n), Some(first)) => {
                 (n.min(MAX_SHORTCUT_CYCLES) >= first.repetition && MAX_SHORTCUT_CYCLES > at)
                     .then(|| Self::Count(MAX_SHORTCUT_CYCLES - at))
@@ -538,7 +538,7 @@ impl Until {
         match (self, departed.first()) {
             (Self::Count(n), _) => n,
             (Self::PastDepartures(n), None) => n.min(cap),
-            // CR 800.4a: past a departure the bound is the cap in all.
+            // After a departure, the remaining run is bounded by the engine-wide repetition cap.
             (Self::PastDepartures(_), Some(_)) => cap,
         }
     }
