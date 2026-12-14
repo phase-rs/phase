@@ -457,12 +457,19 @@ export function PlayerArea({
   // rule) or growing the column past its own bounds. Shrink lands, support
   // and command TOGETHER, only by the amount their own overflow needs, only
   // when `middle.scrollWidth` exceeds its own `clientWidth` - never when the
-  // row already fits (item 3, 2026-12-14). Converges via this effect's own
-  // dependency on its own last value: each pass multiplies the current fit
-  // by (clientWidth / scrollWidth) measured at that fit, a contraction
-  // mapping for this row's mostly-fixed-gap layout (settles in a handful of
-  // renders - verified empirically, not just asserted).
+  // row already fits (item 3, 2026-12-14). Converges by repeatedly
+  // multiplying the current fit by (clientWidth / scrollWidth) measured at
+  // that fit, a contraction mapping for this row's mostly-fixed-gap layout
+  // (settles in a handful of renders - verified empirically, not just
+  // asserted). Read and updated through middleRowFitRef/the functional
+  // setState form rather than the effect's own dependency array: depending
+  // on middleRowFit itself would tear down and recreate the ResizeObserver
+  // below on every fit change, and re-observing a node fires its callback
+  // immediately even with no real resize, self-triggering regardless of
+  // whether the row actually overflows.
   const [middleRowFit, setMiddleRowFit] = useState(1);
+  const middleRowFitRef = useRef(1);
+  middleRowFitRef.current = middleRowFit;
   const hasSeat = Boolean(gameState) && mode !== "compact";
   const middleFraction = isCompactHeight ? 0.4 : 0.5;
   useLayoutEffect(() => {
@@ -504,8 +511,11 @@ export function PlayerArea({
       setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
       if (middle.clientWidth > 0 && middle.scrollWidth > 0) {
         const ratio = middle.clientWidth / middle.scrollWidth;
-        const nextFit = Math.min(1, Math.max(MIN_ZONE_SCALE, middleRowFit * ratio));
-        if (Math.abs(nextFit - middleRowFit) > 0.002) setMiddleRowFit(nextFit);
+        const nextFit = Math.min(1, Math.max(MIN_ZONE_SCALE, middleRowFitRef.current * ratio));
+        if (Math.abs(nextFit - middleRowFitRef.current) > 0.002) {
+          middleRowFitRef.current = nextFit;
+          setMiddleRowFit(nextFit);
+        }
       }
     };
     measure();
@@ -513,7 +523,7 @@ export function PlayerArea({
     const observer = new ResizeObserver(measure);
     for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
     return () => observer.disconnect();
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, middleRowFit]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.
