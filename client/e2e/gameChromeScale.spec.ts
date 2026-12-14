@@ -4057,7 +4057,16 @@ for (const { width, height, touch } of [{ width: 1920, height: 1080, touch: fals
   test.describe(`opponent command dock under the reconnect gate ${width}x${height}${touch ? " touch" : ""}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch });
     test("the raised piles and dock take nothing while gated, and leave the room beside them alone", async ({ page }) => {
-      await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board" });
+      // Each opponent has a card in the graveyard, so that pile is drawn beside the library.
+      const state = boardState(4, false, "dock-board");
+      const seeded = state as unknown as { players: { library: number[]; graveyard: number[] }[]; objects: Record<number, { zone: string }> };
+      for (const player of seeded.players.slice(1)) {
+        const id = player.library[player.library.length - 1]!;
+        player.library = player.library.slice(0, -1);
+        player.graveyard = [id];
+        seeded.objects[id]!.zone = "Graveyard";
+      }
+      await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board", restoredState: state });
       const card = page.locator('[data-command-dock="opponent"] [data-object-id]');
       await expect(card).toBeVisible();
       await page.waitForTimeout(1000);
