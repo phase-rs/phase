@@ -78,9 +78,9 @@ pub fn resolve(
         kind: *kind,
         participants: contest.players(),
     });
-    state.waiting_for = WaitingFor::PhysicalContest {
+    state.set_waiting_for(WaitingFor::PhysicalContest {
         contest: Box::new(contest),
         source_id: ability.source_id,
-    };
+    });
     Ok(())
 }

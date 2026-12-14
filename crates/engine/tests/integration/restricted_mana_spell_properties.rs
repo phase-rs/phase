@@ -265,6 +265,7 @@ fn jeweled_lotus_commander_gate_rejects_non_commander_and_foreign_commander() {
                 alt_ability_cost: None,
                 without_paying_mana_cost: false,
                 land_enter_tapped: EtbTapState::Unspecified,
+                play_window: None,
             });
         activate_and_choose(&mut runner, lotus, 0, ManaType::Green);
         (runner, lotus, foreign)

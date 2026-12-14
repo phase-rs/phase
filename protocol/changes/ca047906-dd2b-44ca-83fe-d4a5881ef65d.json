@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Loop shortcut stash and collapse prompt removed; per-period tokens keyed by controller"
+}

@@ -447,26 +447,53 @@ pub struct CombatState {
     pub regular_damage_done: bool,
 }
 
+/// Under `RenderingStrict` it also compares the damage-step working state its `Debug` renders.
 impl PartialEq for CombatState {
     fn eq(&self, other: &Self) -> bool {
-        self.attackers == other.attackers
-            && self.attacked_permanents == other.attacked_permanents
-            && self.attacked_permanent_kinds == other.attacked_permanent_kinds
-            && self.blocker_assignments == other.blocker_assignments
-            && self.blocker_to_attacker == other.blocker_to_attacker
-            && self.blockers_declared_by == other.blockers_declared_by
-            && self.pending_blocker_declaration_events == other.pending_blocker_declaration_events
-            && self.attacked_defenders_this_combat == other.attacked_defenders_this_combat
-            && self.creature_attacked_defenders_this_combat
-                == other.creature_attacked_defenders_this_combat
-            && self.attacking_incarnations_this_combat == other.attacking_incarnations_this_combat
-            && self.creature_blocked_attackers_this_combat
-                == other.creature_blocked_attackers_this_combat
-            && self.removed_attackers_this_combat == other.removed_attackers_this_combat
+        let CombatState {
+            attackers,
+            attacked_permanents,
+            attacked_permanent_kinds,
+            blocker_assignments,
+            blocker_to_attacker,
+            blockers_declared_by,
+            pending_blocker_declaration_events,
+            attacked_defenders_this_combat,
+            creature_attacked_defenders_this_combat,
+            attacking_incarnations_this_combat,
+            creature_blocked_attackers_this_combat,
+            removed_attackers_this_combat,
+            removed_attacker_defenders,
+            damage_assignments,
+            first_strike_done,
+            first_strike_participants,
+            damage_step_index,
+            pending_damage,
+            regular_damage_done,
+        } = self;
+        attackers == &other.attackers
+            && attacked_permanents == &other.attacked_permanents
+            && attacked_permanent_kinds == &other.attacked_permanent_kinds
+            && blocker_assignments == &other.blocker_assignments
+            && blocker_to_attacker == &other.blocker_to_attacker
+            && blockers_declared_by == &other.blockers_declared_by
+            && pending_blocker_declaration_events == &other.pending_blocker_declaration_events
+            && attacked_defenders_this_combat == &other.attacked_defenders_this_combat
+            && creature_attacked_defenders_this_combat
+                == &other.creature_attacked_defenders_this_combat
+            && attacking_incarnations_this_combat == &other.attacking_incarnations_this_combat
+            && creature_blocked_attackers_this_combat
+                == &other.creature_blocked_attackers_this_combat
+            && removed_attackers_this_combat == &other.removed_attackers_this_combat
             // CR 104.4b: compared on loop frames (ranked by canonicalize_lki_incarnations_for_loop).
-            && self.removed_attacker_defenders == other.removed_attacker_defenders
-            && self.first_strike_done == other.first_strike_done
-            && self.first_strike_participants == other.first_strike_participants
+            && removed_attacker_defenders == &other.removed_attacker_defenders
+            && first_strike_done == &other.first_strike_done
+            && first_strike_participants == &other.first_strike_participants
+            && (!crate::types::mana::rendering_strict()
+                || (damage_assignments == &other.damage_assignments
+                    && damage_step_index == &other.damage_step_index
+                    && pending_damage == &other.pending_damage
+                    && regular_damage_done == &other.regular_damage_done))
     }
 }
 
@@ -1529,12 +1556,14 @@ pub fn choose_entry_attack_target_or_enter(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: controller,
-                object_id,
-                valid_targets,
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: controller,
+                    object_id,
+                    valid_targets,
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+                },
+            );
             Some(controller)
         }
     }
@@ -1696,12 +1725,14 @@ pub fn choose_reselected_attack_target_or_apply(
             None
         }
         _ => {
-            state.waiting_for = crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
-                player: chooser,
-                object_id: attacker,
-                valid_targets,
-                purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
-            };
+            state.set_waiting_for(
+                crate::types::game_state::WaitingFor::EntryAttackTargetChoice {
+                    player: chooser,
+                    object_id: attacker,
+                    valid_targets,
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::Reselect,
+                },
+            );
             Some(chooser)
         }
     }
@@ -2411,6 +2442,7 @@ pub fn passes_combat_attacker_restriction(state: &GameState, obj_id: ObjectId) -
 /// (`defender: None`). Defender-scoped caps ("...attack you each combat") are
 /// enforced separately by `validate_per_defender_attacker_caps_with` because they
 /// restrict only attacks against a specific player.
+#[expect(clippy::disallowed_methods, reason = "printed attack cap")]
 fn max_attackers_each_combat(state: &GameState) -> Option<u32> {
     #[cfg(feature = "test-support")]
     crate::game::perf_counters::record_attack_cap_static_sweep();
@@ -3921,6 +3953,7 @@ fn blocker_assignment_choices(
 
 /// CR 509.1b: Maximum number of distinct blockers this defender can declare
 /// under the player-scoped and combat-wide caps. Uncapped returns `usize::MAX`.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn distinct_blocker_allowance(state: &GameState, player: PlayerId) -> usize {
     max_blockers_for_player(state, player)
         .map(|max| max as usize)
@@ -4305,9 +4338,11 @@ fn validate_blockers_core(
             ));
         }
 
-        // CR 702.14c: Landwalk — attacker can't be blocked as long as the
-        // defending player (blocker's controller per CR 509.1a) controls a land
-        // of the specified type.
+        // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
+        // attacking, not the blocking creature's controller — a teammate's
+        // matching land does not forbid the block (CR 805.10d allows it). The
+        // gate resolves that player itself, past its empty-qualifier return, so a
+        // vanilla attacker pays no attacker-vector scan here.
         if is_landwalk_unblockable(state, attacker, blocker.controller) {
             return Err(format!(
                 "{:?} cannot block {:?} (landwalk: defending player controls a matching land)",
@@ -6875,6 +6910,7 @@ impl AttackDeclarationConstraints {
             .candidates
             .iter()
             .map(|&cid| {
+                #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
                 let best = self
                     .legal_targets
                     .get(&cid)
@@ -7136,6 +7172,7 @@ fn max_no_payment(constraints: &AttackDeclarationConstraints, state: &GameState)
     // `AttackDeclarationConstraints::is_coupled` for why each disjunct is one,
     // including why `per_permanent_defender_caps` (The Eternal Wanderer) counts.
     if !constraints.is_coupled() {
+        #[expect(clippy::disallowed_methods, reason = "attack requirement search score")]
         return constraints
             .candidates
             .iter()
@@ -7730,16 +7767,26 @@ fn validate_declaration_core(
 }
 
 pub(super) fn next_attack_declaration_ordinal(state: &GameState, attacker: &GameObject) -> u32 {
-    let previous_declarations = state
+    u32::try_from(attack_declarations_this_turn(
+        state,
+        attacker.id,
+        attacker.incarnation,
+    ))
+    .unwrap_or(u32::MAX)
+    .saturating_add(1)
+}
+
+/// CR 508.3a + CR 400.7: how many times this turn this incarnation was declared as an attacker.
+pub(crate) fn attack_declarations_this_turn(
+    state: &GameState,
+    object_id: ObjectId,
+    incarnation: u64,
+) -> usize {
+    state
         .attacker_declarations_this_turn
         .iter()
-        .filter(|record| {
-            record.object_id == attacker.id && record.incarnation == Some(attacker.incarnation)
-        })
-        .count();
-    u32::try_from(previous_declarations)
-        .unwrap_or(u32::MAX)
-        .saturating_add(1)
+        .filter(|record| record.object_id == object_id && record.incarnation == Some(incarnation))
+        .count()
 }
 
 pub fn declare_attackers_with_bands(
@@ -7775,17 +7822,27 @@ pub(super) fn commit_attack_declaration(
     let attacker_ids: Vec<ObjectId> = attacks.iter().map(|(id, _)| *id).collect();
     // CR 508.1f: Tap attackers. CR 508.1k: Creatures become attacking creatures.
     for &id in &attacker_ids {
-        if let Some(obj) = state.objects.get_mut(&id) {
-            // CR 702.20a: Vigilance prevents tapping on attack.
-            if !obj.has_keyword(&Keyword::Vigilance) {
-                obj.tapped = true;
-                events.push(GameEvent::PermanentTapped {
-                    object_id: id,
-                    caused_by: None,
-                    incarnation: Some(obj.incarnation),
-                });
-            }
-        }
+        // CR 702.20a: Vigilance prevents tapping on attack.
+        let Some(incarnation) = state
+            .objects
+            .get(&id)
+            .filter(|obj| !obj.has_keyword(&Keyword::Vigilance))
+            .map(|obj| obj.incarnation)
+        else {
+            continue;
+        };
+        crate::game::object_state::resolve_and_apply_object_edit(
+            state,
+            id,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            true,
+        )
+        .expect("a present attacker accepts its attack tap");
+        events.push(GameEvent::PermanentTapped {
+            object_id: id,
+            caused_by: None,
+            incarnation: Some(incarnation),
+        });
     }
 
     // Populate CombatState with per-creature defending players and attack targets
@@ -8368,6 +8425,7 @@ fn declared_blocker_count(state: &GameState) -> usize {
 }
 
 /// CR 509.1b + CR 611.2a: Use the tightest in-force cap affecting this defender.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
     state
         .restrictions
@@ -8398,6 +8456,7 @@ fn max_blockers_for_player(state: &GameState, player: PlayerId) -> Option<u32> {
         .min()
 }
 
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 fn max_blockers_each_combat(state: &GameState) -> Option<u32> {
     super::functioning_abilities::battlefield_active_statics(state)
         .filter_map(|(_, def)| match def.mode {
@@ -8805,7 +8864,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // existing binding), so it must route through the shared builder or the
             // new field would silently stay unpopulated.
             let rebuilt = build_declare_attackers_waiting_for(state);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         crate::types::game_state::WaitingFor::DeclareBlockers { player, .. } => {
             // Copy `player` out before the immutable-borrowing queries below.
@@ -8814,7 +8873,7 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
             // builder so this in-place writer (the one `E0063` cannot flag)
             // cannot silently leave a field unpopulated.
             let rebuilt = build_declare_blockers_waiting_for(state, player);
-            state.waiting_for = rebuilt;
+            state.set_waiting_for(rebuilt);
         }
         _ => {}
     }
@@ -8826,12 +8885,22 @@ pub fn refresh_combat_declaration_waiting_for(state: &mut GameState) {
 /// "Swamp", "Mountain", "Forest"), other subtypes ("Desert"), or supertype qualifiers
 /// ("Legendary", "Snow", "Nonbasic").
 ///
+/// CR 702.14c + CR 805.10e: `blocker_controller` is only the FALLBACK defender.
+/// The player a landwalk check reads is the player the attacking creature is
+/// attacking, not the controller of the creature trying to block it; the real
+/// answer is resolved below, after the empty-qualifier returns. It cannot be an
+/// argument: Rust evaluates arguments eagerly, so passing the resolved defender
+/// would add a linear scan of `state.combat.attackers` (through
+/// [`defending_player_for_landwalk`]) to every ordinary block pair, i.e.
+/// O(blockers × attackers²) across `get_valid_block_targets`. An attacker with no
+/// surviving Landwalk qualifier must cost zero attacker-vector work.
+///
 /// Returns `true` if the attacker is unblockable by the defending player due to
 /// some form of landwalk.
 pub fn is_landwalk_unblockable(
     state: &GameState,
     attacker: &GameObject,
-    defending_player: PlayerId,
+    blocker_controller: PlayerId,
 ) -> bool {
     // Collect all landwalk qualifiers the attacker has. Multiple instances of the
     // same landwalk are redundant (CR 702.14e) but multiple *kinds* can co-exist
@@ -8878,6 +8947,11 @@ pub fn is_landwalk_unblockable(
         return false;
     }
 
+    // CR 702.14c + CR 805.10e: only an attacker with a surviving qualifier needs
+    // the defending player, so the landwalk gate does its attacker-vector lookup
+    // here and nowhere earlier (see the deferral note on this function).
+    let defending_player = defending_player_for_landwalk(state, attacker.id, blocker_controller);
+
     // CR 702.14c: Check every land the defending player controls on the battlefield.
     for &obj_id in &state.battlefield {
         let Some(obj) = state.objects.get(&obj_id) else {
@@ -8912,6 +8986,32 @@ fn land_matches_landwalk_qualifier(land: &GameObject, qualifier: &str) -> bool {
         "Nonbasic" => !land.card_types.supertypes.contains(&Supertype::Basic),
         subtype => land.card_types.subtypes.iter().any(|s| s == subtype),
     }
+}
+
+/// CR 702.14c + CR 805.10e: the player a landwalk check reads is the player the
+/// attacking creature is attacking — not the controller of the creature that is
+/// trying to block it. In Two-Headed Giant a blocker may block an attacker aimed
+/// at its teammate (CR 805.10d), and only the attacked player's lands can satisfy
+/// the landwalk; a teammate's matching land must not lift the block.
+///
+/// The declare-blockers relation answers this for every attacker through the
+/// latched `AttackerInfo.defending_player` (for a planeswalker/battle attack, that
+/// permanent's controller/protector — the CR 805.10e collapse). The pairwise path
+/// also runs before any declare-attackers relation exists (precombat and AI
+/// advice), where the blocker's controller is the only defensible answer; there it
+/// is also the single-defender answer, so 1v1 behavior is unchanged.
+///
+/// Single authority for that resolution: `is_landwalk_unblockable` calls this and
+/// no other site re-derives it. The call sits past the gate's empty-qualifier
+/// returns, so an attacker with no surviving Landwalk qualifier never pays for it.
+fn defending_player_for_landwalk(
+    state: &GameState,
+    attacker_id: ObjectId,
+    blocker_controller: PlayerId,
+) -> PlayerId {
+    #[cfg(feature = "test-support")]
+    crate::game::perf_counters::record_landwalk_defender_resolution();
+    defending_player_for_attacker(state, attacker_id).unwrap_or(blocker_controller)
 }
 
 /// Check per-pair blocking legality (evasion abilities, CR 509.1b).
@@ -9021,8 +9121,12 @@ pub fn can_block_pair_with_precomputed(
     {
         return false;
     }
-    // CR 702.14c: Landwalk — unblockable as long as defending player (blocker's
-    // controller per CR 509.1a) controls a land of the matching type.
+    // CR 702.14c + CR 805.10e: Landwalk reads the player the attacker is
+    // attacking, not the blocking creature's controller — a teammate's matching
+    // land does not forbid the block (CR 805.10d allows it). The gate resolves
+    // that player itself, past its empty-qualifier return, so a vanilla attacker
+    // pays no attacker-vector scan per pair (this is the hot path of
+    // `get_valid_block_targets`).
     if is_landwalk_unblockable(state, attacker, blocker.controller) {
         return false;
     }
@@ -9273,6 +9377,7 @@ pub fn max_blockers_allowed(state: &GameState, attacker_id: ObjectId) -> Option<
 /// CR 509.1b: Maximum blockers allowed (`CantBeBlockedByMoreThan` restriction).
 /// Precomputed-slice variant of [`max_blockers_allowed`]. Hoist
 /// [`BlockRestrictions::from_statics`] once before any attacker loop that only reads statics.
+#[expect(clippy::disallowed_methods, reason = "printed block cap")]
 pub fn max_blockers_allowed_from_precomputed(
     state: &GameState,
     attacker_id: ObjectId,
@@ -18689,6 +18794,124 @@ mod tests {
         );
 
         assert!(can_block_pair(&state, blocker, attacker));
+    }
+
+    /// CR 702.14c + CR 805.10e: an attacker with NO Landwalk qualifier must cost
+    /// zero defender resolutions even inside a full block-target sweep, because
+    /// the gate returns at its empty-qualifier check before the attacking
+    /// player's landwalk defender is resolved.
+    ///
+    /// Board: 8 vanilla attackers (PlayerId(0)) all attacking PlayerId(1) × 8
+    /// vanilla blockers (PlayerId(1)). The sweep really runs — each blocker gets
+    /// all 8 attackers, 64 legal pairs in total. Reverting to the eager argument
+    /// at the two landwalk call sites resolves the defender once per pair, i.e.
+    /// 64 attacker-vector scans, and this assertion reads 64 instead of 0.
+    #[test]
+    fn landwalk_defender_lookup_is_deferred_for_attackers_without_landwalk() {
+        let mut state = setup();
+        let attackers: Vec<_> = (0..8)
+            .map(|i| create_creature(&mut state, PlayerId(0), &format!("Attacker {i}"), 2, 2))
+            .collect();
+        for i in 0..8 {
+            create_creature(&mut state, PlayerId(1), &format!("Bear {i}"), 2, 2);
+        }
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .map(|&id| AttackerInfo::attacking_player(id, PlayerId(1)))
+                .collect(),
+            ..Default::default()
+        });
+
+        crate::game::layers::evaluate_layers(&mut state);
+        crate::game::perf_counters::reset_landwalk_defender_resolutions();
+        let targets = get_valid_block_targets(&state);
+        let pairs: usize = targets.values().map(Vec::len).sum();
+
+        assert_eq!(
+            targets.len(),
+            8,
+            "the sweep must list every blocker: got {targets:?}"
+        );
+        assert_eq!(
+            pairs, 64,
+            "reach guard: 8 blockers × 8 vanilla attackers must reach the pair check"
+        );
+        assert_eq!(
+            crate::game::perf_counters::landwalk_defender_resolutions(),
+            0,
+            "no attacker has a Landwalk qualifier, so the gate must resolve no defender"
+        );
+    }
+
+    /// CR 702.14c + CR 805.10e: the deferral is a qualifier gate, not a removal.
+    /// The landwalker among the 8 attackers is the printed Plainswalker Righteous
+    /// Avengers — {4}{W}, 3/1, "Plainswalk (This creature can't be blocked as long
+    /// as defending player controls a Plains.)" — built from that Oracle text, so
+    /// the keyword under test comes from the parser rather than from the fixture.
+    /// With no Plains anywhere on the board, every blocker's pair with it reaches
+    /// the defender resolution — 8 resolutions, one per blocker — and it stays a
+    /// legal block target for all of them. Moving the lookup ahead of the
+    /// qualifier gate raises the count to 64; bypassing
+    /// `defending_player_for_landwalk` (for example, reading the blocker's
+    /// controller directly) drops it to 0 while the offered pairs stay the same,
+    /// so the count of 8 distinguishes both mutations.
+    #[test]
+    fn landwalk_defender_lookup_runs_for_a_landwalk_attacker() {
+        use crate::game::scenario::GameScenario;
+
+        // Same state `setup()` hands the sibling test, so the two boards differ
+        // only in the attacker whose Oracle text is parsed.
+        let mut scenario = GameScenario::new();
+        scenario.state.turn_number = 2;
+        scenario.state.active_player = PlayerId(0);
+        let landwalker = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Righteous Avengers",
+                3,
+                1,
+                "Plainswalk (This creature can't be blocked as long as defending player \
+                 controls a Plains.)",
+            )
+            .id();
+        let attackers: Vec<_> = std::iter::once(landwalker)
+            .chain((0..7).map(|i| {
+                scenario
+                    .add_creature(PlayerId(0), &format!("Attacker {i}"), 2, 2)
+                    .id()
+            }))
+            .collect();
+        for i in 0..8 {
+            scenario.add_creature(PlayerId(1), &format!("Bear {i}"), 2, 2);
+        }
+        let state = &mut scenario.state;
+        state.combat = Some(CombatState {
+            attackers: attackers
+                .iter()
+                .map(|&id| AttackerInfo::attacking_player(id, PlayerId(1)))
+                .collect(),
+            ..Default::default()
+        });
+
+        crate::game::layers::evaluate_layers(state);
+        crate::game::perf_counters::reset_landwalk_defender_resolutions();
+        let targets = get_valid_block_targets(state);
+
+        assert_eq!(
+            crate::game::perf_counters::landwalk_defender_resolutions(),
+            8,
+            "only the landwalker's pairs resolve a defender: one per blocker"
+        );
+        assert_eq!(
+            targets.len(),
+            8,
+            "no Plains exists, so the landwalker stays blockable: got {targets:?}"
+        );
+        assert!(
+            targets.values().all(|ids| ids.contains(&landwalker)),
+            "the landwalker must remain a legal block target for every blocker: got {targets:?}"
+        );
     }
 
     #[test]

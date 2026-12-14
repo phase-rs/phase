@@ -66,6 +66,10 @@ const ROW_JUSTIFY: Record<string, string> = {
 const ART_CROP_AR = 4 / 3;
 /** The split pane's mini-card height. */
 const MINI_CARD_H = 44;
+/** Floor for creatures on one line in a row narrowed beside the action rail: none may scroll out of sight. */
+const RAIL_CARD_H = 24;
+/** The narrowest a touch target may be: cards under it take taps across this much (index.css). */
+const TOUCH_PX = 44;
 /** The narrowest a creature row closes its 8px gaps to make room for tapped cards before it shrinks them. */
 const TIGHT_GAP_PX = 2;
 /** The gap an expanded pile keeps between its own cards (`gap-1`). */
@@ -119,7 +123,7 @@ export function BattlefieldRow({
   const { blockableAttackerIds } = useBoardInteractionState();
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null);
+  const [containerSize, setContainerSize] = useState<{ width: number; height: number; besideRail: boolean } | null>(null);
   const [expandedGroupIds, setExpandedGroupIds] = useState<Set<number>>(() => new Set());
 
   // groups.length in deps ensures the observer is set up after the first
@@ -145,6 +149,7 @@ export function BattlefieldRow({
       setContainerSize({
         width: entry.contentRect.width * zoom,
         height: (entry.contentRect.height + gap) * zoom,
+        besideRail: el.closest("[data-rail-padded]") !== null,
       });
     });
     observer.observe(el);
@@ -298,6 +303,7 @@ export function BattlefieldRow({
   /** Maximum creature card height — prevents oversized cards with few creatures */
   const MAX_CARD_H = isCompactHeight ? 90 : Math.round(150 * viewportScale);
   let creatureWrap = false;
+  let railTargets = false;
   let creatureScrolls: { maxHeight: number } | null = null;
   const renderedGroups = groups.map((group) => {
     const manualExpanded = expandedGroupIds.has(group.ids[0]);
@@ -425,7 +431,10 @@ export function BattlefieldRow({
         const rowGap = 12; // gap-y-3
         // Wrapped rows may not spill into the rows beside them, so they shrink past the readability floor when that is what fits
         // them (never past the split pane's mini-card height).
-        const wrapFloor = Math.min(MIN_CARD_H, MINI_CARD_H);
+        // Beside the rail they go below that only while a line of them leaves each its own touch target; past that the row
+        // keeps the floor and scrolls.
+        const railLine = containerSize.besideRail && pileGaps === 0 && (n - 1) * TOUCH_PX + RAIL_CARD_H * activeAr <= cw;
+        const wrapFloor = Math.min(MIN_CARD_H, railLine ? RAIL_CARD_H : MINI_CARD_H);
         let bestH = wrapFloor;
         let bestRows = 4;
         let bestGap = gap;
@@ -461,6 +470,32 @@ export function BattlefieldRow({
             bestGap = freeGaps > 0 ? Math.max(TIGHT_GAP_PX, Math.min(gap, (lineRoom - 0.5 - pileInLine * PILE_GAP_PX - cardH * lineSlotsPerHeight) / freeGaps)) : gap;
           }
         }
+        // Under a finger's width, cards are spaced a target apart, so the line's size is solved with that pitch. Where that
+        // cannot be done (tapped cards take the room), they keep the floor and scroll. An open pile's inner cards are never
+        // that small.
+        let touchGap: number | null = null;
+        // Taking the floor, the cards are wider than the lines were counted for: the row then always gets its scrollport, so
+        // however they wrap they stay inside the band.
+        let tookFloor = false;
+        if (railLine && bestH < MINI_CARD_H) {
+          // Cards sit a target apart, or the row's gap apart where that is wider: the line must hold both.
+          const room = cw - totalVisibleStagger - fanPx - 2 * tappedFaces * overhangFixedPx;
+          // The pitch is set by the smallest face; an oversized card (a melded one) adds its own width.
+          const spaced = Math.min(
+            (room - (n - 1) * TOUCH_PX) / ((totalVisibleSlotWidth - (n - 1)) * activeAr + 2 * tappedSlots * overhang.inline),
+            (room - (n - 1) * gap) / (totalVisibleSlotWidth * activeAr + 2 * tappedSlots * overhang.inline),
+          );
+          if (spaced >= RAIL_CARD_H) {
+            bestH = Math.min(bestH, spaced);
+            bestRows = 1;
+            touchGap = Math.max(gap, TOUCH_PX - bestH * activeAr);
+          } else {
+            bestH = MINI_CARD_H;
+            tookFloor = true;
+          }
+        }
+        railTargets = touchGap !== null;
+
         // Below the legibility floor the wrapped rows no longer fit the band. Never let them spill into the row beside them: cap
         // the row at the band and scroll it (the opponent's rows scroll the same way). Only a row that really overflows gets a
         // scrollport, so hover lifts, lunges and badges of an ordinary row are never clipped.
@@ -469,10 +504,10 @@ export function BattlefieldRow({
         // room around the band, and the seat is zoomed only if they reach other cards (useFitSeatZoom). A pile the player has opened
         // can hold more cards than any zoom fits, so that pane scrolls and every member stays reachable.
         const staysOpen = splitOverview && !isPhone && !renderedGroups.some(({ renderMode }) => renderMode === "expanded");
-        if (!staysOpen && facesHeight > ch + 0.5) creatureScrolls = { maxHeight: ch };
+        if (!staysOpen && (tookFloor || facesHeight > ch + 0.5)) creatureScrolls = { maxHeight: ch };
 
         rowStyle = {
-          ...(closesGaps ? { columnGap: `${bestGap}px` } : {}),
+          ...(touchGap !== null ? { columnGap: `${touchGap}px` } : closesGaps ? { columnGap: `${bestGap}px` } : {}),
           "--art-crop-w": `${bestH * ART_CROP_AR}px`,
           "--art-crop-h": `${bestH}px`,
           "--card-w": `${bestH * FULL_CARD_AR}px`,
@@ -510,6 +545,7 @@ export function BattlefieldRow({
     <div
       ref={containerRef}
       data-battlefield-row={rowType}
+      data-rail-targets={railTargets ? "" : undefined}
       data-expanded-groups={expandedGroupIds.size || undefined}
       data-opponent-cards={opponentCards ? "" : undefined}
       className={`relative flex ${minH} ${rowType === "creatures" ? `${creatureClass} ${creatureWrap ? "gap-x-2 gap-y-3" : "gap-2"}` : nonCreatureClass} ${ROW_JUSTIFY[rowType]} ${className ?? ""}`}
