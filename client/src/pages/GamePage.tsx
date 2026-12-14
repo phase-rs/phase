@@ -1289,13 +1289,14 @@ function GamePageContent({
   // or a short one keeps it in the opponent's middle row. So does a saved Customize Layout
   // offset on the opponent's piles or HUD: the clearances below are held at the places the
   // layout puts them, and do not follow a moved one.
+  // In an Archenemy game the scheme panel holds that corner of the board, so the dock stays inline too.
   // It is the dock of one seat, so the board hands the seat's own area the same id: a seat the
   // page did not draw (the eliminated opponent of a finished 1v1) keeps drawing its own dock.
   const opponentAnchorsHome = usePreferencesStore((s) =>
     [s.flexLayout.widgets.opponentPiles, s.flexLayout.opponentHudByTableSize[seatCount === 2 ? "oneVsOne" : "multiplayer"]]
       .every((offset) => !offset || (offset.dx === 0 && offset.dy === 0)));
   const opponentDockPlayerId =
-    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome ? activeOpponentId : null;
+    renderFocusedOpponentTopRow && slimBar && opponentAnchorsHome && !gameState?.derived?.archenemy ? activeOpponentId : null;
   // Its measured width is what the board holds back for it, as right padding on the seat strip and
   // on the opponent's rows the dock reaches; their own command cell is left empty.
   const [opponentDockHost, setOpponentDockHost] = useState<HTMLElement | null>(null);

@@ -4050,6 +4050,28 @@ test.describe("opponent command dock over overflowing rows 1024x520", () => {
   });
 });
 
+// An Archenemy game draws its scheme panel in the board's top right corner, where the raised dock would go.
+test("opponent command dock stays inline beside an Archenemy scheme panel", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(4, false, "dock-board");
+  const seeded = state as unknown as { archenemy: number; format_config: Record<string, unknown> };
+  seeded.archenemy = 0;
+  seeded.format_config = { ...seeded.format_config, format: "Archenemy", uses_commander: true, command_zone: true };
+  await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board", restoredState: state });
+  const title = page.getByText("Active scheme", { exact: true });
+  await expect(title).toBeVisible();
+  const card = page.locator('[data-command-dock="opponent"] [data-object-id]').first();
+  await expect(card).toBeVisible();
+  await page.waitForTimeout(1000);
+  await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]'), "the dock is not raised over the board").toHaveCount(0);
+  const onTop = (locator: typeof title) => locator.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  });
+  expect(await onTop(title), "nothing covers the scheme panel's title").toBe(true);
+  expect(await onTop(card), "the opponent's commander takes a pointer").toBe(true);
+});
+
 // While the page reconnects it gates the board grid with these classes (GamePage.tsx). The raised piles
 // and dock switch their own pointer input on, so the gate has to reach them there.
 const RECONNECT_GATE = ["pointer-events-none", "[--tap-through-events:none]"];
