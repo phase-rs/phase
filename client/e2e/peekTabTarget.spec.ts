@@ -481,7 +481,7 @@ function fullBoard(seats: number): Scene {
  * way, the controls other than cards; and for each card the target overlaps, a point of the card
  * that still takes a touch with the tab there (null if it has none), the one furthest from the
  * tab. Left out: a card that takes no touch even without the tab (the open stack's panel is over
- * it), and a thumbnail under 24px on a side, too small to aim a finger at. */
+ * it), and a thumbnail under the 44px touch floor on a side (the far seats' land rows). */
 async function beneath(page: Page) {
   return page.getByLabel(RESTORE).evaluate((tab) => {
     const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
@@ -512,7 +512,7 @@ async function beneath(page: Page) {
     const overlapped = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
       const box = card.getBoundingClientRect();
       if (box.left >= right || box.right <= rect.left || box.top >= rect.bottom || box.bottom <= rect.top) return [];
-      if (!reachable.has(card) || Math.min(box.width, box.height) < 24) return [];
+      if (!reachable.has(card) || Math.min(box.width, box.height) < 44) return [];
       const point = hits(card).sort((p, q) => away(q) - away(p))[0] ?? null;
       return [{ id: card.getAttribute("data-permanent-card"), point }];
     });
@@ -551,8 +551,12 @@ for (const seats of [2, 4]) {
           for (const card of under.overlapped) {
             expect(card.point, `card ${card.id} keeps somewhere to take a touch`).not.toBeNull();
             await page.touchscreen.tap(card.point!.x, card.point!.y);
+            await expect(page.locator("[data-card-preview]").first(), `a touch on card ${card.id} opens its preview`).toBeVisible();
+            await expect(page.getByLabel(RESTORE), `and leaves the dialog out of the way`).toHaveCount(1);
+            // A touch on the preview's backdrop closes it.
+            await page.touchscreen.tap(width / 2, 6);
+            await expect(page.locator("[data-card-preview]"), `card ${card.id}'s preview closes`).toHaveCount(0);
             await page.waitForTimeout(300);
-            await expect(page.getByLabel(RESTORE), `a touch on card ${card.id} leaves the dialog out of the way`).toHaveCount(1);
           }
           if (stack === "left collapsed") {
             await page.getByTestId("stack-collapsed-tab").tap();
