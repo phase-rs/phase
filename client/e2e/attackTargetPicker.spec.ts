@@ -333,8 +333,8 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
 // adapter parses (see ws-adapter.ts:4142-4317 and services/openPhaseSocket.ts:430-575).
 const WS_ENDPOINT = "wss://attack-target-e2e.example/ws";
 
-test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
+/** Joins a four-player table over a routed socket and opens the attack target picker. */
+async function joinAttackPicker(page: Page): Promise<WebSocketRoute[]> {
   const state = attackState(4, 3);
   const fullKey = { game_code: "GAME01", generation: 1 };
   let stateRevision = 1;
@@ -409,6 +409,13 @@ test("the real connection-lost banner stays above the open picker and its Return
   const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
   await expect(dialog).toBeVisible();
   expect(sockets).toHaveLength(1);
+  return sockets;
+}
+
+test("the real connection-lost banner stays above the open picker and its Return to Menu works", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const sockets = await joinAttackPicker(page);
+  const dialog = page.getByRole("dialog", { name: "Choose Attack Target" });
 
   // Drop the real transport; the adapter's reconnect is answered with Error.
   await sockets[0].close();
@@ -426,6 +433,28 @@ test("the real connection-lost banner stays above the open picker and its Return
 
   await returnToMenu.click();
   await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
+});
+
+test("a moved-aside picker stays clear of the Game Menu button under the connection banner, log open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const sockets = await joinAttackPicker(page);
+  await page.getByLabel("Move dialog out of the way").click();
+  const menu = page.getByRole("button", { name: "Game menu", exact: true });
+  await menu.click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await page.setViewportSize({ width: 812, height: 375 });
+  await sockets[0]!.close();
+  await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible({ timeout: 15_000 });
+  await page.waitForTimeout(700);
+  const restore = page.getByLabel("Restore dialog");
+  const button = (await menu.boundingBox())!;
+  expect((await restore.boundingBox())!.y, "the restore tab starts below the pushed-down menu button")
+    .toBeGreaterThanOrEqual(button.y + button.height);
+  await menu.click();
+  await expect(page.locator(".game-menu-scroll"), "the menu button takes its own tap").toBeVisible();
+  await menu.click();
+  await restore.click();
+  await expect(page.getByRole("dialog", { name: "Choose Attack Target" })).toBeInViewport();
 });
 
 for (const rail of ["docked", "dragged"] as const) {
