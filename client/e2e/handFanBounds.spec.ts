@@ -354,8 +354,13 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
 // Portrait raises the fan clear of the docked bar; the organizer must rise with it.
 test("portrait: no hand card covers the organizer button", async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 1366 });
-  await loadBoard(page, { seats: 2, creatures: 3, lands: 3 });
-  await setBoardState(page, stateWithHand(7));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+  await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(7)));
+  await page.getByRole("button", { name: "Load", exact: true }).click();
+  await expect(page.locator("[data-hand-card]")).toHaveCount(7);
+  // Past the deal-in: until the cards land, nothing covers anything.
+  await page.waitForTimeout(2_000);
   const button = page.getByRole("button", { name: "Organize hand" });
   await expect.poll(() => button.evaluate((el) => {
     const box = el.getBoundingClientRect();
