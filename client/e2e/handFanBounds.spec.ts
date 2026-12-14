@@ -322,6 +322,12 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
   const x = box.x + box.width / 2;
   const y = Math.min(box.y + 30, 890);
   await page.mouse.move(x, y, { steps: 4 });
+  await page.waitForTimeout(1500);
+  console.log("PROBE", JSON.stringify(await page.evaluate(([px, py]) => {
+    const cards = [...document.querySelectorAll<HTMLElement>("[data-hand-card]")];
+    const hit = document.elementFromPoint(px, py)?.closest("[data-hand-card]");
+    return { hit: hit ? cards.indexOf(hit as HTMLElement) : null, peek: cards.map((c) => c.closest("[data-hand-peek]")?.getAttribute("data-hand-peek")), rotation: cards.map((c) => c.dataset.handRotation), carry: cards.at(-1)?.querySelector<HTMLElement>("[data-card-carry]")?.style.transform, patch: !!document.querySelector("[data-hand-hold-patch]") };
+  }, [x, y] as const)));
   await expect.poll(tilt, { timeout: 5_000 }).toBeLessThan(0.5);
 
   await page.mouse.down();
