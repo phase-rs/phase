@@ -471,6 +471,8 @@ const DrawerCard = memo(function DrawerCard({
       ref={cardRef}
       className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
       data-object-id={objectId}
+      // Art supplies the name through its alt; without it the button names itself.
+      aria-label={src ? undefined : cardName}
       onClick={handleClick}
       {...handlers}
     >

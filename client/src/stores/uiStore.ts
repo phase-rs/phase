@@ -821,6 +821,12 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         // traverse the gap from the card to the panel and click "Report a Problem"
         // or scroll rulings. Toggling Alt off (or a click outside) still dismisses.
         if (get().altHeld) return;
+        // A finger still holds a card: a pointer leaving something else (a second input
+        // dragging another card) takes away neither its view nor a later deliberate one.
+        if (get().touchHoldObjectId != null && get().previewSticky) {
+          cancelPendingShow();
+          return;
+        }
         // A request a refusal held back outlasts the leave of any card (a leave names no card);
         // its own surface closes it by owner, and a later hover replaces it.
         if (get().restoredInspection && get().previewSticky && !leftShownCard) return;

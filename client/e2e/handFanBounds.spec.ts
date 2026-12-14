@@ -37,6 +37,21 @@ function stateWithHand(cards: number) {
   };
 }
 
+/** `cards` in hand, with a card or two in the library and graveyard so both piles draw. */
+function stateWithPiles(cards: number) {
+  const state = stateWithHand(cards + 3);
+  const [library, ...graveyard] = [cards + 1, cards + 2, cards + 3];
+  const objects = state.objects as unknown as Record<number, { zone: string }>;
+  objects[library].zone = "Library";
+  for (const id of graveyard) objects[id].zone = "Graveyard";
+  return {
+    ...state,
+    players: state.players.map((player, seat) => seat === 0
+      ? { ...player, hand: (player.hand as number[]).slice(0, cards), library: [library], graveyard }
+      : player),
+  };
+}
+
 // The 60-card hand at 1024px is past what overlap alone can fit: its faces shrink.
 for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 768, 60]] as const) {
   test(`${width}x${height}: a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
@@ -57,7 +72,7 @@ for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 7
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-    await page.getByRole("textbox").fill(JSON.stringify(stateWithHand(cards)));
+    await page.getByRole("textbox").fill(JSON.stringify(stateWithPiles(cards)));
     await page.getByRole("button", { name: "Load", exact: true }).click();
     await expect(page.locator("[data-hand-card]")).toHaveCount(cards);
 
@@ -82,6 +97,19 @@ for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 7
       expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - read.tilt);
       expect(read.right).toBeLessThanOrEqual(read.slotRight + read.tilt);
     }).toPass({ timeout: 10_000 });
+
+    // The pile cluster and the action rail on either side still take the pointer.
+    for (const area of ['[data-flex-zone="playerPiles"]', "[data-mobile-action-right]"]) {
+      await expect.poll(() => page.evaluate((selector) => {
+        const buttons = Array.from(document.querySelectorAll<HTMLElement>(`${selector} button`))
+          .filter((button) => button.getBoundingClientRect().width > 0);
+        const covered = buttons.filter((button) => {
+          const box = button.getBoundingClientRect();
+          return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        });
+        return { some: buttons.length > 0, covered: covered.map((button) => button.getAttribute("aria-label") ?? button.textContent) };
+      }, area), { message: area }).toEqual({ some: true, covered: [] });
+    }
   });
 }
 
@@ -165,12 +193,31 @@ test.describe("touch tablet", () => {
     await expect(targets).toHaveCount(20);
     for (const target of await targets.all()) {
       await target.scrollIntoViewIfNeeded();
+      // The whole 44px square in the card's middle belongs to that card.
       await expect.poll(() => target.evaluate((card) => {
         const box = card.getBoundingClientRect();
-        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-        return box.width >= 44 && box.height >= 44 && card.contains(hit);
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        return [[0, 0], [-22, -22], [21, -22], [-22, 21], [21, 21]]
+          .every(([dx, dy]) => card.contains(document.elementFromPoint(x + dx, y + dy)));
       })).toBe(true);
     }
+
+    // A tap selects exactly the card under the finger: a hand land is played,
+    // then a flashback card is cast from the graveyard wing.
+    const tapped = (id: string | null) => page.locator(`[data-player-hand] [data-object-id="${id}"]`);
+    const handCard = targets.nth(9);
+    const handId = await handCard.getAttribute("data-object-id");
+    await handCard.tap();
+    await expect(tapped(handId)).toHaveCount(0);
+    await expect(page.locator("[data-hand-card]")).toHaveCount(13);
+
+    await page.getByRole("button", { name: /View full hand/ }).tap();
+    const wingCard = page.getByRole("dialog").locator('[data-drawer-wing="graveyard"] button').nth(2);
+    const wingId = await wingCard.getAttribute("data-object-id");
+    await wingCard.tap();
+    await expect(tapped(wingId)).toHaveCount(0);
+    await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(5);
   });
 });
 

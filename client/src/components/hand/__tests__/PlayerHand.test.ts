@@ -103,8 +103,10 @@ describe("player hand fan presentation", () => {
 
   it("tightens a slim hand's overlap past the old 0.8 clamp instead of widening the fan", () => {
     const tight = String(handFanGeometry(60, "--hand-card-w", 1, 1, true).overlap);
-    // The only clamp in a slim fan is one positive spacing, not the profile 0.8.
-    expect(tight).toContain(`var(--hand-card-w) * -1 + ${HAND_SLIM_MIN_SPACING_PX}px`);
+    // No profile 0.8 clamp: the one floor stops the runs passing each other,
+    // and sits under the strip the card-width cap keeps, so it cannot push the
+    // fan out of its lane.
+    expect(tight).toContain("max(calc(var(--hand-card-w) * -1), ");
     expect(tight).not.toMatch(/var\(--hand-card-w\) \* -0\.8\)/);
     expect(HAND_SLIM_MIN_SPACING_PX).toBeGreaterThan(0);
   });
@@ -123,7 +125,7 @@ describe("player hand fan presentation", () => {
       // The tilted end cards' corners are held out of the budget.
       const tilt = 2 * slimHandTiltOverhang(handFanGeometry(cards, "--hand-card-w", 1, 1, true).rotation(0)).x * cardWidth;
       const fit = (budget - cardWidth - tilt) / (cards - 1) - cardWidth;
-      const chosen = Math.max(-cardWidth + HAND_SLIM_MIN_SPACING_PX, Math.min(-profile * cardWidth, fit));
+      const chosen = Math.max(-cardWidth, Math.min(-profile * cardWidth, fit));
       const total = cardWidth + (cards - 1) * (cardWidth + chosen);
       expect(cardWidth + chosen, `${cards} cards keeps a visible strip`).toBeGreaterThan(0);
       const natural = -profile * cardWidth <= fit;

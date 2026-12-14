@@ -14,9 +14,9 @@ const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
  *  the card-width cap below is computed from it. */
 const HAND_MAX_OVERLAP = 0.8;
 /** The slim player hand absorbs its width budget through overlap, past the
- *  profile's own 0.8, and shrinks a card only once the overlap is exhausted.
- *  This positive spacing is the floor below which the runs would collapse onto
- *  each other and the last cards would have no strip left to take a pointer. */
+ *  profile's own 0.8, and shrinks a card once each card after the first would
+ *  get less than this strip. The strips go narrower only past the smallest
+ *  face, rather than let the fan leave its lane. */
 export const HAND_SLIM_MIN_SPACING_PX = 2;
 /** Lift/straighten a card quickly; ease it back into the fan more slowly. */
 const SLIM_HAND_LIFT_S = 0.12;
@@ -305,12 +305,12 @@ export function handFanGeometry(
   const geometry = fanGeometry(totalCards, cardWidthVar, "wide");
   const maxOverlap = Number(Math.max(HAND_MAX_OVERLAP, profileOverlap(totalCards)).toFixed(4));
   // Tighten spacing within the same budget that caps the card widths: each run
-  // takes one whole card, and the rest share what is left. The slim hand starts
-  // from one positive strip instead of the profile clamp, so it can tighten as
-  // far as the budget needs without ever collapsing the runs together.
+  // takes one whole card, and the rest share what is left. The slim hand has no
+  // profile clamp: it tightens as far as the budget needs, its card-width cap
+  // keeping a strip per card (`playerHandFanSizingStyle`).
   const runs = slimBar ? 1 : sections;
   const overlapFloor = slimBar
-    ? `calc(var(${cardWidthVar}) * -1 + ${HAND_SLIM_MIN_SPACING_PX}px)`
+    ? `calc(var(${cardWidthVar}) * -1)`
     : `calc(var(${cardWidthVar}) * -${maxOverlap})`;
   // The slim fan's end cards are tilted, so their painted corners reach past
   // their layout boxes. Full-size cards fill the whole budget, so hold that

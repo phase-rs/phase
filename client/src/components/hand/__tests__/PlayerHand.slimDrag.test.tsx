@@ -151,6 +151,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, spellCosts: {}, legalActions: [], legalActionsByObject: {} });
   useUiStore.setState({ inspectedObjectId: null, previewSticky: false, touchHoldObjectId: null });
@@ -235,18 +236,26 @@ describe("slim hand drag band", () => {
       useUiStore.getState().beginTouchHold(HAND[1]);
     });
     const id = dragged === "hand" ? HAND[0] : wing.id;
-
+    vi.useFakeTimers();
     // A short drag: it springs home, or reorders the hand, and plays nothing.
-    drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+    // The release schedules a deferred preview clear, so let it run.
+    const shortDrag = () => {
+      drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+      act(() => vi.advanceTimersByTime(200));
+    };
+
+    shortDrag();
 
     expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
-    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[1]);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
 
     // A later deliberate inspection survives the next drag too.
     act(() => inspect(HAND[2]));
-    drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+    shortDrag();
 
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[2]);
     expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[2]);
+    vi.useRealTimers();
   });
 
   it("still ends the dragged card's own touch hold", () => {
