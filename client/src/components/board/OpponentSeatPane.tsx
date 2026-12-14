@@ -19,8 +19,6 @@ type ZoneName = "graveyard" | "exile" | "library";
 interface OpponentSeatPaneProps {
   playerId: PlayerId;
   battlefieldView: PlayerBattlefieldView;
-  /** The split board's first column, whose top-left corner the game menu overlays. */
-  underMenu?: boolean;
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone: (
     zone: ZoneName,
@@ -61,7 +59,6 @@ export function OpponentSeatPane({
   battlefieldView,
   onKickPlayer,
   onViewZone,
-  underMenu = false,
 }: OpponentSeatPaneProps) {
   const { t } = useTranslation("game");
   const seatColor = useSeatColor(playerId);
@@ -112,12 +109,10 @@ export function OpponentSeatPane({
         className="pointer-events-none absolute inset-x-0 top-0 h-0.5 opacity-80 transition-opacity duration-200 group-hover/opponent-seat:opacity-100 group-focus-within/opponent-seat:opacity-100"
         style={laneAccentStyle}
       />
-      {/* On a phone the menu's 44px tap square covers this corner, so the first header starts right of it. */}
-      <div className={`absolute inset-x-1 top-1 z-40 ${underMenu ? "touch-phone:left-11" : ""}`}>
+      <div className="absolute inset-x-1 top-1 z-40">
         <OpponentSeatHeader
           playerId={playerId}
           compact={false}
-          underMenu={underMenu}
           onKickPlayer={onKickPlayer}
         />
       </div>

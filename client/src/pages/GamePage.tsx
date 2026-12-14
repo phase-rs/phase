@@ -2296,6 +2296,7 @@ function GamePageContent({
         multiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? resolvedMultiplayerBoardLayout : undefined
         }
+        splitBoardActive={splitBoardActive}
         onToggleMultiplayerBoardLayout={
           seatCount > 2 && !untapForcedSplit ? handleToggleMultiplayerBoardLayout : undefined
         }

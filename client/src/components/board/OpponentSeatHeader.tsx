@@ -39,12 +39,10 @@ import { PlayerLatency } from "../hud/PlayerLatency.tsx";
 interface OpponentSeatHeaderProps {
   playerId: PlayerId;
   compact?: boolean;
-  /** Shortened on a phone to clear the game menu; its name block then takes more of what is left. */
-  underMenu?: boolean;
   onKickPlayer?: (playerId: PlayerId) => void;
 }
 
-export function OpponentSeatHeader({ playerId, compact = false, underMenu = false, onKickPlayer }: OpponentSeatHeaderProps) {
+export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: OpponentSeatHeaderProps) {
   const { t } = useTranslation("game");
   const [kickOpen, setKickOpen] = useState(false);
   const gameState = useGameStore((s) => s.gameState);
@@ -98,10 +96,7 @@ export function OpponentSeatHeader({ playerId, compact = false, underMenu = fals
   const avatarSize = compact ? "h-6 w-6 text-[10px]" : "h-7 w-7 text-[11px]";
   const labelWidth = compact ? "max-w-[5.75rem]" : "max-w-[11rem]";
   const badgeScale = compact ? "[&>*]:scale-[0.62]" : "[&>*]:scale-75";
-  // Under the menu a phone's header is shorter, and 64% of it plus 2rem is no narrower than 64% of a full one.
-  const identityWidth = compact
-    ? "w-[min(72%,18rem)]"
-    : `w-[min(64%,28rem)] ${underMenu ? "touch-phone:w-[min(100%,calc(64%+2rem))]" : ""}`;
+  const identityWidth = compact ? "w-[min(72%,18rem)]" : "w-[min(64%,28rem)]";
   const rootTargetChrome = isValidPlayerTarget
     ? "cursor-pointer hover:border-lime-300/70 hover:bg-lime-950/45 hover:shadow-[0_0_24px_rgba(163,230,53,0.22)]"
     : "";

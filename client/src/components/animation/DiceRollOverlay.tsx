@@ -63,8 +63,6 @@ const COIN_LOST = "251,113,133"; // rose-400 — the flipper lost
 const WINNER_CAPTION_MINIMUM_REM = 1.5;
 /** The smallest the 24px (`text-2xl`) coin-flip outcome shrinks to before it wraps instead. */
 const COIN_OUTCOME_MINIMUM_REM = 1.125;
-/** A short screen has no height for a second caption line, so there a long winner shrinks further to keep one. */
-const SHORT_WINNER_CAPTION_MINIMUM_REM = 1;
 
 let nextRollKey = 1;
 const rollKeys = new WeakMap<DiceRollPayload, string>();
@@ -490,11 +488,11 @@ function ContestDice({
         ? t("diceRoll.youWonRoll")
         : t("diceRoll.playerWonRoll", { name: getOpponentDisplayName(winner) })
       : null;
+  const captionRef = useBannerTitleFit(caption ?? "", WINNER_CAPTION_MINIMUM_REM);
   // The short roll is a phone's: a mouse window this short keeps the usual one.
   const compactHeight = useIsCompactHeight();
   const touch = useMediaQuery("(pointer: coarse)");
   const shortScreen = compactHeight && touch;
-  const captionRef = useBannerTitleFit(caption ?? "", shortScreen ? SHORT_WINNER_CAPTION_MINIMUM_REM : WINNER_CAPTION_MINIMUM_REM);
   const { rowRef, size, slot, width } = useFittedDieSize(currentRolls.length, shortScreen ? CONTEST_DIE_GAP_SHORT : CONTEST_DIE_GAP, shortScreen ? SHORT_ROW_INSET : 0);
   // A short screen has no height for a second row, so each die keeps to its share of the width while a die fits it.
   const oneRow = shortScreen && slot !== undefined && slot >= MIN_FITTED_DIE_SIZE;

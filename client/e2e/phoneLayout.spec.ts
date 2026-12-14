@@ -192,8 +192,6 @@ async function longNameRoll(page: Page) {
     return {
       long: names.filter((name) => name.textContent === commander).map((name) => getComputedStyle(name).textOverflow),
       inside: [heading, hint, caption, ...dice, ...names].map(inside),
-      // The room left above the heading and below the hint.
-      margin: Math.min(heading.getBoundingClientRect().top, window.innerHeight - hint.getBoundingClientRect().bottom),
       // Dice of one row share their middle to within the winner's scale-up.
       rows: new Set(dice.map((die) => {
         const { top, bottom } = die.getBoundingClientRect();
@@ -373,7 +371,6 @@ for (const { width, height } of PHONES) {
       const snapshot = await longNameRoll(page);
       expect(snapshot.long).toEqual(Array(seats - 1).fill("ellipsis"));
       expect(snapshot.inside.every(Boolean)).toBe(true);
-      expect(snapshot.margin).toBeGreaterThanOrEqual(8);
       // Two names to a row, where the row wraps.
       expect(snapshot.rows).toBeLessThanOrEqual(2);
       // With this seed an opponent wins the two-seat roll, so the caption carries the long name too.
@@ -381,26 +378,23 @@ for (const { width, height } of PHONES) {
     });
 
     // Split view starts at three seats.
-    for (const seats of [3, 4]) test(`on a ${seats}-seat split board the first seat's header starts right of the menu's 44px`, async ({ page }) => {
+    for (const seats of [3, 4]) test(`on a ${seats}-seat split board the menu takes no taps from the first seat's header`, async ({ page }) => {
       await openScene(page, "target", seats, "split");
-      await expectReach44(page.getByRole("button", { name: "Game menu", exact: true }));
-      const headers = page.locator("[data-testid^=opponent-seat-header-]");
-      await expect(headers).toHaveCount(seats - 1);
-      const first = (await headers.first().boundingBox())!;
-      // The menu's square is the screen's corner, 44px each way, and no header reaches into it.
-      expect(first.x).toBeGreaterThanOrEqual(44);
-      // The first seat's name block is no narrower than its neighbour's, so its name is cut no sooner.
-      const nameBlock = (index: number) =>
-        headers.nth(index).evaluate((header) => header.querySelector(":scope > div.pointer-events-none")!.getBoundingClientRect().width);
-      expect(await nameBlock(0)).toBeGreaterThanOrEqual((await nameBlock(1)) - 1);
-      // Right up to its edge the header is the spell's target: a real tap there reaches it.
-      // These states are for layout, not play, so the tap itself is what is checked.
-      const seat = headers.first().locator("button[data-hud-target]");
-      const point = { x: first.x + 2, y: first.y + Math.min(first.height / 2, 30) };
+      const menu = page.getByRole("button", { name: "Game menu", exact: true });
+      // The first seat's header is a target of the spell being cast. Around the menu's face, where its larger tap
+      // area lies on other boards, the header keeps its taps: above the face and beside it.
+      const seat = page.locator("button[data-hud-target]").first();
+      for (const point of [{ x: 24, y: 8 }, { x: 48, y: 30 }]) {
+        expect(await seat.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)).toBe(true);
+      }
+      // These states are for layout, not play: what matters is that the seat's target button gets the real tap.
       await seat.evaluate((element) => element.addEventListener("click", () => { document.body.dataset.seatTapped = "yes"; }, { once: true }));
-      await page.touchscreen.tap(point.x, point.y);
+      await page.touchscreen.tap(48, 30);
       await expect(page.locator("body")).toHaveAttribute("data-seat-tapped", "yes");
       await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
+      // The menu's own face still opens it.
+      await menu.tap();
+      await expect(page.locator(".game-menu-scroll")).toHaveCount(1);
     });
 
     test("keeping one plane of two: Confirm completes the prompt", async ({ page }) => {
