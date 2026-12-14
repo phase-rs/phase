@@ -268,6 +268,7 @@ mod for_each_player_choose_target_group;
 mod for_each_player_target_fanout;
 mod for_each_put_counter_head;
 mod for_the_ancestors_chosen_creature_type_4834;
+mod forage_own_graveyard;
 mod forced_retarget_multi_role_mana_6056;
 mod foreign_subject_split_guard;
 mod foretell_pipeline;

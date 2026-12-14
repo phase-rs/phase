@@ -139,7 +139,6 @@ mod fixed_damage_amount_thresholds;
 mod flamerush_rider_tapped_attacking_copy;
 mod food_chain_board;
 mod for_each_of_those_population;
-mod forage_own_graveyard;
 mod format_axis_census;
 mod forwarded_source_identity;
 mod freeform_commander_deck_rules;

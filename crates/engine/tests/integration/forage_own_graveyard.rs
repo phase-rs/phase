@@ -153,6 +153,52 @@ fn saved_forage_game(state: &GameState, trusted: bool) -> PersistedGameState {
         .expect("decode the saved game")
 }
 
+#[test]
+fn forage_own_graveyard_refuses_a_legacy_menu_with_an_unpayable_branch() {
+    // Exported by the v0.145.0 CI WASM at ea4a34554e (run 49101510367,
+    // artifact 16673522336). P0 resolved two Opts, P1 resolved one, then P0
+    // resolved Treetop Sentries and saved before selecting a payment.
+    let fixture = include_bytes!("../fixtures/forage_legacy_optional_payment_menu_v0_145.json.gz");
+    let saved: PersistedGameState =
+        serde_json::from_reader(flate2::read::GzDecoder::new(&fixture[..]))
+            .expect("decode the original legacy save");
+    let PersistedGameState::Trusted(envelope) = &saved else {
+        panic!("the old writer exported a trusted save");
+    };
+    let recorded = envelope.as_ref().clone().into_game_state();
+    assert_eq!(recorded.graveyard_of(P0).len(), 2);
+    assert_eq!(recorded.graveyard_of(P1).len(), 1);
+    let WaitingFor::ResolutionOptionalPaymentChoice {
+        player: P0,
+        source_id,
+        costs,
+    } = &recorded.waiting_for
+    else {
+        panic!("the legacy save opened the Forage payment menu");
+    };
+    assert_eq!(recorded.objects[source_id].name, "Treetop Sentries");
+    assert_eq!(
+        costs.iter().map(|option| option.index).collect::<Vec<_>>(),
+        [0]
+    );
+
+    for saved in [saved, saved_forage_game(&recorded, false)] {
+        let Err(error) = saved.into_game_state() else {
+            panic!("checked restore accepted the legacy menu with an unpayable branch");
+        };
+        assert!(matches!(
+            error,
+            PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable
+        ));
+        assert!(
+            error
+                .to_string()
+                .starts_with("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE:"),
+            "{error}"
+        );
+    }
+}
+
 fn forage_exile_picker() -> (GameRunner, [ObjectId; 3], ObjectId, ObjectId) {
     let (mut scenario, sentries, draw) = sentries_board(GameScenario::new());
     let own = ["Own first", "Own second", "Own third"]
@@ -268,26 +314,32 @@ fn forage_own_graveyard_food_still_pays_when_own_graveyard_is_short() {
     let mut runner = scenario.build();
     cast_sentries(&mut runner, sentries);
     resolve_sentries_trigger(&mut runner);
-    choose_forage_branch(&mut runner, &[1], 1);
-    let WaitingFor::PayCost {
-        player: P0,
-        choices,
-        count: 1,
-        ..
-    } = &runner.state().waiting_for
-    else {
-        panic!(
-            "expected the Food sacrifice choice, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(choices.as_slice(), &[food]);
-    runner
-        .act(GameAction::SelectCards { cards: vec![food] })
-        .expect("sacrifice the Food");
-    assert_eq!(runner.state().objects[&food].zone, Zone::Graveyard);
-    assert!(runner.state().exile.is_empty());
-    assert_drew_one(&runner, draw);
+    for trusted in [false, true] {
+        let state = saved_forage_game(runner.state(), trusted)
+            .into_game_state()
+            .expect("restore the payable Food branch");
+        let mut restored = GameRunner::from_state(state);
+        choose_forage_branch(&mut restored, &[1], 1);
+        let WaitingFor::PayCost {
+            player: P0,
+            choices,
+            count: 1,
+            ..
+        } = &restored.state().waiting_for
+        else {
+            panic!(
+                "expected the Food sacrifice choice, got {:?}",
+                restored.state().waiting_for
+            );
+        };
+        assert_eq!(choices.as_slice(), &[food]);
+        restored
+            .act(GameAction::SelectCards { cards: vec![food] })
+            .expect("sacrifice the Food");
+        assert_eq!(restored.state().objects[&food].zone, Zone::Graveyard);
+        assert!(restored.state().exile.is_empty());
+        assert_drew_one(&restored, draw);
+    }
 }
 
 // CR 109.5 + CR 113.8: the controller of the trigger still pays and draws

@@ -25591,6 +25591,9 @@ pub enum PersistedRestoreError {
     /// cards for a cost that must be paid from the payer's graveyard.
     #[error("RESTORE_INCOMPATIBLE_GRAVEYARD_COST_CHOICE: This saved game was paused while paying a cost with cards from your graveyard, but the choice includes cards outside your graveyard. Load a save from before the card choice or start a new game.")]
     LegacyGraveyardCostChoiceNotRestorable,
+    /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
+    #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
+    LegacyOptionalPaymentChoiceNotRestorable,
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -25750,6 +25753,30 @@ impl GameState {
             turn_number: self.turn_number,
         }
     }
+
+    fn validate_restored_optional_payment_choice(&self) -> Result<(), PersistedRestoreError> {
+        let WaitingFor::ResolutionOptionalPaymentChoice {
+            player,
+            source_id,
+            costs,
+        } = &self.waiting_for
+        else {
+            return Ok(());
+        };
+        let live_options = self
+            .active_optional_effect_frame()
+            .filter(|frame| frame.ability.source_id == *source_id)
+            .and_then(|frame| {
+                crate::game::effects::resolution_optional_payment_options(self, &frame.ability)
+            });
+        if live_options.is_some_and(|(payer, options)| {
+            payer == *player && costs.iter().all(|offered| options.contains(offered))
+        }) {
+            Ok(())
+        } else {
+            Err(PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable)
+        }
+    }
 }
 
 impl PreparedPersistedGameState {
@@ -25794,6 +25821,7 @@ impl PreparedPersistedGameState {
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        state.validate_restored_optional_payment_choice()?;
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state
         // too; its layer pass above supplies the same live-definition view.
