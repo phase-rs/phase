@@ -1143,9 +1143,67 @@ for (const [width, height] of [[1366, 1024]] as const) {
   });
 }
 
-// 1024x768/6 seats is deliberately left out of this file's permanent guard:
-// it is currently RED in the main `railOverlapGuard` matrix above (worse
-// than main, not allowlisted - see the comment above CROWDED_LOG_MAX_AREA).
-// Add a "stays fixed" test like the one that used to live here once a real
-// fix lands, matching this file's own red-then-green pattern.
+// 1024x768/6 seats: the Middle Row containment fix (item 3 option 3,
+// 2026-12-14, middleRowFit in PlayerArea.tsx/CommandDock.tsx) removed this
+// pattern entirely (0px², card size unchanged) - the matrix above already
+// covers it with no allowlist entry needed. This guards against it coming
+// back: red on 2106b3d326 (875.46px², worse than main's 783.01px² because of
+// this PR's own crowdedSplit column floor), green on the fix.
+for (const [width, height] of [[1024, 768]] as const) {
+  test.describe(`crowded split log-open overlap ${width}x${height}`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+    test(`stays fixed: ${width}x${height} 6 seats, fresh load, log open`, async ({ page }) => {
+      await loadBoard(page, 6, "art_crop");
+      await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+      await openLog(page);
+      const layout = await settledGeometry(page);
+      expect(layout.cardOverlaps, "card-on-card overlap (the Middle Row containment fix should remove this pattern entirely)").toEqual([]);
+    });
+  });
+}
+
+// Structural companion to the overlap checks above: the Middle Row's own box
+// must never grow past its seat column. A card-overlap check can pass by
+// coincidence of this file's own pre-existing settle-timing flake (see the
+// comment above CROWDED_LOG_MAX_AREA); scrollWidth vs clientWidth is a
+// direct, non-flaky measurement of the same underlying containment bug. Red
+// on 2106b3d326 (no fit mechanism at all - the row grows to its content
+// instead of the content fitting the row), green on the fix.
+test.describe("middle row fit: scrollWidth never exceeds its own column", () => {
+  test.use({ viewport: { width: 1024, height: 768 } });
+  test("1024x768, 6 seats, log open: every Middle Row fits its own column", async ({ page }) => {
+    await loadBoard(page, 6, "art_crop");
+    await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+    await openLog(page);
+    await settledGeometry(page);
+    const overflowing = await page.evaluate(() =>
+      Array.from(document.querySelectorAll<HTMLElement>("[data-debug-label='Middle Row']"))
+        .map((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }))
+        .filter((m) => m.scrollWidth > m.clientWidth + 1)); // +1px rounding tolerance
+    expect(overflowing, "Middle Row(s) whose content is wider than their own column").toEqual([]);
+  });
+});
+
+// Nothing shrinks where the row already fits (item 3 option 3, 2026-12-14):
+// middleRowFit must stay exactly 1 at seat counts/sizes with plenty of
+// column room, both before and after the fix (it is a no-op there either
+// way - this guards against the mechanism itself becoming eager).
+test.describe("middle row fit: unchanged where the row already fits", () => {
+  for (const [width, height, seats] of [[1920, 1080, 6], [1366, 1024, 2], [1366, 1024, 4]] as const) {
+    test.describe(`${width}x${height} ${seats} seats`, () => {
+      test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+      test("middleRowFit stays 1", async ({ page }) => {
+        await loadBoard(page, seats, "art_crop");
+        await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+        await openLog(page);
+        await settledGeometry(page);
+        const fits = await page.evaluate(() =>
+          Array.from(document.querySelectorAll<HTMLElement>("[data-middle-row-fit]"))
+            .map((el) => Number(el.getAttribute("data-middle-row-fit"))));
+        expect(fits.length, "expected at least one Middle Row on the page").toBeGreaterThan(0);
+        for (const fit of fits) expect(fit, "middleRowFit should stay 1 where the row already fits").toBe(1);
+      });
+    });
+  }
+});
 
