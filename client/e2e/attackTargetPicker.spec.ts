@@ -440,12 +440,14 @@ for (const rail of ["docked", "dragged"] as const) {
       const railButton = Array.from(document.querySelectorAll("button"))
         .find((candidate) => candidate.textContent?.trim() === "Clear Attackers") ?? null;
       // The overlay is appended after the rail, so paint order alone would
-      // cover it; its layer has to be the higher one too. The rail's own
-      // stacking context is `absolute`, not `fixed` - climb to the nearest
-      // positioned ancestor (any non-static position), not specifically
-      // a fixed one, or this always lands past it with no z-index to compare.
+      // cover it; its layer has to be the higher one too. DraggableWidget's
+      // own node sits `relative` with no z-index directly inside the rail's
+      // `absolute z-[34]` dock - climb past any positioned ancestor whose
+      // z-index does not resolve to a number (no stacking context of its
+      // own to compare), not just past `static` ones, or this stops one
+      // level too early with "auto"/NaN and the comparison is always false.
       let rail = railButton?.parentElement ?? null;
-      while (rail && getComputedStyle(rail).position === "static") rail = rail.parentElement;
+      while (rail && Number.isNaN(Number(getComputedStyle(rail).zIndex))) rail = rail.parentElement;
       return {
         overPicker: top !== null && overlay !== null && overlay.contains(top),
         overRailButton: top !== null && railButton !== null && railButton.contains(top),
