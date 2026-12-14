@@ -7,7 +7,7 @@ use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse, WinKind};
 use engine::analysis::loop_states_equal_modulo_resources;
 use engine::analysis::resource::{
     history_covers_for_tests, CounterClass, FodderCoverRefusal, ObjectClass, ObjectGrowthVerdict,
-    PeriodSignature, RecurrenceCover, ResourceAxis,
+    RecurrenceCover, ResourceAxis,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -8949,11 +8949,11 @@ fn a_period_spending_its_counters_or_energy_is_offered_at_its_hand_count() {
         let WaitingFor::LoopShortcut { certificate, .. } = &offered.waiting_for else {
             unreachable!("assert_counted_offer returns offers")
         };
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            certificate
-                .per_cycle
-                .as_ref()
-                .expect("the offer carries its period");
+        let period = &certificate
+            .per_cycle
+            .as_ref()
+            .expect("the offer carries its period")
+            .period;
         let energy = &period.delta.energy;
         assert_eq!(energy.keys().copied().collect::<Vec<_>>(), vec![P0]);
         assert!(energy[&P0] < 0, "{energy:?}");

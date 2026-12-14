@@ -3294,8 +3294,10 @@ fn u2_the_recorded_take_performs_its_re_aim_whatever_the_published_victim_domain
         if stage_to_proposer {
             match &mut state.waiting_for {
                 WaitingFor::LoopShortcut { certificate, .. } => {
-                    let Some(engine::analysis::resource::PeriodSignature::EveryRepetition(pc)) =
-                        certificate.per_cycle.as_mut()
+                    let Some(engine::analysis::resource::PeriodSignature {
+                        period: pc,
+                        scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+                    }) = certificate.per_cycle.as_mut()
                     else {
                         panic!("the signature the reach-guards above just read");
                     };

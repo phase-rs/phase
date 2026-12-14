@@ -290,7 +290,11 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     // so ask its certificate whether the drain runs against the proposer. A count
                     // that drains the declarer toward a loss is never progress for them, whoever
                     // the drain crowns at its crossing.
-                    None if certificate.per_cycle.is_none()
+                    None if certificate
+                        .per_cycle
+                        .as_ref()
+                        .and_then(PeriodSignature::bounding)
+                        .is_none()
                         && certificate.drives_toward_a_loss(*proposer) =>
                     {
                         PolicyVerdict::reject(
@@ -324,7 +328,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
 /// (CR 601.2g, CR 605.3a, CR 605.3b), and mana left unspent empties as the step ends (CR 106.4,
 /// CR 500.5), so a count buys none of it; a period that uses the stack (CR 603.3), or whose plays
 /// were not read, keeps its mana. An added combat phase (CR 500.8) buys only what its combat
-/// moves on another axis. An offer with no signature is never read this way.
+/// moves on another axis. An offer with no bounding signature is never read this way.
 fn buys_only_mana_and_combats(
     certificate: &LoopCertificate,
     period: &ConfirmedPeriod,
@@ -334,15 +338,18 @@ fn buys_only_mana_and_combats(
         Some(PeriodPerformance::ManaAbilitiesOnly) => true,
         Some(PeriodPerformance::UsesTheStack) | None => false,
     };
-    certificate.per_cycle.as_ref().is_some_and(|signature| {
-        // Which axes one repetition moves, whichever repetitions the signature states.
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            signature;
-        period
-            .delta
-            .unbounded_axes_for(proposer)
-            .iter()
-            .all(|axis| match axis {
+    certificate
+        .per_cycle
+        .as_ref()
+        .and_then(PeriodSignature::bounding)
+        .is_some_and(|signature| {
+            // Which axes one repetition moves, whichever repetitions the signature states.
+            signature
+                .period
+                .delta
+                .unbounded_axes_for(proposer)
+                .iter()
+                .all(|axis| match axis {
                 ResourceAxis::Mana(_) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
@@ -363,7 +370,7 @@ fn buys_only_mana_and_combats(
                 // CR 107.14: energy stays after the step ends, unlike mana, so a count buys it.
                 | ResourceAxis::Energy(_) => false,
             })
-    })
+        })
 }
 
 /// The fewest whole cycles of this offer's certified period, at most `declared`, that drive
@@ -443,13 +450,14 @@ fn cycles_to_proposer_elimination(
     proposer: PlayerId,
     declared: u32,
 ) -> Option<i64> {
-    let period = match certificate.per_cycle.as_ref()? {
-        PeriodSignature::EveryRepetition(period) => period,
-        // A counted offer's suggestion stops short of its proposer's own departing repetition,
-        // and the suggestion is the only count this seat declares, so this estimate of one
-        // repetition times the count can only make it decline, never declare a fatal count.
-        PeriodSignature::OneRepetition(period) => period,
-    };
+    // A counted offer's suggestion stops short of its proposer's own departing repetition, and
+    // the suggestion is the only count this seat declares, so this estimate of one repetition
+    // times the count can only make it decline, never declare a fatal count.
+    let period = &certificate
+        .per_cycle
+        .as_ref()
+        .and_then(PeriodSignature::bounding)?
+        .period;
 
     // CR 704.3 + CR 704.5a: the first repetition inside which the proposer can reach 0 or less
     // life, off the engine's own authority. A scheduled pin may name the proposer at some
@@ -504,7 +512,9 @@ mod tests {
         PinnedDecision, Ranking, ReplayMode, ShortcutDecisionSchema, TargetPin, TargetSchedule,
     };
     use engine::analysis::loop_check::{LoopCertificate, WinKind};
-    use engine::analysis::resource::{BoardDelta, PeriodSignature, PeriodicDelta, ResourceVector};
+    use engine::analysis::resource::{
+        BoardDelta, PeriodSignature, PeriodicDelta, ResourceVector, SignatureScope,
+    };
     use engine::game::zones::create_object;
     use engine::types::ability::TargetRef;
     use engine::types::game_state::YieldTarget;
@@ -799,6 +809,22 @@ mod tests {
             "{drained:?}"
         );
         assert_eq!(kind_of(&drained), "loop_shortcut_declare_drains_proposer");
+
+        // CR 732.2a: a signature no producer bounded the count with reads as none.
+        let verdict_scoped = |scope| {
+            kind_of(&verdict_for(
+                &rescoped(&fallback(P1), scope),
+                &declare(IterationCount::Fixed(OFFERED)),
+            ))
+        };
+        assert_eq!(
+            verdict_scoped(SignatureScope::Unbounded),
+            "loop_shortcut_declare_drains_proposer"
+        );
+        assert_ne!(
+            verdict_scoped(SignatureScope::EveryRepetition),
+            "loop_shortcut_declare_drains_proposer"
+        );
     }
 
     /// A BOUNDED offer. `points` stays empty because the engine's `Fixed` candidate generator is
@@ -851,7 +877,10 @@ mod tests {
             proposer: P0,
             predicted_winner: None,
             certificate: LoopCertificate {
-                per_cycle: Some(PeriodSignature::EveryRepetition(period)),
+                per_cycle: Some(PeriodSignature {
+                    period,
+                    scope: SignatureScope::EveryRepetition,
+                }),
                 ..cert()
             },
             schema: ShortcutDecisionSchema {
@@ -1821,12 +1850,7 @@ mod tests {
                 certificate
                     .per_cycle
                     .as_ref()
-                    .map(|signature| match signature {
-                        PeriodSignature::EveryRepetition(period)
-                        | PeriodSignature::OneRepetition(period) => {
-                            period.delta.unbounded_axes_for(P0)
-                        }
-                    }),
+                    .map(|signature| signature.period.delta.unbounded_axes_for(P0)),
                 Some(axes),
                 "{mode:?} {p1:?}: the published signature"
             );
@@ -1887,14 +1911,36 @@ mod tests {
         panic!("no shortcut was offered");
     }
 
+    /// `state`'s offer with its certificate's signature edited by `edit`.
+    fn with_per_cycle(
+        state: &GameState,
+        edit: impl FnOnce(&mut Option<PeriodSignature>),
+    ) -> GameState {
+        let mut edited = state.clone();
+        let WaitingFor::LoopShortcut { certificate, .. } = &mut edited.waiting_for else {
+            unreachable!("the state stands at the offer")
+        };
+        edit(&mut certificate.per_cycle);
+        edited
+    }
+
+    /// `state`'s offer with its signature, or a default one, scoped `scope`.
+    fn rescoped(state: &GameState, scope: SignatureScope) -> GameState {
+        with_per_cycle(state, |per_cycle| {
+            per_cycle
+                .get_or_insert_with(|| PeriodSignature {
+                    period: PeriodicDelta::default(),
+                    scope,
+                })
+                .scope = scope;
+        })
+    }
+
     fn proposer_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
         certificate_of(state)
             .per_cycle
             .as_ref()
-            .map(|signature| match signature {
-                PeriodSignature::EveryRepetition(period)
-                | PeriodSignature::OneRepetition(period) => period.delta.unbounded_axes_for(P0),
-            })
+            .map(|signature| signature.period.delta.unbounded_axes_for(P0))
     }
 
     /// The offer's confirmed period and the declaration it publishes.
@@ -1993,6 +2039,18 @@ mod tests {
             "loop_shortcut_declare_eliminates_proposer",
             "{mode:?}"
         );
+        let unbounded = rescoped(&state, SignatureScope::Unbounded);
+        assert_ne!(
+            kind_of(&verdict_for(
+                &unbounded,
+                &offered_declare(
+                    &unbounded,
+                    IterationCount::Fixed(schema.deliverable_capacity)
+                )
+            )),
+            "loop_shortcut_declare_eliminates_proposer",
+            "{mode:?}: an unbounded signature bounds no count"
+        );
         for action in non_searching_choices(&state) {
             assert!(
                 matches!(
@@ -2041,9 +2099,21 @@ mod tests {
         );
         let count = schema_of(&state).iteration_count.clone();
         assert_eq!(
-            kind_of(&verdict_for(&state, &offered_declare(&state, count))),
+            kind_of(&verdict_for(
+                &state,
+                &offered_declare(&state, count.clone())
+            )),
             "loop_shortcut_declare_buys_only_mana_and_combats",
             "{mode:?}"
+        );
+        let unbounded = rescoped(&state, SignatureScope::Unbounded);
+        assert_ne!(
+            kind_of(&verdict_for(
+                &unbounded,
+                &offered_declare(&unbounded, count)
+            )),
+            "loop_shortcut_declare_buys_only_mana_and_combats",
+            "{mode:?}: an unbounded signature bounds no count"
         );
         for action in non_searching_choices(&state) {
             assert_eq!(action, Some(GameAction::DeclineShortcut), "{mode:?}");
@@ -2078,16 +2148,15 @@ mod tests {
             "loop_shortcut_declare_buys_only_mana_and_combats"
         );
 
-        let mut gained = state.clone();
-        let WaitingFor::LoopShortcut { certificate, .. } = &mut gained.waiting_for else {
-            unreachable!("activate_to_offer stands at the offer")
-        };
-        let (PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period)) =
-            certificate
-                .per_cycle
+        let gained = with_per_cycle(&state, |per_cycle| {
+            per_cycle
                 .as_mut()
-                .expect("the offer carries its period");
-        period.delta.energy.insert(P0, 1);
+                .expect("the offer carries its period")
+                .period
+                .delta
+                .energy
+                .insert(P0, 1);
+        });
         assert_ne!(
             kind_of(&verdict_for(&gained, &offered_declare(&gained, count))),
             "loop_shortcut_declare_buys_only_mana_and_combats"

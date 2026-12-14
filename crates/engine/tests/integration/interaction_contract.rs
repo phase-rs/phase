@@ -3848,22 +3848,21 @@ fn preview_offer_with_points(
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: engine::analysis::resource::BoardDelta::default(),
-            per_cycle: per_cycle.map(|delta| {
-                engine::analysis::resource::PeriodSignature::EveryRepetition(
-                    engine::analysis::resource::PeriodicDelta {
-                        delta,
-                        declarable_victims: Vec::new(),
-                        forced_aims: Vec::new(),
-                        victim_slot,
-                        seat_life_charge: Vec::new(),
-                        cleanup: None,
-                        instructed_mills: None,
-                        growth: Default::default(),
-                        seat_life_charge_growth: Vec::new(),
-                        seat_takes: Vec::new(),
-                        zero_lifetimes: Vec::new(),
-                    },
-                )
+            per_cycle: per_cycle.map(|delta| engine::analysis::resource::PeriodSignature {
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+                period: engine::analysis::resource::PeriodicDelta {
+                    delta,
+                    declarable_victims: Vec::new(),
+                    forced_aims: Vec::new(),
+                    victim_slot,
+                    seat_life_charge: Vec::new(),
+                    cleanup: None,
+                    instructed_mills: None,
+                    growth: Default::default(),
+                    seat_life_charge_growth: Vec::new(),
+                    seat_takes: Vec::new(),
+                    zero_lifetimes: Vec::new(),
+                },
             }),
         },
         schema: ShortcutDecisionSchema {
@@ -4554,6 +4553,71 @@ fn four_seat_state() -> GameState {
     GameState::new(FormatConfig::standard(), 4, 42)
 }
 
+/// CR 732.2a: a signature no producer bounded the count with still states every repetition, so
+/// the offer's preview and the responder's declared element both extrapolate it; one stating a
+/// single repetition extrapolates nothing.
+#[test]
+fn an_unbounded_signature_extrapolates_on_both_sides() {
+    use engine::analysis::resource::SignatureScope;
+    let rescoped = |mut state: GameState, scope: SignatureScope| {
+        let signature = match &mut state.waiting_for {
+            WaitingFor::LoopShortcut { certificate, .. } => certificate.per_cycle.as_mut(),
+            WaitingFor::RespondToShortcut { proposal, .. } => proposal.per_cycle.as_mut(),
+            other => panic!("no shortcut window: {other:?}"),
+        }
+        .expect("the window carries a signature");
+        signature.scope = scope;
+        signature.period.growth.tokens_created.insert(P0, 1);
+        state
+    };
+    let offered = |scope| {
+        shortcut_preview_of(&rescoped(
+            preview_offer(
+                IterationCount::Fixed(5),
+                Some(5),
+                Some(preview_period_delta()),
+            ),
+            scope,
+        ))
+    };
+    let every = offered(SignatureScope::EveryRepetition);
+    assert!(
+        every.iter().any(|element| !element.entries.is_empty()),
+        "{every:?}"
+    );
+    assert_eq!(offered(SignatureScope::Unbounded), every);
+    let one = offered(SignatureScope::OneRepetition);
+    assert!(
+        !one.is_empty() && one.iter().all(|element| element.entries.is_empty()),
+        "{one:?}"
+    );
+
+    let slot = preview_slot(ChoicePoint::AnnouncedTarget, 0);
+    let declared = |scope| {
+        respond_reply_of(&rescoped(
+            respond_window(
+                IterationCount::Fixed(6),
+                Some(respond_period(
+                    &[(R_DRAINED, -12)],
+                    vec![(slot.clone(), 12)],
+                )),
+                vec![piecewise_pin(
+                    slot.clone(),
+                    &[0, 2],
+                    &seat_subjects(&[R_DRAINED, R_FIRST]),
+                )],
+            ),
+            scope,
+        ))
+        .declared
+        .expect("the declaration is published")
+        .entries
+    };
+    let every = declared(SignatureScope::EveryRepetition);
+    assert!(!every.is_empty());
+    assert_eq!(declared(SignatureScope::Unbounded), every);
+}
+
 /// One CR 732.2b accept-or-shorten window on `state`, carrying the proposer's declaration.
 ///
 /// The group key is fixed rather than derived: nothing in the respond-side projection reads it,
@@ -4587,7 +4651,10 @@ fn respond_window_on(
                     DecisionKind::LoopChoice,
                 ),
             }),
-            per_cycle: per_cycle.map(engine::analysis::resource::PeriodSignature::EveryRepetition),
+            per_cycle: per_cycle.map(|period| engine::analysis::resource::PeriodSignature {
+                period,
+                scope: engine::analysis::resource::SignatureScope::EveryRepetition,
+            }),
             shortened_by: None,
             published_declaration: None,
             leading_aims: Vec::new(),

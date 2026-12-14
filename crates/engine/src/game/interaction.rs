@@ -3739,9 +3739,7 @@ fn shortcut_preview_basis<'a>(
     projection: &'a LoopShortcutProjection,
 ) -> Option<ShortcutPreviewBasis<'a>> {
     let signature = projection.per_cycle.as_ref()?;
-    let (crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)
-    | crate::analysis::resource::PeriodSignature::OneRepetition(periodic)) = signature;
-    if shortcut_preview_entries(periodic, 1, None).is_empty() {
+    if shortcut_preview_entries(&signature.period, 1, None).is_empty() {
         return None;
     }
     let (group, ids, seats, charge, lead) =
@@ -3789,8 +3787,8 @@ fn shortcut_preview_element(
     allocation: Vec<AmountAssignment>,
 ) -> InteractionShortcutPreview {
     let entries = basis
-        .map(|basis| match basis.signature {
-            crate::analysis::resource::PeriodSignature::EveryRepetition(periodic) => {
+        .map(|basis| match basis.signature.every_repetition() {
+            Some(periodic) => {
                 let split = basis.charge.as_ref().zip(basis.seats.as_deref()).and_then(
                     |(charge, seats)| {
                         VictimSplit::new(charge, &basis.ids, seats, &allocation, basis.lead)
@@ -3799,7 +3797,7 @@ fn shortcut_preview_element(
                 shortcut_preview_entries(periodic, count, split.as_ref())
             }
             // The count's consequence is the take's replay, which nothing here performs.
-            crate::analysis::resource::PeriodSignature::OneRepetition(_) => Vec::new(),
+            None => Vec::new(),
         })
         .unwrap_or_default();
     InteractionShortcutPreview {
@@ -4465,11 +4463,7 @@ fn loop_shortcut_projection(
     else {
         return Err(InteractionReasonCode::UnsupportedResponse);
     };
-    if schema.headroom == crate::analysis::decision_template::RepresentableHeadroom::Unmeasured
-        && certificate.per_cycle.is_none()
-        && period.is_empty()
-        && schema.iteration_count != crate::analysis::decision_template::IterationCount::WithoutEnd
-    {
+    if crate::analysis::loop_check::offer_proves_no_count(schema, certificate, period) {
         return Err(InteractionReasonCode::InvalidAuthorityState);
     }
     if schema.points.len() > MAX_INTERACTION_LIST_LEN {
@@ -4543,13 +4537,8 @@ fn loop_shortcut_projection(
         }
     };
     // CR 732.2a: carry the measured per-period signature forward so the picker's numbers can
-    // state their consequence instead of standing alone. It is published by
-    // `bounded_offer_tail`, for a recorded loss period, and by
-    // `counted_offer`, whose signature states one repetition and so no count's magnitude; every
-    // other mint carries `None`, as does every save written before the field existed. The other
-    // authority the magnitudes need — a FINITE count — is `count` above, and the two coincide by
-    // construction rather than by luck: each producer mints a `Fixed` VARIANT, which is what
-    // selects the finite arm.
+    // state their consequence instead of standing alone. The other authority the magnitudes
+    // need — a FINITE count — is `count` above.
     let per_cycle = certificate.per_cycle.clone();
     let mut candidates = Vec::new();
     let mut points = Vec::with_capacity(schema.points.len());

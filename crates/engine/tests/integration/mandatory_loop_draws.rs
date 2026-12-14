@@ -14,7 +14,9 @@ use engine::analysis::repetition_delta::{
     arm_group_refusal, condition_one_equal_for_tests, grouped_rebase_for_tests, slice_between,
     take_forced_group_refusal, RepetitionSlice,
 };
-use engine::analysis::resource::{ObjectGrowthVerdict, PeriodSignature, ResourceAxis};
+use engine::analysis::resource::{
+    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+};
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
@@ -1061,6 +1063,19 @@ fn worldgorger_with_an_optional_action_is_not_a_draw() {
             return;
         };
         assert_out_offer(&run, &format!("{drive:?}"));
+        // CR 732.2a: one repetition returns every permanent it moves, so it states no change.
+        let signature = offered_signature(run.state()).expect("the draw states its signature");
+        assert_eq!(signature.scope, SignatureScope::Unbounded, "{drive:?}");
+        assert!(signature.period.delta.is_zero(), "{drive:?}: {signature:?}");
+        assert!(
+            signature.period.growth.is_zero(),
+            "{drive:?}: {signature:?}"
+        );
+        let (_, preview, _) = crate::loop_period_remade_token_source::p0_shortcut(run.state());
+        assert!(
+            preview.is_empty(),
+            "{drive:?}: a draw without end states no count"
+        );
     }
     for drive in EVERY_DRIVE {
         let Some(run) = run(board, LoopDetectionMode::Off, drive, 40) else {
@@ -4294,6 +4309,8 @@ fn a_random_outcome_is_offered(board: Board, take: CountedTake, tokens: usize) {
         state.rng.outcome_draws() > 0,
         "reach: the trigger drew an outcome"
     );
+    // CR 705.1 + CR 706.1: the replay saw one outcome of many, so no fixed repetition states it.
+    assert_eq!(offered_signature(state), None);
     assert!(offered.entries >= 1, "reach: the Dragon entered");
     assert!(
         offered.token_entries >= tokens,
@@ -5597,6 +5614,17 @@ const ALTAR_MILL: Board = Board {
 };
 
 /// The life one repetition of the offer at `state` moves, by seat.
+/// The standing offer's per-repetition signature.
+fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        panic!(
+            "expected a loop-shortcut offer, got {:?}",
+            state.waiting_for
+        );
+    };
+    certificate.per_cycle.as_ref()
+}
+
 fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
         panic!(
@@ -5604,15 +5632,14 @@ fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
             state.waiting_for
         );
     };
-    match certificate
+    certificate
         .per_cycle
         .as_ref()
         .expect("the offer states its period")
-    {
-        PeriodSignature::EveryRepetition(period) | PeriodSignature::OneRepetition(period) => {
-            period.delta.life.clone()
-        }
-    }
+        .period
+        .delta
+        .life
+        .clone()
 }
 
 /// Asserts `board`'s loop replays a period, runs past P1 library 58, where the board without its

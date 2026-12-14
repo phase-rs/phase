@@ -829,6 +829,9 @@ pub(crate) struct Confirmation {
     /// unbounded road's offer states no more than this; a bounded offer already did, and a counted
     /// one performed only what fit.
     pub(crate) representable: Option<u32>,
+    /// CR 732.2a: the unbounded road's per-repetition signature; `None` on every other road and
+    /// for a multiplying period.
+    pub(crate) signature: Option<crate::analysis::resource::PeriodSignature>,
 }
 
 impl Confirmation {
@@ -4839,6 +4842,19 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
             }
         }
     }
+    // CR 707.2 + CR 732.2a: a multiplying period's repetitions each move more than the last, so
+    // no fixed per-repetition delta states it.
+    let signature = (bounded.is_none() && multiplying.is_none()).then(|| {
+        crate::analysis::resource::PeriodSignature {
+            period: period_signature(
+                frame,
+                [&s_n, &s_n1],
+                both_cycles.then_some([prior, current]),
+                holder,
+            ),
+            scope: crate::analysis::resource::SignatureScope::Unbounded,
+        }
+    });
     Ok(Confirmation {
         period: ConfirmedPeriod {
             items,
@@ -4861,7 +4877,28 @@ fn confirm_replay(frame: &GameState, span: NamedSpan) -> Result<Confirmation, Of
         bounded,
         multiplying,
         representable,
+        signature,
     })
+}
+
+/// CR 732.2a: one repetition's published signature terms — `first` the offer's first repetition's
+/// frames and `second`, when it came round, the next one's, whose difference is the growth.
+fn period_signature(
+    state: &GameState,
+    first: [&GameState; 2],
+    second: Option<[&GameState; 2]>,
+    holder: PlayerId,
+) -> crate::analysis::resource::PeriodicDelta {
+    crate::analysis::resource::PeriodicDelta {
+        delta: ResourceVector::published_period(first[0], first[1], holder),
+        growth: second
+            .map(|second| crate::analysis::resource::repetition_growth(&first, &second, holder).0)
+            .unwrap_or_default(),
+        instructed_mills: crate::analysis::resource::period_instructed_mills(
+            state, first[0], first[1],
+        ),
+        ..Default::default()
+    }
 }
 
 /// CR 732.2a + CR 118.3: a period the counting replay counted, offered as `parts` states, with
@@ -4901,6 +4938,7 @@ fn counted_confirmation(
         bounded: Some(parts),
         multiplying: None,
         representable: None,
+        signature: None,
     }
 }
 
@@ -5175,6 +5213,9 @@ pub(crate) struct MandatoryReading {
     pub(crate) certificate: Option<OutcomeCertificate>,
     /// The count the span's offer names, read only for a period offered.
     pub(crate) offered: OfferedCount,
+    /// CR 732.2a: one repetition's signature; `None` when the replay drew a random outcome, even
+    /// one a certificate covers (CR 705.1, CR 706.1).
+    pub(crate) signature: Option<crate::analysis::resource::PeriodSignature>,
 }
 
 /// The outcomes a mandatory reading kept that open a named choice, and whether the replay showed
@@ -5303,6 +5344,16 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
     } else {
         (Vec::new(), false)
     };
+    // CR 705.1 + CR 706.1: a certified outcome still showed one result of many.
+    let signature = (!outcomes.kept()).then(|| crate::analysis::resource::PeriodSignature {
+        period: period_signature(
+            frame,
+            [frame, &s1],
+            (second == CycleEnd::CameRound).then_some([&s1, &s2]),
+            holder,
+        ),
+        scope: crate::analysis::resource::SignatureScope::Unbounded,
+    });
     Some(MandatoryReading {
         profile,
         residual,
@@ -5314,6 +5365,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
             choices,
             unforceable,
         },
+        signature,
     })
 }
 

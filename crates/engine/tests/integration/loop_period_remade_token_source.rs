@@ -13,7 +13,8 @@ use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
 use engine::analysis::repetition_delta::{certify, first_breakpoint, foreign_breakpoint_for_tests};
 use engine::analysis::resource::{
     history_covers_for_tests, loop_states_equal_modulo_resources, CounterClass, FodderCoverRefusal,
-    ObjectClass, ObjectGrowthVerdict, RecurrenceCover, ResourceAxis,
+    ObjectClass, ObjectGrowthVerdict, RecurrenceCover, ResourceAxis, ResourceVector,
+    SignatureScope,
 };
 use engine::database::card_db::CardDatabase;
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
@@ -30,6 +31,11 @@ use engine::types::game_state::{
     ActionResult, CastPaymentMode, GameState, LoopDetectionMode, ManaChoice, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionResponseSpec, InteractionShortcutCountSpec,
+    InteractionShortcutOutcome, InteractionShortcutOutcomeKind, InteractionShortcutPreview,
+    InteractionShortcutPreviewEntry, InteractionShortcutPreviewFamily,
+};
 use engine::types::log::{LogCategory, LogImportance, LogSegment};
 use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
@@ -230,6 +236,40 @@ fn offer(state: &GameState) -> (&LoopCertificate, &ShortcutDecisionSchema) {
         panic!("no offer at {:?}", state.waiting_for);
     };
     (certificate, schema)
+}
+
+/// The shortcut P0's view of the standing offer publishes: its count, preview and outcome.
+pub(crate) fn p0_shortcut(
+    state: &GameState,
+) -> (
+    InteractionShortcutCountSpec,
+    Vec<InteractionShortcutPreview>,
+    Option<InteractionShortcutOutcome>,
+) {
+    let mut state = state.clone();
+    engine::game::interaction::bind_interaction_authority(
+        &mut state,
+        engine::types::interaction::InteractionSessionId("p0".into()),
+    )
+    .expect("binds authority");
+    let filtered = engine::game::visibility::filter_state_for_viewer(&state, P0);
+    engine::game::interaction::derive_viewer_interaction(&state, &filtered, P0)
+        .opportunities
+        .into_iter()
+        .find_map(|opportunity| match opportunity.response {
+            InteractionOpportunityResponse::Schema {
+                spec:
+                    InteractionResponseSpec::Shortcut {
+                        count,
+                        preview,
+                        outcome,
+                        ..
+                    },
+                ..
+            } => Some((count, preview, outcome)),
+            _ => None,
+        })
+        .expect("P0 is offered a shortcut")
 }
 
 /// Declares the standing offer at `count`, and every seat asked accepts it.
@@ -654,12 +694,60 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
     let mode = LoopDetectionMode::Interactive;
     let mut live = in_mode(&board, mode);
     treasure_cycle(&mut live, &answers);
-    let (certificate, _) = offer(&live);
+    let (certificate, schema) = offer(&live);
     assert_eq!(
         certificate.unbounded,
         [ResourceAxis::Mana(ManaType::Red)],
         "{mode:?}"
     );
+    // CR 111.10a + CR 732.2a: one repetition adds one red mana and nothing else, every time.
+    let signature = certificate
+        .per_cycle
+        .as_ref()
+        .expect("the unbounded road publishes its signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert_eq!(
+        signature.period.delta,
+        ResourceVector {
+            mana: [0, 0, 0, 1, 0, 0],
+            ..Default::default()
+        }
+    );
+    assert!(signature.period.growth.is_zero(), "{signature:?}");
+    assert_eq!(
+        (schema.iteration_count.clone(), schema.deliverable_capacity),
+        (IterationCount::Fixed(1_000), 1_000)
+    );
+    let (count, preview, outcome) = p0_shortcut(&live);
+    assert_eq!(
+        count,
+        InteractionShortcutCountSpec::Fixed {
+            min: 1,
+            max: 1_000,
+            suggested: 1_000
+        }
+    );
+    assert_eq!(
+        outcome,
+        Some(InteractionShortcutOutcome {
+            count: None,
+            kind: InteractionShortcutOutcomeKind::Advantage,
+        })
+    );
+    assert_eq!(preview.first().map(|element| element.count), Some(1));
+    assert_eq!(preview.last().map(|element| element.count), Some(1_000));
+    for element in &preview {
+        assert_eq!(
+            element.entries,
+            [InteractionShortcutPreviewEntry {
+                family: InteractionShortcutPreviewFamily::Mana,
+                player: None,
+                amount: element.count as i32,
+            }],
+            "count {}",
+            element.count
+        );
+    }
     // CR 603.3: the Treasure the next repetition sacrifices is made by a resolving trigger.
     let WaitingFor::LoopShortcut { period, .. } = &live.waiting_for else {
         unreachable!("offer")
@@ -670,6 +758,13 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
         "{mode:?}"
     );
     take(&mut live, TAKEN);
+    assert!(
+        live.unbounded_resources
+            .get(&P0)
+            .is_some_and(|axes| axes.contains(&ResourceAxis::Mana(ManaType::Red))),
+        "an unbounded take marks its axis: {:?}",
+        live.unbounded_resources
+    );
     assert_eq!(
         reading(&live, smaug),
         reading(&reference, smaug),
@@ -974,7 +1069,7 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
     let mut live = in_mode(&board, mode);
     assert!(tokens(&live, "Treasure").len() > 1, "{mode:?}");
     cycle(&mut live);
-    let (_, schema) = offer(&live);
+    let (certificate, schema) = offer(&live);
     assert_eq!(
         (schema.repetition_bound, schema.deliverable_capacity),
         (
@@ -983,6 +1078,37 @@ fn bats_capture_offered_and_taken(pick: fn(&[ObjectId]) -> Option<&ObjectId>) {
         ),
         "{mode:?}"
     );
+    // CR 704.5a + CR 732.2a: the threshold authority's period, n repetitions of it n times over.
+    assert_eq!(
+        certificate
+            .per_cycle
+            .as_ref()
+            .map(|signature| signature.scope),
+        Some(SignatureScope::EveryRepetition)
+    );
+    let (_, preview, _) = p0_shortcut(&live);
+    assert!(!preview.is_empty());
+    for element in &preview {
+        let n = element.count as i32;
+        let life = |seat| InteractionShortcutPreviewEntry {
+            family: InteractionShortcutPreviewFamily::Life,
+            player: Some(seat),
+            amount: -2 * n,
+        };
+        assert_eq!(
+            element.entries,
+            [
+                InteractionShortcutPreviewEntry {
+                    family: InteractionShortcutPreviewFamily::Mana,
+                    player: None,
+                    amount: n,
+                },
+                life(2),
+                life(3),
+            ],
+            "count {n}"
+        );
+    }
 
     for (count, reference) in &references {
         let mut taken = live.clone();

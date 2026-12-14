@@ -12,7 +12,9 @@ use engine::analysis::repetition_delta::{
     certified_leaf_for_tests, insert_tally_for_tests, layout_for_tests, predicted_run_for_tests,
     repetition_state_diff, GrowthLeaf, InsertTally, ObjectLaw, Placement,
 };
-use engine::analysis::resource::{ObjectGrowthVerdict, ResourceAxis};
+use engine::analysis::resource::{
+    ObjectGrowthVerdict, PeriodSignature, ResourceAxis, SignatureScope,
+};
 use engine::game::engine::{apply, certify_object_growth_frames_for_tests};
 use engine::game::perf_counters::{
     arm_repetition_capture, period_batch_counters, reset_take_cost, take_cost_records,
@@ -31,7 +33,7 @@ use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-use crate::loop_period_remade_token_source::{repetitions, take_recorded};
+use crate::loop_period_remade_token_source::{p0_shortcut, repetitions, take_recorded};
 use crate::loop_period_trigger_driven_offer::recorded_declaration;
 use crate::support::shared_card_db;
 
@@ -263,6 +265,32 @@ fn offered_axes(state: &GameState) -> Option<Vec<ResourceAxis>> {
     }
 }
 
+/// The standing offer's per-repetition signature.
+fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
+    match &state.waiting_for {
+        WaitingFor::LoopShortcut { certificate, .. } => certificate.per_cycle.as_ref(),
+        other => panic!("no offer: {other:?}"),
+    }
+}
+
+/// CR 707.2 + CR 732.2a: a period whose copies multiply states no fixed repetition, so it
+/// publishes no signature and no preview.
+fn assert_multiplying_states_nothing(state: &GameState) {
+    assert_eq!(offered_signature(state), None);
+    assert!(p0_shortcut(state).1.is_empty());
+}
+
+/// CR 111.1 + CR 732.2a: one Insect token a repetition, every repetition.
+fn assert_one_token_every_repetition(state: &GameState) {
+    let signature = offered_signature(state).expect("the unbounded road publishes its signature");
+    assert_eq!(signature.scope, SignatureScope::Unbounded);
+    assert_eq!(
+        signature.period.delta.tokens_created,
+        std::collections::BTreeMap::from([(P0, 1)])
+    );
+    assert!(signature.period.growth.is_zero(), "{signature:?}");
+}
+
 /// Every refusal the confirmer gives the spans the trace names at `state`.
 fn refusals(state: &GameState) -> Vec<OfferRefusal> {
     confirm_for_tests(state)
@@ -317,6 +345,7 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_multiplying_states_nothing(g.state());
 
     // CR 603.3b: with five Forests, lands are six only while Chancery is on the battlefield, so
     // the recorded order decides whether the Scute triggers copy.
@@ -328,10 +357,12 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         refusals(scute_first.state())
     );
     assert_eq!(named(scute_first.state(), SCUTE), 2);
+    assert_multiplying_states_nothing(scute_first.state());
 
     let mut chancery_first = board(1, 5, &[], LoopDetectionMode::Interactive);
     assert_eq!(chancery_first.repetition(Order::Printed), Stop::Offer);
     assert_eq!(named(chancery_first.state(), SCUTE), 1);
+    assert_one_token_every_repetition(chancery_first.state());
 
     let mut g4 = board(1, 4, &[], LoopDetectionMode::Interactive);
     assert_eq!(g4.repetition(Order::Printed), Stop::Offer);
@@ -340,6 +371,7 @@ fn a_self_multiplying_landfall_loop_is_offered_after_its_first_repetition() {
         offered_axes(g4.state()),
         Some(vec![ResourceAxis::TokensCreated])
     );
+    assert_one_token_every_repetition(g4.state());
 }
 
 /// T1 + O3: the take of three performs every repetition through the fallback replay; each

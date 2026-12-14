@@ -402,10 +402,9 @@ pub struct ResourceVector {
     ///
     /// A THIRD writer measures a DIFFERENT subject: the object-growth producer in `game::engine`
     /// adds `minted_battlefield_ids(..).len()` — the same mint set WITHOUT `period`'s `is_token`
-    /// filter — so there the axis counts minted BATTLEFIELD OBJECTS, not tokens. The two never
-    /// meet on one signature today (that producer's certificate carries `per_cycle: None`), so
-    /// the divergence is latent; it is named because unifying the writers without reconciling
-    /// the filter would silently change what the axis means at one of them.
+    /// filter — so there the axis counts minted BATTLEFIELD OBJECTS, not tokens. It is named
+    /// because unifying the writers without reconciling the filter would silently change what the
+    /// axis means at one of them.
     #[serde(with = "map_key_pairs")]
     pub tokens_created: BTreeMap<PlayerId, i64>,
 
@@ -704,44 +703,29 @@ pub struct InstructedMill {
 }
 
 /// CR 732.2a: an offer's published per-period signature, by which repetitions it states. A
-/// reader that multiplies it by a count names the arm it multiplies.
+/// reader that multiplies it by a count names the scope it multiplies.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(from = "SignatureWire", into = "SignatureWire")]
-pub enum PeriodSignature {
+pub struct PeriodSignature {
+    #[serde(flatten)]
+    pub period: PeriodicDelta,
+    /// Absent on the wire for `EveryRepetition`, so a signature saved before the scope existed
+    /// reads as every repetition's.
+    #[serde(default, skip_serializing_if = "SignatureScope::is_every_repetition")]
+    pub scope: SignatureScope,
+}
+
+/// Which repetitions a [`PeriodSignature`] states, and whether a producer bounded the count with it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SignatureScope {
     /// The threshold authority's period: every repetition moves what it states, so a count's
     /// consequence is it times the count.
-    EveryRepetition(PeriodicDelta),
-    /// The counting replay's period: what one performed repetition moved; a later one may move a
-    /// different amount, so no multiple of it is a count's consequence.
-    OneRepetition(PeriodicDelta),
-}
-
-impl PeriodSignature {
-    /// The signature a count's consequence is read from; a one-repetition signature has none.
-    pub fn every_repetition(&self) -> Option<&PeriodicDelta> {
-        match self {
-            PeriodSignature::EveryRepetition(period) => Some(period),
-            PeriodSignature::OneRepetition(_) => None,
-        }
-    }
-}
-
-/// The wire shape of a [`PeriodSignature`]: the period's own fields, and `scope` only when it
-/// states one repetition, so a signature saved before the scope existed reads as every
-/// repetition's.
-#[derive(Serialize, Deserialize)]
-struct SignatureWire {
-    #[serde(flatten)]
-    period: PeriodicDelta,
-    #[serde(default, skip_serializing_if = "SignatureScope::is_every_repetition")]
-    scope: SignatureScope,
-}
-
-#[derive(Default, PartialEq, Serialize, Deserialize)]
-enum SignatureScope {
     #[default]
     EveryRepetition,
+    /// The counting replay's period: what one performed repetition moved; a later one may move a
+    /// different amount, so no multiple of it is a count's consequence.
     OneRepetition,
+    /// Every repetition moves what it states, but no producer bounded the count with it.
+    Unbounded,
 }
 
 impl SignatureScope {
@@ -750,22 +734,21 @@ impl SignatureScope {
     }
 }
 
-impl From<SignatureWire> for PeriodSignature {
-    fn from(wire: SignatureWire) -> Self {
-        match wire.scope {
-            SignatureScope::EveryRepetition => PeriodSignature::EveryRepetition(wire.period),
-            SignatureScope::OneRepetition => PeriodSignature::OneRepetition(wire.period),
+impl PeriodSignature {
+    /// The signature a count's consequence is read from; a one-repetition signature has none.
+    pub fn every_repetition(&self) -> Option<&PeriodicDelta> {
+        match self.scope {
+            SignatureScope::EveryRepetition | SignatureScope::Unbounded => Some(&self.period),
+            SignatureScope::OneRepetition => None,
         }
     }
-}
 
-impl From<PeriodSignature> for SignatureWire {
-    fn from(signature: PeriodSignature) -> Self {
-        let (period, scope) = match signature {
-            PeriodSignature::EveryRepetition(period) => (period, SignatureScope::EveryRepetition),
-            PeriodSignature::OneRepetition(period) => (period, SignatureScope::OneRepetition),
-        };
-        SignatureWire { period, scope }
+    /// The signature when a producer bounded the count with it; an unbounded one reads as absent.
+    pub fn bounding(&self) -> Option<&Self> {
+        match self.scope {
+            SignatureScope::EveryRepetition | SignatureScope::OneRepetition => Some(self),
+            SignatureScope::Unbounded => None,
+        }
     }
 }
 
@@ -23239,7 +23222,10 @@ mod tests {
             win_kind_at: None,
             mandatory: false,
             residual_board_delta: BoardDelta::default(),
-            per_cycle: Some(PeriodSignature::EveryRepetition(populated.clone())),
+            per_cycle: Some(PeriodSignature {
+                period: populated.clone(),
+                scope: SignatureScope::EveryRepetition,
+            }),
         };
         let offer = WaitingFor::LoopShortcut {
             proposer: PlayerId(0),
@@ -23278,10 +23264,13 @@ mod tests {
              {shipped_json}"
         );
 
-        // CR 732.2a: a signature's scope rides beside the period's own fields, named only for
-        // one repetition, so a signature saved before the scope reads as every repetition's.
+        // CR 732.2a: a signature's scope rides beside the period's own fields, named for every
+        // scope but every repetition's, so a signature saved before the scope reads as that.
         let period_json = serde_json::to_value(&populated).expect("serializes");
-        let every = PeriodSignature::EveryRepetition(populated.clone());
+        let every = PeriodSignature {
+            period: populated.clone(),
+            scope: SignatureScope::EveryRepetition,
+        };
         assert_eq!(
             serde_json::to_value(&every).expect("serializes"),
             period_json
@@ -23290,14 +23279,22 @@ mod tests {
             serde_json::from_value::<PeriodSignature>(period_json.clone()).expect("decodes"),
             every
         );
-        let one = PeriodSignature::OneRepetition(populated);
-        let one_json = serde_json::to_value(&one).expect("serializes");
-        assert_eq!(one_json["scope"], "OneRepetition");
-        assert_eq!(one_json["delta"], period_json["delta"]);
-        assert_eq!(
-            serde_json::from_value::<PeriodSignature>(one_json).expect("decodes"),
-            one
-        );
+        for (scope, name) in [
+            (SignatureScope::OneRepetition, "OneRepetition"),
+            (SignatureScope::Unbounded, "Unbounded"),
+        ] {
+            let signature = PeriodSignature {
+                period: populated.clone(),
+                scope,
+            };
+            let json = serde_json::to_value(&signature).expect("serializes");
+            assert_eq!(json["scope"], name);
+            assert_eq!(json["delta"], period_json["delta"]);
+            assert_eq!(
+                serde_json::from_value::<PeriodSignature>(json).expect("decodes"),
+                signature
+            );
+        }
     }
 
     /// CR 616.1 — an EMPTY derivation must not discharge the replacement obligation.
@@ -23423,19 +23420,22 @@ mod tests {
             // A populated crossing rides the wire beside the populated signature.
             win_kind_at: Some(1),
             template: None,
-            per_cycle: Some(PeriodSignature::EveryRepetition(PeriodicDelta {
-                delta,
-                victim_slot: vec![],
-                declarable_victims: vec![],
-                forced_aims: Vec::new(),
-                seat_life_charge: vec![],
-                cleanup: None,
-                instructed_mills: None,
-                growth: Default::default(),
-                seat_life_charge_growth: Vec::new(),
-                seat_takes: Vec::new(),
-                zero_lifetimes: Vec::new(),
-            })),
+            per_cycle: Some(PeriodSignature {
+                scope: SignatureScope::EveryRepetition,
+                period: PeriodicDelta {
+                    delta,
+                    victim_slot: vec![],
+                    declarable_victims: vec![],
+                    forced_aims: Vec::new(),
+                    seat_life_charge: vec![],
+                    cleanup: None,
+                    instructed_mills: None,
+                    growth: Default::default(),
+                    seat_life_charge_growth: Vec::new(),
+                    seat_takes: Vec::new(),
+                    zero_lifetimes: Vec::new(),
+                },
+            }),
             shortened_by: None,
             published_declaration: None,
             leading_aims: Vec::new(),
