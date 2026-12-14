@@ -480,8 +480,8 @@ function fullBoard(seats: number): Scene {
 /** What lies under the whole touch target (drawn box and added area): with the tab out of the
  * way, the controls other than cards; and for each card the target overlaps, a point of the card
  * that still takes a touch with the tab there (null if it has none), the one furthest from the
- * tab. Left out: a card that takes no touch even without the tab (the open stack's panel is over
- * it), and a thumbnail under the 44px touch floor on a side (the far seats' land rows). */
+ * tab, and whether the card is at least the 44px touch floor on each side. A card that takes no
+ * touch even without the tab (the open stack's panel or the game log is over it) is left out. */
 async function beneath(page: Page) {
   return page.getByLabel(RESTORE).evaluate((tab) => {
     const rect = tab.getBoundingClientRect(), area = getComputedStyle(tab, "::before"), own = getComputedStyle(tab);
@@ -512,9 +512,9 @@ async function beneath(page: Page) {
     const overlapped = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
       const box = card.getBoundingClientRect();
       if (box.left >= right || box.right <= rect.left || box.top >= rect.bottom || box.bottom <= rect.top) return [];
-      if (!reachable.has(card) || Math.min(box.width, box.height) < 44) return [];
+      if (!reachable.has(card)) return [];
       const point = hits(card).sort((p, q) => away(q) - away(p))[0] ?? null;
-      return [{ id: card.getAttribute("data-permanent-card"), point }];
+      return [{ id: card.getAttribute("data-permanent-card"), point, fingerSized: Math.min(box.width, box.height) >= 44 }];
     });
     return { controls: [...controls], overlapped };
   });
@@ -524,7 +524,7 @@ for (const seats of [2, 4]) {
   for (const { width, height, side, bottom } of [
     { width: 932, height: 430, side: 59, bottom: 21 }, { width: 812, height: 375, side: 44, bottom: 21 }, { width: 640, height: 300, side: 0, bottom: 0 },
   ]) {
-    for (const stack of ["right collapsed", "left collapsed", "left open"] as const) {
+    for (const stack of ["right collapsed", "left collapsed", "left open", "left collapsed, log open"] as const) {
       test.describe(`coarse ${width}x${height} insets ${side}/${bottom} ${seats} seats, full board, stack ${stack}`, () => {
         test.use({ viewport: { width, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
@@ -538,18 +538,25 @@ for (const seats of [2, 4]) {
           if (stack !== "right collapsed") await page.getByRole("button", { name: "Dock stack on the left", exact: true }).tap();
           await page.waitForTimeout(700);
           if (stack !== "left open") await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
+          if (stack === "left collapsed, log open") {
+            await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+            await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+            await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+          }
           await page.waitForTimeout(1500);
           let tab = await probe(page, RESTORE);
           expect(tab.exactReach, "the restore tab keeps 44px").toBeCloseTo(44, 1);
-          expect(tab.drawn.left, "it stays at the left edge, inside the safe area").toBeCloseTo(side, 0);
-          if (stack === "left collapsed") {
+          const leftTab = stack.startsWith("left collapsed");
+          expect(tab.drawn.left, "it is on the left, inside the safe area").toBeCloseTo(leftTab ? side + 48 : side, 0);
+          if (leftTab) {
             const stackTab = (await page.getByTestId("stack-collapsed-tab").boundingBox())!;
-            expect(tab.drawn.bottom, "it stands above the stack's tab").toBeLessThanOrEqual(stackTab.y);
+            expect(tab.reach.left, "it stands past the stack's tab, so neither covers the other").toBeGreaterThanOrEqual(stackTab.x + stackTab.width);
           }
           const under = await beneath(page);
           expect(under.controls, "no control lies under it").toEqual([]);
           for (const card of under.overlapped) {
             expect(card.point, `card ${card.id} keeps somewhere to take a touch`).not.toBeNull();
+            if (!card.fingerSized) continue;
             await page.touchscreen.tap(card.point!.x, card.point!.y);
             await expect(page.locator("[data-card-preview]").first(), `a touch on card ${card.id} opens its preview`).toBeVisible();
             await expect(page.getByLabel(RESTORE), `and leaves the dialog out of the way`).toHaveCount(1);
@@ -558,7 +565,7 @@ for (const seats of [2, 4]) {
             await expect(page.locator("[data-card-preview]"), `card ${card.id}'s preview closes`).toHaveCount(0);
             await page.waitForTimeout(300);
           }
-          if (stack === "left collapsed") {
+          if (leftTab) {
             await page.getByTestId("stack-collapsed-tab").tap();
             await expect(page.getByRole("button", { name: "Collapse stack panel", exact: true }), "the stack's tab opens the stack").toBeVisible();
             await expect(page.getByLabel(RESTORE), "and leaves the dialog out of the way").toHaveCount(1);
