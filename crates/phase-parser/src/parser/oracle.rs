@@ -6945,9 +6945,11 @@ fn parse_normalized_oracle_ir(
     //   activated ability (triggers are kept apart in `face.triggers`), under a
     //   `GiftDelivery` root (`synthesize_gift`, an engine behaviour rather than
     //   a rule). A card with a permanent card type gets a separate entry trigger
-    //   instead (CR 702.174b), so its spell line is not rewritten by the gift. It keys on the MTGJSON gift keyword, and the keyword router
-    //   cannot type every printed gift line ("Gift an Octopus", "Gift a Rhystic
-    //   Study"), so a gift card is read from either source;
+    //   instead (CR 702.174b), so its spell line is not rewritten by the gift.
+    //   The engine keys on the router-typed gift keyword; this read stays
+    //   conservative and also counts an untyped printed gift line ("Gift an
+    //   Octopus", "Gift a Rhystic Study") as a gift card from its MTGJSON name,
+    //   so a gift card is read from either source;
     // - overload (CR 702.96b): the overloaded spell requires no targets;
     // - awaken (CR 702.113a): the awaken spell ability is appended below it;
     // - an Arcane spell (CR 702.47b): the spliced text is appended below it.
@@ -7005,8 +7007,7 @@ fn parse_normalized_oracle_ir(
     // an ETB trigger for the gift (CR 702.174b), so the permanent's activated
     // abilities (like Equip) remain resolved roots. The `activated_chain_root`
     // is only Unproven for instants/sorceries with gift.
-    let is_instant_or_sorcery = types.iter().any(|t| t == "Instant" || t == "Sorcery");
-    ctx.activated_chain_root = if gift_card && is_instant_or_sorcery {
+    ctx.activated_chain_root = if gift_card && ctx.source_is_instant_or_sorcery() {
         ResolvedChainRoot::Unproven
     } else {
         ResolvedChainRoot::Proven

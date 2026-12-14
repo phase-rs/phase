@@ -2190,8 +2190,9 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     // unknown "gift an [something]" must keep falling THROUGH to the outer scan
     // exactly as it does today. CR 702.174i's Octopus is the live case
     // (Octomancer, #5975) and has no `GiftKind` yet; folding it into the block
-    // below would turn its silent-`Card` parse into no keyword at all, which is
-    // a different wrong answer, in a card this change has no business touching.
+    // below would change its parse in a card this change has no business
+    // touching. Left untyped, the keyword merge drops MTGJSON's bare Gift
+    // rather than default it to `Card` (`merge_extracted_keywords`).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("gift an ").parse(text) {
         use crate::types::keywords::GiftKind;
         if let Ok((remainder, _)) = terminated(

@@ -14881,9 +14881,10 @@ mod tests {
     /// root (`synthesize_gift`; the gift effect happens first, CR 702.174j).
     /// For permanents, it creates an ETB trigger with an intervening-if checking if
     /// the gift cost was paid (CR 702.174b), so the permanent's activated abilities
-    /// (like Equip) remain separate resolved roots. The engine keys on the MTGJSON
-    /// gift keyword, and the keyword router cannot type every printed gift line, so
-    /// the rows pass the MTGJSON keyword with one printed line: Long River's Pull's
+    /// (like Equip) remain separate resolved roots. The engine keys on the
+    /// router-typed gift keyword, and the parser also reads an untyped printed gift
+    /// line as a gift card from its MTGJSON name, so the rows pass the MTGJSON
+    /// keyword with one printed line: Long River's Pull's
     /// (typed), Archival Whorl's "Gift a Rhystic Study" and Octomancer's "Gift an
     /// Octopus" (both untyped); one more row passes the typed line with no MTGJSON
     /// keyword (a multi-face card gets the sentinel instead), which only the
@@ -14892,8 +14893,9 @@ mod tests {
     /// The reach guards parse the same activated line without a gift line and assert
     /// it binds, and assert whether the router types each gift line. On a Creature
     /// the suffix binds exactly as it does without the gift line; on an Instant
-    /// the engine's `GiftDelivery` wrapper leaves no proven root, so it stays an
-    /// explicit gap.
+    /// it stays an explicit gap: a typed gift line gets the engine's
+    /// `GiftDelivery` wrapper, which leaves no proven root, and an untyped one
+    /// stays a gap through the parser's conservative read.
     #[test]
     fn target_controller_suffix_on_a_gift_cards_activated_ability_binds_on_a_permanent_only() {
         let condition = "its controller controls no creatures";

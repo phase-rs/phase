@@ -1614,9 +1614,9 @@ pub fn synthesize_gift(face: &mut CardFace) {
     if face.additional_cost.is_some() {
         return;
     }
-    // Use rfind (last match) because the MTGJSON bare "Gift" keyword defaults to
-    // Gift(Card), while the Oracle-parsed keyword (e.g., Gift(TappedFish)) comes later
-    // and is always the correct, specific kind.
+    // The keyword merge (`merge_extracted_keywords`) keeps only a parser-recovered
+    // Gift, typed from the printed line (e.g., Gift(TappedFish)); MTGJSON's bare
+    // "Gift" never survives it, so the last match is the printed kind.
     let gift_kind = face.keywords.iter().rev().find_map(|k| match k {
         Keyword::Gift(kind) => Some(kind.clone()),
         _ => None,
@@ -11011,11 +11011,20 @@ fn extracted_supersedes_base(existing: &Keyword, extracted: &Keyword) -> bool {
 /// `extracted_supersedes_base` holds the per-class rules; this function only
 /// applies them and then appends the authoritative parser-recovered keywords.
 /// Fallback: if the parser found zero occurrences of a keyword, no rule runs for
-/// it, so the single MTGJSON copy is preserved.
+/// it, so the single MTGJSON copy is preserved — except Gift, whose MTGJSON bare
+/// name carries no kind (CR 702.174a/b); an unrecovered base Gift is dropped
+/// rather than defaulted.
 pub fn merge_extracted_keywords(base: &mut Vec<Keyword>, extracted: Vec<Keyword>) {
     for extracted_kw in &extracted {
         base.retain(|existing| !extracted_supersedes_base(existing, extracted_kw));
     }
+    // CR 702.174a/b: gift is written "Gift a [something]" and its effect is defined by the
+    // [something]; MTGJSON lists only the bare name, which `FromStr` types as `Gift(Card)` for
+    // want of a kind. Only the printed line recovers the kind, so a base Gift is never
+    // authoritative: a recovered one already superseded it above, and an unrecovered one
+    // ("Gift an Octopus", CR 702.174i, no `GiftKind` yet; "Gift a Rhystic Study") leaves no
+    // Gift at all rather than a fabricated card draw.
+    base.retain(|existing| !matches!(existing, Keyword::Gift(_)));
     base.extend(extracted);
 }
 

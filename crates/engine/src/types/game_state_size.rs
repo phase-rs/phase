@@ -259,6 +259,14 @@
 //! `active_departure_combat` (88 B inline, filled only while one member of a
 //! simultaneous departure is delivered) brings it back under the ceiling.
 //!
+//! `GameState` re-measured on x86_64-unknown-linux-gnu with a `size_of` probe at
+//! 16,912 B when `TriggerSourceContext` gained `gift_recipient`
+//! (`Option<PlayerId>`, 2 B; with it `TriggerSourceContext` measures 1,608 B and
+//! `WaitingFor` 1,776 B), so a permanent's gift trigger keeps the opponent
+//! chosen at cast after its source leaves (CR 702.174a + CR 113.7a). It is not a
+//! large rarely-populated field, so the ceiling moves by the rule to
+//! 16,912.next_multiple_of(256) + 256 = 17,408.
+//!
 //! When one of these fires, re-run the measurement above and change the number
 //! deliberately — do not widen a ceiling to make a build pass.
 //!
@@ -268,7 +276,7 @@
 const _: () = {
     use core::mem::size_of;
     assert!(
-        size_of::<crate::types::game_state::GameState>() <= 16_896,
+        size_of::<crate::types::game_state::GameState>() <= 17_408,
         "GameState grew past its stack budget. It is moved by value through the \
          phase-server action + AI path, so an overrun is an uncatchable \
          guard-page abort, not a panic. Re-run the -Zprint-type-sizes command in \

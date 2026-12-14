@@ -26797,6 +26797,12 @@ pub(super) fn build_triggered_ability_from_context(
                 .clone_from(&source_context.additional_cost_payments);
             resolved.context.additional_cost_paid = true;
         }
+        // CR 702.174b + CR 113.7a: a permanent's gift trigger gives the gift to
+        // the opponent chosen at cast even if the permanent has left by the
+        // time it resolves, so carry the latched recipient onto the ability.
+        if source_context.gift_recipient.is_some() {
+            resolved.context.gift_recipient = source_context.gift_recipient;
+        }
         // CR 400.7d: an ability of a permanent may reference what was paid to
         // cast the spell that became it. The emerge-sacrificed creature is read
         // via `ObjectScope::CostPaidObject`. Stamp it across the trigger chain
