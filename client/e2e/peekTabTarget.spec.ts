@@ -8,7 +8,7 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
 // reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
-// On a screen under 500px tall the restore tab is on the left edge, 44px tall.
+// On a screen 499px tall or less the restore tab is on the left edge, 44px tall.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
 // must sit over no control: a tap there must stay a tap on the tab. The restore tab also grows
@@ -574,6 +574,7 @@ for (const seats of [2, 4]) {
             // Collapsed again: the restore tab is tapped where it stands beside the stack's tab.
             await page.getByRole("button", { name: "Collapse stack panel", exact: true }).tap();
             await page.waitForTimeout(1500);
+            await expect(page.getByTestId("stack-collapsed-tab"), "the stack's tab is back").toBeVisible();
             tab = await probe(page, RESTORE);
             expect(tab.reach.w, "touches still reach it beside the stack's tab").toBeGreaterThanOrEqual(43);
           }
