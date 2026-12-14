@@ -394,7 +394,7 @@ export function OpponentHud({
               ) : null}
               {opponentSpeed > 0 ? <CounterBadge kind="speed" value={opponentSpeed} touch={badgeTouch} /> : null}
               {opponentDesignations.unboundedFamilies.map((u) => (
-                <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+                <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
               ))}
               {opponentCompanion ? <StatusBadge label={t("badges.companion")} /> : null}
               {isOnline ? <ConnectionDotInline disconnected={isDisconnected} /> : null}
@@ -927,7 +927,7 @@ function OpponentTab({
       ) : null}
       {speed > 0 ? <CounterBadge kind="speed" value={speed} touch={badgeTouch} /> : null}
       {designations.unboundedFamilies.map((u) => (
-        <UnboundedBadge key={u.family} family={u.family} state={u.state} touch={badgeTouch} />
+        <UnboundedBadge key={u.family} family={u.family} published touch={badgeTouch} />
       ))}
       {isOnline && <ConnectionDotInline disconnected={isDisconnected} />}
       <PlayerLatency playerId={playerId} />

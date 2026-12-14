@@ -4,7 +4,7 @@
  * A gesture is a small state machine with exactly one terminal outcome:
  *
  *   Idle -> Lifting <-> Armed -> Releasing -> Idle
- *                           \-> Cancelled -> Idle
+ *   Lifting / Armed / Releasing -> Cancelled -> Idle
  *
  * `Armed` is DERIVED, never latched: the pointer's own source rule is
  * recomputed on every sample, so a card that leaves its arm band before release
@@ -12,7 +12,8 @@
  *
  * `Releasing` is terminal for cancellation. Once a release has submitted, an
  * overlay opening or a prompt change is the expected result of that submission,
- * so `cancel` must not steal the gesture from the settlement.
+ * so `cancel` must not steal the gesture from the settlement. The settlement
+ * itself can start a `return` if the card is still on the surface.
  *
  * A newer pointer always supersedes an older gesture: `lift` starts a fresh
  * `Lifting` from `Releasing`, `Cancelled` or `Idle`. The superseded gesture's
@@ -39,6 +40,7 @@ export type CardGestureEvent =
   | { readonly type: "lift" }
   | { readonly type: "sample"; readonly armed: boolean }
   | { readonly type: "release" }
+  | { readonly type: "return" }
   | { readonly type: "settle" }
   | { readonly type: "cancel" };
 
@@ -84,8 +86,10 @@ export function reduceCardGesture(
         ? CARD_GESTURE_IDLE
         : state;
     case "cancel":
+    case "return":
       // Releasing is not cancellable: the submitted outcome owns the gesture.
-      return state.phase === "Releasing" || state.phase === "Idle"
+      if (event.type === "cancel" && state.phase === "Releasing") return state;
+      return state.phase === "Idle" || state.phase === "Cancelled"
         ? state
         : { phase: "Cancelled", armed: false };
   }

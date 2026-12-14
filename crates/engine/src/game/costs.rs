@@ -291,7 +291,7 @@ fn pay_collective_tap_creatures_cost(
     };
     let hero = members[index];
     let choices = hero_tap_slice(state, &eligible, hero);
-    state.waiting_for = WaitingFor::PayCost {
+    state.set_waiting_for(WaitingFor::PayCost {
         player: hero,
         kind: PayCostKind::TapCreatures {
             mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
@@ -307,7 +307,7 @@ fn pay_collective_tap_creatures_cost(
             filter: Box::new(filter.clone()),
             ability: Box::new(ability.clone()),
         },
-    };
+    });
     Ok(PaymentOutcome::Paused {
         remaining_cost: None,
     })
@@ -387,7 +387,7 @@ pub(crate) fn handle_team_tap_payment_selection(
             .skip(1)
             .collect();
         let choices = hero_tap_slice(state, eligible, next_hero);
-        state.waiting_for = WaitingFor::PayCost {
+        state.set_waiting_for(WaitingFor::PayCost {
             player: next_hero,
             kind: PayCostKind::TapCreatures {
                 mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
@@ -403,7 +403,7 @@ pub(crate) fn handle_team_tap_payment_selection(
                 filter: Box::new(filter.clone()),
                 ability: Box::new(ability.clone()),
             },
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     // No heroes left: settle the combined selections explicitly.
@@ -432,9 +432,9 @@ fn settle_team_tap_payment(
     if !aggregate.satisfied_by(combined) {
         state.cost_payment_failed_flag = true;
         if matches!(state.waiting_for, WaitingFor::PayCost { .. }) {
-            state.waiting_for = WaitingFor::Priority {
+            state.set_waiting_for(WaitingFor::Priority {
                 player: priority_player,
-            };
+            });
         }
         super::effects::drain_pending_continuation(state, events);
         return Ok(());
@@ -444,9 +444,9 @@ fn settle_team_tap_payment(
     }
     state.last_effect_count = Some(selected.len() as i32);
     if matches!(state.waiting_for, WaitingFor::PayCost { .. }) {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: priority_player,
-        };
+        });
     }
     super::effects::drain_pending_continuation(state, events);
     Ok(())
@@ -542,7 +542,7 @@ pub(crate) fn reconcile_team_tap_payment_after_departure(
             .skip(1)
             .collect();
         let choices = hero_tap_slice(state, &eligible, next_hero);
-        state.waiting_for = WaitingFor::PayCost {
+        state.set_waiting_for(WaitingFor::PayCost {
             player: next_hero,
             kind: PayCostKind::TapCreatures {
                 mode: crate::types::ability::TapCreaturesSelectionMode::VariableX,
@@ -558,7 +558,7 @@ pub(crate) fn reconcile_team_tap_payment_after_departure(
                 filter,
                 ability,
             },
-        };
+        });
     } else {
         // Nobody left to ask: settle the surviving selections explicitly so
         // the chain completes instead of stranding.
@@ -985,7 +985,10 @@ pub(crate) fn pause_cost_payment_for_replacement_choice(
     state: &mut GameState,
     choice_player: PlayerId,
 ) {
-    state.waiting_for = super::replacement::replacement_choice_waiting_for(choice_player, state);
+    state.set_waiting_for(super::replacement::replacement_choice_waiting_for(
+        choice_player,
+        state,
+    ));
 }
 
 /// CR 601.2h + CR 602.2b + CR 616.1: Move a self-referential activation cost
@@ -1366,7 +1369,7 @@ fn pay_effect_pay_cost_root(
     // their preceding amount, while a completed zero-life cost reports zero.
     if outcome == PaymentOutcome::Paid {
         if let Some(amount) = ability.context.pay_cost_paid_life_amount {
-            state.last_effect_amount = Some(amount as i32);
+            super::effects::set_last_effect_amount(state, Some(amount as i32));
         }
     }
     Ok(outcome)
@@ -2055,7 +2058,7 @@ fn pay_ability_cost_inner(
                 if eligible.len() < count {
                     return Ok(payment_failed("Not enough eligible permanents to sacrifice"));
                 }
-                state.waiting_for = WaitingFor::PayCost {
+                state.set_waiting_for(WaitingFor::PayCost {
                     player,
                     kind: PayCostKind::Sacrifice,
                     choices: eligible,
@@ -2067,7 +2070,7 @@ fn pay_ability_cost_inner(
                         cost_source: *cost_source,
                         remaining_cost: None,
                     },
-                };
+                });
                 return Ok(PaymentOutcome::Paused {
                     remaining_cost: None,
                 });
@@ -2192,7 +2195,7 @@ fn pay_ability_cost_inner(
                     }
                 }
             };
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });
@@ -2247,7 +2250,7 @@ fn pay_ability_cost_inner(
                 }
                 state.last_effect_count = Some(count as i32);
             } else {
-                state.waiting_for = WaitingFor::DiscardChoice {
+                state.set_waiting_for(WaitingFor::DiscardChoice {
                     player,
                     count,
                     cards: eligible,
@@ -2259,7 +2262,7 @@ fn pay_ability_cost_inner(
                     // CR 118.12: a cost discard belongs to the payment, never
                     // to a standalone discard instruction.
                     occurrence_owner: Some(crate::types::game_state::DiscardOccurrenceOwner::EnclosingAction),
-                };
+                });
             }
         }
         // CR 118.12 + CR 701.26a: Resolution-time optional "tap N untapped
@@ -2353,14 +2356,14 @@ fn pay_ability_cost_inner(
                 state.last_effect_count = Some(0);
                 return Ok(PaymentOutcome::Paid);
             }
-            state.waiting_for = WaitingFor::PayCost {
+            state.set_waiting_for(WaitingFor::PayCost {
                 player,
                 kind,
                 choices: eligible,
                 count,
                 min_count,
                 resume: CostResume::Resolution,
-            };
+            });
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });
@@ -2489,7 +2492,7 @@ fn pay_ability_cost_inner(
                 }
                 state.last_effect_count = Some(count as i32);
             } else {
-                state.waiting_for = WaitingFor::EffectZoneChoice {
+                state.set_waiting_for(WaitingFor::EffectZoneChoice {
                     performed_by: None,
                     player,
                     cards: eligible,
@@ -2519,7 +2522,7 @@ fn pay_ability_cost_inner(
                     enters_modified_if: None,
                     duration: None,
                     privacy_zones: None,
-                };
+                });
                 return Ok(PaymentOutcome::Paused {
                     remaining_cost: None,
                 });
@@ -3322,7 +3325,7 @@ fn pay_ability_cost_inner(
                     "Not enough eligible permanents to return to hand",
                 ));
             }
-            state.waiting_for = WaitingFor::PayCost {
+            state.set_waiting_for(WaitingFor::PayCost {
                 player,
                 kind: PayCostKind::ReturnToHand,
                 choices: eligible,
@@ -3334,7 +3337,7 @@ fn pay_ability_cost_inner(
                     cost_source: *cost_source,
                     remaining_cost: None,
                 },
-            };
+            });
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });
@@ -3383,7 +3386,7 @@ fn pay_ability_cost_inner(
                     "Not enough eligible cards in hand to reveal",
                 ));
             }
-            state.waiting_for = WaitingFor::PayCost {
+            state.set_waiting_for(WaitingFor::PayCost {
                 player,
                 kind: PayCostKind::Reveal {
                     shared_quality: shared_quality.clone(),
@@ -3397,7 +3400,7 @@ fn pay_ability_cost_inner(
                     cost_source: *cost_source,
                     remaining_cost: None,
                 },
-            };
+            });
             return Ok(PaymentOutcome::Paused {
                 remaining_cost: None,
             });

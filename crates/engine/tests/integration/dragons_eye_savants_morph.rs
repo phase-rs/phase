@@ -133,7 +133,7 @@ fn dragons_eye_savants_reveal_blue_card_turns_face_up_and_looks_at_opponent_hand
     runner
         .act(GameAction::TurnFaceUp {
             object_id: savants,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up must be offered with a blue card in hand");
 
@@ -252,7 +252,7 @@ fn dragons_eye_savants_without_blue_card_cannot_turn_face_up() {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: savants,
-                x: 0,
+                x: Some(0),
             })
             .is_err(),
         "turn face up must be rejected with no blue card in hand"
