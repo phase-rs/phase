@@ -6937,6 +6937,29 @@ fn a_period_damaging_an_opponents_permanent_is_performed() {
     assert_eq!(tokens(state, P0).len(), made + 3, "{mode:?}");
 }
 
+/// CR 704.5g + CR 120.6 + CR 732.2a: under the proposer's own Zilortha, Strength Incarnate (7/3,
+/// "Lethal damage dealt to creatures you control is determined by their power rather than their
+/// toughness.") the damage Mayhem Devil marks on Zilortha destroys it at 7, so with 1 marked the
+/// offer is 6 and its take puts Zilortha in the graveyard. The board's other cards: Phyrexian
+/// Altar ("Sacrifice a creature: Add one mana of any color."), Gravecrawler ("You may cast this
+/// card from your graveyard as long as you control a Zombie.") and Genesis Chamber ("Whenever a
+/// nontoken creature enters, if this artifact is untapped, that creature's controller creates a
+/// 1/1 colorless Myr artifact creature token.").
+#[test]
+fn a_period_damaging_the_proposers_zilortha_ends_at_its_power_lethal_damage() {
+    let db = shared_card_db().expect("card db");
+    let mode = LoopDetectionMode::Interactive;
+    let (mut runner, zilortha) = altar_devil_offered(mode, P0, "Zilortha, Strength Incarnate", db);
+    let state = runner.state();
+    let made = tokens(state, P0).len();
+    assert_eq!(state.objects[&zilortha].damage_marked, 1, "{mode:?}");
+    assert_eq!(offered_fixed(state), 6, "{mode:?}");
+    take(&mut runner, 6);
+    let state = runner.state();
+    assert_eq!(state.objects[&zilortha].zone, Zone::Graveyard, "{mode:?}");
+    assert_eq!(tokens(state, P0).len(), made + 6, "{mode:?}");
+}
+
 fn treasures(state: &GameState) -> usize {
     tokens(state, P0)
         .into_iter()

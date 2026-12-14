@@ -36,7 +36,7 @@ use crate::game::triggers::{
     source_context_for_definition, trigger_source_context_for_latch,
     ConsumedTriggerEventOccurrence, PendingTrigger, PendingTriggerContext,
 };
-use crate::game::{filter, layers, quantity};
+use crate::game::{filter, layers, lethal_damage, quantity};
 use crate::types::ability::{
     ActivatedAbilityGrant, BattlefieldArrival, CharacteristicSetRef, Comparator,
     CopyEffectInstanceRef, CostPaidObjectRecord, CostPaidObjectSnapshot, Effect,
@@ -66,6 +66,7 @@ use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerOrigin, ObjectId, ObjectIdentityBinding,
     ObjectIncarnationRef, TrackedSetId, TriggerFiring,
 };
+use crate::types::keywords::Keyword;
 use crate::types::mana::{
     ManaPipId, ManaPool, ManaSourceSelection, ManaUnit, TapsForManaSelection,
 };
@@ -12129,7 +12130,8 @@ impl Watch {
     }
 }
 
-/// CR 704.5f + CR 704.5g / CR 704.5i / CR 704.5v: a battlefield creature's toughness less its
+/// CR 704.5f + CR 704.5g + CR 702.12b / CR 704.5i / CR 704.5v: a battlefield creature's
+/// toughness, and unless it has indestructible its lethal-damage threshold (at least 1) less its
 /// damage, a planeswalker's loyalty, a battle's defense, the least that applies; `None` for any
 /// other object.
 fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
@@ -12143,7 +12145,16 @@ fn survival_margin(state: &GameState, id: ObjectId) -> Option<i64> {
         is(CoreType::Creature)
             .then_some(obj.toughness)
             .flatten()
-            .map(|t| i64::from(t).min(i64::from(t) - i64::from(obj.damage_marked))),
+            .map(|t| {
+                // CR 704.5g + CR 702.12b: lethal damage by its authority's threshold (power under Zilortha), at least 1 marked; indestructible ignores it.
+                let t = i64::from(t);
+                if obj.has_keyword(&Keyword::Indestructible) {
+                    t
+                } else {
+                    let lethal = lethal_damage::lethal_damage_threshold(state, obj).max(1);
+                    t.min(i64::from(lethal) - i64::from(obj.damage_marked))
+                }
+            }),
         is(CoreType::Planeswalker)
             .then_some(obj.loyalty)
             .flatten()
@@ -12247,8 +12258,8 @@ fn command_kind(command: &ResolvedRulesCommand) -> CommandKind {
         C::ManaInsert(_) | C::ManaSpend(_) => CommandKind::Other,
         // Object edits, attachments, control, provenance, ceasing, tokens, information and pool
         // losses change no count a watch reads, except marked damage, which a survival margin
-        // reads through the named-object watch; a toughness they move through layers is read
-        // at s₂.
+        // reads through the named-object watch; a toughness or power they move through layers is
+        // read at s₂.
         C::ObjectEdit(_)
         | C::ObjectTransform(_)
         | C::Attachment(_)
@@ -17850,6 +17861,145 @@ mod breakpoint_tests {
             )),
             "{reads:?}"
         );
+    }
+
+    /// `state` with `damage` marked on each of `ids`.
+    fn marked(state: &GameState, ids: &[ObjectId], damage: u32) -> GameState {
+        let mut state = state.clone();
+        for id in ids {
+            state.objects.get_mut(id).expect("a creature").damage_marked = damage;
+        }
+        state
+    }
+
+    /// CR 702.12b + CR 704.5f + CR 704.5g: Darksteel Myr ("Indestructible (Damage and effects that
+    /// say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still
+    /// dies.)") and an Ornithopter ("Flying") under its controller's Darksteel Forge ("Artifacts
+    /// you control have indestructible. (Effects that say \"destroy\" don't destroy them. Artifact
+    /// creatures with indestructible can't be destroyed by damage.)") cross on no damage; an
+    /// opponent's Ornithopter, the Ornithopter once the Forge is gone, and the Myr at toughness 0
+    /// still cross.
+    #[test]
+    fn an_indestructible_creature_crosses_on_its_toughness_and_not_its_damage() {
+        let db = crate::test_support::shared_card_db();
+        let board = |forge: bool| {
+            let mut scenario = GameScenario::new_n_player(2, 7);
+            scenario.at_phase(Phase::PreCombatMain);
+            let ids = [
+                scenario.add_real_card(PlayerId(0), "Darksteel Myr", Zone::Battlefield, db),
+                scenario.add_real_card(PlayerId(0), "Ornithopter", Zone::Battlefield, db),
+                scenario.add_real_card(PlayerId(1), "Ornithopter", Zone::Battlefield, db),
+            ];
+            if forge {
+                scenario.add_real_card(PlayerId(0), "Darksteel Forge", Zone::Battlefield, db);
+            }
+            let mut state = scenario.build().state().clone();
+            layers::evaluate_layers(&mut state);
+            (state, ids)
+        };
+        let (with, [myr, granted, unreached]) = board(true);
+        assert!(with.objects[&granted].has_keyword(&Keyword::Indestructible));
+        assert!(!with.objects[&unreached].has_keyword(&Keyword::Indestructible));
+
+        let five = marked(&with, &[myr, granted, unreached], 5);
+        assert_eq!(
+            [myr, granted, unreached].map(|id| survival_margin(&five, id)),
+            [Some(1), Some(2), Some(-3)]
+        );
+
+        let frames = [0, 1, 2].map(|damage| marked(&with, &[myr, granted], damage));
+        assert_eq!(survival_crossing(frames.each_ref()), None);
+        let frames = [0, 1, 2].map(|damage| marked(&with, &[unreached], damage));
+        assert_eq!(
+            survival_crossing(frames.each_ref()),
+            Some(MeasuredRepetition::Second)
+        );
+
+        let (without, ids) = board(false);
+        assert_eq!(ids, [myr, granted, unreached]);
+        let with = marked(&with, &[granted], 5);
+        let without = marked(&without, &[granted], 5);
+        assert_eq!(
+            survival_crossing([&with, &with, &without]),
+            Some(MeasuredRepetition::Second)
+        );
+        assert_eq!(survival_crossing([&with, &with, &with]), None);
+
+        let mut shrunk = with.clone();
+        shrunk
+            .objects
+            .get_mut(&myr)
+            .expect("the Myr")
+            .counters
+            .insert(CounterType::Minus1Minus1, 1);
+        layers::evaluate_layers(&mut shrunk);
+        assert_eq!(shrunk.objects[&myr].toughness, Some(0));
+        assert_eq!(
+            survival_crossing([&with, &with, &shrunk]),
+            Some(MeasuredRepetition::Second)
+        );
+    }
+
+    /// CR 704.5g + CR 702.12b + CR 120.6: under Zilortha, Strength Incarnate ("Trample\nLethal
+    /// damage dealt to creatures you control is determined by their power rather than their
+    /// toughness."), its controller's Ornithopter ("Flying") and Mosscoat Goriak ("Vigilance")
+    /// cross where lethal damage by power, at least 1, is marked, Zilortha crosses nowhere below
+    /// its power, and an opponent's Ornithopter crosses by toughness.
+    #[test]
+    fn a_survival_margin_reads_the_lethal_damage_threshold() {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new_n_player(2, 7);
+        scenario.at_phase(Phase::PreCombatMain);
+        let zilortha = scenario.add_real_card(
+            PlayerId(0),
+            "Zilortha, Strength Incarnate",
+            Zone::Battlefield,
+            db,
+        );
+        let mine = scenario.add_real_card(PlayerId(0), "Ornithopter", Zone::Battlefield, db);
+        let theirs = scenario.add_real_card(PlayerId(1), "Ornithopter", Zone::Battlefield, db);
+        let goriak = scenario.add_real_card(PlayerId(0), "Mosscoat Goriak", Zone::Battlefield, db);
+        let mut board = scenario.build().state().clone();
+        layers::evaluate_layers(&mut board);
+
+        for damage in 0..=3 {
+            let state = marked(
+                &marked(&board, &[mine, theirs, goriak], damage),
+                &[zilortha],
+                damage + 2,
+            );
+            for id in [zilortha, mine, theirs, goriak] {
+                let obj = &state.objects[&id];
+                assert_eq!(
+                    survival_margin(&state, id).expect("a creature") <= 0,
+                    lethal_damage::is_destroyed_by_lethal_damage(
+                        &state,
+                        obj,
+                        obj.damage_marked,
+                        false,
+                        &[]
+                    ),
+                    "{} at {} damage",
+                    obj.name,
+                    obj.damage_marked
+                );
+            }
+        }
+
+        let crossing = |ids: &[ObjectId], damage: [u32; 3]| {
+            let frames = damage.map(|damage| marked(&board, ids, damage));
+            survival_crossing(frames.each_ref())
+        };
+        assert_eq!(
+            crossing(&[goriak], [0, 1, 2]),
+            Some(MeasuredRepetition::Second)
+        );
+        assert_eq!(
+            crossing(&[mine], [0, 0, 1]),
+            Some(MeasuredRepetition::Second)
+        );
+        assert_eq!(crossing(&[theirs], [0, 0, 1]), None);
+        assert_eq!(crossing(&[zilortha], [2, 3, 4]), None);
     }
 }
 

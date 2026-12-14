@@ -10,6 +10,7 @@ use std::path::Path;
 
 use engine::analysis::decision_template::{IterationCount, ShortcutDecisionSchema};
 use engine::analysis::loop_check::{LoopCertificate, ShortcutResponse};
+use engine::analysis::repetition_delta::{certify, first_breakpoint, foreign_breakpoint_for_tests};
 use engine::analysis::resource::{
     history_covers_for_tests, loop_states_equal_modulo_resources, CounterClass, FodderCoverRefusal,
     ObjectClass, ObjectGrowthVerdict, RecurrenceCover, ResourceAxis,
@@ -674,6 +675,42 @@ fn a_treasure_remade_by_damage_on_smaug_is_offered_and_taken() {
         reading(&reference, smaug),
         "{mode:?}"
     );
+}
+
+/// CR 702.12b + CR 704.5g + CR 732.2a: the damage Mayhem Devil ("Whenever a player sacrifices a
+/// permanent, this creature deals 1 damage to any target.") marks on Smaug the Impenetrable
+/// ("Flying, indestructible, haste\nWhenever Smaug is dealt noncombat damage, create that many
+/// Treasure tokens.") is no breakpoint of the certified repetition.
+#[test]
+fn damage_marked_on_indestructible_smaug_is_no_breakpoint() {
+    let db = shared_card_db().expect("the card fixture");
+    let (scenario, smaug) = smaug_scenario(db);
+    let mut board = in_mode(&built(scenario, 1), LoopDetectionMode::Off);
+    let answers = Answers {
+        color: ManaType::Red,
+        aim: Some(TargetRef::Object(smaug)),
+        cost: None,
+        accept: true,
+    };
+    let frames: Vec<GameState> = (0..3)
+        .map(|_| {
+            treasure_cycle(&mut board, &answers);
+            board.clone()
+        })
+        .collect();
+    let [s0, s1, s2] = &frames[..] else {
+        unreachable!("three frames")
+    };
+    assert_eq!(
+        frames
+            .iter()
+            .map(|frame| frame.objects[&smaug].damage_marked)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    let delta = certify([s0, s1, s2], GameState::clone, P0).expect("reach: certified");
+    assert_eq!(first_breakpoint(&delta, s2, 998), None);
+    assert_eq!(foreign_breakpoint_for_tests([s0, s1, s2], P0, 998), None);
 }
 
 /// CR 732.1b + CR 732.2c: a take of the Smaug loop keeps its first and last repetition, each opened
