@@ -81,7 +81,7 @@ export async function recoverFullTerminal(
     }).catch(() => {});
   };
 
-  const retained = await loadFullTerminalDelivery(route.fullKey);
+  const retained = await loadFullTerminalDelivery(route.serverUrl, route.fullKey);
   if (owner.isCancelled()) return "settled";
   if (route.terminalOnly && !retained) {
     publish({ type: "terminalUnavailable", message: owner.unreadableMessage });
@@ -96,7 +96,8 @@ export async function recoverFullTerminal(
     // establish matching authority before reusing a private view.
     publish({ type: "terminalDelivery", delivery: { ...retained, finalView: undefined } });
     try {
-      // The read is bound to the retained credential by the request helper.
+      // The read is bound to the retained credential by the request helper,
+      // and the cache returned this delivery for this route's address only.
       // A reply naming another game or delivery is still not this pointer's
       // result: it is never retained, published, or acknowledged, and the
       // retained summary stays on screen with the pointer intact.
@@ -110,7 +111,7 @@ export async function recoverFullTerminal(
         && retained.finalView !== undefined
         ? { ...refreshed, finalView: retained.finalView }
         : refreshed;
-      if (effectiveRefresh && !(await replaceFullTerminalDelivery(effectiveRefresh))) {
+      if (effectiveRefresh && !(await replaceFullTerminalDelivery(route.serverUrl, effectiveRefresh))) {
         throw new Error("Failed to retain terminal delivery");
       }
       const display = effectiveRefresh ?? retained;
@@ -139,7 +140,7 @@ export async function recoverFullTerminal(
   }
   if (owner.isCancelled()) return "settled";
   if (!bootstrap) return "reconnect";
-  if (!(await commitFullTerminalDelivery(bootstrap))) {
+  if (!(await commitFullTerminalDelivery(route.serverUrl, bootstrap))) {
     fail(null, "Failed to retain terminal delivery");
     return "settled";
   }

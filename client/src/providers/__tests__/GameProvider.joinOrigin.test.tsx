@@ -94,7 +94,7 @@ const {
     loadFullTerminalDelivery: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
     multiplayerState,
     readFullTerminalResult: vi.fn(async (): Promise<FullTerminalDelivery | null> => null),
-    replaceFullTerminalDelivery: vi.fn(async (_delivery: FullTerminalDelivery) => true),
+    replaceFullTerminalDelivery: vi.fn(async (_endpoint: string, _delivery: FullTerminalDelivery) => true),
     tryReconnect,
     useGameStore,
     WebSocketAdapter,
@@ -409,7 +409,7 @@ describe("GameProvider join origin", () => {
         expect.objectContaining({ type: "terminalDelivery" }),
       );
     });
-    expect(commitFullTerminalDelivery).toHaveBeenCalledWith(expect.objectContaining({ finalView }));
+    expect(commitFullTerminalDelivery).toHaveBeenCalledWith("wss://session.example/ws", expect.objectContaining({ finalView }));
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledOnce();
     expect(commitFullTerminalDelivery.mock.invocationCallOrder[0])
       .toBeLessThan(acknowledgeFullTerminalDelivery.mock.invocationCallOrder[0]);
@@ -443,7 +443,7 @@ describe("GameProvider join origin", () => {
     });
     loadFullTerminalDelivery.mockResolvedValue(localDelivery);
     readFullTerminalResult.mockResolvedValue(refreshed);
-    replaceFullTerminalDelivery.mockImplementation(async (replacement) => {
+    replaceFullTerminalDelivery.mockImplementation(async (_endpoint, replacement) => {
       // Model the real persistence helper: a matching terminal authority keeps
       // its already durable view when an acknowledged server read omits it.
       locallyStored = replacement.finalView === undefined
@@ -471,6 +471,7 @@ describe("GameProvider join origin", () => {
     expect(locallyStored.finalView).toEqual(localFinalView);
     expect(locallyStored.terminalRevision).toBe(9);
     expect(replaceFullTerminalDelivery).toHaveBeenCalledWith(
+      "wss://session.example/ws",
       expect.objectContaining({ deliveryId: "d1", credential: "c1" }),
     );
     expect(acknowledgeFullTerminalDelivery).toHaveBeenCalledWith(

@@ -3272,7 +3272,7 @@ export class ServerDraftAdapter implements EngineAdapter {
         // The delivery is retained before it is acknowledged: the server keeps
         // it until then, and the seat's match credential can retrieve it again.
         void (async () => {
-          if (!(await commitFullTerminalDelivery(delivery))) return;
+          if (!(await commitFullTerminalDelivery(this.serverUrl, delivery))) return;
           if (await acknowledgeFullTerminalDelivery(this.serverUrl, delivery.deliveryId, delivery.credential)) {
             this.emit({ type: "terminalAcknowledged", fullKey: delivery.key });
           }

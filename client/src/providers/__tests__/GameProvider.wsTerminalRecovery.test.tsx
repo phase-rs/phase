@@ -12,6 +12,8 @@ import { saveWsSession, loadWsSession, WS_SESSION_TTL_MS, type WsSessionData } f
 import {
   commitFullTerminalDelivery, loadFullTerminalDelivery, type FullTerminalDelivery,
 } from "../../services/fullTerminalResult";
+import { recoverFullTerminal, type FullTerminalRecoveryOwner } from "../../services/fullTerminalRecovery";
+import type { PhaseSocketTransport } from "../../services/openPhaseSocket";
 import {
   clearGame,
   loadActiveGame,
@@ -170,7 +172,7 @@ function mountProvider() {
 async function startTerminalPath(path: "saved" | "bootstrap" | "live") {
   saveWsSession(session);
   expect(loadWsSession()).toEqual(session);
-  if (path === "saved") expect(await commitFullTerminalDelivery(delivery)).toBe(true);
+  if (path === "saved") expect(await commitFullTerminalDelivery(session.serverUrl, delivery)).toBe(true);
   if (path === "bootstrap") bootstrap = delivery;
   const mounted = mountProvider();
   if (path === "live") {
@@ -181,7 +183,9 @@ async function startTerminalPath(path: "saved" | "bootstrap" | "live") {
   }
   await waitFor(() => expect(mounted.events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
   await waitFor(() => expect(requests.some(({ message }) => message.type === "AckTerminalDelivery")).toBe(true));
-  expect(await loadFullTerminalDelivery(delivery.key)).toEqual(delivery);
+  expect(await loadFullTerminalDelivery(session.serverUrl, delivery.key)).toEqual(delivery);
+  // It is retained for this session's server only.
+  expect(await loadFullTerminalDelivery("wss://other-server.example/ws", delivery.key)).toBeNull();
   return mounted;
 }
 
@@ -234,7 +238,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
 
   it("shows a saved result while the terminal-only read is pending", async () => {
     saveWsSession(session);
-    await commitFullTerminalDelivery(delivery);
+    await commitFullTerminalDelivery(session.serverUrl, delivery);
     holdRead = true;
     const mounted = mountProvider();
     await waitFor(() => expect(mounted.events).toHaveBeenCalledWith({
@@ -267,7 +271,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       pendingAcks[0].receive({ type: "TerminalDeliveryAcknowledged", data: { delivery_id: delivery.deliveryId } });
     });
     await waitFor(() => expect(loadWsSession()).toBeNull());
-    expect(await loadFullTerminalDelivery(delivery.key)).toEqual(delivery);
+    expect(await loadFullTerminalDelivery(session.serverUrl, delivery.key)).toEqual(delivery);
   });
 
   it.each(["saved", "bootstrap", "live"] as const)("control: %s remount retries terminal ACK when the route is retained", async (path) => {
@@ -376,7 +380,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
     let releaseRetention!: () => void;
     const retentionHeld = new Promise<void>((resolve) => { releaseRetention = resolve; });
     vi.mocked(idb.set).mockImplementation(async (key, value, store) => {
-      if ((value as Partial<FullTerminalDelivery> | undefined)?.deliveryId === delivery.deliveryId) {
+      if ((value as { delivery?: Partial<FullTerminalDelivery> } | undefined)?.delivery?.deliveryId === delivery.deliveryId) {
         await retentionHeld;
       }
       return actualSet(key, value, store);
@@ -393,7 +397,9 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
     const game = mountProvider();
     await waitFor(() => expect(game.events).toHaveBeenCalledWith(expect.objectContaining({ type: "reconnected" })));
     await act(async () => { sockets[sockets.length - 1]!.receive({ type: "TerminalResult", data: { delivery } }); });
-    expect(vi.mocked(idb.set)).toHaveBeenCalledWith(expect.anything(), delivery, expect.anything());
+    expect(vi.mocked(idb.set)).toHaveBeenCalledWith(
+      expect.anything(), { endpoint: session.serverUrl, delivery }, expect.anything(),
+    );
 
     // Back to Home before retention lands: the session still looks playable.
     game.unmount();
@@ -405,7 +411,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
     // Retention lands and the ACK fails.
     await act(async () => { releaseRetention(); });
     await waitFor(() => expect(requests.some(({ message }) => message.type === "AckTerminalDelivery")).toBe(true));
-    expect(await loadFullTerminalDelivery(delivery.key)).toEqual(delivery);
+    expect(await loadFullTerminalDelivery(session.serverUrl, delivery.key)).toEqual(delivery);
     expect(loadWsSession()).toMatchObject({ fullKey: session.fullKey, terminalOnly: true });
     expect(loadActiveGame()).toEqual(finished);
     expect(successfulAckResponses).toBe(0);
@@ -478,7 +484,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       expect(requests.slice(requestCount).some(({ message }) => message.type === "AckTerminalDelivery")).toBe(true);
     });
     expect.soft(controller.mock.calls.length).toBe(controllerCount);
-    expect(await loadFullTerminalDelivery(delivery.key)).toEqual(delivery);
+    expect(await loadFullTerminalDelivery(session.serverUrl, delivery.key)).toEqual(delivery);
   });
 
   describe("terminal response identity binding", () => {
@@ -494,8 +500,8 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       }));
       expect(sentTypes()).toEqual(["BootstrapTerminalDelivery"]);
       expect(events).not.toHaveBeenCalledWith(expect.objectContaining({ type: "terminalDelivery" }));
-      expect(await loadFullTerminalDelivery(bootstrap.key)).toBeNull();
-      expect(await loadFullTerminalDelivery(delivery.key)).toBeNull();
+      expect(await loadFullTerminalDelivery(session.serverUrl, bootstrap.key)).toBeNull();
+      expect(await loadFullTerminalDelivery(session.serverUrl, delivery.key)).toBeNull();
       expect(loadWsSession()).toEqual(session);
     });
 
@@ -504,7 +510,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       ["another delivery", { deliveryId: "foreign-delivery" }],
     ])("keeps the retained result and route when the read returns %s", async (_case, changed) => {
       const retained = delivery;
-      await commitFullTerminalDelivery(retained);
+      await commitFullTerminalDelivery(session.serverUrl, retained);
       saveWsSession({ ...session, terminalOnly: true });
       delivery = { ...retained, ...changed, display: { winner: 1, reason: "Another game's result" } };
       const { events } = mountProvider();
@@ -518,14 +524,14 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
         .map(([event]) => event as { type: string })
         .filter((event) => event.type === "terminalDelivery");
       expect(published).toEqual([{ type: "terminalDelivery", delivery: { ...retained, finalView: undefined } }]);
-      expect(await loadFullTerminalDelivery(session.fullKey)).toEqual(retained);
+      expect(await loadFullTerminalDelivery(session.serverUrl, session.fullKey)).toEqual(retained);
       expect(loadWsSession()).toEqual({ ...session, terminalOnly: true });
     });
 
     it("keeps the recovery route when the server acknowledges a different delivery", async () => {
       ackOutcome = "pending";
       saveWsSession({ ...session, terminalOnly: true });
-      await commitFullTerminalDelivery(delivery);
+      await commitFullTerminalDelivery(session.serverUrl, delivery);
       const { events } = mountProvider();
 
       await waitFor(() => expect(pendingAcks).toHaveLength(1));
@@ -552,7 +558,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
         ...delivery,
         display: { winner: 1, reason: "Life reduction victory (CR 704.5a)" },
       };
-      await commitFullTerminalDelivery(guestDelivery);
+      await commitFullTerminalDelivery(session.serverUrl, guestDelivery);
 
       useMultiplayerStore.getState().setActivePlayerId(null as never);
       expect(useMultiplayerStore.getState().activePlayerId).toBeNull();
@@ -571,7 +577,7 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
       // Legacy online saves recorded no `playerId`; the terminal-only recovery
       // never runs `playerIdentity`, so no seat may be assumed for the labels.
       saveWsSession({ ...session, terminalOnly: true });
-      await commitFullTerminalDelivery(delivery);
+      await commitFullTerminalDelivery(session.serverUrl, delivery);
       useMultiplayerStore.getState().setActivePlayerId(1 as never);
 
       const { events } = mountProvider();
@@ -582,6 +588,104 @@ describe("ordinary WebSocket terminal routing across real persistence and remoun
 
       // A previous game's seat must not label this recovered result.
       expect(useMultiplayerStore.getState().activePlayerId).toBeNull();
+    });
+  });
+
+  describe("a result another endpoint retained", () => {
+    const noOwner: FullTerminalRecoveryOwner = {
+      isCancelled: () => false,
+      emit: () => {},
+      unreadableMessage: "",
+      retainTerminalRoute: () => {},
+      releaseTerminalRoute: () => {},
+    };
+    const UNREADABLE = { type: "terminalUnavailable", message: "Retained terminal delivery could not be read" };
+
+    /**
+     * Whichever comes first once the provider mounts: its first request at the
+     * session's server other than the handshake, or a published unreadable result.
+     */
+    async function firstRequestOrUnreadable(before: number, events: ReturnType<typeof vi.fn>): Promise<void> {
+      await waitFor(() => expect(
+        requests.slice(before).some(({ url, message }) => url === session.serverUrl && message.type !== "ClientHello")
+          || events.mock.calls.some(([event]) => (event as { type: string }).type === "terminalUnavailable"),
+      ).toBe(true));
+    }
+
+    const carrying = (credential: string) => ({ message }: { message: Request }) => JSON.stringify(message).includes(credential);
+
+    it.each([
+      ["another server", "wss://other-server.example/ws", false],
+      ["another server, terminal only", "wss://other-server.example/ws", true],
+      ["the local engine", "native-engine", false],
+      ["the local engine, terminal only", "native-engine", true],
+    ] as const)("a result another server retained under the same key is never sent to this session's server (%s)", async (_case, other, terminalOnly) => {
+      // In the past: the other endpoint's own recovery retained its delivery under this session's key.
+      const foreign: FullTerminalDelivery = { ...delivery, deliveryId: "foreign-delivery", credential: "foreign-credential" };
+      bootstrap = foreign;
+      await recoverFullTerminal({
+        serverUrl: other, fullKey: session.fullKey, playerToken: "other-token", terminalOnly: false,
+        ...(other === "native-engine" ? { socketFactory: (url: string) => new ServerSocket(url) as unknown as PhaseSocketTransport } : {}),
+      }, noOwner);
+      await waitFor(() => expect(requests.some(({ url, message }) => url === other && message.type === "AckTerminalDelivery")).toBe(true));
+      bootstrap = terminalOnly ? null : delivery;
+      saveWsSession(terminalOnly ? { ...session, terminalOnly: true } : session);
+      const before = requests.length;
+      const { events } = mountProvider();
+
+      await firstRequestOrUnreadable(before, events);
+      expect(requests.filter(({ url }) => url !== other).some(carrying("foreign-credential"))).toBe(false);
+
+      // Reach: the other endpoint was sent its own credential.
+      expect(requests.filter(({ url }) => url === other).some(carrying("foreign-credential"))).toBe(true);
+      if (terminalOnly) {
+        expect(events).toHaveBeenCalledWith(UNREADABLE);
+        expect(requests.slice(before)).toEqual([]);
+      } else {
+        await waitFor(() => expect(events).toHaveBeenCalledWith({ type: "terminalDelivery", delivery }));
+        expect(requests.slice(before).filter(({ message }) => message.type !== "ClientHello")[0]).toEqual({
+          url: session.serverUrl,
+          message: {
+            type: "BootstrapTerminalDelivery",
+            data: { request: { key: session.fullKey, playerToken: "pre-terminal-token", requestId: expect.any(String) } },
+          },
+        });
+        await waitFor(() => expect(requests).toContainEqual({ url: session.serverUrl, message: {
+          type: "AckTerminalDelivery", data: { delivery_id: delivery.deliveryId, credential: delivery.credential },
+        } }));
+      }
+      expect(requests.filter(({ url }) => url !== other).some(carrying("foreign-credential"))).toBe(false);
+      expect(await loadFullTerminalDelivery(other, session.fullKey)).toEqual(foreign);
+    });
+
+    it.each([false, true])("a result saved without its server is never read or sent, and stays stored (terminal only: %s)", async (terminalOnly) => {
+      // In the past: an earlier build retained this session's result under a name with no server.
+      const actualIdb = await vi.importActual<typeof import("idb-keyval")>("idb-keyval");
+      const legacyStore = actualIdb.createStore("phase-full-terminal", "phase-full-terminal");
+      const legacyName = `phase-full-terminal:${session.fullKey.game_code}:${session.fullKey.generation}`;
+      await actualIdb.set(legacyName, delivery, legacyStore);
+      saveWsSession(terminalOnly ? { ...session, terminalOnly: true } : session);
+      const before = requests.length;
+      const { events } = mountProvider();
+
+      await firstRequestOrUnreadable(before, events);
+      expect(requests.some(carrying("recipient-credential"))).toBe(false);
+
+      if (terminalOnly) {
+        expect(events).toHaveBeenCalledWith(UNREADABLE);
+        expect(requests.slice(before)).toEqual([]);
+      } else {
+        expect(requests.slice(before).filter(({ message }) => message.type !== "ClientHello")[0]).toEqual({
+          url: session.serverUrl,
+          message: {
+            type: "BootstrapTerminalDelivery",
+            data: { request: { key: session.fullKey, playerToken: "pre-terminal-token", requestId: expect.any(String) } },
+          },
+        });
+        await waitFor(() => expect(requests.some(({ message }) => message.type === "Reconnect")).toBe(true));
+      }
+      expect(requests.some(carrying("recipient-credential"))).toBe(false);
+      expect(await actualIdb.get(legacyName, legacyStore)).toEqual(delivery);
     });
   });
 });

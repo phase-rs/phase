@@ -4783,7 +4783,7 @@ export class WebSocketAdapter implements EngineAdapter {
         this.terminalCleanupPending = true;
         const terminalSession = this.currentSession();
         void (async () => {
-          if (!(await commitFullTerminalDelivery(delivery))) {
+          if (!(await commitFullTerminalDelivery(this.serverUrl, delivery))) {
             this.emit({
               type: "terminalUnavailable",
               message: "Failed to retain terminal delivery",

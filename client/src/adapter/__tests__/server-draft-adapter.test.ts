@@ -11573,16 +11573,19 @@ describe("ServerDraftAdapter — a seat's saved draft commands", () => {
 describe("ServerDraftAdapter — a native match's terminal delivery and concession", () => {
   const MATCH_TOKEN = "full-seat-token";
   const NEXT_KEY = { game_code: "GAME02", generation: 1 };
-  const TERMINAL_RECORD_KEY = `phase-full-terminal:${FULL_KEY.game_code}:${FULL_KEY.generation}`;
+  /** The adapter's endpoint, and the records it retains its two matches' deliveries under there. */
+  const ENDPOINT = "ws://localhost:9374/ws";
+  const TERMINAL_RECORD_KEY = 'phase-full-terminal-endpoint:["ws://localhost:9374/ws","GAME01",7]';
+  const NEXT_RECORD_KEY = 'phase-full-terminal-endpoint:["ws://localhost:9374/ws","GAME02",1]';
   let adapter: ServerDraftAdapter;
   let ws: MockWebSocket;
   let events: ServerDraftAdapterEvent[];
 
   beforeEach(async () => {
-    await clearFullTerminalDelivery(FULL_KEY);
-    await clearFullTerminalDelivery(NEXT_KEY);
+    await clearFullTerminalDelivery(ENDPOINT, FULL_KEY);
+    await clearFullTerminalDelivery(ENDPOINT, NEXT_KEY);
     MockWebSocket.last = null;
-    adapter = new ServerDraftAdapter("ws://localhost:9374/ws", { stateCodecSessionProvider: null });
+    adapter = new ServerDraftAdapter(ENDPOINT, { stateCodecSessionProvider: null });
     const creating = adapter.createDraft({
       displayName: "Alice", setCodes: ["MKM"], kind: "Premier", public: true,
       tournamentFormat: "Swiss", podPolicy: "Competitive", podSize: 8,
@@ -11671,13 +11674,10 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
   });
 
   it("ends the accepted match once on its GameOver, then ignores its terminal delivery", async () => {
-    const nextRecordKey = TERMINAL_RECORD_KEY.replace(
-      `${FULL_KEY.game_code}:${FULL_KEY.generation}`, `${NEXT_KEY.game_code}:${NEXT_KEY.generation}`,
-    );
     const reads: IDBValidKey[] = [];
     const read = IDBObjectStore.prototype.get;
     vi.spyOn(IDBObjectStore.prototype, "get").mockImplementation(function (this: IDBObjectStore, key: IDBValidKey | IDBKeyRange) {
-      if (key === TERMINAL_RECORD_KEY || key === nextRecordKey) reads.push(key);
+      if (key === TERMINAL_RECORD_KEY || key === NEXT_RECORD_KEY) reads.push(key);
       return read.call(this, key);
     });
     announce();
@@ -11699,7 +11699,7 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
     receive(ws, "TerminalResult", { delivery: delivery({ key: NEXT_KEY }) });
     expect(ended()).toHaveLength(2);
     await drainArt();
-    expect(reads).toEqual([nextRecordKey]);
+    expect(reads).toEqual([NEXT_RECORD_KEY]);
     const { socket } = await terminalRequest(ws, "AckTerminalDelivery");
     await answerAcknowledgement(socket, "del-1");
   });
@@ -11743,7 +11743,9 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
     receive(ws, "TerminalResult", { delivery: delivery() });
     await vi.waitFor(() => expect(MockWebSocket.last).not.toBe(ws));
     // The acknowledgement's socket opens only once the delivery is retained.
-    await expect(loadFullTerminalDelivery(FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
+    await expect(loadFullTerminalDelivery(ENDPOINT, FULL_KEY)).resolves.toMatchObject({ deliveryId: "del-1", credential: "cred-1" });
+    // It is retained for this endpoint only.
+    await expect(loadFullTerminalDelivery("ws://other.example/ws", FULL_KEY)).resolves.toBeNull();
     const { socket, request } = await terminalRequest(ws, "AckTerminalDelivery");
     expect(request.data).toEqual({ delivery_id: "del-1", credential: "cred-1" });
 
@@ -11753,7 +11755,7 @@ describe("ServerDraftAdapter — a native match's terminal delivery and concessi
   });
 
   it("acknowledges nothing it could not retain", async () => {
-    await commitFullTerminalDelivery({
+    await commitFullTerminalDelivery(ENDPOINT, {
       key: FULL_KEY, terminalRevision: 2, deliveryId: "del-other", credential: "cred-other",
       display: { winner: 0, reason: "earlier" },
     });
