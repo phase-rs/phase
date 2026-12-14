@@ -317,13 +317,13 @@ test.describe("coarse 568x320 choice footer", () => {
   });
 });
 
-/** Which button a touch at the point reaches, by its text. The click stops there, so nothing acts. */
-async function touched(page: Page, x: number, y: number) {
-  await page.evaluate(() => document.addEventListener("click", (event) => {
+/** Which button a touch at the point reaches, by its text. With `act` false the click stops there. */
+async function touched(page: Page, x: number, y: number, act = false) {
+  await page.evaluate((go) => document.addEventListener("click", (event) => {
     (window as unknown as { touched: string | null }).touched =
       (event.target as Element).closest("button")?.textContent?.trim() ?? null;
-    event.stopPropagation();
-  }, { capture: true, once: true }));
+    if (!go) event.stopPropagation();
+  }, { capture: true, once: true }), act);
   await page.touchscreen.tap(x, y);
   return page.evaluate(() => (window as unknown as { touched?: string | null }).touched);
 }
@@ -357,9 +357,11 @@ for (const { width, height, inset } of [
       const tab = await probe(page, PEEK);
       const skip = page.getByRole("dialog").getByRole("button", { name: "Skip", exact: true });
       const box = (await skip.boundingBox())!;
+      expect(tab.drawn.right, "the tab keeps inside the right inset").toBeLessThanOrEqual(width - inset + 0.5);
       expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
       expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
-      expect(await touched(page, box.x + box.width - 3, box.y + box.height / 2), "the button's right end is its own").toBe("Skip");
+      // Near its top, the part of the button that shares the tab's height.
+      expect(await touched(page, box.x + box.width - 3, box.y + 3), "the button's right end is its own").toBe("Skip");
       await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "the tab moves the dialog aside").toHaveCount(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
@@ -367,39 +369,41 @@ for (const { width, height, inset } of [
   });
 }
 
-// The restore tab is on the left edge, where the game menu drops down.
-test.describe("coarse 812x375 game menu over the restore tab", () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+// The restore tab is on the left, where the game menu drops down: the tall tab, and on a phone
+// narrower than 640px the square one.
+for (const size of [{ width: 812, height: 375 }, { width: 568, height: 320 }]) {
+  test.describe(`coarse ${size.width}x${size.height} game menu over the restore tab`, () => {
+    test.use({ viewport: size, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-  test("a menu row takes a touch where the tab was, and the tab comes back", async ({ page }) => {
-    await load(page, named4);
-    await page.getByLabel(PEEK).tap();
-    const restore = page.getByLabel(RESTORE);
-    await expect(restore).toBeVisible();
-    await page.waitForTimeout(700);
-    const at = (await restore.boundingBox())!;
-    const spot = { x: at.x + 20, y: at.y + at.height / 2 };
-    const menuButton = page.getByRole("button", { name: "Game menu", exact: true });
-    await menuButton.tap();
-    await expect(restore, "it yields to the open menu").toBeHidden();
-    await expect(restore).toHaveCount(1);
-    // Scroll a row level with the spot: the first one that can be brought up to it.
-    const row = await page.evaluate(({ y }) => {
-      const menu = document.querySelector<HTMLElement>("[data-peek-yields]")!;
-      const middle = (el: Element) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
-      const next = [...menu.querySelectorAll("button")].find((button) => middle(button) >= y)!;
-      menu.scrollTop += middle(next) - y;
-      return next.textContent?.trim() ?? "";
-    }, spot);
-    await page.waitForTimeout(300);
-    expect(await touched(page, spot.x, spot.y), "the row takes the touch where the tab was").toBe(row);
-    await expect(restore, "and the dialog stays out of the way").toHaveCount(1);
-    await menuButton.tap();
-    await expect(restore).toBeVisible();
-    await restore.tap();
-    await expect(restore).toHaveCount(0);
+    test("a menu row takes a touch where the tab was, and the tab comes back", async ({ page }) => {
+      await load(page, named4);
+      await page.getByLabel(PEEK).tap();
+      const restore = page.getByLabel(RESTORE);
+      await expect(restore).toBeVisible();
+      await page.waitForTimeout(700);
+      const at = (await restore.boundingBox())!;
+      const spot = { x: at.x + 20, y: at.y + at.height / 2 };
+      await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+      await expect(restore, "it yields to the open menu").toBeHidden();
+      await expect(restore).toHaveCount(1);
+      // Scroll a row level with the spot: the first one that can be brought up to it.
+      const row = await page.evaluate(({ y }) => {
+        const menu = document.querySelector<HTMLElement>("[data-peek-yields]")!;
+        const middle = (el: Element) => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+        const next = Array.from(menu.querySelectorAll("button")).find((button) => middle(button) >= y)!;
+        menu.scrollTop += middle(next) - y;
+        return next.textContent?.trim() ?? "";
+      }, spot);
+      await page.waitForTimeout(300);
+      expect(await touched(page, spot.x, spot.y, true), "the row takes the touch where the tab was").toBe(row);
+      // Every row closes the menu when it runs.
+      await expect(page.locator("[data-peek-yields]"), "and runs").toHaveCount(0);
+      await expect(restore, "with the dialog still out of the way").toBeVisible();
+      await restore.tap();
+      await expect(restore).toHaveCount(0);
+    });
   });
-});
+}
 
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and

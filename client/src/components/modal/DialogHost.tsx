@@ -267,7 +267,7 @@ export function PeekRestoreTab({
   const positionClass =
     direction === "right"
       ? `right-3 top-1/2 -translate-y-1/2 h-24 w-9 rounded-2xl ${PEEK_RESTORE_TAB}`
-      : "left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl";
+      : "left-3 top-[63%] -translate-y-1/2 h-9 w-9 rounded-2xl [body:has([data-peek-yields])_&]:invisible";
 
   const iconRotate = direction === "right" ? "rotate-180" : "-rotate-90";
 
