@@ -369,7 +369,7 @@ function changeText(
   }
 }
 
-/** CR 111.10a + CR 732.2a: the recorded mana color each read-only color point repeats. */
+/** CR 732.2a: the recorded mana color each read-only color point repeats. */
 function ManaColorLines({
   points,
   candidates,
