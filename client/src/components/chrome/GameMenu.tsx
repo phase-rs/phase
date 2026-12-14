@@ -182,7 +182,7 @@ export function GameMenu({
           }}
           // The phone tap area is the 44px square in the screen's corner, less the corner itself: a tap
           // there is how a player dismisses things. No further right, where a split board's first seat
-          // header takes taps, and no further down, where the first opponent's tab is.
+          // header starts, and no further down, where the first opponent's tab is.
           className={`phone-hit touch-phone:before:!-left-[13px] touch-phone:before:!-top-[17px] touch-phone:before:!-right-[5px] touch-phone:before:!-bottom-px touch-phone:before:[clip-path:polygon(12px_0,100%_0,100%_100%,0_100%,0_16px,12px_16px)] touch-phone:relative flex h-7 w-7 items-center justify-center rounded-full border transition-colors ${
             open
               ? "border-cyan-200/80 bg-cyan-300/18 text-cyan-50"

@@ -380,17 +380,23 @@ for (const { width, height } of PHONES) {
       if (seats === 2) expect(snapshot.caption).toContain(LONG_COMMANDER);
     });
 
-    test("on a split board the menu keeps its 44px and the first seat keeps its taps", async ({ page }) => {
-      await openScene(page, "target", 4, "split");
-      const menu = page.getByRole("button", { name: "Game menu", exact: true });
-      await expectReach44(menu);
-      // The first seat's header is a target of the spell being cast; its strip nearest the menu is its own.
-      const seat = page.locator("button[data-hud-target]").first();
-      const box = (await seat.boundingBox())!;
-      const point = { x: Math.max(box.x, 0) + 2 > 48 ? box.x + 2 : 48, y: box.y + Math.min(box.height / 2, 30) };
-      expect(box.x).toBeLessThanOrEqual(point.x);
-      expect(await seat.evaluate((element, { x, y }) => element.contains(document.elementFromPoint(x, y)), point)).toBe(true);
-      // These states are for layout, not play: what matters is that the seat's target button gets the real tap.
+    // Split view starts at three seats.
+    for (const seats of [3, 4]) test(`on a ${seats}-seat split board the first seat's header starts right of the menu's 44px`, async ({ page }) => {
+      await openScene(page, "target", seats, "split");
+      await expectReach44(page.getByRole("button", { name: "Game menu", exact: true }));
+      const headers = page.locator("[data-testid^=opponent-seat-header-]");
+      await expect(headers).toHaveCount(seats - 1);
+      const first = (await headers.first().boundingBox())!;
+      // The menu's square is the screen's corner, 44px each way, and no header reaches into it.
+      expect(first.x).toBeGreaterThanOrEqual(44);
+      // The first seat's name block is no narrower than its neighbour's, so its name is cut no sooner.
+      const nameBlock = (index: number) =>
+        headers.nth(index).evaluate((header) => header.querySelector(":scope > div.pointer-events-none")!.getBoundingClientRect().width);
+      expect(await nameBlock(0)).toBeGreaterThanOrEqual((await nameBlock(1)) - 1);
+      // Right up to its edge the header is the spell's target: a real tap there reaches it.
+      // These states are for layout, not play, so the tap itself is what is checked.
+      const seat = headers.first().locator("button[data-hud-target]");
+      const point = { x: first.x + 2, y: first.y + Math.min(first.height / 2, 30) };
       await seat.evaluate((element) => element.addEventListener("click", () => { document.body.dataset.seatTapped = "yes"; }, { once: true }));
       await page.touchscreen.tap(point.x, point.y);
       await expect(page.locator("body")).toHaveAttribute("data-seat-tapped", "yes");

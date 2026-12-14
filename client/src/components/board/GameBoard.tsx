@@ -293,10 +293,11 @@ export const GameBoard = memo(function GameBoard({
                   gridTemplateRows: "minmax(0, 1fr)",
                 }}
               >
-                {opponents.map((opponentId) => (
+                {opponents.map((opponentId, column) => (
                   <OpponentSeatPane
                     key={opponentId}
                     playerId={opponentId}
+                    underMenu={column === 0}
                     battlefieldView={
                       opponentBattlefieldViews.get(opponentId)
                       ?? buildPlayerBattlefieldView(gameState, opponentId, showOwnerPrintings)
