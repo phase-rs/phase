@@ -396,6 +396,10 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   // of a real card, not empty board. No styles or hit-test layers are altered.
   const point = { x: resting.x + resting.width / 2, y: resting.y + 40 };
   await page.keyboard.press("Control+Shift+L");
+  // The in-flow toolbar pushes the bar below the viewport until the frame's
+  // ResizeObserver updates the grid. Measure only once the bar is back.
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+  await expect(bar).toBeInViewport({ ratio: 1 });
   const home = (await bar.boundingBox())!;
   const grip = { x: home.x + home.width / 2, y: home.y + 2 };
   await page.mouse.move(grip.x, grip.y);

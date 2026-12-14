@@ -224,14 +224,19 @@ test("the compact rail's resize hitbox stays inside the widget during a drag", a
   const widget = page.locator('[data-flex-zone="actionRail"]');
   const grip = widget.getByRole("slider", { name: "Resize", exact: true });
   const before = (await widget.boundingBox())!;
-  await page.mouse.move(before.x + before.width / 2, before.y + before.height - 15);
+  // The clipped dock limits repositioning, not scaling. Pull the bottom-left
+  // grip outward; a press in the middle would drag the rail instead.
+  const from = await centre(grip);
+  await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(before.x, before.y - 60, { steps: 12 });
-  await expect.poll(async () => (await widget.boundingBox())!.y).toBeLessThan(before.y - 20);
+  await page.mouse.move(from.x - 90, from.y, { steps: 12 });
+  await expect.poll(async () => (await widget.boundingBox())!.height).toBeGreaterThan(before.height + 20);
   const held = (await widget.boundingBox())!;
+  expect(held.y).toBeLessThan(before.y - 20);
   const hit = (await grip.boundingBox())!;
   expect(hit.x).toBeGreaterThanOrEqual(held.x);
   expect(hit.x + hit.width).toBeLessThanOrEqual(held.x + held.width);
+  expect(hit.y).toBeGreaterThanOrEqual(held.y);
   expect(hit.y + hit.height).toBeLessThanOrEqual(held.y + held.height);
   await page.mouse.up();
 });
