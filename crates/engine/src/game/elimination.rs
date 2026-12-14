@@ -1712,9 +1712,9 @@ pub(crate) fn eliminate_players(
                 .then(|| super::morph::begin_turn_face_up(state, player, source.object_id).ok())
                 .flatten();
             if let Some(prompt) = rederived {
-                state.waiting_for = prompt;
+                state.set_waiting_for(prompt);
             } else {
-                state.waiting_for = WaitingFor::Priority { player };
+                state.set_waiting_for(WaitingFor::Priority { player });
                 // CR 117.5 + CR 704.3: a player receives priority again, so state-based
                 // actions and waiting triggers are owed first.
                 retired_turn_up = DepartureResume::AnnouncementTail {
