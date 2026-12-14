@@ -496,6 +496,21 @@ test("the corner scale follows resize and an overflowing dialog keeps the 85% he
   await dialog.getByRole("button", { name: "Move dialog out of the way", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore dialog", exact: true })).toBeVisible();
 
+  // Read in the same task as the write, before an observer can intervene.
+  // The input to --corner-zoom is --corner-scale, not a rail fit limit.
+  const immediate = await page.locator("[data-game-board-column]").evaluate((column: HTMLElement) => {
+    const consumers = [
+      document.querySelector('[role="dialog"]')!.parentElement!,
+      document.querySelector('[aria-label="Restore dialog"]')!,
+      document.querySelector("[data-corner-controls]")!,
+    ];
+    column.style.setProperty("--corner-scale", "1.05");
+    const zooms = consumers.map((node) => Number(getComputedStyle(node).zoom));
+    column.style.removeProperty("--corner-scale");
+    return zooms;
+  });
+  expect(immediate).toEqual([1.05, 1.05, 1.05]);
+
   // Widget fit limits the rail's transform, not the shared chrome zoom.
   // Resize the real viewport to 13/12 of reference size: 1 + 0.6/12 = 1.05.
   await page.setViewportSize({ width: 2080, height: 1170 });

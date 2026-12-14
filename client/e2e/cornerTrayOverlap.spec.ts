@@ -223,6 +223,16 @@ for (const [width, height, display = "full_card"] of [
         await loadBoard(page, seats, display);
         const ownArea = page.getByTestId("player-area-0");
         await expect(ownArea.locator("[data-command-dock='player'] [data-object-id]")).toBeVisible({ timeout: 30_000 });
+        const support = ownArea.locator("[data-flex-zone='support-col']");
+        // Only the 4K split fixture starts with less than one line of support
+        // height (292px for a 299px face). Its drawer must own both IDs.
+        if (width === 3840 && seats === 4) {
+          await expect(support.getByRole("button", { name: "Open support drawer (2 permanents)" }))
+            .toHaveAttribute("data-grouped-ids", "3 4");
+          await expect(support.locator("[data-permanent-card]")).toHaveCount(0);
+        } else {
+          await expect(support.locator("[data-permanent-card]")).toHaveCount(2);
+        }
         const tray = page.locator(traySelector);
         const phaseChip = page.getByRole("button", { name: /open phase stop settings/i });
         // The combat steps live on the slim player bar (or the touch sheet below
