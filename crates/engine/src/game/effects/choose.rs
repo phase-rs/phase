@@ -172,7 +172,7 @@ pub fn resolve(
     let (source, persist_player) = named_choice_authority(state, ability, persist, &choice_type);
     register_exact_named_choice_source(state, source.as_ref());
 
-    state.waiting_for = WaitingFor::NamedChoice {
+    state.set_waiting_for(WaitingFor::NamedChoice {
         decision_subject_id: None,
         player: choosing_player,
         // CR 107.1a/b: publish the free-entry contract alongside the choice it
@@ -189,7 +189,7 @@ pub fn resolve(
         // fan-out (Khans Siege), `scoped_player` is `None`, so this stays `None`
         // and the exact-object source binding is preserved unchanged.
         persist_player,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

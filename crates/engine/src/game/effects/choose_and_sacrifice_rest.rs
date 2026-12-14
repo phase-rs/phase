@@ -243,7 +243,7 @@ pub fn resolve(
         );
     }
 
-    state.waiting_for = WaitingFor::CategoryChoice {
+    state.set_waiting_for(WaitingFor::CategoryChoice {
         player: chooser,
         target_player: current_player,
         categories,
@@ -256,7 +256,7 @@ pub fn resolve(
         remaining_players,
         all_kept: Vec::new(),
         scoped_players: player_order,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
@@ -397,7 +397,7 @@ pub(crate) fn step_total_power(
         CategoryChooserScope::EachPlayerSelf => current_player,
         CategoryChooserScope::ControllerForAll => source_controller,
     };
-    state.waiting_for = WaitingFor::KeepWithinTotalPowerChoice {
+    state.set_waiting_for(WaitingFor::KeepWithinTotalPowerChoice {
         player: chooser,
         target_player: current_player,
         eligible,
@@ -410,7 +410,7 @@ pub(crate) fn step_total_power(
         remaining_players: rest.to_vec(),
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
         source_id,
@@ -487,7 +487,7 @@ pub(crate) fn step_keeper_count(
     // The printed count is published uncapped: the resume hands it to the next
     // seat, so a small first pool must not shrink a later seat's maximum
     // (Covetous Elegy ruling: each player in turn order chooses up to two).
-    state.waiting_for = WaitingFor::KeepExactPermanentsChoice {
+    state.set_waiting_for(WaitingFor::KeepExactPermanentsChoice {
         player,
         target_player,
         eligible,
@@ -502,7 +502,7 @@ pub(crate) fn step_keeper_count(
         remaining_players: rest.to_vec(),
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseAndSacrificeRest,
         source_id,
@@ -607,7 +607,7 @@ pub(crate) fn advance_to_next_player(
         );
     }
 
-    state.waiting_for = WaitingFor::CategoryChoice {
+    state.set_waiting_for(WaitingFor::CategoryChoice {
         player: chooser,
         target_player: next_player,
         categories: categories.to_vec(),
@@ -620,7 +620,7 @@ pub(crate) fn advance_to_next_player(
         remaining_players: next_remaining,
         all_kept,
         scoped_players: scoped_players.to_vec(),
-    };
+    });
 
     Ok(())
 }

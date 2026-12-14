@@ -50,7 +50,7 @@ use engine::types::resolution::{
     ResolutionFrame, ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION,
 };
 use engine::types::resolved_commands::{
-    ResolvedObjectStatus, ResolvedRulesCommand, ResolvedTokenBody,
+    ResolvedObjectEdit, ResolvedObjectStatus, ResolvedRulesCommand, ResolvedTokenBody,
 };
 use engine::types::statics::StaticMode;
 use engine::types::triggers::TriggerMode;
@@ -2199,9 +2199,15 @@ fn exert_history_zone_change_live_replay_agree() {
         .iter()
         .filter_map(|entry| entry.command.as_ref())
         .find_map(|command| match command {
-            ResolvedRulesCommand::ObjectStatus(command)
+            ResolvedRulesCommand::ObjectEdit(command)
                 if command.object.object_id == celebrant
-                    && command.status == ResolvedObjectStatus::Exerted =>
+                    && matches!(
+                        command.edit,
+                        ResolvedObjectEdit::Status {
+                            status: ResolvedObjectStatus::Exerted,
+                            ..
+                        }
+                    ) =>
             {
                 Some(command.clone())
             }

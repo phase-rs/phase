@@ -99,7 +99,7 @@ fn a_face_down_morph_permanent_is_offered_and_flips() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("the offered action must be accepted");
 
@@ -237,7 +237,7 @@ fn check_warbreak_morph_x() {
     assert!(restricted
         .act(GameAction::TurnFaceUp {
             object_id: trumpet,
-            x: 1
+            x: Some(1)
         })
         .is_err());
     assert!(restricted.state().objects[&trumpet].face_down);
@@ -253,7 +253,7 @@ fn check_warbreak_morph_x() {
     zero_x
         .act(GameAction::TurnFaceUp {
             object_id: trumpet,
-            x: 0,
+            x: Some(0),
         })
         .expect("pre-floated red mana permits X=0");
     assert!(!zero_x.state().objects[&trumpet].face_down);
@@ -262,7 +262,7 @@ fn check_warbreak_morph_x() {
     unrestricted
         .act(GameAction::TurnFaceUp {
             object_id: trumpet,
-            x: 1,
+            x: Some(1),
         })
         .expect("unrestricted two-mana source pays {2}{R}");
     assert!(!unrestricted.state().objects[&trumpet].face_down);
@@ -375,7 +375,7 @@ fn a_paused_mana_source_resumes_the_locked_turn_face_up() {
     let paused = runner
         .act(GameAction::TurnFaceUp {
             object_id: id,
-            x: 0,
+            x: Some(0),
         })
         .expect("the source's own cost pauses the payment rather than failing it");
     assert!(
@@ -518,7 +518,7 @@ fn an_interactive_turn_up_replacement_keeps_its_choice_live() {
         let paused = runner
             .act(GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             })
             .expect("the special action succeeds up to the replacement's own choice");
         let WaitingFor::ReplacementChoice { candidates, .. } = &paused.waiting_for else {
@@ -683,7 +683,7 @@ fn a_resumed_payment_still_surfaces_the_turn_up_replacement_choice() {
         let paused = runner
             .act(GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             })
             .expect("the source's own cost pauses the payment rather than failing it");
         assert!(

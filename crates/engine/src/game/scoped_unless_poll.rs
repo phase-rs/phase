@@ -182,7 +182,7 @@ pub(crate) fn begin(
         current_picks: Vec::new(),
         trigger_event: state.current_trigger_event.clone(),
     });
-    state.waiting_for = seat_prompt(state, &poll, first);
+    state.set_waiting_for(seat_prompt(state, &poll, first));
     state.pending_player_scope_unless_punishment = Some(poll);
     true
 }
@@ -258,7 +258,7 @@ pub(crate) fn answer(
         trigger_event.as_ref(),
     )? {
         UnlessSelectionPrep::Prompt(wf) => {
-            state.waiting_for = *wf;
+            state.set_waiting_for(*wf);
             Ok(state.waiting_for.clone())
         }
         UnlessSelectionPrep::ZeroDiscard => {
@@ -299,7 +299,7 @@ pub(crate) fn record_sacrifice_pick(
     push_current_pick(state, chosen);
     if remaining > 1 {
         let eligible = permanents.into_iter().filter(|id| *id != chosen).collect();
-        state.waiting_for = WaitingFor::WardSacrificeChoice {
+        state.set_waiting_for(WaitingFor::WardSacrificeChoice {
             player,
             permanents: eligible,
             pending_effect,
@@ -309,7 +309,7 @@ pub(crate) fn record_sacrifice_pick(
                 .pending_player_scope_unless_punishment
                 .as_deref()
                 .and_then(|poll| poll.trigger_event.clone()),
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     let picks = take_current_picks(state);
@@ -357,7 +357,7 @@ pub(crate) fn record_discard_pick(
         .into_iter()
         .filter(|id| !picked.contains(id))
         .collect();
-        state.waiting_for = WaitingFor::WardDiscardChoice {
+        state.set_waiting_for(WaitingFor::WardDiscardChoice {
             player,
             cards,
             pending_effect,
@@ -367,7 +367,7 @@ pub(crate) fn record_discard_pick(
                 .as_ref()
                 .and_then(|poll| poll.trigger_event.clone()),
             filter,
-        };
+        });
         return Ok(state.waiting_for.clone());
     }
     let picks = take_current_picks(state);
@@ -431,7 +431,7 @@ fn advance(
             continue;
         }
         poll.current_player = next;
-        state.waiting_for = seat_prompt(state, &poll, next);
+        state.set_waiting_for(seat_prompt(state, &poll, next));
         state.pending_player_scope_unless_punishment = Some(poll);
         return Ok(state.waiting_for.clone());
     }
@@ -601,8 +601,10 @@ fn run_settlement_steps(
             state.pending_cost_move_resume = Some(
                 PendingCostMoveResume::PlayerScopeUnlessSettlement(Box::new(settlement)),
             );
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(choice_player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                choice_player,
+                state,
+            ));
             return Ok(state.waiting_for.clone());
         }
     }

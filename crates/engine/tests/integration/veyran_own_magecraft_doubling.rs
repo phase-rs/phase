@@ -901,7 +901,7 @@ fn panoptic_projektor_doubles_a_turned_face_up_trigger() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: phoenix,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn the Phoenix face up");
     drive(&mut runner, false);
