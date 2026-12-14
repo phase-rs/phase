@@ -830,10 +830,11 @@ describe("proved ordinary local delivery", () => {
       const state = { ...initial, rng_seed: revision };
       const json = JSON.stringify({ state });
       payloads.push(json);
-      adapter.captureLocalCheckpoint.mockResolvedValueOnce({
-        kind: "captured", context: after, json,
+      const capture = {
+        kind: "captured" as const, context: after, json,
         get state() { reads++; return { state }; },
-      });
+      };
+      adapter.captureLocalCheckpoint.mockResolvedValueOnce(capture);
       mutate.mockImplementationOnce(async (_request, admission) => {
         admission.posted();
         const receipt: LocalMutationResult = {
