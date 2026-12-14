@@ -1181,3 +1181,123 @@ fn shared_chapter_faces_bind_only_the_whole_set_reader() {
         }
     }
 }
+
+/// CR 101.4 + CR 608.2e: from the last priority pass through each opponent's pick, every step of
+/// Dredge the Mire's resolution re-applied from its journal slice reaches the live prompt and
+/// resolution frames, and a save restored at each prompt keeps its journal.
+#[test]
+fn dredge_the_mire_choices_reapply_from_their_journal() {
+    use engine::analysis::repetition_delta::slice_between;
+    use engine::game::period_batch::apply_slice;
+    use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreFinalization};
+    let reapplies = |from: &GameState, to: &GameState| {
+        let slice = slice_between(from, to).expect("one turn's journal extends the other");
+        let mut applied = from.clone();
+        assert_eq!(apply_slice(&mut applied, &slice), Ok(()));
+        assert_eq!(applied.waiting_for, to.waiting_for);
+        applied
+    };
+    let save = |state: &GameState| {
+        serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap()
+    };
+    let restored = |save: serde_json::Value| {
+        serde_json::from_value::<PersistedGameState>(save)
+            .unwrap()
+            .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+            .unwrap()
+            .finalize_after_rehydration(|_| Ok(()))
+            .unwrap()
+    };
+    let journal = |state: &GameState| serde_json::to_value(&state.resolved_rules_journal).unwrap();
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(
+        P0,
+        (0..4)
+            .map(|_| ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]))
+            .collect(),
+    );
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Dredge the Mire", false, DREDGE)
+        .with_mana_cost(ManaCost::Cost {
+            generic: 3,
+            shards: vec![ManaCostShard::Black],
+        })
+        .id();
+    let mut pools = Vec::new();
+    for seat in [P1, P2] {
+        let pool = [0, 1].map(|i| {
+            scenario
+                .add_creature_to_graveyard(seat, &format!("Grave {} candidate {i}", seat.0), 2, 2)
+                .id()
+        });
+        pools.push((seat, pool));
+    }
+    let mut r = scenario.build();
+    let card_id = r.state().objects[&spell].card_id;
+    r.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    if matches!(r.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        r.act(GameAction::PassPriority).unwrap();
+    }
+    let mut from = r.state().clone();
+    for _ in 0..8 {
+        if !matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        from = r.state().clone();
+        r.pass_holding_team().unwrap();
+    }
+    let mut previous = Vec::new();
+    for (seat, pool) in pools {
+        assert_prompt(&r.state().waiting_for, seat, &pool, &previous);
+        assert_eq!(
+            reapplies(&from, r.state()).resolution_stack,
+            r.state().resolution_stack
+        );
+        let mut legacy = save(r.state());
+        let back = restored(legacy.clone());
+        assert_prompt(&back.waiting_for, seat, &pool, &previous);
+        assert_eq!(back.resolution_stack, r.state().resolution_stack);
+        assert!(
+            journal(&back) == journal(r.state()),
+            "restoring wrote the journal"
+        );
+        // The legacy (v97) frame form lacks `current` and `nominee`; the journal is left as saved.
+        let frame = legacy["state"]["resolution_frames"]["frames"]
+            .as_array_mut()
+            .expect("typed frames")
+            .iter_mut()
+            .rfind(|frame| frame["type"] == "PerPlayerZoneChoice")
+            .expect("reach: the per-player frame is saved");
+        let data = frame["data"].as_object_mut().expect("frame data");
+        assert!(data.remove("current").is_some(), "reach: current is saved");
+        data.remove("nominee");
+        let back = restored(legacy);
+        assert_eq!(
+            back.active_per_player_zone_choice()
+                .and_then(|frame| frame.current),
+            Some(seat)
+        );
+        assert_prompt(&back.waiting_for, seat, &pool, &previous);
+        assert_eq!(back.resolution_stack, r.state().resolution_stack);
+        assert!(
+            journal(&back) == journal(r.state()),
+            "restoring the legacy save wrote the journal"
+        );
+        from = r.state().clone();
+        r.act(GameAction::SelectCards {
+            cards: vec![pool[1]],
+        })
+        .unwrap();
+        previous.push((seat, pool[1]));
+    }
+    // The completed continuation leaves the stack by a raw pop, so the last step compares the prompt.
+    reapplies(&from, r.state());
+    assert_done(&r);
+}

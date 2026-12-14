@@ -379,7 +379,7 @@ fn limited_command_zone_turn_hidden_agenda_face_up_special_action() {
     let result = runner
         .act(GameAction::TurnFaceUp {
             object_id: brago_id,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up special action succeeds");
 
@@ -424,7 +424,7 @@ fn limited_command_zone_double_agenda_two_chosen_names() {
     let mut runner = GameRunner::from_state(state);
     let result = runner.act(GameAction::TurnFaceUp {
         object_id: obj_id,
-        x: 0,
+        x: Some(0),
     });
     assert!(result.is_ok(), "turn face up succeeds");
 
@@ -519,7 +519,7 @@ fn limited_command_zone_cost_reduction_with_chosen_name() {
     // Turn Brago's Favor face-up
     let turn_up = runner.act(GameAction::TurnFaceUp {
         object_id: brago_id,
-        x: 0,
+        x: Some(0),
     });
     assert!(turn_up.is_ok(), "turn face up succeeds");
 

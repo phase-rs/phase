@@ -1764,7 +1764,7 @@ fn parse_loyalty_symbol_effect(lower: &str) -> Option<ImperativeFamilyAst> {
                 counter_type: Some(crate::types::counter::CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value: delta.abs() },
                 target: TargetFilter::SelfRef,
-                scope: EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
                 exact_selection: None,
                 multi_target: None,
             },
@@ -6429,6 +6429,14 @@ pub(super) fn parse_choose_ast(
                 if terminal_punctuation_only(remainder) {
                     return Some(ChooseImperativeAst::TargetOnly { target });
                 }
+            }
+
+            // CR 115.1d + CR 603.2: a player-event trigger's "choose another
+            // target player" — "another" anchors on the triggering player.
+            // Ahead of the generic parsers, which read "another" as an object
+            // exclusion.
+            if let Some(target) = parse_another_target_player_of_trigger_event(rest_lower, ctx) {
+                return Some(ChooseImperativeAst::TargetOnly { target });
             }
 
             // CR 115.1c + CR 601.2c: "Choose target X and target Y" declares
@@ -13697,7 +13705,10 @@ fn filter_targets_stack(filter: &TargetFilter) -> bool {
 /// connective, possessor, and zone phrase remains for `parse_target_with_ctx`,
 /// the target grammar's single authority. `"that many"` preserves the dynamic
 /// event-context amount; a number word becomes `Fixed`.
-fn parse_exile_count_prefix<'a>(text: &'a str, lower: &str) -> Option<(QuantityExpr, &'a str)> {
+pub(super) fn parse_exile_count_prefix<'a>(
+    text: &'a str,
+    lower: &str,
+) -> Option<(QuantityExpr, &'a str)> {
     nom_on_lower(text, lower, |input| {
         let (input, quantity) = alt((
             value(
@@ -14572,12 +14583,32 @@ pub(super) fn parse_exile_ast(
     // classes.
     if let Some((count, target_text)) = parse_exile_count_prefix(rest_text, rest_lower) {
         let (target, remainder) = parse_target_with_ctx(target_text, ctx);
+        // CR 107.1 + CR 404.1: the printed card set may carry its source suffix
+        // ("four cards named … from your graveyard"); the shared exile-source
+        // composer folds that suffix into the filter's zone and owner. It
+        // consumes the suffix only as the operand's complete remainder, so any
+        // other tail still declines to the generic path below.
+        let unfolded = target.clone();
+        let (origin, target) = super::compose_exile_graveyard_origin_and_target(
+            super::infer_origin_zone(rest_lower),
+            target,
+            target_text,
+            remainder,
+            ctx,
+            EffectScope::Single,
+        );
+        let folded = target != unfolded;
+        let origin = if folded {
+            origin
+        } else {
+            target.extract_in_zone()
+        };
         let is_card_filter = matches!(
             &target,
             TargetFilter::Typed(filter) if filter.type_filters == vec![TypeFilter::Card]
         );
-        if is_card_filter && terminal_punctuation_only(remainder) {
-            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = target.extract_in_zone() {
+        if is_card_filter && (folded || terminal_punctuation_only(remainder)) {
+            if let Some(origin @ (Zone::Graveyard | Zone::Hand)) = origin {
                 // CR 608.2c: mirror of the Entry-35 return-verb guard — a "this
                 // way" the filter doesn't bind must refuse, not sweep.
                 if super::target_span_dropped_this_way_anaphor(target_text, &target) {
@@ -16844,6 +16875,33 @@ pub(super) fn parse_become_monarch(input: &str) -> OracleResult<'_, ImperativeFa
         (alt((tag("becomes"), tag("become"))), tag(" the monarch")),
     )
     .parse(input)
+}
+
+/// CR 107.1 + CR 608.2c: lower a counted untargeted zone exile ("exile four
+/// cards named … from your graveyard") through the typed exile grammar and
+/// return the clause carrying the exact `MultiTargetSpec` the grammar built.
+/// The compound splitter calls this for a verbless counted card-zone conjunct
+/// so the printed count and zone filter come from one authority — never from a
+/// post-parse text re-derivation that could attach a count another verb's
+/// grammar accepted.
+pub(super) fn parse_counted_exile_clause(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<ParsedEffectClause> {
+    let lower = text.to_lowercase();
+    let ast = parse_exile_ast(text, &lower, ctx)?;
+    if !matches!(
+        &ast,
+        ZoneCounterImperativeAst::Exile {
+            multi_target: Some(_),
+            ..
+        }
+    ) {
+        return None;
+    }
+    Some(lower_imperative_family_ast(
+        ImperativeFamilyAst::ZoneCounter(ast),
+    ))
 }
 
 pub(super) fn parse_imperative_family_ast(
@@ -19643,7 +19701,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         }) => {
             // "each of N" is a `Chosen` lead in `try_parse_remove_counter`, so a
             // fixed exact selection is never a mass removal.
-            debug_assert_eq!(scope, EffectScope::Single);
+            debug_assert_eq!(scope, crate::types::ability::CounterRemovalScope::Single);
             let removal = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::RemoveCounter {
@@ -19652,7 +19710,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     target: TargetFilter::TrackedSet {
                         id: crate::types::identifiers::TrackedSetId(0),
                     },
-                    scope: EffectScope::Single,
+                    scope: crate::types::ability::CounterRemovalScope::Single,
                 },
             );
             let mut clause = parsed_clause(Effect::ChooseObjectsIntoTrackedSet {
@@ -19893,7 +19951,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                     ..
                 } => {
                     // "each of N target" is a `Chosen` lead, never a mass removal.
-                    debug_assert_eq!(*scope, EffectScope::Single);
+                    debug_assert_eq!(*scope, crate::types::ability::CounterRemovalScope::Single);
                     multi_target.clone()
                 }
                 _ => None,
@@ -22170,6 +22228,31 @@ fn try_parse_subjectless_cant(lower: &str) -> Option<ImperativeFamilyAst> {
         target: None,
         end_cost: None,
     }))
+}
+
+/// CR 115.1d + CR 115.2 + CR 603.2: "another target player" as the whole of a
+/// "choose" clause, in a triggered ability whose event names a player
+/// (`trigger_subject_is_player`). "Another" is relative to that player, so the
+/// target is any player but the triggering one (The Lord of Pain: "Whenever a
+/// player casts their first spell each turn, choose another target player.").
+/// Declines outside such a trigger, and when any words follow the phrase, so
+/// a longer target phrase keeps its existing parse.
+fn parse_another_target_player_of_trigger_event(
+    rest_lower: &str,
+    ctx: &ParseContext,
+) -> Option<TargetFilter> {
+    if !super::subject::trigger_subject_is_player(ctx) {
+        return None;
+    }
+    let (rest, _) = tag::<_, _, OracleError<'_>>("another target player")
+        .parse(rest_lower)
+        .ok()?;
+    terminal_punctuation_only(rest).then(|| TargetFilter::PlayerMatching {
+        player: Box::new(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::TriggeringPlayer),
+            relation: PlayerRelation::All,
+        }),
+    })
 }
 
 /// CR 701.39a: Parse "bolster N" from Oracle text.
@@ -30385,6 +30468,39 @@ mod tests {
         }
     }
 
+    /// CR 115.1d + CR 603.2: "choose another target player" excludes the
+    /// triggering player only in a trigger whose event names a player (The
+    /// Lord of Pain); without that subject "another" keeps its ordinary reading.
+    #[test]
+    fn another_target_player_excludes_the_triggering_player_only_in_a_player_trigger() {
+        let text = "choose another target player";
+        let mut ctx = ParseContext {
+            subject: Some(TargetFilter::Player),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            parse_choose_ast(text, text, &mut ctx),
+            Some(ChooseImperativeAst::TargetOnly {
+                target: TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::TriggeringPlayer),
+                        relation: PlayerRelation::All,
+                    }),
+                },
+            })
+        );
+
+        // No player subject: no spell, and no trigger whose event names an
+        // object, reads "another" as the triggering player.
+        for subject in [None, Some(TargetFilter::SelfRef)] {
+            let mut ctx = ParseContext {
+                subject: subject.clone(),
+                ..ParseContext::default()
+            };
+            assert_eq!(parse_choose_ast(text, text, &mut ctx), None, "{subject:?}");
+        }
+    }
+
     fn has_stack_leg(filter: &TargetFilter, ability: bool) -> bool {
         filter_grammar_any(filter, &|node| match node {
             FilterGrammarNode::Filter(TargetFilter::StackSpell) => !ability,
@@ -37374,7 +37490,7 @@ mod loyalty_symbol_effect_tests {
                 counter_type: Some(CounterType::Loyalty),
                 count: QuantityExpr::Fixed { value },
                 target: TargetFilter::SelfRef,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             } if *value == count
         )
     }

@@ -21,11 +21,7 @@ export type SimultaneousDecisionKind = "mulligan" | "openingBottom" | "resolveAl
 
 export type InteractionWaitingForCode = "terminal" | "mulligan" | "openingBottom" | "choose" | "select" | "sequence" | "relations" | "manaGroups" | "text" | "deckPartition" | "number" | "shortcut" | "assignAmounts" | "assignDamage";
 
-export type InteractionWaitingForKind = { simultaneous: SimultaneousDecisionKind | null, terminal: boolean, code: InteractionWaitingForCode, 
-/**
- * Preference actions are refused while this holds (a shortcut window is open).
- */
-preferencesFrozen?: boolean, };
+export type InteractionWaitingForKind = { simultaneous: SimultaneousDecisionKind | null, terminal: boolean, code: InteractionWaitingForCode, };
 
 export type InteractionReasonCode = "authorityUnbound" | "invalidAuthorityState" | "notAuthorized" | "staleInteraction" | "unknownChoice" | "malformedResponse" | "payloadTooLarge" | "constraintUnsatisfied" | "noLegalResponse" | "cancelOnly" | "reducerRejected" | "unsupportedResponse";
 
@@ -137,7 +133,7 @@ export type InteractionShortcutOutcomeKind = "LethalDamage" | "PoisonLoss" | "De
 
 export type InteractionShortcutOutcome = { count: number | null, kind: InteractionShortcutOutcomeKind, };
 
-export type InteractionShortcutPointKind = "targets" | "convokeTaps" | "mode" | "mayChoice" | "unlessBreak" | "manaColor" | "order";
+export type InteractionShortcutPointKind = "targets" | "defender" | "convokeTaps" | "mode" | "mayChoice" | "unlessBreak" | "manaColor" | "order" | "cleanupDiscard";
 
 export type InteractionShortcutPoint = { group: number, kind: InteractionShortcutPointKind, min: number, max: number, unique: boolean, ordered: boolean, readOnly: boolean, candidateIds: Array<InteractionChoiceId>, };
 
@@ -181,7 +177,7 @@ export type InteractionLibraryTopArrangement = { holder: number, top: Array<numb
 
 export type InteractionLibraryTopSet = { holder: number, cards: Array<number>, };
 
-export type InteractionResponseSpec = { "type": "select", "data": { constraint: SelectionConstraint, confirm: ConfirmSemantics, } } | { "type": "assignAmounts", "data": { minTotal: number, maxTotal: number, exactTotal: number | null, } } | { "type": "assignDamage", "data": { total: number, modes: Array<InteractionDamageAssignmentMode>, confirm: ConfirmSemantics, } } | { "type": "sequence", "data": { min: number, max: number, unique: boolean, includeAll: boolean, engineValidated: boolean, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "libraryTopArrangement", "data": { sets: Array<InteractionLibraryTopSet>, confirm: ConfirmSemantics, } } | { "type": "groupedSequence", "data": { groups: Array<InteractionGroupConstraint>, unique: boolean, confirm: ConfirmSemantics, } } | { "type": "manaGroups", "data": { groups: Array<InteractionGroupConstraint>, maxBatch: number, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "text", "data": { allowArbitrary: boolean, count: number, maxLen: number, confirm: ConfirmSemantics, } } | { "type": "deckPartition", "data": { minMainTotal: number, maxMainTotal: number, confirm: ConfirmSemantics, } } | { "type": "relations", "data": { edges: Array<InteractionRelationConstraint>, min: number, max: number, sourceConstraint: InteractionRelationSourceConstraint, allowGroups: boolean, confirm: ConfirmSemantics, } } | { "type": "number", "data": { min: number, max: number, confirm: ConfirmSemantics, } } | { "type": "shortcut", "data": { count: InteractionShortcutCountSpec, points: Array<InteractionShortcutPoint>, allowDecline: boolean, preview?: Array<InteractionShortcutPreview>, 
+export type InteractionResponseSpec = { "type": "select", "data": { constraint: SelectionConstraint, confirm: ConfirmSemantics, } } | { "type": "assignAmounts", "data": { minTotal: number, maxTotal: number, exactTotal: number | null, declineChoice?: InteractionChoiceId | null, } } | { "type": "assignDamage", "data": { total: number, modes: Array<InteractionDamageAssignmentMode>, confirm: ConfirmSemantics, } } | { "type": "sequence", "data": { min: number, max: number, unique: boolean, includeAll: boolean, engineValidated: boolean, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "libraryTopArrangement", "data": { sets: Array<InteractionLibraryTopSet>, confirm: ConfirmSemantics, } } | { "type": "groupedSequence", "data": { groups: Array<InteractionGroupConstraint>, unique: boolean, confirm: ConfirmSemantics, } } | { "type": "manaGroups", "data": { groups: Array<InteractionGroupConstraint>, maxBatch: number, escape: InteractionChoiceId | null, confirm: ConfirmSemantics, } } | { "type": "text", "data": { allowArbitrary: boolean, count: number, maxLen: number, confirm: ConfirmSemantics, } } | { "type": "deckPartition", "data": { minMainTotal: number, maxMainTotal: number, confirm: ConfirmSemantics, } } | { "type": "relations", "data": { edges: Array<InteractionRelationConstraint>, min: number, max: number, sourceConstraint: InteractionRelationSourceConstraint, allowGroups: boolean, confirm: ConfirmSemantics, } } | { "type": "number", "data": { min: number, max: number, confirm: ConfirmSemantics, } } | { "type": "shortcut", "data": { count: InteractionShortcutCountSpec, points: Array<InteractionShortcutPoint>, allowDecline: boolean, preview?: Array<InteractionShortcutPreview>, 
 /**
  * CR 732.2a: the outcome the engine projects for the ending the declarer selects —
  * `None` where no ending the picker admits reaches one.

@@ -2323,9 +2323,9 @@ pub(crate) fn seed_lifegain_cascade(board: &mut ComboBoard) -> usize {
     crate::game::triggers::process_triggers(state, &events);
     // Reset to a clean active-player priority window (the seed is pre-loop setup).
     state.priority_player = state.active_player;
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: state.active_player,
-    };
+    });
     state.stack.len()
 }
 

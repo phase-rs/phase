@@ -1342,13 +1342,14 @@ pub struct ManaUnit {
 // equality — defeating CR 104.4b mandatory-loop detection (a loop that floats
 // mana each iteration would never compare equal) and AI-search state dedup.
 // `Eq` is derived (it only requires `PartialEq` to exist); ignoring one field
-// keeps the relation reflexive/symmetric/transitive.
+// keeps the relation reflexive/symmetric/transitive. Under [`RenderingStrict`] it also
+// compares `pip_id`, which its `Debug` renders.
 impl PartialEq for ManaUnit {
     fn eq(&self, other: &Self) -> bool {
         let ManaUnit {
             color,
             source_id,
-            pip_id: _,
+            pip_id,
             supertype,
             source_could_produce_two_or_more_colors,
             restrictions,
@@ -1358,7 +1359,7 @@ impl PartialEq for ManaUnit {
         let ManaUnit {
             color: other_color,
             source_id: other_source_id,
-            pip_id: _,
+            pip_id: other_pip_id,
             supertype: other_supertype,
             source_could_produce_two_or_more_colors: other_two_or_more,
             restrictions: other_restrictions,
@@ -1372,6 +1373,32 @@ impl PartialEq for ManaUnit {
             && restrictions == other_restrictions
             && grants == other_grants
             && expiry == other_expiry
+            && (!rendering_strict() || pip_id == other_pip_id)
+    }
+}
+
+thread_local! {
+    static RENDERING_STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a [`RenderingStrict`] guard is held on this thread.
+pub fn rendering_strict() -> bool {
+    RENDERING_STRICT.with(std::cell::Cell::get)
+}
+
+/// While held, each hand-written `PartialEq` whose `Debug` renders more than it compares also
+/// compares what it renders, so a value's equality agrees with its rendering.
+pub struct RenderingStrict(bool);
+
+impl RenderingStrict {
+    pub fn enter() -> Self {
+        Self(RENDERING_STRICT.with(|strict| strict.replace(true)))
+    }
+}
+
+impl Drop for RenderingStrict {
+    fn drop(&mut self) {
+        RENDERING_STRICT.with(|strict| strict.set(self.0));
     }
 }
 

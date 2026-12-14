@@ -16,6 +16,22 @@ use crate::types::player::PlayerId;
 use crate::types::statics::{ProhibitionScope, StaticMode};
 use crate::types::zones::Zone;
 
+/// Writes the object `id` only when `unchanged` does not hold of it: `get_mut` unshares the
+/// object from every clone of the state even when it writes the value already held, so a site
+/// writes only a value that changed.
+fn write_display_if_changed<T>(
+    objects: &mut crate::types::object_map::ObjectMap,
+    id: ObjectId,
+    value: T,
+    unchanged: impl FnOnce(&crate::game::game_object::GameObject, &T) -> bool,
+    write: impl FnOnce(&mut crate::game::game_object::GameObject, T),
+) {
+    if objects.get(&id).is_none_or(|obj| unchanged(obj, &value)) {
+        return;
+    }
+    write(objects.get_mut(&id).expect("read above"), value);
+}
+
 /// Compute display-only derived fields (CR 302.6 summoning sickness, CR 700.5 devotion).
 ///
 /// This must be called by any consumer (WASM, Tauri, server) before
@@ -45,21 +61,35 @@ pub fn derive_display_state(state: &mut GameState) {
             )
         };
 
-        let obj = state.objects.get_mut(&id).expect("object exists");
-        obj.unimplemented_mechanics = unimplemented;
-        obj.has_summoning_sickness = summoning_sickness;
-        // Mana availability is only meaningful for battlefield permanents
-        // (mana abilities are activated from the battlefield). For a dirty
-        // object NOT on the battlefield — e.g. a permanent that just left —
-        // reset its mana display fields here so a stale `has_mana_ability`
-        // does not linger; the active battlefield values are (re)computed by
-        // the board-wide mana sweep below. This is the cheap reset half; the
-        // expensive auto-tap simulation runs only in that sweep.
-        if obj.zone != Zone::Battlefield {
-            obj.has_mana_ability = false;
-            obj.mana_ability_index = None;
-            obj.available_mana_pips.clear();
-        }
+        write_display_if_changed(
+            &mut state.objects,
+            id,
+            (unimplemented, summoning_sickness),
+            |obj, (unimplemented, summoning_sickness)| {
+                obj.unimplemented_mechanics == *unimplemented
+                    && obj.has_summoning_sickness == *summoning_sickness
+                    && (obj.zone == Zone::Battlefield
+                        || (!obj.has_mana_ability
+                            && obj.mana_ability_index.is_none()
+                            && obj.available_mana_pips.is_empty()))
+            },
+            |obj, (unimplemented, summoning_sickness)| {
+                obj.unimplemented_mechanics = unimplemented;
+                obj.has_summoning_sickness = summoning_sickness;
+                // Mana availability is only meaningful for battlefield permanents
+                // (mana abilities are activated from the battlefield). For a dirty
+                // object NOT on the battlefield — e.g. a permanent that just left —
+                // reset its mana display fields here so a stale `has_mana_ability`
+                // does not linger; the active battlefield values are (re)computed by
+                // the board-wide mana sweep below. This is the cheap reset half; the
+                // expensive auto-tap simulation runs only in that sweep.
+                if obj.zone != Zone::Battlefield {
+                    obj.has_mana_ability = false;
+                    obj.mana_ability_index = None;
+                    obj.available_mana_pips.clear();
+                }
+            },
+        );
     }
 
     // Mana availability (`has_mana_ability` / `mana_ability_index` /
@@ -117,11 +147,21 @@ pub fn derive_display_state(state: &mut GameState) {
                 })
                 .collect();
         for (id, mana_idx, pips) in mana_availability {
-            if let Some(obj) = state.objects.get_mut(&id) {
-                obj.has_mana_ability = mana_idx.is_some();
-                obj.mana_ability_index = mana_idx;
-                obj.available_mana_pips = pips;
-            }
+            write_display_if_changed(
+                &mut state.objects,
+                id,
+                (mana_idx, pips),
+                |obj, (mana_idx, pips)| {
+                    obj.has_mana_ability == mana_idx.is_some()
+                        && obj.mana_ability_index == *mana_idx
+                        && obj.available_mana_pips == *pips
+                },
+                |obj, (mana_idx, pips)| {
+                    obj.has_mana_ability = mana_idx.is_some();
+                    obj.mana_ability_index = mana_idx;
+                    obj.available_mana_pips = pips;
+                },
+            );
         }
     }
 
@@ -162,9 +202,13 @@ pub fn derive_display_state(state: &mut GameState) {
             })
             .collect();
         for (id, devotion) in devotion_cards {
-            if let Some(obj) = state.objects.get_mut(&id) {
-                obj.devotion = Some(devotion);
-            }
+            write_display_if_changed(
+                &mut state.objects,
+                id,
+                Some(devotion),
+                |obj, devotion| obj.devotion == *devotion,
+                |obj, devotion| obj.devotion = devotion,
+            );
         }
     }
 
@@ -182,9 +226,13 @@ pub fn derive_display_state(state: &mut GameState) {
             })
             .collect();
         for (id, tax) in commander_taxes {
-            if let Some(obj) = state.objects.get_mut(&id) {
-                obj.commander_tax = Some(tax);
-            }
+            write_display_if_changed(
+                &mut state.objects,
+                id,
+                Some(tax),
+                |obj, tax| obj.commander_tax == *tax,
+                |obj, tax| obj.commander_tax = tax,
+            );
         }
     }
 
@@ -228,9 +276,13 @@ pub fn derive_display_state(state: &mut GameState) {
                     });
                 }
             }
-            if let Some(obj) = state.objects.get_mut(&obj_id) {
-                obj.blocked_abilities = entries;
-            }
+            write_display_if_changed(
+                &mut state.objects,
+                obj_id,
+                entries,
+                |obj, entries| obj.blocked_abilities == *entries,
+                |obj, entries| obj.blocked_abilities = entries,
+            );
         }
     }
 

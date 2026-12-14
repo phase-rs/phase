@@ -785,7 +785,7 @@ pub(crate) fn extract_target_filter(effect: &Effect) -> Option<&TargetFilter> {
         // all permanents") is a non-targeting population effect (mirrors
         // `SetTapState`'s `Single`/`All` split).
         Effect::RemoveCounter {
-            scope: EffectScope::Single,
+            scope: engine::types::ability::CounterRemovalScope::Single,
             target,
             ..
         } => Some(target),
@@ -3132,11 +3132,13 @@ mod suspect_scope_tests {
             scope,
         };
         assert!(
-            extract_target_filter(&remove(EffectScope::Single)).is_some(),
+            extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::Single))
+                .is_some(),
             "single-scope RemoveCounter must expose a selectable target"
         );
         assert!(
-            extract_target_filter(&remove(EffectScope::All)).is_none(),
+            extract_target_filter(&remove(engine::types::ability::CounterRemovalScope::All))
+                .is_none(),
             "mass RemoveCounter{{All}} (Aether Snap) is a population effect, not target-filtered"
         );
     }
@@ -6322,7 +6324,7 @@ mod counter_polarity_tests {
                 counter_type: Some(CounterType::Shield),
                 count: QuantityExpr::Fixed { value: 1 },
                 target: TargetFilter::Any,
-                scope: engine::types::ability::EffectScope::Single,
+                scope: engine::types::ability::CounterRemovalScope::Single,
             }),
             EffectPolarity::Harmful
         );

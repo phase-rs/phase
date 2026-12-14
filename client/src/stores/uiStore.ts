@@ -22,7 +22,7 @@ import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 export type BlockerAssignments = Map<ObjectId, Set<ObjectId>>;
 export type PreviewPlacement = "cursor" | "side";
 /** Where a preview was opened, for a surface that must close only its own. */
-export type PreviewSource = "playerHand" | "stack";
+export type PreviewSource = "playerHand" | "stack" | "pointerHover";
 export type DebugContextMenuSurface =
   | "game"
   | "zone-viewer"
@@ -86,7 +86,7 @@ export interface ScryOutcomePayload {
  * ever become true; offsets and the release threshold are presentation only. */
 export interface MobileHandGesture {
   objectId: ObjectId;
-  phase: "preview" | "drag";
+  phase: "preview" | "drag" | "submitted" | "return";
   sourceOrigin: {
     bottom: number;
     centerX: number;
@@ -97,9 +97,15 @@ export interface MobileHandGesture {
   };
   offsetX: number;
   offsetY: number;
+  /** Finger offset from the source card's center at pickup. */
+  grabX?: number;
+  grabY?: number;
+  /** An above-line refusal or a cast submission the engine refused. */
+  refused?: boolean;
+  /** Settles the animated refusal that owns this exact return pose. */
+  completeReturn?: () => void;
   playable: boolean;
   castReady: boolean;
-  refused?: boolean;
 }
 
 // Guard against spurious mouseleave events caused by Framer Motion layout
@@ -304,6 +310,9 @@ interface UiStoreState {
   selectedObjectId: ObjectId | null;
   hoveredObjectId: ObjectId | null;
   inspectedObjectId: ObjectId | null;
+  focusedRemovalObjectId: ObjectId | null;
+  hoveredRemovalObjectId: ObjectId | null;
+  removalCandidateIds: ReadonlySet<ObjectId> | null;
   /** Public printed-card name retained by a historical log entry when its live
    * object is no longer in the current game state. */
   inspectedCardName: string | null;
@@ -364,6 +373,8 @@ interface UiStoreState {
   /** The subset of hold owners whose desktop drag suppresses the hover
    *  preview. */
   draggingGestureOwners: ReadonlySet<string>;
+  /** Visual-only clip claims; never part of the priority hold. */
+  cardCarrySettleOwners: ReadonlySet<symbol>;
   /** Refused returns hide previews without holding the priority decision. */
   cardReturnPreviewOwners: ReadonlySet<string>;
   /**
@@ -588,6 +599,7 @@ interface UiStoreActions {
   setAttachmentFanHost: (id: ObjectId | null) => void;
   setMobileHandOpen: (open: boolean) => void;
   setMobileHandGesture: (gesture: MobileHandGesture | null) => void;
+  setCardCarrySettling: (owner: symbol, settling: boolean) => void;
   setHandFilter: (filter: FilterKey) => void;
   toggleDebugPanel: () => void;
   setDebugPanelTab: (tab: "console" | "actions") => void;
@@ -651,6 +663,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   selectedObjectId: null,
   hoveredObjectId: null,
   inspectedObjectId: null,
+  focusedRemovalObjectId: null,
+  hoveredRemovalObjectId: null,
+  removalCandidateIds: null,
   inspectedCardName: null,
   inspectedFaceIndex: 0,
   previewPlacement: "cursor",
@@ -675,6 +690,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   isDragging: false,
   cardGestureHoldOwners: new Set(),
   draggingGestureOwners: new Set(),
+  cardCarrySettleOwners: new Set(),
   cardReturnPreviewOwners: new Set(),
   boardChoiceLayerActive: false,
   showTurnBanner: false,
@@ -1059,6 +1075,14 @@ export const useUiStore = create<UiStore>()((set, get) => ({
         draggingGestureOwners: dragging,
         isDragging: dragging.size > 0,
       };
+    }),
+  setCardCarrySettling: (owner, settling) =>
+    set((state) => {
+      if (state.cardCarrySettleOwners.has(owner) === settling) return state;
+      const owners = new Set(state.cardCarrySettleOwners);
+      if (settling) owners.add(owner);
+      else owners.delete(owner);
+      return { cardCarrySettleOwners: owners };
     }),
   suppressCardReturnPreview: (owner, options) => {
     // A refusal is not a mouseleave: neither a pinned preview nor a hover

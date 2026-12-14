@@ -156,11 +156,12 @@ fn unblocked_is_legal() {
     assert!(result.is_ok(), "unblocked should be legal: {result:?}");
 }
 
-/// CR 509.1b: tapped creatures are unable to block, so they are excluded from
-/// the "all creatures" requirement. If the only non-blocking creature is tapped,
-/// a partial block is legal.
+/// CR 509.1b (Gatherer ruling 2/1/2014, R2-F8): a tapped creature does
+/// not merely sit out the "all creatures" requirement — since it can
+/// never block, Tromokratis can't be blocked at all while it is tapped,
+/// so any block is rejected.
 #[test]
-fn tapped_creature_excluded_from_all_requirement() {
+fn tapped_creature_makes_tromokratis_unblockable() {
     let mut state = GameState::new(FormatConfig::standard(), 2, 42);
     state.turn_number = 2;
     state.active_player = PlayerId(0);
@@ -186,11 +187,16 @@ fn tapped_creature_excluded_from_all_requirement() {
         ..Default::default()
     });
 
-    // Two untapped creatures both block → legal (tapped creature excluded).
+    // Two untapped creatures both block, but the tapped one can never
+    // join: Tromokratis is unblockable, so the declaration is rejected.
     let result = validate_blockers(&state, &[(b1, tromokratis), (b2, tromokratis)]);
     assert!(
-        result.is_ok(),
-        "block with all untapped creatures should be legal: {result:?}"
+        result.is_err(),
+        "block past a tapped creature should be rejected: {result:?}"
+    );
+    assert!(
+        format!("{result:?}").contains("cannot block it"),
+        "the rejection names the unmeetable scope: {result:?}"
     );
 }
 

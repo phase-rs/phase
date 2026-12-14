@@ -1637,7 +1637,11 @@ fn mind_rot_discard_choice_save_restores_only_with_its_occurrence_owner() {
         .expect("the discard prompt serializes");
 
     let mut legacy = save.clone();
-    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    assert_eq!(
+        strip_discard_choice_occurrence_owner(&mut legacy),
+        2,
+        "the live prompt and the journal's record of its publication"
+    );
     let refused = restore(&legacy).expect_err("an unowned resolving discard prompt is refused");
     assert!(
         refused.contains("RESTORE_INCOMPATIBLE_DISCARD_CHOICE_OCCURRENCE"),
@@ -1696,7 +1700,11 @@ fn liliana_scoped_discard_choice_legacy_save_rebuilds_its_occurrence_owner() {
     let mut legacy =
         serde_json::to_value(PersistedGameState::Raw(Box::new(runner.state().clone())))
             .expect("the discard prompt serializes");
-    assert_eq!(strip_discard_choice_occurrence_owner(&mut legacy), 1);
+    assert_eq!(
+        strip_discard_choice_occurrence_owner(&mut legacy),
+        2,
+        "the live prompt and the journal's record of its publication"
+    );
     let mut runner = GameRunner::from_state(
         restore(&legacy).expect("a scoped seat's legacy prompt is rebuilt, not refused"),
     );

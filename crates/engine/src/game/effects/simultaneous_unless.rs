@@ -230,7 +230,7 @@ pub(crate) fn answer_branch(
         return Ok(record_and_walk(state, SimultaneousUnlessAnswer::Declined));
     }
     let pending_effect = Box::new(seat_instruction(carrier, seat).into());
-    state.waiting_for = match branch {
+    state.set_waiting_for(match branch {
         SingleChoicePayment::SacrificeOne { .. } => WaitingFor::WardSacrificeChoice {
             player: seat,
             permanents: pool,
@@ -250,7 +250,7 @@ pub(crate) fn answer_branch(
             remaining: 1,
             filter: None,
         },
-    };
+    });
     Ok(WalkOutcome::Prompted)
 }
 
@@ -406,7 +406,7 @@ fn walk_seats(state: &mut GameState) -> WalkOutcome {
         };
         match prompt {
             Some(prompt) => {
-                state.waiting_for = prompt;
+                state.set_waiting_for(prompt);
                 return WalkOutcome::Prompted;
             }
             // CR 608.2d + CR 118.3: no branch can be paid, so the only
@@ -1017,14 +1017,16 @@ fn refresh_live_prompt(state: &mut GameState) -> Option<SimultaneousUnlessReconc
     }?;
     match stale {
         StalePrompt::Pick(live) if !live.is_empty() => {
-            if let WaitingFor::WardSacrificeChoice {
-                permanents: offered,
-                ..
-            }
-            | WaitingFor::WardDiscardChoice { cards: offered, .. } = &mut state.waiting_for
-            {
-                *offered = live;
-            }
+            state.edit_waiting_for(|prompt| {
+                if let WaitingFor::WardSacrificeChoice {
+                    permanents: offered,
+                    ..
+                }
+                | WaitingFor::WardDiscardChoice { cards: offered, .. } = prompt
+                {
+                    *offered = live;
+                }
+            });
             Some(SimultaneousUnlessReconciliation::Prompted(chooser))
         }
         // An emptied pick: the chooser's "pay this branch" was never recorded,
@@ -1099,7 +1101,7 @@ fn retire_after_controller_left(state: &mut GameState) {
         // the active player receives priority, or the next player in turn order
         // still in the game if the active player has left.
         let seat = crate::game::engine::living_priority_seat(state);
-        state.waiting_for = WaitingFor::Priority { player: seat };
+        state.set_waiting_for(WaitingFor::Priority { player: seat });
         state.priority_player = seat;
     }
 }

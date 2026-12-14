@@ -1,3 +1,25 @@
+import { CASTABLE_AFFORDANCE_ACTIVE } from "./castableAffordance.ts";
+
+/** The command card and its stationary guide use the same zone identity. */
+export const COMMAND_CAST_THEME = {
+  commander: {
+    border: "border-amber-400/60",
+    armed: "border-amber-200 shadow-[0_0_26px_rgba(251,191,36,0.75)]",
+    tint: "bg-amber-600/20 group-hover:bg-amber-600/5",
+    badge: "bg-amber-700 text-amber-100",
+    tax: "bg-amber-900 text-amber-200",
+    ring: CASTABLE_AFFORDANCE_ACTIVE,
+  },
+  signature: {
+    border: "border-violet-400/60",
+    armed: "border-violet-200 shadow-[0_0_26px_rgba(192,132,252,0.75)]",
+    tint: "bg-violet-600/20 group-hover:bg-violet-600/5",
+    badge: "bg-violet-800 text-violet-100",
+    tax: "bg-violet-950 text-violet-200",
+    ring: "ring-2 ring-violet-400/60 shadow-[0_0_12px_3px_rgba(192,132,252,0.65)]",
+  },
+} as const;
+
 /**
  * Per-zone color theme for the "castable from elsewhere" affordance.
  *

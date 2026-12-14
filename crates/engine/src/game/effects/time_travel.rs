@@ -71,11 +71,11 @@ pub(crate) fn resolve(
         });
         return Ok(());
     }
-    state.waiting_for = WaitingFor::TimeTravelChoice {
+    state.set_waiting_for(WaitingFor::TimeTravelChoice {
         player,
         eligible,
         phase: TimeTravelPhase::Remove,
-    };
+    });
     Ok(())
 }
 
