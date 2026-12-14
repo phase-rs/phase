@@ -734,7 +734,12 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false }: Pla
           drawer carries the same controls. The wrapper stops click propagation
           so opening it never toggles the hand-lift. */}
       {!isMobile && handCardIds.length > 0 && (
-        <div className="absolute right-2 top-0 z-50" onClick={(e) => e.stopPropagation()}>
+        <div
+          className="absolute right-2 top-0 z-50"
+          // Portrait raises the whole fan by this much; the button rides above it.
+          style={slimBar && peekMetrics.drop < 0 ? { top: peekMetrics.drop } : undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
           <PopoverMenu
             ariaLabel={t("hand.organizeLabel")}
             menuWidthPx={220}

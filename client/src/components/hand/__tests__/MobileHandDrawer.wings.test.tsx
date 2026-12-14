@@ -47,7 +47,7 @@ describe("hand drawer wings", () => {
   it("offers the drawer when only castable wings are held", () => {
     render(<HandBadge />);
     // The hand count stays true; the wings are counted beside it.
-    expect(screen.getByRole("button").textContent).toBe("Hand 0+2");
+    expect(screen.queryByRole("button")?.textContent).toBe("Hand 0+2");
     fireEvent.click(screen.getByRole("button"));
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
   });

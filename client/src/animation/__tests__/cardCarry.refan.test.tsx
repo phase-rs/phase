@@ -33,6 +33,19 @@ describe("carry re-fan", () => {
     expect(timing).toMatchObject({ duration: 0.5, delay: 0.18 });
   });
 
+  it("eases to a new angle while a released card is still settling", () => {
+    const { result, rerender } = renderHook(({ angle }) => useCardCarry(angle), {
+      initialProps: { angle: 0 },
+    });
+    result.current.begin(null);
+    result.current.release();
+    animateMock.mockClear();
+    rerender({ angle: 12 });
+    expect(animateMock).toHaveBeenCalledWith(
+      expect.anything(), 12, expect.objectContaining({ ease: "easeInOut" }),
+    );
+  });
+
   it("takes the new angle immediately when an existing veil hides the re-fan", async () => {
     const { result, rerender } = renderHook(({ angle }) => useCardCarry(angle, 0, 0), {
       initialProps: { angle: -3 },

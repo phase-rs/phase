@@ -273,6 +273,23 @@ describe("slim hand drag band", () => {
     vi.useRealTimers();
   });
 
+  it("keeps another card's held view when the dragged card is refused", () => {
+    // A card with no engine offer, flicked past the play line.
+    setHand();
+    render(<PlayerHand />);
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(
+        HAND[1], undefined, "cursor", undefined, "playerHand", hoverOwner(HAND[1]),
+      );
+      useUiStore.getState().beginTouchHold(HAND[1]);
+    });
+
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK - 200, -250));
+
+    expect(useUiStore.getState().cardReturnPreviewOwners.size).toBeGreaterThan(0);
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[1]);
+  });
+
   it.each([
     { name: "keeps a newer inspection when the finger lifts before the clear runs", left: null, shown: HAND[2] },
     { name: "still closes the shown card when the pointer leaves it", left: HAND[2], shown: null },

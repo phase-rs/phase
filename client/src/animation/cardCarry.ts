@@ -237,7 +237,8 @@ export function useCardCarry(
       return;
     }
     if (rotation === baseRotation.get()) return;
-    if (session.current !== null || refanDuration === 0) {
+    // A released card may still be settling: only a held one follows at once.
+    if (session.current?.held || refanDuration === 0) {
       baseRotation.jump(rotation);
       return;
     }

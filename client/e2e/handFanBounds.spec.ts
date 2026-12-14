@@ -350,3 +350,15 @@ test("motion on: a hovered or dragged slim card stands upright, then tilts back"
   await page.mouse.move(720, 200, { steps: 4 });
   await expect.poll(tilt, { timeout: 5_000 }).toBeGreaterThan(2);
 });
+
+// Portrait raises the fan clear of the docked bar; the organizer must rise with it.
+test("portrait: no hand card covers the organizer button", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 1366 });
+  await loadBoard(page, { seats: 2, creatures: 3, lands: 3 });
+  await setBoardState(page, stateWithHand(7));
+  const button = page.getByRole("button", { name: "Organize hand" });
+  await expect.poll(() => button.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  }), { timeout: 10_000 }).toBe(true);
+});

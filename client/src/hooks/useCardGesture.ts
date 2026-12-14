@@ -349,8 +349,10 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     // Transfer preview suppression before lifting the auto-pass hold.
     // An inspection requested after the release (a log link, say) is deliberate:
     // it waits out the return instead of being cleared with the hover.
+    // With a finger on another card at the lift, that card's request is older
+    // than the release and still has to survive.
     useUiStore.getState().suppressCardReturnPreview(gesture.owner, {
-      restoreRequestsSince: gesture.releaseMark,
+      restoreRequestsSince: gesture.heldElsewhere ? 0 : gesture.releaseMark,
     });
     endHold(gesture.owner);
     setRefusing(true);
