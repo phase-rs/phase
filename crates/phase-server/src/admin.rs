@@ -78,13 +78,15 @@ pub async fn admin_delete_draft(
     // Under one draft guard: a code no resident pod holds deletes nothing (a
     // row the startup restore retained stays the recovery source); otherwise
     // the row is deleted before the pod is removed, so a failed delete keeps
-    // the pod and answers the failure.
+    // the pod and answers the failure. The delete runs off the socket
+    // runtime; a request dropped during it leaves the pod resident with no
+    // row until the pod's next save writes its row again.
     let removed = {
         let mut drafts = app_state.draft_sessions.lock().await;
         if !drafts.sessions.contains_key(&code) {
             return (StatusCode::NOT_FOUND, "Draft not found").into_response();
         }
-        if let Err(error) = app_state.game_db.delete_draft_session(&code) {
+        if let Err(error) = crate::delete_draft_row(&app_state.game_db, &code).await {
             warn!(draft = %code, %error, "admin force-delete kept the draft: its row delete failed");
             return (StatusCode::INTERNAL_SERVER_ERROR, "Draft row delete failed").into_response();
         }
