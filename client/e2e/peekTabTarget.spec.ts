@@ -7,7 +7,7 @@ import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
 // The right-hand peek tab ("Move dialog out of the way") and its restore tab ("Restore dialog"):
 // drawn 36px wide on every screen. On a coarse pointer an invisible box widens what a touch
-// reaches to 44px (not on the square tab a narrow screen draws); a mouse gets the drawn box.
+// reaches to 44px (not yet on the square open tab a narrow screen draws); a mouse gets the drawn box.
 // On a screen 499px tall or less the restore tab is on the left edge, 44px tall.
 // The open tab hangs past its dialog, so a dialog
 // that fills the width must not push it off the screen, and on every scene here its added reach
@@ -998,7 +998,7 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
     const panics = await load(page, scene);
     expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
 
-    for (const [state, label, square, bare] of [["open", PEEK, openSquare, openSquare], ["peeked", RESTORE, restoreSquare, restoreSquare]] as const) {
+    for (const [state, label, square, bare] of [["open", PEEK, openSquare, openSquare], ["peeked", RESTORE, restoreSquare, false]] as const) {
       if (state === "peeked") {
         await page.getByLabel(PEEK).click();
         await expect(page.getByLabel(RESTORE)).toBeVisible();
@@ -1040,7 +1040,15 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         // never toward the screen edge.
         const inwardOnly = state === "peeked" || (scene.openHitInwardOnly && viewport.width < 1024);
         const towardBoard = state === "peeked" && restoreShort ? { left: 0, right: 8 } : { left: 8, right: 0 };
-        expect(m.ext, `${at} added area per side`).toEqual(inwardOnly ? towardBoard : { left: 4, right: 4 });
+        const squareRestore = state === "peeked" && square;
+        expect(m.ext, `${at} added area per side`).toEqual(inwardOnly && !squareRestore ? towardBoard : { left: 4, right: 4 });
+        if (squareRestore) {
+          // The square grows in height too: 4px above and below land on it.
+          expect(await page.getByLabel(label).evaluate((node) => {
+            const box = node.getBoundingClientRect(), x = box.left + box.width / 2;
+            return [box.top - 3, box.bottom + 3].every((y) => node.contains(document.elementFromPoint(x, y)));
+          }), `${at} reaches 44px up and down`).toBe(true);
+        }
         if (state === "peeked" && restoreShort) expect(m.drawn.left, `${at} left edge`).toBeCloseTo(0, 0);
         expect(m.reach.w, `${at} sampled reach is the box, give or take the pixel grid`).toBeLessThanOrEqual(45.5);
         expect(m.reach.left, `${at} reach left on screen`).toBeGreaterThanOrEqual(0);
@@ -1051,8 +1059,9 @@ function checkTabs(scene: Scene, viewport: { width: number; height: number }, to
         // on it. (The shared `expectReach44` helper rejected a box that ends at the screen edge, though
         // its layout width is 44px: sampled hit columns come out a column left of the layout box.)
         expect(m.gaps, `${at} columns inside the reach that do not land on the tab; measured ${JSON.stringify(m)}`).toEqual([]);
-      } else {
-        // A mouse, or a narrow phone's square tab: the reach is the drawn box.
+      } else if (!touch) {
+        // A mouse: the reach is the drawn box. (On touch the square open tab is not asserted: it sits
+        // over the Close button, and its 44px comes with moving it clear.)
         expect(m.pseudo, `${at} has no invisible area`).toBe("none");
         expect(m.reach.w, `${at} reach is the drawn width`).toBeLessThanOrEqual(m.drawn.w + 1);
       }

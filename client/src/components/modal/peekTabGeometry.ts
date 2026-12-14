@@ -7,9 +7,11 @@
  * Both tabs are drawn 36px wide and stay that way. On a coarse pointer an
  * invisible `::before` box widens what a touch reaches to 44px, the width of a
  * tap target; a mouse gets exactly the drawn box. Two cases fall short of that:
- * the 36x36 square tabs a narrow screen draws have no added area, and a tab the
- * screen edge clips (the mulligan panel's, on a narrow screen) reaches only what
- * is on screen. The added area is small and sits where it takes least:
+ * the 36x36 square open tab a narrow screen draws has no added area (it sits over
+ * the dialog's Close button, so it has to move first), and a tab the screen edge
+ * clips (the mulligan panel's, on a narrow screen) reaches only what is on
+ * screen. The square restore tab stands alone and grows 4px on every side. The
+ * added area is small and sits where it takes least:
  *   - the open tab grows 4px to each side. Its inner 4px lie over the dialog, just inside the 24-32px of it
  * the drawn tab already covers (the placement below sets how far it hangs); its
  *     outer 4px lie in the gutter beside the dialog. A full-bleed `choice` card
@@ -53,6 +55,9 @@
  * each side adds the 1px border to the extension it means. */
 const HIT_BOTH_SIDES =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[5px] pointer-coarse:before:-right-[5px] pointer-coarse:before:content-['']";
+/** The narrow screen's square restore tab: 4px past the drawn box on every side. */
+export const PEEK_SQUARE_TOUCH_AREA =
+  "pointer-coarse:before:absolute pointer-coarse:before:-inset-[5px] pointer-coarse:before:content-['']";
 const HIT_INWARD =
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:-left-[9px] pointer-coarse:before:-right-px pointer-coarse:before:content-['']";
 
