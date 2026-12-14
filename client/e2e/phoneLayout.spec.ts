@@ -154,8 +154,8 @@ for (const { width, height } of PHONES) {
         expect({ width: drawn.width, height: drawn.height }).toEqual({ width: 28, height: 28 });
         await expectReach44(menu);
         // A tap in the screen's corner dismisses things: the added area leaves it alone. A real tap, because
-        // the browser snaps one to a control nearby. Landscape has to reach up, so only the nearest points hold.
-        for (const [x, y] of height > width ? [[0, 0], [1, 1], [3, 3], [5, 5]] : [[0, 0], [1, 1], [3, 3]]) {
+        // the browser snaps one to a control nearby. The area has to reach up, so only the nearest points hold.
+        for (const [x, y] of [[0, 0], [1, 1], [3, 3]]) {
           await page.touchscreen.tap(x, y);
           await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
           await expect(page.locator(".game-menu-scroll"), `a tap at ${x},${y} leaves the menu closed`).toHaveCount(0);
