@@ -331,7 +331,7 @@ pub struct RemovedAttackerDefender {
 }
 
 /// Tracks the state of the current combat phase.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 pub struct CombatState {
     pub attackers: Vec<AttackerInfo>,
     /// CR 400.7 + CR 506.4c: active exact permanent destinations, keyed by attacker.
@@ -532,6 +532,82 @@ impl PartialEq for CombatState {
                     && damage_step_index == &other.damage_step_index
                     && pending_damage == &other.pending_damage
                     && regular_damage_done == &other.regular_damage_done))
+    }
+}
+
+/// Renders exactly what `PartialEq` compares under `RenderingStrict`: every
+/// field except the transient pre-payment board, which equality also skips.
+/// A `Some` board must never distinguish two loop positions, and rendering a
+/// nested `GameState` would also explode the repetition census's `by_render`
+/// comparison. The exhaustive pattern fails closed when a field is added:
+/// render it or justify skipping it beside the `PartialEq` arm.
+impl std::fmt::Debug for CombatState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let CombatState {
+            attackers,
+            attacked_permanents,
+            attacked_permanent_kinds,
+            blocker_assignments,
+            blocker_to_attacker,
+            blockers_declared_by,
+            pending_blocker_declaration_events,
+            declared_block_pairs,
+            chosen_block_pairs,
+            pre_payment_board: _,
+            attacked_defenders_this_combat,
+            creature_attacked_defenders_this_combat,
+            attacking_incarnations_this_combat,
+            creature_blocked_attackers_this_combat,
+            removed_attackers_this_combat,
+            removed_attacker_defenders,
+            damage_assignments,
+            first_strike_done,
+            first_strike_participants,
+            damage_step_index,
+            pending_damage,
+            regular_damage_done,
+        } = self;
+        f.debug_struct("CombatState")
+            .field("attackers", attackers)
+            .field("attacked_permanents", attacked_permanents)
+            .field("attacked_permanent_kinds", attacked_permanent_kinds)
+            .field("blocker_assignments", blocker_assignments)
+            .field("blocker_to_attacker", blocker_to_attacker)
+            .field("blockers_declared_by", blockers_declared_by)
+            .field(
+                "pending_blocker_declaration_events",
+                pending_blocker_declaration_events,
+            )
+            .field("declared_block_pairs", declared_block_pairs)
+            .field("chosen_block_pairs", chosen_block_pairs)
+            .field(
+                "attacked_defenders_this_combat",
+                attacked_defenders_this_combat,
+            )
+            .field(
+                "creature_attacked_defenders_this_combat",
+                creature_attacked_defenders_this_combat,
+            )
+            .field(
+                "attacking_incarnations_this_combat",
+                attacking_incarnations_this_combat,
+            )
+            .field(
+                "creature_blocked_attackers_this_combat",
+                creature_blocked_attackers_this_combat,
+            )
+            .field(
+                "removed_attackers_this_combat",
+                removed_attackers_this_combat,
+            )
+            .field("removed_attacker_defenders", removed_attacker_defenders)
+            .field("damage_assignments", damage_assignments)
+            .field("first_strike_done", first_strike_done)
+            .field("first_strike_participants", first_strike_participants)
+            .field("damage_step_index", damage_step_index)
+            .field("pending_damage", pending_damage)
+            .field("regular_damage_done", regular_damage_done)
+            .finish()
     }
 }
 

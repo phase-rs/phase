@@ -195,6 +195,11 @@ pub const DEBUG_CENSUS: &[(&str, PositionRead, &str)] = &[
         PositionRead::Unread,
         "renders a constant; a pre-cast Shorten verdict memo, derived from its position",
     ),
+    (
+        "CombatState",
+        PositionRead::Fieldwise,
+        "skips pre_payment_board, the transient unpaid board its PartialEq also skips",
+    ),
 ];
 
 /// Every hand-written `PartialEq` impl in `crates/engine/src` and `crates/phase-ast/src`, `Self`
@@ -973,7 +978,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         active_top_of_library_cast_latch, active_paid_resolution_offer_tail,
         active_spend_only_on_x_count, ingress_life_window,
         released_entry_rows, replacement_quantity_overflow, active_auto_tap_row_policy, battlefield,
-        stack, exile, command_zone, rng_seed, combat, waiting_for, game_end,
+        stack, exile, command_zone, rng_seed, waiting_for, game_end,
         next_resolve_all_consent_epoch, viewer_projection, resolve_all_consent_run,
         stack_resolution_session, interaction_generation, next_interaction_serial, has_pending_cast,
         foreign_library_look_snapshot, allows_cancel_cast, lands_played_this_turn,
@@ -1096,7 +1101,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         legacy_unmarked_placement_queue,
     );
     compare!(by_render:
-        pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
+        combat, pending_liminal_entry_resume, entering_aura_authority, static_source_index, play_trace,
         precast_shortcut_runtime, life_safety_probe, card_db, clause_minimum_snapshot,
         liminal_entries, active_library_searches, active_search_decision_controls,
         interaction_session_id, payment_transaction, spell_cast_reversal, activation_reversal,
