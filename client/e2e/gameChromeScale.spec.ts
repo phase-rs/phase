@@ -4053,22 +4053,40 @@ test.describe("opponent command dock over overflowing rows 1024x520", () => {
 // An Archenemy game draws its scheme panel in the board's top right corner, where the raised dock would go.
 test("opponent command dock stays inline beside an Archenemy scheme panel", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
+  // An Archenemy Commander table: seat 0 is the archenemy, with a face-up scheme in the command zone.
   const state = boardState(4, false, "dock-board");
-  const seeded = state as unknown as { archenemy: number; format_config: Record<string, unknown> };
+  const seeded = state as unknown as {
+    archenemy: number; format_config: Record<string, unknown>; command_zone: number[];
+    players: { library: number[] }[]; objects: Record<number, Record<string, unknown>>;
+  };
   seeded.archenemy = 0;
-  seeded.format_config = { ...seeded.format_config, format: "Archenemy", uses_commander: true, command_zone: true };
+  seeded.format_config = {
+    ...seeded.format_config, format: "ArchenemyCommander", starting_life: 60, min_players: 3, max_players: 4,
+    deck_size: { type: "Exactly", data: 100 }, singleton: true, command_zone: true, commander_damage_threshold: 21,
+    uses_commander: true, team_based: false, archenemy_player: 0,
+  };
+  const id = seeded.players[0]!.library.pop()!;
+  const types = { supertypes: [], core_types: ["Scheme"], subtypes: [] };
+  Object.assign(seeded.objects[id]!, {
+    zone: "Command", name: "Fixture Scheme", base_name: "Fixture Scheme", card_types: types, base_card_types: types,
+    face_down: false, is_commander: false,
+  });
+  seeded.command_zone = [...seeded.command_zone, id];
   await loadBoard(page, { seats: 4, layout: "focused", ...dockScenes, scene: "dock-board", restoredState: state });
-  const title = page.getByText("Active scheme", { exact: true });
-  await expect(title).toBeVisible();
+  const name = page.getByText("Fixture Scheme", { exact: true }).last();
+  await expect(name).toBeVisible();
   const card = page.locator('[data-command-dock="opponent"] [data-object-id]').first();
   await expect(card).toBeVisible();
   await page.waitForTimeout(1000);
   await expect(page.locator('[data-flex-zone="opponentPiles"] [data-command-dock]'), "the dock is not raised over the board").toHaveCount(0);
-  const onTop = (locator: typeof title) => locator.evaluate((node) => {
+  const onTop = (locator: typeof name) => locator.evaluate((node) => {
     const box = node.getBoundingClientRect();
     return node.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
   });
-  expect(await onTop(title), "nothing covers the scheme panel's title").toBe(true);
+  expect(await onTop(name), "nothing covers the scheme's name").toBe(true);
+  // The thumbnail beside the name opens the scheme's preview.
+  const panel = page.getByText("Active scheme", { exact: true }).locator("xpath=ancestor::div[contains(@class,'absolute')][1]");
+  expect(await onTop(panel.locator(":scope > div").first()), "nothing covers the scheme's thumbnail").toBe(true);
   expect(await onTop(card), "the opponent's commander takes a pointer").toBe(true);
 });
 
