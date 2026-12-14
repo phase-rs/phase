@@ -181,8 +181,9 @@ function useBoardChoiceAnchor(
   }, [actionsRef, promptRef, boardRef, plate, visible]);
 }
 
-// A phone's Cancel reaches down by what it lacks of 44px, and no further: the hand button can lie above it, and on a
-// phone on its side, sharing the target buttons' row, the action panel starts 2px below.
+// A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
+// target buttons' row, where its face already lies over the foot of the hand button above and the top of the action
+// panel below. What it lacks goes downward, onto the panel's button, which is idle while a target is chosen.
 const CANCEL_CLASS =
   "phone-hit touch-phone:before:!top-0 touch-phone:before:!bottom-[min(0px,calc(100%-44px))] pointer-events-auto touch-phone:relative rounded-lg bg-gray-700 px-6 py-2 font-semibold text-gray-200 shadow-lg transition hover:bg-gray-600";
 
