@@ -187,27 +187,28 @@ for (const screen of screens) {
   test.describe(`${screen.name} ${screen.width}x${screen.height}`, () => {
     test.use({ viewport: { width: screen.width, height: screen.height }, hasTouch: true, isMobile: screen.width < 1024 });
 
-    test("a finger hold centres the card at the viewport's size and closes on lift", async ({ page }) => {
+    test("a finger hold opens the card at the bottom, sized to the viewport, and closes on lift", async ({ page }) => {
       await loadHand(page);
       await expect.poll(() => handPoint(page)).not.toBeNull();
       const at = await handPoint(page);
       const cdp = await page.context().newCDPSession(page);
 
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: at!.x, y: at!.y }] });
-      // Wait for the HOLD's box-model centring, not merely any preview: a
-      // hybrid touch surface can open a docked hover preview before 500 ms.
+      // Wait for the HOLD, not merely any preview: a hybrid touch surface can
+      // open a docked hover preview before 500 ms.
       await expect.poll(() => page.evaluate(() => {
         const preview = document.querySelector<HTMLElement>("[data-card-preview]");
-        return preview != null && preview.style.left.startsWith("calc(") ? 1 : 0;
+        return preview?.style.bottom === "0px" ? 1 : 0;
       }), { timeout: 10_000 }).toBe(1);
 
       const held = await heldCard(page, at!.x, at!.y);
       expect(held).not.toBeNull();
-      // Centred (the safe-area insets are zero in the test viewport).
-      expect(Math.abs(held!.cx - held!.vw / 2)).toBeLessThanOrEqual(2);
-      expect(Math.abs(held!.cy - held!.vh / 2)).toBeLessThanOrEqual(2);
-      // The long edge is the viewport fraction; the short edge keeps the 5:7 card ratio.
-      const long = held!.vh * screen.fraction;
+      // Over the held card and on the screen's bottom edge (the safe-area insets
+      // are zero in the test viewport).
+      expect(Math.abs(held!.cx - at!.x)).toBeLessThanOrEqual(held!.width / 2);
+      expect(Math.abs(held!.cy + held!.height / 2 - held!.vh)).toBeLessThanOrEqual(2);
+      // The long edge is 85% of the viewport fraction; the short edge keeps the 5:7 card ratio.
+      const long = held!.vh * screen.fraction * 0.85;
       expect(Math.abs(held!.height - long)).toBeLessThanOrEqual(2);
       expect(Math.abs(held!.width - (long * 5) / 7)).toBeLessThanOrEqual(2);
       // Non-blocking: the finger still owns the fan beneath the overlay.

@@ -454,16 +454,16 @@ test("the boxes around the bar take no pointer at its rounded corners", async ({
   const corner = { x: moved.x + 1, y: moved.y + 1 };
   expect(Math.abs(corner.x - point.x)).toBeLessThan(3);
   expect(Math.abs(corner.y - point.y)).toBeLessThan(3);
-  // The resting hand now clips at the bar top, so a point just below that edge
-  // must expose neither a card nor the bar's own box (the rounded cutout is
-  // real; a HUD wrapper or the bar's rectangle over it would take the pointer).
+  // A resting card runs on behind the bar, so the rounded cutout shows it: the
+  // card takes the pointer there, and neither the bar's rectangle nor a HUD
+  // wrapper over it does.
   expect(await page.evaluate(({ x, y }) => {
     const hit = document.elementFromPoint(x, y);
     return {
       card: hit?.closest("[data-hand-card]") != null,
       bar: hit?.closest("[data-player-bar-layout]") != null,
     };
-  }, corner)).toEqual({ card: false, bar: false });
+  }, corner)).toEqual({ card: true, bar: false });
 });
 
 test("a hand card ignores a pointer passing across it", async ({ page }) => {
