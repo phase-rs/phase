@@ -216,6 +216,7 @@ mod spellstutter_sprite_counter_with_x;
 mod spelunking_shockland_order;
 mod spend_restriction_type_lists;
 mod sphinx_of_uthuun_etb_pile_separation;
+mod sphinx_s_approach;
 mod spikeshell_harrier_speed_superlative;
 mod spirit_sisters_call_returned_card_gains_exile_replacement;
 mod splice_cost_rebuild;

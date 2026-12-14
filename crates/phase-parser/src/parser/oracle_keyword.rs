@@ -24,12 +24,14 @@ use crate::types::ability::{
     TapCreaturesRequirement, TapStateChange, TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::keywords::{
-    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CyclingCost, DisguiseCost,
-    EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost, FlashbackCost, Keyword,
-    ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
+    normalize_bands_with_other_quality, BloodthirstValue, BuybackCost, CompanionCondition,
+    CyclingCost, DisguiseCost, EmbalmCost, EmergeCost, EntwineCost, EscapeCost, EternalizeCost,
+    FlashbackCost, Keyword, ProtectionTarget, ReplicateCost, ReplicateEnergy, WardCost,
 };
 use crate::types::mana::{ManaCost, ManaCostShard};
-use crate::types::text_grammar::craft_materials_from_typed_filter;
+use crate::types::text_grammar::{
+    craft_materials_from_typed_filter, parse_companion_creature_restriction,
+};
 
 /// CR 702.16 + CR 702.11f: Expand compound "X from A and from B" keyword lines.
 /// Handles both "protection from X and from Y" and "hexproof from X and from Y"
@@ -425,6 +427,27 @@ fn parse_keyword_list_with_policy(
     // the compound-cost delimiter before the generic comma-list splitter runs.
     if matches_keyword_prefix_at_word_boundary(&line.to_ascii_lowercase(), "replicate") {
         return parse_router_keyword_line(line).map(|routed| routed.keyword.into_iter().collect());
+    }
+
+    // CR 702.139a: Commas inside a creature subtype condition belong to the
+    // Companion declaration. Other condition grammars use the existing route.
+    if let Ok((condition, _)) = (
+        tag_no_case::<_, _, OracleError<'_>>("companion"),
+        space0,
+        alt((tag("—"), tag("–"), tag("-"))),
+        space0,
+    )
+        .parse(line)
+    {
+        match parse_companion_creature_restriction(condition) {
+            Ok((_, subtypes)) => {
+                return Some(vec![Keyword::Companion(
+                    CompanionCondition::CreatureTypeRestriction(subtypes),
+                )]);
+            }
+            Err(nom::Err::Failure(_) | nom::Err::Incomplete(_)) => return None,
+            Err(nom::Err::Error(_)) => {}
+        }
     }
 
     if mtgjson_keyword_names.is_empty() {
@@ -3446,6 +3469,63 @@ mod tests {
     use crate::types::mana::ManaCost;
     use crate::types::player::PlayerCounterKind;
     use crate::types::zones::Zone;
+
+    #[test]
+    fn companion_creature_restriction_routes_printed_declaration() {
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Companion — Each creature card in your starting deck is a Cat, Elemental, Nightmare, Dinosaur, or Beast card. (If this card is your chosen companion, you may put it into your hand from outside the game for {3} as a sorcery.)",
+            "Kaheera, the Orphanguard",
+            &["Companion".to_owned()],
+            &["Creature".to_owned()],
+            &["Cat".to_owned(), "Beast".to_owned()],
+        );
+        assert_eq!(
+            parsed.extracted_keywords,
+            vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(
+                    ["Cat", "Elemental", "Nightmare", "Dinosaur", "Beast"]
+                        .map(str::to_owned)
+                        .to_vec()
+                )
+            )]
+        );
+        assert!(parsed
+            .abilities
+            .iter()
+            .all(|ability| { !matches!(ability.effect.as_ref(), Effect::Unimplemented { .. }) }));
+    }
+
+    // Synthetic shape: no printed companion uses the "an <subtype> card" form.
+    // Kaheera, the Orphanguard ("... is a Cat, Elemental, Nightmare, Dinosaur,
+    // or Beast card.") is the nearest printed witness; this pins the article.
+    #[test]
+    fn companion_creature_restriction_router_accepts_an() {
+        let line = "Companion — Each creature card in your starting deck is an Elf card.";
+        assert_eq!(
+            parse_router_keyword_list(line, &["companion".to_owned()]),
+            Some(vec![Keyword::Companion(
+                CompanionCondition::CreatureTypeRestriction(vec!["Elf".to_owned()])
+            )])
+        );
+    }
+
+    #[test]
+    fn companion_creature_restriction_router_rejects_malformed_declarations() {
+        for tail in [
+            "an Aura card.",
+            "a Cat or Aura card.",
+            "a Cat card while you control a land.",
+            "a Cat card and all nonland cards share a card type.",
+            "a",
+        ] {
+            let line = format!("Companion — Each creature card in your starting deck is {tail}");
+            assert_eq!(
+                parse_router_keyword_list(&line, &["companion".to_owned()]),
+                None,
+                "{line}"
+            );
+        }
+    }
 
     // SHAPE: CR 702.5a: public full-card ingestion preserves each printed
     // Enchant restriction; unrelated sibling abilities are not claimed fixed.
