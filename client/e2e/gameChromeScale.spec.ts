@@ -634,7 +634,7 @@ for (const layout of ["focused", "split"] as const) {
   for (const cardSize of ["small", "medium", "large"] as const) {
     test(`${layout}, ${cardSize}: painted board scales on resize without changing saved bands`, async ({ page }) => {
       await page.setViewportSize({ width: 1920, height: 1080 });
-      await loadBoard(page, { layout, cardSize, bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
+      await loadBoard(page, { layout, cardSize, logPanelLastChoice: "open", bands: { top: { pct: 8, pxCap: 60 }, bottom: { pct: 30, pxCap: 240 } } });
       const area = page.getByTestId("player-area-0");
       await expect(area).toBeVisible();
       const card = area.locator('[data-permanent-card="101"]');
@@ -642,7 +642,7 @@ for (const layout of ["focused", "split"] as const) {
       // Loading, image and art-fallback faces all consume the same dimensions.
       const creatureFace = card.locator('[class*="h-[var(--card-h)]"]').first();
       await expect(card).toBeVisible();
-      const grid = area.locator('xpath=ancestor::*[contains(@style, "grid-template-rows")][1]');
+      const grid = page.locator("[data-board-grid]");
       const readings = [];
       let referenceHandWidth = 0;
       let referencePreviewWidth = 0;
@@ -655,26 +655,28 @@ for (const layout of ["focused", "split"] as const) {
         const scale = Math.max(1, Math.min(viewport.width / 1920, viewport.height / 1080));
         await expect.poll(() => page.evaluate(() => Number(document.documentElement.style.getPropertyValue("--screen-scale")))).toBeCloseTo(scale);
         const compact = viewport.height < 500;
-        await expect.poll(() => grid.evaluate((element, { layout, scale, compact }) => {
-          const css = getComputedStyle(element);
-          const rows = css.gridTemplateRows.split(" ").map(Number.parseFloat);
-          const height = element.getBoundingClientRect().height - rows[2] - rows[4];
+        // A bottom-docked log can leave less than the field, piles and fan
+        // require. In that case the frame scrolls at its minimum, with no
+        // discretionary band space. The portrait rail has its own track.
+        const measure = () => grid.evaluate((element) => ({
+          rows: getComputedStyle(element).gridTemplateRows.split(" ").map(Number.parseFloat),
+          height: element.getBoundingClientRect().height,
+          viewport: element.parentElement!.clientHeight,
+        }));
+        await expect.poll(async () => {
+          const { rows, height, viewport: room } = await measure();
+          if (height > room) {
+            const top = layout === "focused" && compact ? 53 : 0;
+            // Two 44px rows per seat, plus the divider. Split leaves 40% to the player.
+            const field = (layout === "split" ? 88 / 0.4 : 2 * 88) + 10;
+            return Math.max(Math.abs(rows[0] - top), Math.abs(rows[1] - field), 61 - rows[3]);
+          }
+          const available = height - rows[2] - rows[4];
           return Math.max(
-            Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(height * 0.08, compact ? Infinity : 60 * scale))),
-            Math.max(0, Math.min(height * 0.3, compact ? Infinity : 240 * scale) - rows[3]),
+            Math.abs(rows[0] - (layout === "split" ? 0 : Math.min(available * 0.08, compact ? Infinity : 60 * scale))),
+            Math.min(available * 0.3, compact ? Infinity : 240 * scale) - rows[3],
           );
-        }, { layout, scale, compact })).toBeLessThan(0.6);
-        const bounds = await grid.evaluate((element) => {
-          const css = getComputedStyle(element);
-          const rect = element.getBoundingClientRect();
-          return {
-            height: rect.height - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom),
-            rows: css.gridTemplateRows.split(" ").map(Number.parseFloat),
-          };
-        });
-        const available = bounds.height - bounds.rows[2] - bounds.rows[4];
-        expect(bounds.rows[0]).toBeCloseTo(layout === "split" ? 0 : Math.min(available * 0.08, compact ? Infinity : 60 * scale), 0);
-        expect(bounds.rows[3]).toBeGreaterThanOrEqual(Math.min(available * 0.3, compact ? Infinity : 240 * scale) - 0.6);
+        }).toBeLessThan(0.6);
         if (viewport.width >= 1920) {
           // One creature, no own lands/support: the live lane has room to reach
           // the ceiling. A constant 150px ceiling fails at 1440p and 4K.
@@ -722,13 +724,18 @@ for (const layout of ["focused", "split"] as const) {
           await page.mouse.move(0, 0);
           await expect(preview).not.toBeVisible();
         }
-        readings.push({ viewport, scale, rows: bounds.rows, creature: face, hand: handBox, preview: previewBox });
+        readings.push({ viewport, scale, rows: (await measure()).rows, creature: face, hand: handBox, preview: previewBox });
       }
       // Browser coverage is resize-only. Visibility without resize delivery is
       // discriminated by GamePage.screenScale.test.tsx, not by tab switching.
       await page.setViewportSize({ width: 3840, height: 2160 });
       await expect.poll(() => page.evaluate(() => document.documentElement.style.getPropertyValue("--screen-scale"))).toBe("2");
-      await expect.poll(async () => grid.evaluate((element) => Number.parseFloat(getComputedStyle(element).gridTemplateRows.split(" ")[3]))).toBe(480);
+      // At 4K the hand organizer can require more than the saved cap.
+      // Releasing the phone layout must recover exactly the original tracks.
+      const original = readings.find(({ viewport }) => viewport.width === 3840)!;
+      await expect.poll(() => grid.evaluate((element) =>
+        getComputedStyle(element).gridTemplateRows.split(" ").map(Number.parseFloat),
+      )).toEqual(original.rows);
       const saved = await page.evaluate(() => {
         const value: unknown = JSON.parse(localStorage.getItem("phase-preferences") ?? "null");
         if (!value || typeof value !== "object" || !("state" in value)
@@ -784,25 +791,32 @@ test("eight-seat crowded split keeps wrapped creatures and summary chrome growin
   }
 });
 
-test("eight-seat crowded split at 1440p preserves main's 85px creature floor on the measured board", async ({ page }) => {
+test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px faces with room", async ({ page }) => {
   await page.setViewportSize({ width: 2560, height: 1440 });
   const { state, creatureIds } = splitFloorBoard();
-  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state });
-  // Main's measured unrotated face height for this board is 85px. Include the
-  // attached Aura and staggered copies: seven opponents × nine rendered faces.
-  for (let seat = 1; seat < 8; seat++) {
-    const area = page.getByTestId(`player-area-${seat}`);
-    const cards = area.locator("[data-permanent-card]");
-    await expect(cards).toHaveCount(11); // nine creature/Aura faces + two support
-    const selectors = creatureIds[seat].map(id => `[data-permanent-card="${id}"]`).join(",");
-    const faces = area.locator(selectors);
-    await expect(faces).toHaveCount(9);
-    await expect.poll(() => faces.evaluateAll(elements =>
-      Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))),
-    )).toBeGreaterThanOrEqual(85);
-    const header = page.getByTestId(`opponent-seat-header-${seat}`);
-    // The header follows the screen scale as on main (3.5rem at 1x): 56px * 4/3 at 1440p.
-    await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
+  await loadBoard(page, { seats: 8, layout: "split", display: "art_crop", restoredState: state, logPanelLastChoice: "open" });
+  // Seven groups (including a staggered pair), plus the attached Aura.
+  // With the log docked two art faces fit across at 85px high, so four
+  // lines and their three 12px gaps must share the live creature lane.
+  for (const height of [1440, 1680]) {
+    await page.setViewportSize({ width: 2560, height });
+    for (let seat = 1; seat < 8; seat++) {
+      const area = page.getByTestId(`player-area-${seat}`);
+      const selectors = creatureIds[seat].map(id => `[data-permanent-card="${id}"]`).join(",");
+      const faces = area.locator(selectors);
+      await expect(faces).toHaveCount(9);
+      const lane = area.locator('[data-debug-label="Opp Creatures"]');
+      await expect.poll(async () => {
+        const room = (await lane.boundingBox())!.height;
+        const floor = height === 1440 ? Math.min(85, (room - 3 * 12) / 4) : 85;
+        const smallest = await faces.evaluateAll(elements =>
+          Math.min(...elements.map(element => parseFloat(getComputedStyle(element).height))));
+        return smallest - Math.max(floor, 44 * 2560 / 1920);
+      }).toBeGreaterThanOrEqual(0);
+      const header = page.getByTestId(`opponent-seat-header-${seat}`);
+      await expect.poll(async () => (await header.boundingBox())?.height ?? 0).toBeCloseTo(56 * 2560 / 1920, 0);
+      await expect(area.getByRole("button", { name: "Open support drawer (2 permanents)" })).toBeVisible();
+    }
   }
 });
 
@@ -1539,6 +1553,8 @@ for (const display of ["art_crop", "full_card"] as const) {
           return { samples, stop: () => cancelAnimationFrame(frame) };
         });
         try {
+          // Advance one frame per poll without wall-clock backoff: the
+          // director's beat must finish before dispatch commits the tap.
           // Native pointer input needs no actionability RAF while paused.
           // Enter is a global auto-pass shortcut on this game-surface menu;
           // it prevents the button's native click instead of dispatching Tap.
@@ -1546,7 +1562,7 @@ for (const display of ["art_crop", "full_card"] as const) {
           await expect.poll(async () => {
             await page.clock.runFor(16);
             return land.getAttribute("data-tap-angle");
-          }).toBe(target === 0 ? null : String(target));
+          }, { intervals: [0] }).toBe(target === 0 ? null : String(target));
           // runFor delivers every scheduled frame; fastForward would skip the
           // very intermediate poses this regression must observe.
           await page.clock.runFor(1200);
@@ -1784,7 +1800,15 @@ async function railClearance(page: Page) {
   return page.locator('[data-flex-zone="actionRail"]').evaluate((rail) => {
     const board = document.querySelector('[data-flex-zone="battlefield"]')!.getBoundingClientRect();
     const box = rail.getBoundingClientRect();
-    return Math.max(box.left - board.right, board.left - box.right, box.top - board.bottom, board.top - box.bottom);
+    // A scroll dock clips the long rail; an ordinary dock deliberately lets
+    // the player drag it across the battlefield.
+    const dock = rail.closest("[data-action-dock]")!;
+    if (getComputedStyle(dock).overflowY !== "auto") {
+      return Math.max(box.left - board.right, board.left - box.right, box.top - board.bottom, board.top - box.bottom);
+    }
+    const clip = dock.getBoundingClientRect();
+    return Math.max(Math.max(box.left, clip.left) - board.right, board.left - Math.min(box.right, clip.right),
+      Math.max(box.top, clip.top) - board.bottom, board.top - Math.min(box.bottom, clip.bottom));
   });
 }
 
@@ -2058,7 +2082,7 @@ const cornerViews: CornerView[] = [
   { name: "3840x2160", width: 3840, height: 2160, touch: false, log: "closed", panel: [270, 98.5], primary: 44, secondary: 36, offer: 36, gap: 4.5, offerRows: 6, grow: 1.6 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1366x768", width: 1366, height: 768, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 4, deep: true },
-  { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [240, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
+  { name: "1280x480", width: 1280, height: 480, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 3, deep: true },
   { name: "1280x480", width: 1280, height: 480, touch: false, log: "open", panel: [200, 110], primary: 48, secondary: 48, offer: 48, gap: 4, offerRows: 3, deep: true },
   { name: "900x740", width: 900, height: 740, touch: false, log: "closed", panel: [270, 102], primary: 44, secondary: 40, offer: 40, gap: 4, offerRows: 4 },
   { name: "1180x820", width: 1180, height: 820, touch: true, log: "closed", panel: [270, 106], primary: 44, secondary: 44, offer: 44, gap: 4, offerRows: 4 },
@@ -2365,7 +2389,7 @@ test("split: the departing stack and arriving hint keep clear of the turning cre
 
 test("a first-run hint stays docked across changes to bands, orientation, layout and log", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 1300 });
-  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused" });
+  await loadBoard(page, { seats: 4, scene: "tapped", layout: "focused", logPanelLastChoice: "open" });
   await openCustomizeLayout(page);
   const grip = (await page.locator('[data-flex-splitter="top"]').boundingBox())!;
   await page.mouse.move(grip.x + grip.width / 2, grip.y + grip.height / 2);
@@ -2384,9 +2408,10 @@ test("a first-run hint stays docked across changes to bands, orientation, layout
     await expect(page.locator("[data-rail-nudge]")).toBeVisible();
     await expectRailOutsideBoard(page);
   }
-  for (const name of ["Open Game Log", "Close Game Log"]) {
+  for (const name of ["Close Game Log", "Open Game Log"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
     await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("region", { name: "Game log panel" })).toHaveCount(name === "Open Game Log" ? 1 : 0);
     await expectRailOutsideBoard(page);
   }
 });
@@ -2511,6 +2536,32 @@ async function supportIsPainted(target: Locator) {
   });
 }
 
+// OpponentPaintRow measures again 900ms after its last change. Wait for the
+// fit before sending End: a native scroll targets the extent at keydown, not
+// the new bottom after the cards have finished moving.
+async function settleOpponentRows(area: Locator) {
+  await area.evaluate((element) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    let timer = 0;
+    const quiet = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        sizes.disconnect();
+        mutations.disconnect();
+        resolve();
+      }, 1500);
+    };
+    const sizes = new ResizeObserver(quiet);
+    const mutations = new MutationObserver(quiet);
+    for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
+      sizes.observe(node);
+    }
+    mutations.observe(element, { childList: true, subtree: true });
+    quiet();
+    return promise;
+  });
+}
+
 test("Tab skips empty opponent rows, then enters populated overflowing rows and reveals support", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   const options = {
@@ -2546,6 +2597,7 @@ test("Tab skips empty opponent rows, then enters populated overflowing rows and 
     if (await rows.evaluate((element) => element === document.activeElement)) break;
   }
   await expect(rows).toBeFocused();
+  await settleOpponentRows(area);
   await page.keyboard.press("End");
   await expect.poll(() => rows.evaluate((element) =>
     Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -2597,6 +2649,7 @@ test("Tab eligibility follows overflow in both directions on the same mounted op
       if (await rows.evaluate((element) => element === document.activeElement)) break;
     }
     await expect(rows).toBeFocused();
+    await settleOpponentRows(page.getByTestId("player-area-1"));
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -2659,6 +2712,7 @@ test.describe("compact opponent scroll-region input", () => {
       const css = getComputedStyle(element);
       return element.matches(":focus-visible") && css.outlineStyle !== "none" && parseFloat(css.outlineWidth) >= 2;
     })).toBe(true);
+    await settleOpponentRows(page.getByTestId("player-area-1"));
     await page.keyboard.press("End");
     await expect.poll(() => rows.evaluate((element) =>
       Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop),
@@ -2713,47 +2767,34 @@ for (const seats of [2, 4] as const) {
         await changeCardSize(page, cardSize);
         await expect(land).toBeVisible();
         await expect(support).toBeVisible();
-        // Strict painted growth, not merely an inherited CSS token. The
-        // reviewed subtree override leaves both widths constant and fails.
-        // Which fixtures are short of room is a fact about their bands, not about what the row did: at 4 seats, 1920x1080, Large
-        // the band is 166px while Large lands need 186px and Large support 227px, so both rows are fitted into it (OpponentPaintRow)
-        // and grow by the fitted amount (x1.17 and x1.15); 10% still fails a row that ignores Card Size. Everywhere else the full
-        // 20% step is required.
-        const step = seats === 4 && viewport.width === 1920 && cardSize === "large" ? 1.1 : 1.2;
-        // The rows measure once more 900ms after the last change to them (OpponentPaintRow), and changes keep arriving while cards
-        // load: read only after longer than that without one, so no re-measure is still to come.
-        await area.evaluate((element) => new Promise<void>((resolve) => {
-          let timer = 0;
-          const quiet = () => {
-            window.clearTimeout(timer);
-            timer = window.setTimeout(() => {
-              sizes.disconnect();
-              mutations.disconnect();
-              resolve();
-            }, 1500);
-          };
-          const sizes = new ResizeObserver(quiet);
-          const mutations = new MutationObserver(quiet);
-          for (const node of [element, ...Array.from(element.querySelectorAll('[data-opponent-paint-row], [data-opponent-paint-row] > *, [data-battlefield-row], [data-debug-label="Middle Row"]'))]) {
-            sizes.observe(node);
-          }
-          mutations.observe(element, { childList: true, subtree: true });
-          quiet();
-        }));
+        await settleOpponentRows(area);
         // One reading of both faces and their row, taken in one frame.
         const settled = await area.evaluate((element) => {
-          const box = (selector: string) => { const r = element.querySelector(selector)!.getBoundingClientRect(); return { y: r.y, width: r.width, height: r.height }; };
-          const row = element.querySelector('[data-debug-label="Middle Row"]')!.parentElement!.parentElement!.getBoundingClientRect();
+          const box = (selector: string) => {
+            const face = element.querySelector(selector)!;
+            const r = face.getBoundingClientRect();
+            return { y: r.y, width: r.width, height: r.height, natural: parseFloat(getComputedStyle(face).width) };
+          };
+          const row = element.querySelector("[data-opponent-rows-scroller]")!.getBoundingClientRect();
           return { land: box('[data-permanent-card="111"]'), support: box('[data-permanent-card="121"]'), row: { y: row.y, height: row.height } };
         });
         const { land: landBox, support: supportBox, row: rowBox } = settled;
-        expect(landBox.width, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * step);
-        expect(supportBox.width, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * step);
-        // This fixture must be unconstrained: neither face is clipped/scrolled.
+        // Larger hand cards also reserve a taller bottom band. The opponent
+        // faces must grow in layout and paint at that size unless their lower
+        // edge reaches the row's 2px fit inset (plus subpixel fit rounding).
+        expect(landBox.natural, `lands at ${cardSize}`).toBeGreaterThanOrEqual(previousLandWidth * 1.2);
+        expect(supportBox.natural, `support at ${cardSize}`).toBeGreaterThanOrEqual(previousSupportWidth * 1.2);
+        for (const face of [landBox, supportBox]) {
+          if (face.width < face.natural - 0.5) {
+            expect(rowBox.y + rowBox.height - face.y - face.height).toBeLessThan(3.5);
+          } else {
+            expect(face.width).toBeCloseTo(face.natural, 0);
+          }
+        }
         expect(Math.min(landBox.y, supportBox.y)).toBeGreaterThanOrEqual(rowBox.y - 0.6);
         expect(Math.max(landBox.y + landBox.height, supportBox.y + supportBox.height)).toBeLessThanOrEqual(rowBox.y + rowBox.height + 0.6);
-        previousLandWidth = landBox.width;
-        previousSupportWidth = supportBox.width;
+        previousLandWidth = landBox.natural;
+        previousSupportWidth = supportBox.natural;
       }
     });
   }
@@ -2906,7 +2947,7 @@ for (const [width, height] of [[2560, 1440], [3840, 2160]]) {
 }
 
 // The fit zoom of a focused opponent's land row with N Wild Growth attached, on
-// upstream main (0a9f324d56) with this same scene: a face never fits smaller than this.
+// upstream main (0a9f324d56), before the bottom band reserved the whole hand.
 const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
   "art_crop 2560": [0.946099, 0.878033, 0.594129],
   "art_crop 3840": [1, 0.967824, 0.718229],
@@ -2916,7 +2957,7 @@ const MAIN_ATTACHMENT_FIT: Record<string, number[]> = {
 for (const display of ["art_crop", "full_card"] as const) {
   for (const [width, height] of [[2560, 1440], [3840, 2160]] as const) {
     for (const [index, auraCount] of [1, 2, 8].entries()) {
-      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: the focused opponent row fits no tighter than main`, async ({ page }) => {
+      test(`${display} ${width}x${height}, ${auraCount} Wild Growth: focused opponent fit preserves main's scale per available pixel`, async ({ page }) => {
         const expected = MAIN_ATTACHMENT_FIT[`${display} ${width}`][index];
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats: 2, scene: "tapped", display, tapRotation: "classic", auraCount });
@@ -2925,8 +2966,20 @@ for (const display of ["art_crop", "full_card"] as const) {
         if (auraCount > 1) await land.dispatchEvent("click");
         await expect(land.locator("[data-permanent-card]")).toHaveCount(auraCount);
         await page.waitForTimeout(2000);
-        const zoom = () => land.evaluate((element) => Number((element.closest("[data-opponent-paint-row='lands']") as HTMLElement).style.zoom || 1));
-        await expect.poll(zoom).toBeGreaterThanOrEqual(expected - 0.0005);
+        // Both seats split the field equally, and half the opponent seat is
+        // available for lands. Charge only that quarter of the additional
+        // hand reservation against the old fit, not an arbitrary percentage.
+        const fit = () => land.evaluate((element, reference) => {
+          const row = element.closest<HTMLElement>("[data-opponent-paint-row='lands']")!;
+          const seat = element.closest('[data-testid="player-area-1"]')!.firstElementChild!;
+          const css = getComputedStyle(seat);
+          const room = (seat.clientHeight - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / 2 - 2;
+          const hand = document.querySelector('[data-flex-zone="player-row"]')!.getBoundingClientRect();
+          const extra = hand.height - 150 * innerHeight / 1080;
+          const zoom = Number(row.style.zoom || 1);
+          return zoom * (room + extra / 4) - reference * room;
+        }, expected);
+        await expect.poll(fit).toBeGreaterThanOrEqual(-0.5);
 
         if (auraCount === 1) {
           const control = land.getByRole("button", { name: "View Forest's attached card" });
