@@ -1105,8 +1105,10 @@ function WorkspaceDeckBuilder({
     return (requestedLands[name] ?? 0) > 0
       || addition?.basic_land !== true || (addition.snow === true) === showSnow;
   });
-  // "Add Cards" once the engine says an authorized choice is not a land.
-  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land === false);
+  // "Add Lands" only once the engine has confirmed every authorized choice is a
+  // land; while classification is pending, failed or unresolved for any name,
+  // the picker may be adding a spell, so it says "Add Cards".
+  const offersNonlands = pickerNames.some((name) => additionsByName.get(name)?.land !== true);
   const pickerLabel = offersNonlands ? t("limitedDeck.addCards") : t("limitedDeck.addLands");
   // The engine's capacity admits the queue in picker order: each name up to
   // its own capacity, the whole batch up to the shared remaining capacity.
@@ -1310,7 +1312,9 @@ function WorkspaceDeckBuilder({
               <input
                 type="checkbox"
                 checked={showSnow}
-                onChange={(event) => { setSnowCovered(event.target.checked); setRequestedLands({}); setPickerNotice(null); }}
+                // A display filter only: queued copies and notices stay as they are
+                // (a queued row stays listed in either partition).
+                onChange={(event) => setSnowCovered(event.target.checked)}
                 className="accent-jade"
               />
               {t("limitedDeck.snowCovered")}

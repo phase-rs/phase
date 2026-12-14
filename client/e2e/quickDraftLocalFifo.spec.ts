@@ -27,6 +27,21 @@ const SET_CODE = "TST";
 const SET_NAME = "Proof Set";
 const SPELLS = ["Alpha", "Beta", "Gamma", "Delta"];
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/**
+ * Every basic land a standard event authorizes: the picker reads "Add Lands"
+ * only once the card data confirms each of them is a land.
+ */
+const ADDABLE_BASICS = [...BASICS, "Wastes", ...BASICS.map((name) => `Snow-Covered ${name}`)];
+/** A basic land's type line: Basic (and Snow), Land, and its basic land type. */
+function basicCardType(name: string): Record<string, string[]> {
+  const snow = name.startsWith("Snow-Covered ");
+  const landType = name.replace("Snow-Covered ", "");
+  return {
+    supertypes: snow ? ["Basic", "Snow"] : ["Basic"],
+    core_types: ["Land"],
+    subtypes: BASICS.includes(landType) ? [landType] : [],
+  };
+}
 /** Each booster of the set: four commons. */
 const CARDS_PER_BOOSTER = 4;
 
@@ -60,12 +75,12 @@ function draftPools(): Record<string, unknown> {
 
 /** card-data.json for the cards in play: the commons as vanilla 1/1s, and the basic lands. */
 function cardDatabase(): Record<string, unknown> {
-  return Object.fromEntries([...SPELLS, ...BASICS].map((name) => {
-    const basic = BASICS.includes(name);
+  return Object.fromEntries([...SPELLS, ...ADDABLE_BASICS].map((name) => {
+    const basic = ADDABLE_BASICS.includes(name);
     return [name.toLowerCase(), {
       name,
       mana_cost: { type: "NoCost" },
-      card_type: { supertypes: basic ? ["Basic"] : [], core_types: [basic ? "Land" : "Creature"], subtypes: [] },
+      card_type: basic ? basicCardType(name) : { supertypes: [], core_types: ["Creature"], subtypes: [] },
       power: basic ? null : "1",
       toughness: basic ? null : "1",
       loyalty: null,
@@ -228,10 +243,7 @@ async function serveFoilDraftData(page: Page): Promise<void> {
   } }));
   const basics = cardDatabase();
   await page.route((url) => url.pathname === "/card-data.json", (route) => route.fulfill({ json: {
-    ...Object.fromEntries(BASICS.map((name) => [name.toLowerCase(), {
-      ...(basics[name.toLowerCase()] as object),
-      card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-    }])),
+    ...Object.fromEntries(ADDABLE_BASICS.map((name) => [name.toLowerCase(), basics[name.toLowerCase()]])),
     forest: {
       ...(basics.forest as object), scryfall_oracle_id: FOREST_ORACLE,
       card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Forest"] },

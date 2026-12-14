@@ -7,6 +7,13 @@ import { gunzipSync } from "node:zlib";
 import { delMany, get, setMany } from "idb-keyval";
 import { expect, it, vi } from "vitest";
 import initDraft, { resolve_workspace_policy } from "@wasm/draft";
+
+// The real draft WASM, with `resolve_workspace_policy` observed (it still runs
+// the real export) so a test can read the exact request a repair made.
+vi.mock("@wasm/draft", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@wasm/draft")>();
+  return { ...actual, resolve_workspace_policy: vi.fn(actual.resolve_workspace_policy) };
+});
 import { loadSavedDeck } from "../../constants/storage";
 import { FakeDataConnection } from "../../network/__tests__/fakeDataConnection";
 import * as connection from "../../network/connection";
@@ -30,7 +37,7 @@ import { P2PDraftHost } from "../p2p-draft-host";
 import { commanderDraftV34 } from "./fixtures/commanderDraftV34";
 
 import { LimitedDeckBuilder } from "../../components/draft/LimitedDeckBuilder";
-import { createDraftWorkspaceState, workspacePolicyRequest } from "../../components/draft/workspace/workspacePlacement";
+import { createDraftWorkspaceState } from "../../components/draft/workspace/workspacePlacement";
 import { createDefaultDraftWorkspacePreferences } from "../../components/draft/workspace/workspacePreferences";
 import { projectWorkspacePartition } from "../../components/draft/workspace/workspaceProjection";
 import type { DraftCardPlacement, DraftWorkspaceState } from "../../components/draft/workspace/types";
@@ -353,16 +360,20 @@ it.each(["designated", "undesignated"] as const)(
   }, 30_000,
 );
 
-// R11 / F4: a guest's legacy workspace -- a displaced virtual Piper saved in the
-// Pool beside a printed Piper twin and a retained virtual Piper -- arrives
-// through the real guest decoder, is repaired by the real draft-core policy,
-// published once to the real host, persisted, and survives a host reload and a
-// guest reconnect with no further repair.
+// R11: a guest's legacy workspace from a mixed CMR + CLB Commander Draft -- a
+// displaced virtual Piper saved in the Pool beside a drafted Piper (its genuine
+// CMR #1 printing) and retained virtual Piper and Faceless One commanders --
+// arrives through the real guest decoder carrying both max-two grants, is
+// repaired by the real draft-core policy, published once to the real host,
+// persisted, and survives a host reload and a guest reconnect unchanged.
 it("repairs a guest's legacy grant through the real decoder and draft-core, and the repair survives host reload and reconnect", async () => {
   const wasm = await readFile(resolve(__dirname, "../../wasm/draft_wasm_bg.wasm"));
   await initDraft({ module_or_path: await WebAssembly.compile(wasm) });
+  const policyCalls = vi.mocked(resolve_workspace_policy);
+  policyCalls.mockClear();
 
   const piper = "The Prismatic Piper";
+  const faceless = "Faceless One";
   const peerId = "phase2-ABCDE";
   const hostKey = "phase-draft-host:" + peerId;
   const guestKey = "phase-draft-guest:" + peerId;
@@ -381,11 +392,20 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
     if (saved.type !== "admitted" || !guest) throw new Error("Expected the v34 host and guest records");
     const seat = guest.seatIndex;
     const exported = JSON.parse(saved.session.draftSessionJson!) as {
+      config: { source: { type: string; data: { codes: string[] } } };
       pools: DraftCardInstance[][];
       submitted_decks?: Record<string, unknown>;
     };
-    const [original, ...rest] = exported.pools[seat];
-    const twin = { ...original, name: piper, collector_number: "1", type_line: "Legendary Creature — Shapeshifter" };
+    // The draft contained Commander Legends AND Battle for Baldur's Gate
+    // boosters, so CR 903.13e grants both The Prismatic Piper and Faceless One.
+    exported.config.source.data.codes = ["CMR", "CLB", "CMR"];
+    const [, ...rest] = exported.pools[seat];
+    // A drafted Piper with its genuine printing: Commander Legends #1.
+    const twin: DraftCardInstance = {
+      instance_id: "CMR-1-0-1", name: piper, set_code: "cmr", collector_number: "1", rarity: "special",
+      printing: { set_code: "cmr", collector_number: "1" },
+      colors: [], cmc: 5, type_line: "Legendary Creature — Shapeshifter",
+    };
     exported.pools[seat] = [twin, ...rest];
     // The guest seat is still building: no accepted deck owns its workspace.
     if (exported.submitted_decks) delete exported.submitted_decks[String(seat)];
@@ -398,6 +418,10 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
 
     const twinPlacement: DraftCardPlacement = { zone: "sideboard", column: 2, row: 0, order: 0 };
     const forests = Array.from({ length: 3 }, (_, order) => ({ instanceId: `forest-${order}`, name: "Forest" }));
+    const retainedGrants = [
+      { instanceId: "kept", name: piper },
+      { instanceId: "faceless-kept", name: faceless },
+    ];
     const legacy: DraftWorkspaceState = {
       ...createDraftWorkspaceState(),
       placements: {
@@ -406,9 +430,10 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
         ])),
         [twin.instance_id]: twinPlacement,
         kept: { zone: "deck", column: 1, row: 0, order: 0 },
+        "faceless-kept": { zone: "deck", column: 1, row: 0, order: 1 },
         displaced: { zone: "sideboard", column: 1, row: 0, order: 0 },
       },
-      virtualBasics: [...forests, { instanceId: "kept", name: piper }, { instanceId: "displaced", name: piper }],
+      virtualBasics: [...forests, ...retainedGrants, { instanceId: "displaced", name: piper }],
     };
 
     const startHost = async () => {
@@ -446,6 +471,19 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
     })).toEqual({ status: "opened" });
     const updatesFrom = async (side: LinkedDraftConnection) => (await side.draftMessages())
       .filter((message) => message.type === "draft_workspace_update");
+    const pod = useMultiplayerDraftStore.getState;
+    const grants = [
+      { card_name: piper, max_copies: 2 },
+      { card_name: faceless, max_copies: 2 },
+    ];
+    const expectDecodedView = () => {
+      const view = pod().view!;
+      expect(view.grantable_commander_fillers).toEqual(expect.arrayContaining(grants));
+      expect(view.grantable_commander_fillers).toHaveLength(2);
+      expect(view.pool.find(({ instance_id }) => instance_id === twin.instance_id)).toMatchObject({
+        name: piper, set_code: "cmr", collector_number: "1", printing: { set_code: "cmr", collector_number: "1" },
+      });
+    };
 
     // First contact: the host holds no snapshot for the seat; the legacy
     // workspace rides its reconnect acknowledgement, through the real decoder.
@@ -454,23 +492,40 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
       ? { ...message, workspaceState: legacy }
       : null);
     await reconnect();
-    const pod = useMultiplayerDraftStore.getState;
     await vi.waitUntil(() => pod().workspaceState?.virtualBasics.every(({ instanceId }) => instanceId !== "displaced"), 5_000);
-    const view = pod().view!;
-    expect(view.grantable_commander_fillers).toContainEqual(expect.objectContaining({ card_name: piper }));
-    // The real draft-core policy names exactly the displaced virtual grant.
-    const policy = resolve_workspace_policy(JSON.stringify(workspacePolicyRequest(legacy, view))) as {
-      remove_virtual_ids: string[];
-      virtual_deck_only_ids: string[];
-    };
-    expect(policy.remove_virtual_ids).toEqual(["displaced"]);
-    expect(policy.virtual_deck_only_ids).toEqual(["kept"]);
+    expectDecodedView();
+
+    // The repair the guest made: the actual request it sent to draft-core and
+    // the answer it applied.
+    const repairCalls = policyCalls.mock.calls
+      .map(([json], index) => ({ request: JSON.parse(json) as { virtual_copies: { instance_id: string }[] }, index }))
+      .filter(({ request }) => request.virtual_copies.some(({ instance_id }) => instance_id === "displaced"));
+    expect(repairCalls.length).toBeGreaterThan(0);
+    for (const { request, index } of repairCalls) {
+      expect(request).toEqual({
+        addable_cards: pod().view!.addable_cards,
+        grantable_commander_fillers: expect.arrayContaining(grants),
+        virtual_copies: [
+          ...forests.map(({ instanceId, name }) => ({ instance_id: instanceId, name, zone: "deck" })),
+          { instance_id: "kept", name: piper, zone: "deck" },
+          { instance_id: "faceless-kept", name: faceless, zone: "deck" },
+          { instance_id: "displaced", name: piper, zone: "pool" },
+        ],
+      });
+      const answer = policyCalls.mock.results[index].value as {
+        remove_virtual_ids: string[];
+        virtual_deck_only_ids: string[];
+      };
+      expect(answer.remove_virtual_ids).toEqual(["displaced"]);
+      expect(answer.virtual_deck_only_ids).toEqual(["kept", "faceless-kept"]);
+    }
 
     const repaired = pod().workspaceState!;
     expect(repaired.placements[twin.instance_id]).toEqual(twinPlacement);
     expect(repaired.placements).not.toHaveProperty("displaced");
-    expect(repaired.virtualBasics).toEqual([...forests, { instanceId: "kept", name: piper }]);
+    expect(repaired.virtualBasics).toEqual([...forests, ...retainedGrants]);
     expect(repaired.placements.kept).toEqual(legacy.placements.kept);
+    expect(repaired.placements["faceless-kept"]).toEqual(legacy.placements["faceless-kept"]);
 
     // One repaired publish reaches the host, which persists it.
     await vi.waitUntil(async () => (await updatesFrom(first.guestSide)).length > 0, 5_000);
@@ -482,8 +537,9 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
       expect(persisted.type === "admitted" && persisted.session.perSeatWorkspaceSnapshots?.[seat]).toEqual(repaired);
     });
 
-    // Host reload and guest reconnect: the repaired workspace comes back as is
-    // and nothing further is repaired or published.
+    // Host reload and guest reconnect: the repaired workspace, both grants and
+    // the twin's printing come back as they were, and nothing is repaired or
+    // published again.
     await pod().leave(true);
     await first.host.dispose();
     vi.mocked(connection.joinRoom).mockRestore();
@@ -494,7 +550,8 @@ it("repairs a guest's legacy grant through the real decoder and draft-core, and 
     const ack = (await second.hostSide.draftMessages()).find((message) => message.type === "draft_reconnect_ack") as
       { workspaceState: DraftWorkspaceState | null };
     expect(ack.workspaceState).toEqual(repaired);
-    await vi.waitUntil(() => pod().workspaceState !== null, 5_000);
+    await vi.waitUntil(() => pod().workspaceState !== null && pod().view !== null, 5_000);
+    expectDecodedView();
     expect(pod().workspaceState).toEqual(repaired);
     expect(await updatesFrom(second.guestSide)).toHaveLength(0);
   } finally {

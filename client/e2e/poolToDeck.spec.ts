@@ -5,6 +5,21 @@ const SET_NAME = "Proof Set";
 const SPELLS = ["Walking Corpse", "Grizzly Bears", "Wind Drake", "Silvercoat Lion"];
 const NONBASIC = "Evolving Wilds";
 const BASICS = ["Plains", "Island", "Swamp", "Mountain", "Forest"];
+/**
+ * Every basic land a standard event authorizes: the picker reads "Add Lands"
+ * only once the card data confirms each of them is a land.
+ */
+const ADDABLE_BASICS = [...BASICS, "Wastes", ...BASICS.map((name) => `Snow-Covered ${name}`)];
+/** A basic land's type line: Basic (and Snow), Land, and its basic land type. */
+function basicCardType(name: string): Record<string, string[]> {
+  const snow = name.startsWith("Snow-Covered ");
+  const landType = name.replace("Snow-Covered ", "");
+  return {
+    supertypes: snow ? ["Basic", "Snow"] : ["Basic"],
+    core_types: ["Land"],
+    subtypes: BASICS.includes(landType) ? [landType] : [],
+  };
+}
 /** Each booster of the set: one nonbasic land and three creatures. */
 const CARDS_PER_BOOSTER = 4;
 
@@ -45,13 +60,13 @@ function draftPools(): Record<string, unknown> {
 
 /** card-data.json for the cards in play: the commons as vanilla 1/1s, and the basic lands. */
 function cardDatabase(): Record<string, unknown> {
-  return Object.fromEntries([...SPELLS, NONBASIC, ...BASICS].map((name) => {
-    const basic = BASICS.includes(name);
+  return Object.fromEntries([...SPELLS, NONBASIC, ...ADDABLE_BASICS].map((name) => {
+    const basic = ADDABLE_BASICS.includes(name);
     const land = basic || name === NONBASIC;
     return [name.toLowerCase(), {
       name,
       mana_cost: { type: "NoCost" },
-      card_type: { supertypes: basic ? ["Basic"] : [], core_types: [land ? "Land" : "Creature"], subtypes: [] },
+      card_type: basic ? basicCardType(name) : { supertypes: [], core_types: [land ? "Land" : "Creature"], subtypes: [] },
       power: land ? null : "1",
       toughness: land ? null : "1",
       loyalty: null,
