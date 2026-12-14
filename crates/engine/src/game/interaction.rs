@@ -4729,19 +4729,20 @@ fn loop_shortcut_projection(
 }
 
 /// CR 732.2a: one repetition's net change — the published count-1 element when the signature
-/// states every repetition, else the signature folded once; `None` without a signature.
+/// states every repetition, else the repetition the statement's objects describe, folded once;
+/// `None` without a signature.
 fn loop_shortcut_net_change(
     projection: &LoopShortcutProjection,
     preview: &[InteractionShortcutPreview],
 ) -> Option<Vec<InteractionShortcutPreviewEntry>> {
-    let signature = projection.per_cycle.as_ref()?;
-    let published = signature
-        .every_repetition()
-        .and_then(|_| preview.iter().find(|element| element.count == 1));
-    Some(match published {
-        Some(element) => element.entries.clone(),
-        None => shortcut_preview_entries(&signature.period, 1, None),
-    })
+    match projection.per_cycle.as_ref()?.every_repetition() {
+        Some(period) => Some(match preview.iter().find(|element| element.count == 1) {
+            Some(element) => element.entries.clone(),
+            None => shortcut_preview_entries(period, 1, None),
+        }),
+        None => (projection.period_objects.delta.as_ref())
+            .map(|delta| shortcut_preview_entries(delta, 1, None)),
+    }
 }
 
 /// CR 732.2a: the statement of one repetition, its objects minted from `filtered_state`, which

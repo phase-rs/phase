@@ -504,9 +504,9 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
         (named(board.state(), SCUTE), board.state().players[0].life),
         (2, 19)
     );
-    // CR 732.2a: the counting replay states the one repetition it performed: four Scutes each make
-    // a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}. No multiple of it is
-    // a count's consequence, so no published count states a magnitude.
+    // CR 732.2a: the statement's net change is the first repetition, whose objects it names: the
+    // two Scutes each make a copy (CR 707.2), and each copy entering costs P0 1 life and adds {B}.
+    // No multiple of it is a count's consequence, so no published count states a magnitude.
     assert_eq!(
         offered_signature(board.state()).map(|signature| signature.scope),
         Some(SignatureScope::OneRepetition)
@@ -525,9 +525,9 @@ fn a_self_multiplying_period_with_a_spend_is_counted_to_the_life_it_spends() {
     assert_eq!(
         p0_period(board.state()).and_then(|period| period.entries),
         Some(vec![
-            entry(InteractionShortcutPreviewFamily::Mana, None, 4),
-            entry(InteractionShortcutPreviewFamily::Life, Some(0), -4),
-            entry(InteractionShortcutPreviewFamily::Tokens, None, 4),
+            entry(InteractionShortcutPreviewFamily::Mana, None, 2),
+            entry(InteractionShortcutPreviewFamily::Life, Some(0), -2),
+            entry(InteractionShortcutPreviewFamily::Tokens, None, 2),
         ])
     );
     let (n, taken, _) = taken_at_the_offered_count(&board);

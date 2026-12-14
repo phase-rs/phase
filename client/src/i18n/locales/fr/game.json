@@ -52,6 +52,8 @@
     "periodNoChange": "Aucun changement net.",
     "periodDamageMarked": "{{name}} : {{amount}} blessures marquées",
     "periodCounters_one": "{{name}} : {{count}} marqueur {{counter}}",
+    "periodCounters_few": "{{name}} : {{count}} marqueurs {{counter}}",
+    "periodCounters_many": "{{name}} : {{count}} marqueurs {{counter}}",
     "periodCounters_other": "{{name}} : {{count}} marqueurs {{counter}}",
     "periodRemade": "{{name}} est dépensé puis recréé",
     "periodSources": "Composé de :",

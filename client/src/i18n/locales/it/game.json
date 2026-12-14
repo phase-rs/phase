@@ -52,6 +52,8 @@
     "periodNoChange": "Nessuna variazione netta.",
     "periodDamageMarked": "{{name}}: {{amount}} danni segnati",
     "periodCounters_one": "{{name}}: {{count}} segnalino {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} segnalini {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} segnalini {{counter}}",
     "periodCounters_other": "{{name}}: {{count}} segnalini {{counter}}",
     "periodRemade": "{{name}} viene speso e ricreato",
     "periodSources": "Composto da:",

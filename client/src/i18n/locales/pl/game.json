@@ -52,6 +52,8 @@
     "periodNoChange": "Brak zmiany netto.",
     "periodDamageMarked": "{{name}}: oznaczone obrażenia: {{amount}}",
     "periodCounters_one": "{{name}}: {{count}} znacznik {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} znaczniki {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} znaczników {{counter}}",
     "periodCounters_other": "{{name}}: {{count}} znaczników {{counter}}",
     "periodRemade": "{{name}} zostaje zużyty i utworzony ponownie",
     "periodSources": "Składa się z:",

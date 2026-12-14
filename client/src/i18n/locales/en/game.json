@@ -52,6 +52,8 @@
     "periodNoChange": "No net change.",
     "periodDamageMarked": "{{name}}: {{amount}} damage marked",
     "periodCounters_one": "{{name}}: {{count}} {{counter}} counter",
+    "periodCounters_few": "{{name}}: {{count}} {{counter}} counters",
+    "periodCounters_many": "{{name}}: {{count}} {{counter}} counters",
     "periodCounters_other": "{{name}}: {{count}} {{counter}} counters",
     "periodRemade": "{{name}} is spent and made again",
     "periodSources": "Made of:",

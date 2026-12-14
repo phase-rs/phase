@@ -314,8 +314,9 @@ function objectLabel(surface: InteractionPresentationSurface): string {
 }
 
 /**
- * CR 732.2a: what one repetition does, as the engine states it — its net change (absent when no
- * fixed repetition states one), the objects it changes and the cards whose abilities make it up.
+ * CR 732.2a: what one repetition does, as the engine states it — its net change (absent when the
+ * offer states no per-repetition signature), the objects it changes and the cards whose abilities
+ * make it up.
  */
 function PeriodLines({ period }: { period: InteractionShortcutPeriod }) {
   const { t } = useTranslation("game");

@@ -758,6 +758,9 @@ impl PeriodSignature {
 pub struct PeriodObjects {
     pub sources: Vec<ObjectId>,
     pub changes: Vec<PeriodObjectChange>,
+    /// What the same repetition moves; `None` where no producer measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Box<PeriodicDelta>>,
 }
 
 /// One change a repetition leaves on one offer-frame object.
@@ -783,16 +786,17 @@ pub enum ObjectChange {
 
 impl PeriodObjects {
     pub fn is_empty(&self) -> bool {
-        self.sources.is_empty() && self.changes.is_empty()
+        self.sources.is_empty() && self.changes.is_empty() && self.delta.is_none()
     }
 
     /// What the repetition `before → after` names among `frame`'s objects, `executed` the sources
-    /// it carried out.
+    /// it carried out and `delta` what it moves.
     pub(crate) fn measure(
         frame: &GameState,
         executed: &ExecutedSources,
         before: &GameState,
         after: &GameState,
+        delta: PeriodicDelta,
     ) -> Self {
         // CR 400.2: a card in a hidden zone is not stated.
         let sources = (executed.0.iter().copied())
@@ -841,7 +845,11 @@ impl PeriodObjects {
                     change: ObjectChange::Remade,
                 }),
         );
-        Self { sources, changes }
+        Self {
+            sources,
+            changes,
+            delta: Some(Box::new(delta)),
+        }
     }
 }
 
@@ -23353,6 +23361,7 @@ mod tests {
                         change: ObjectChange::Remade,
                     },
                 ],
+                delta: Some(Box::new(populated.clone())),
             },
         };
         let offer = WaitingFor::LoopShortcut {

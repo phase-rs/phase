@@ -52,6 +52,8 @@
     "periodNoChange": "Keine Nettoänderung.",
     "periodDamageMarked": "{{name}}: {{amount}} Schaden markiert",
     "periodCounters_one": "{{name}}: {{count}} {{counter}}-Marke",
+    "periodCounters_few": "{{name}}: {{count}} {{counter}}-Marken",
+    "periodCounters_many": "{{name}}: {{count}} {{counter}}-Marken",
     "periodCounters_other": "{{name}}: {{count}} {{counter}}-Marken",
     "periodRemade": "{{name}} wird verbraucht und neu erschaffen",
     "periodSources": "Bestehend aus:",

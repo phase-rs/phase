@@ -52,6 +52,8 @@
     "periodNoChange": "Sin cambio neto.",
     "periodDamageMarked": "{{name}}: {{amount}} de daño marcado",
     "periodCounters_one": "{{name}}: {{count}} contador {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} contadores {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} contadores {{counter}}",
     "periodCounters_other": "{{name}}: {{count}} contadores {{counter}}",
     "periodRemade": "{{name}} se gasta y se vuelve a crear",
     "periodSources": "Formado por:",

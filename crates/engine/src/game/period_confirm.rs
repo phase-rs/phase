@@ -4098,6 +4098,7 @@ fn replay_period(
         ),
         &s_n,
         &s_n1,
+        period_signature(frame, [&s_n, &s_n1], None, holder),
     );
     let second = end.repeat(
         &mut replay,
@@ -5307,6 +5308,7 @@ pub(crate) fn mandatory_reading(frame: &GameState, span: NamedSpan) -> Option<Ma
         &executed_sources(&first_frames, &first_events),
         frame,
         &s1,
+        period_signature(frame, [frame, &s1], None, holder),
     );
     let mut frames = Vec::new();
     let mut events = Vec::new();

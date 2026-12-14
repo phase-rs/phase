@@ -52,6 +52,8 @@
     "periodNoChange": "Nenhuma mudança líquida.",
     "periodDamageMarked": "{{name}}: {{amount}} de dano marcado",
     "periodCounters_one": "{{name}}: {{count}} marcador {{counter}}",
+    "periodCounters_few": "{{name}}: {{count}} marcadores {{counter}}",
+    "periodCounters_many": "{{name}}: {{count}} marcadores {{counter}}",
     "periodCounters_other": "{{name}}: {{count}} marcadores {{counter}}",
     "periodRemade": "{{name}} é gasto e criado novamente",
     "periodSources": "Composto de:",

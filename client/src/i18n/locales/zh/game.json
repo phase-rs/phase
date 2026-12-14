@@ -1262,6 +1262,8 @@
     "periodNoChange": "无净变化。",
     "periodDamageMarked": "{{name}}：标记{{amount}}点伤害",
     "periodCounters_one": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodCounters_few": "{{name}}：{{count}}个{{counter}}指示物",
+    "periodCounters_many": "{{name}}：{{count}}个{{counter}}指示物",
     "periodCounters_other": "{{name}}：{{count}}个{{counter}}指示物",
     "periodRemade": "{{name}}被消耗后重新产生",
     "periodSources": "构成：",
