@@ -53,6 +53,7 @@ const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const CLOUDSHIFT: &str =
     "Exile target creature you control, then return that card to the battlefield under your control.";
 const MURDER: &str = "Destroy target creature.";
+const FLICKER_OF_FATE: &str = "Exile target creature or enchantment, then return it to the battlefield under its owner's control.";
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("the committed integration card fixture is present")
@@ -308,7 +309,7 @@ fn incarnation(runner: &GameRunner, id: ObjectId) -> u64 {
     runner.state().objects[&id].incarnation
 }
 
-/// Direct attachment for a staged board (the Aura-returns row and the resolver rows).
+/// Direct attachment for a staged board (the resolver rows).
 fn attach(runner: &mut GameRunner, attachment: ObjectId, host: ObjectId) {
     let state = runner.state_mut();
     state.objects.get_mut(&attachment).unwrap().attached_to = Some(AttachTarget::Object(host));
@@ -683,22 +684,111 @@ fn warbriar_blessing_destroyed_then_host_killed_fights_nothing() {
     b.assert_no_fight("R3g", &[theirs]);
 }
 
-/// R3h (CR 400.7 + CR 608.2h): the Aura leaves and comes back as a new object
-/// attached to another creature before its trigger resolves. The trigger's source
-/// is the Aura that left, so the creature that Aura last enchanted fights.
+/// R3h (CR 400.7 + CR 608.2h): Flicker of Fate exiles the Aura and returns it as a
+/// new object, which P0 attaches to another creature (CR 303.4f), before the first
+/// trigger resolves. The returned Aura's own trigger fights nothing (zero targets,
+/// CR 115.6). The first trigger's source is the Aura that left, so the creature
+/// that Aura last enchanted fights.
 #[test]
 fn warbriar_blessing_returned_as_new_object_its_last_enchanted_creature_fights() {
-    let mut other = ObjectId(0);
+    let (mut other, mut flicker) = (ObjectId(0), ObjectId(0));
     let mut b = board("Warbriar Blessing", WARBRIAR_BLESSING, (3, 3), 6, |sc| {
         other = sc.add_creature(P0, "Other", 4, 4).id();
+        flicker = real(sc, P0, "Flicker of Fate", FLICKER_OF_FATE, Zone::Hand);
     });
     b.cast_aura(Some(b.theirs));
     let (aura, host, theirs) = (b.aura, b.host, b.theirs);
+    let observer = b.observer();
     let aura_before = incarnation(&b.runner, aura);
-    let mut events = Vec::new();
-    move_to_zone(b.runner.state_mut(), aura, Zone::Exile, &mut events);
-    move_to_zone(b.runner.state_mut(), aura, Zone::Battlefield, &mut events);
-    attach(&mut b.runner, aura, other);
+    let first_trigger = b.runner.state().stack.last().expect("the trigger").id;
+    let depth = b.runner.state().stack.len();
+    let offered_before = b.watch.offered.len();
+    let commit = b.runner.cast(flicker).target_objects(&[aura]).commit();
+    let events = commit.events().to_vec();
+    drop(commit);
+    b.watch.see(&b.runner, &events, observer);
+    // Resolve Flicker of Fate, choose the returned Aura's host, and resolve the
+    // returned Aura's own trigger, until only the first trigger is left.
+    let mut host_prompts = 0;
+    for _ in 0..64 {
+        let state = b.runner.state();
+        if matches!(state.waiting_for, WaitingFor::Priority { .. })
+            && state.stack.len() == depth
+            && state.stack.last().map(|e| e.id) == Some(first_trigger)
+        {
+            break;
+        }
+        match state.waiting_for.clone() {
+            // CR 303.4f: the Aura returns without being cast, so its controller
+            // chooses what it enchants as it enters.
+            WaitingFor::ReturnAsAuraTarget {
+                player,
+                returned_id,
+                legal_targets,
+                ..
+            } => {
+                assert_eq!(player, P0, "the Aura's controller chooses its host");
+                assert_eq!(returned_id, aura, "the returned Aura");
+                for want in [host, other] {
+                    assert!(
+                        legal_targets.contains(&TargetRef::Object(want)),
+                        "{want:?} can be enchanted"
+                    );
+                }
+                host_prompts += 1;
+                act(
+                    &mut b.runner,
+                    &mut b.watch,
+                    observer,
+                    GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(other)),
+                    },
+                );
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                let legal = current_slot_legal_targets(&b.runner);
+                b.watch.offered.push(legal);
+                act(
+                    &mut b.runner,
+                    &mut b.watch,
+                    observer,
+                    GameAction::ChooseTarget { target: None },
+                );
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(b.runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                act(
+                    &mut b.runner,
+                    &mut b.watch,
+                    observer,
+                    GameAction::PassPriority,
+                );
+            }
+            other => panic!("unexpected prompt while Flicker of Fate resolves: {other:?}"),
+        }
+    }
+    assert_eq!(host_prompts, 1, "the returned Aura's host was chosen once");
+    assert_eq!(
+        b.watch.offered.len(),
+        offered_before + 1,
+        "the returned Aura's trigger offered its fight slot, and it was declined"
+    );
+    assert!(
+        b.watch.offered[offered_before].contains(&TargetRef::Object(theirs)),
+        "the returned Aura's fight slot offered P1's creature"
+    );
+    assert_eq!(
+        zone(&b.runner, flicker),
+        Zone::Graveyard,
+        "Flicker of Fate resolved"
+    );
+    assert_eq!(
+        b.watch.fights, 0,
+        "the returned Aura's trigger fought nothing"
+    );
+    assert_eq!(damage(&b.runner, other), 0);
     assert_eq!(zone(&b.runner, aura), Zone::Battlefield);
     assert_eq!(
         attached_to(&b.runner, aura),
@@ -1015,7 +1105,7 @@ fn warbriar_blessing_noncreature_host_same_for_live_and_departed_aura() {
             host_damage: 0,
             theirs_damage: 0,
         },
-        "(i) live Aura: no damage (CR 701.14b), the arm's event"
+        "(i) live Aura: no damage (CR 701.14b); the Fight event here is the ineligible arm's pre-existing emission (D1c follow-up), measured, not claimed correct, and this resolver-level board is one SBAs (CR 704.5m) would not leave standing"
     );
     assert_eq!(
         resolve(true),
