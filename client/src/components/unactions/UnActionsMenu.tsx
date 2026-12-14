@@ -60,9 +60,10 @@ export function UnActionsMenu() {
   };
 
   return (
-    // Under 264px of height a moved-aside dialog's restore tab reaches down the left edge to this button,
-    // so there it stands clear of the tab (`PEEK_RESTORE_TAB`), past a left-docked stack's tab too.
-    <div className="fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 [@media_not_all_and_(min-height:264px)]:left-[calc(7rem_+_env(safe-area-inset-left,0px))]">
+    // Under 288px of height a moved-aside dialog's restore tab can reach down the left edge to this button
+    // (lowest with the game log open), so there it stands clear of the tab (`PEEK_RESTORE_TAB`), past a
+    // left-docked stack's tab too.
+    <div className="fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 [@media_not_all_and_(min-height:288px)]:left-[calc(7rem_+_env(safe-area-inset-left,0px))]">
       <AnimatePresence>
         {open && (
           <motion.div
