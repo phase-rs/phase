@@ -14890,9 +14890,12 @@ mod tests {
     /// printed-line read declines. Synthetic text: those lines with
     /// `target_controller_suffix_on_an_activated_ability_binds`'s activated ability.
     /// The reach guards parse the same activated line without a gift line and assert
-    /// it binds, and assert whether the router types each gift line.
+    /// it binds, and assert whether the router types each gift line. On a Creature
+    /// the suffix binds exactly as it does without the gift line; on an Instant
+    /// the engine's `GiftDelivery` wrapper leaves no proven root, so it stays an
+    /// explicit gap.
     #[test]
-    fn target_controller_suffix_on_a_gift_cards_activated_ability_is_an_explicit_gap() {
+    fn target_controller_suffix_on_a_gift_cards_activated_ability_binds_on_a_permanent_only() {
         let condition = "its controller controls no creatures";
         let activated = format!("{{T}}: Destroy target artifact if {condition}.");
         let (plain, warnings) = parse_single_ability(&activated, "Synthetic", &["Creature"], &[]);
@@ -14937,16 +14940,40 @@ mod tests {
                 "reach guard: {gift}: whether the router types the gift line"
             );
             let text = format!("{gift}\n{activated}");
-            let parsed =
+
+            // A permanent's gift is delivered by an ETB trigger (CR 702.174b), so
+            // its activated ability stays a resolved root and the suffix binds.
+            let permanent =
                 parse_oracle_text(&text, "Synthetic", &keywords, &["Creature".to_owned()], &[]);
+            let definitions = all_chain_definitions(&permanent);
+            let [root] = definitions
+                .iter()
+                .filter(|def| def.kind == AbilityKind::Activated)
+                .collect::<Vec<_>>()[..]
+            else {
+                panic!("{gift}: expected one activated ability: {definitions:?}");
+            };
+            assert_eq!(
+                root.condition, plain.condition,
+                "{gift}: the suffix binds as it does without gift"
+            );
             assert!(
-                all_chain_definitions(&parsed)
+                root.effect.unimplemented_description().is_none(),
+                "{gift}: no gap on a gift permanent's activated ability: {root:?}"
+            );
+
+            // An instant or sorcery's first ability is wrapped under `GiftDelivery`
+            // (CR 702.174j), so the activated ability is no resolved root.
+            let spell =
+                parse_oracle_text(&text, "Synthetic", &keywords, &["Instant".to_owned()], &[]);
+            assert!(
+                all_chain_definitions(&spell)
                     .iter()
                     .any(|def| def.kind == AbilityKind::Activated
                         && def.effect.unimplemented_description().is_some()),
-                "{gift}: the activated ability is the gap"
+                "{gift}: the activated ability is the gap on a gift instant"
             );
-            assert_suffix_is_explicit_gap(&parsed, condition);
+            assert_suffix_is_explicit_gap(&spell, condition);
         }
     }
 
