@@ -1318,6 +1318,42 @@ pub(super) fn resume_phase_transition_after_post_replacement(
     drain_pending_phase_transition_progress(state, events);
 }
 
+/// CR 106.4 + CR 500.5 + CR 514.3a + CR 603.3b + CR 703.4q: collect and claim
+/// observers of step-end mana-drain events (e.g. Yurlok of Scorch Thrash or
+/// mana burn) emitted from `start` onward, routing them to the cleanup
+/// deferral queue when entering cleanup and to the turn-based-action trigger
+/// hold otherwise, so they join the incoming step's first batch.
+fn hold_phase_transition_observers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+    entering_cleanup: bool,
+) {
+    if entering_cleanup {
+        defer_cleanup_observers(state, events, start);
+    } else {
+        hold_turn_based_action_triggers(state, events, start);
+    }
+}
+
+/// CR 106.4 + CR 500.5 + CR 603.3b + CR 703.4q: hold observers of events
+/// emitted while resuming a paused phase transition (e.g. a CR 616.1 life-loss
+/// replacement answer) into the incoming step's first batch before re-draining
+/// the remaining players, so a second pause keeps them in the same batch.
+pub(super) fn hold_resumed_phase_transition_observers(
+    state: &mut GameState,
+    events: &[GameEvent],
+    start: usize,
+) {
+    if let Some(entering_cleanup) = state
+        .pending_phase_transition_progress
+        .as_ref()
+        .map(|progress| progress.entering_cleanup)
+    {
+        hold_phase_transition_observers(state, events, start, entering_cleanup);
+    }
+}
+
 /// CR 703.4q + CR 616.1: Per-phase APNAP-queue drain. Pops players one at a
 /// time, expires reached retention markers first so those durations
 /// become eligible for ordinary emptying, scans active
@@ -1332,22 +1368,27 @@ pub(super) fn drain_pending_phase_transition_progress(
     events: &mut Vec<GameEvent>,
 ) {
     let drain_start = events.len();
-    drain_pending_phase_transition_segment(state, events);
-    // CR 106.4 + CR 514.3a + CR 603.3b: a drain entering cleanup may pause once per
-    // player, and each answer is its own action whose buffer nothing else scans.
-    // Whatever this call appended before pausing belongs to cleanup's waiting
-    // batch, so park it here, at the one place every pause leaves through.
-    // Claims keep this idempotent with the callers' own deferral of a larger range.
-    if state
+    let entering_cleanup = state
         .pending_phase_transition_progress
         .as_ref()
-        .is_some_and(|progress| progress.entering_cleanup)
-    {
-        defer_cleanup_observers(state, events, drain_start);
+        .is_some_and(|progress| progress.entering_cleanup);
+    drain_pending_phase_transition_segment(state, events, drain_start);
+    // CR 106.4 + CR 500.5 + CR 514.3a + CR 603.3b + CR 703.4q: a drain may pause
+    // once per player (CR 616.1 replacement), and each answer is
+    // its own action whose buffer nothing else scans. Whatever this call appended
+    // before pausing belongs to the incoming step's first batch, so hold and claim
+    // it here, at the one place every pause leaves through. Claims keep this
+    // idempotent with callers' own deferral of a larger range.
+    if state.pending_phase_transition_progress.is_some() {
+        hold_phase_transition_observers(state, events, drain_start, entering_cleanup);
     }
 }
 
-fn drain_pending_phase_transition_segment(state: &mut GameState, events: &mut Vec<GameEvent>) {
+fn drain_pending_phase_transition_segment(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    drain_start: usize,
+) {
     // The typed phase cursor is parked while an interactive substitute owns
     // resolution. A cursor's mere presence is not authority to drain it.
     if state
@@ -1399,7 +1440,16 @@ fn drain_pending_phase_transition_segment(state: &mut GameState, events: &mut Ve
                 }
             }
             // Queue empty → complete the phase entry.
-            state.pending_phase_transition_progress = None;
+            let entering_cleanup = state
+                .pending_phase_transition_progress
+                .take()
+                .is_some_and(|progress| progress.entering_cleanup);
+            // CR 106.4 + CR 500.5 + CR 514.3a + CR 603.3b + CR 703.4q: collect
+            // and claim completed step-end mana-drain observers BEFORE
+            // `finish_enter_phase` clears step-scoped LKI and emits
+            // `PhaseChanged`, so they join the incoming step's first batch
+            // rather than leaking unclaimed into post-action trigger dispatch.
+            hold_phase_transition_observers(state, events, drain_start, entering_cleanup);
             finish_enter_phase(state, next_phase, events);
             return;
         };
@@ -1568,6 +1618,13 @@ pub(crate) fn resume_deferred_step_triggers(
         if state.phase == Phase::Cleanup {
             let (_, entry_events) = step_entry_events(state, events);
             defer_cleanup_observers(state, &entry_events, 0);
+        } else if let Some(phase_pos) = events.iter().rposition(
+            |event| matches!(event, GameEvent::PhaseChanged { phase } if *phase == state.phase),
+        ) {
+            // CR 106.4 + CR 500.5 + CR 603.3b + CR 703.4q: events emitted by the
+            // final resumed replacement/collapse answer before `PhaseChanged`
+            // belong to the incoming step's first batch.
+            hold_turn_based_action_triggers(state, &events[..phase_pos], 0);
         }
         // CR 502.3 + CR 500.8: the entered step can be an added untap step whose leave ends
         // the turn while a resolution is live, so the interpreter stops with the untap done
@@ -4493,7 +4550,9 @@ fn settle_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<
         let origin = super::engine_priority::parked_batch_origin(&state.waiting_for);
         super::triggers::stamp_deferred_triggers_from(state, first_queued, origin);
         super::triggers::stamp_priority_boundary_batch(state, origin);
-        return Some(state.waiting_for.clone());
+        let wf = state.waiting_for.clone();
+        super::triggers::publish_step_entry_settlement_prompt(state, &wf);
+        return Some(wf);
     }
     let waiting = !state.deferred_triggers.is_empty();
     if let Some(prompt) = super::triggers::drain_on_action_buffer(
@@ -4501,6 +4560,7 @@ fn settle_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) -> Option<
         events,
         super::triggers::drain_deferred_trigger_queue,
     ) {
+        super::triggers::publish_step_entry_settlement_prompt(state, &prompt);
         return Some(prompt);
     }
     (performed || waiting || !state.stack.is_empty()).then(|| active_player_priority(state))
@@ -5362,6 +5422,7 @@ fn process_phase_triggers(
     events_out: &mut Vec<GameEvent>,
 ) -> (bool, Option<WaitingFor>) {
     if let Some(prompt) = check_state_based_actions_before_step_batch(state, events, events_out) {
+        super::triggers::publish_step_entry_settlement_prompt(state, &prompt);
         return (false, Some(prompt));
     }
     let (normal_pending, delayed_events) = step_entry_trigger_batch(state, events);
@@ -5429,6 +5490,14 @@ fn process_phase_triggers(
             super::triggers::drain_deferred_trigger_queue,
         ),
     };
+    // CR 500.6 + CR 117.3a + CR 117.5 + CR 603.3 + CR 603.3d: synchronize the
+    // returned step-entry pause wait and record the living active priority seat
+    // separately from the prompted trigger controller, so completing a
+    // non-active player's step-entry prompt still hands priority to the active
+    // player (or next living seat in turn order).
+    if let Some(ref wf) = prompt {
+        super::triggers::publish_step_entry_settlement_prompt(state, wf);
+    }
     (outcome.fired, prompt)
 }
 
@@ -5864,9 +5933,14 @@ fn auto_advance_once(state: &mut GameState, events: &mut Vec<GameEvent>) -> Auto
                     super::combat::build_declare_blockers_waiting_for(state, defending),
                 );
             }
-            // CR 508.8 + CR 509.2: a creature attacked this combat, so the step happens
-            // even with every attacker gone; nobody declares blockers and the active
-            // player receives priority.
+            // CR 508.8 + CR 509.2 + CR 603.3: a creature attacked this combat, so the
+            // step happens even with every attacker gone; nobody declares blockers,
+            // any held step-entry triggers go on the stack first, and the active player
+            // receives priority.
+            let event_snapshot = events.clone();
+            if let (_, Some(prompt)) = process_phase_triggers(state, &event_snapshot, events) {
+                return AutoAdvanceStep::waiting(prompt);
+            }
             return AutoAdvanceStep::waiting(active_player_priority(state));
         }
         Phase::CombatDamage => {

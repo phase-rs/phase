@@ -18479,6 +18479,30 @@ pub(super) fn is_settlement_continuation_prompt(
     is_trigger_construction_prompt(waiting_for) || is_settlement_pass_prompt(waiting_for)
 }
 
+/// CR 117.3a + CR 117.5 + CR 500.6 + CR 508.2 + CR 509.2 + CR 510.3 + CR 514.3a +
+/// CR 603.3 + CR 603.3d + CR 800.4j: publish a non-`Priority` pause returned
+/// by a step-entry or combat turn-based-action trigger batch. When the pause
+/// continues trigger construction or settlement, record the living active
+/// priority seat separately from the prompted trigger controller so completing
+/// a non-active player's prompt still hands first priority in that step to the
+/// active player (or next living seat in turn order). Synchronizes
+/// `state.waiting_for` with the published prompt.
+pub(super) fn publish_step_entry_settlement_prompt(
+    state: &mut GameState,
+    wf: &crate::types::game_state::WaitingFor,
+) {
+    if matches!(wf, WaitingFor::Priority { .. }) {
+        return;
+    }
+    if is_settlement_continuation_prompt(wf) {
+        preserve_trigger_construction_priority_recipient(
+            state,
+            super::engine::living_priority_seat(state),
+        );
+    }
+    super::public_state::sync_waiting_for(state, wf);
+}
+
 /// CR 117.3c + CR 117.5 + CR 704.3: settle the seat a departure left behind.
 /// The seat survives every live pause of the same settlement: a bystander's
 /// concession, or the owed player's departure while another player is the
@@ -23577,12 +23601,18 @@ fn process_collected_triggers_with_delayed_events_scoped(
 
     // The combined batch was stable-sorted exactly once by the shared collection
     // authority above; do not re-sort it here.
-    match begin_trigger_ordering(state, pending) {
+    // CR 603.3 + CR 603.3b + CR 603.3d: capture any trigger-construction prompt
+    // returned by `dispatch_deferred_triggers_in_order` (e.g. target selection)
+    // without mutating `state.waiting_for`, so callers such as
+    // `process_triggers_observing` and combat-damage dispatch keep their
+    // caller-owned `waiting_for` invariant while still receiving the prompt.
+    let dispatched_prompt = match begin_trigger_ordering(state, pending) {
         TriggerOrderingDisposition::PromptForChoice(wf) => {
             state.set_waiting_for(*wf);
+            None
         }
         TriggerOrderingDisposition::NoChoiceNeeded { pending, .. } => {
-            dispatch_deferred_triggers_in_order(
+            let prompt = dispatch_deferred_triggers_in_order(
                 state,
                 DispatchSource::Withdrawn(pending.into_iter()),
                 events_out,
@@ -23593,8 +23623,9 @@ fn process_collected_triggers_with_delayed_events_scoped(
             if state.deferred_triggers.is_empty() {
                 state.clear_ephemeral_trigger_order_templates();
             }
+            prompt
         }
-    }
+    };
 
     if normal_was_non_empty {
         clear_post_collection_transients(state);
@@ -23602,7 +23633,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state
         .consumed_before_priority_trigger_events
         .extend(consumed_events.iter().cloned());
-    let prompt = current_trigger_prompt(state, &waiting_before);
+    let prompt = dispatched_prompt.or_else(|| current_trigger_prompt(state, &waiting_before));
     let fired = state.stack.len() > stack_before
         || state.pending_trigger.is_some()
         || !state.deferred_triggers.is_empty()
@@ -23625,7 +23656,15 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
     events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
-    let normal_pending = collect_triggers_for_batch(state, events);
+    // CR 500.5 + CR 603.3b: held turn-based-action triggers (such as pre-entry
+    // mana-drain observers from the preceding step's end) join this step's
+    // declaration triggers in one APNAP batch.
+    let mut normal_pending = if should_drain_deferred_triggers_now(state) {
+        take_turn_based_action_trigger_batch(state)
+    } else {
+        Vec::new()
+    };
+    normal_pending.extend(collect_triggers_for_batch(state, events));
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,

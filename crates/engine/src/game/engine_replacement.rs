@@ -1818,6 +1818,11 @@ fn finish_replacement_execute_epilogue(
     if matches!(waiting_for, WaitingFor::Priority { .. })
         && state.pending_phase_transition_progress.is_some()
     {
+        super::turns::hold_resumed_phase_transition_observers(
+            state,
+            events,
+            replacement_action_event_start,
+        );
         super::turns::drain_pending_phase_transition_progress(state, events);
         if state.pending_phase_transition_progress.is_some() {
             if !matches!(state.waiting_for, WaitingFor::Priority { .. }) {
@@ -3772,6 +3777,7 @@ fn handle_replacement_choice_inner(
                 // before the original phase-transition drain may resume. If it
                 // pauses again, preserve the phase cursor and surface that
                 // prompt; its eventual replacement epilogue will resume here.
+                let substitute_start = events.len();
                 if state.has_post_replacement_drain() {
                     if let Some(waiting_for) =
                         apply_pending_post_replacement_effect(state, None, None, None, events)
@@ -3781,6 +3787,11 @@ fn handle_replacement_choice_inner(
                     }
                 }
                 if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                    super::turns::hold_resumed_phase_transition_observers(
+                        state,
+                        events,
+                        substitute_start,
+                    );
                     super::turns::drain_pending_phase_transition_progress(state, events);
                 }
                 return Ok(state.waiting_for.clone());
