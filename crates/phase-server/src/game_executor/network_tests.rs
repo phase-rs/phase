@@ -3264,8 +3264,10 @@ fn socket_hosted_json_pings_keep_the_listing_alive() {
                                         &app.game_spectators,
                                         &app.sessions,
                                         &app.tournament_hosting,
+                                        &app.game_db,
                                         &sweep,
                                         routes,
+                                        &crate::SysEnv,
                                     )
                                     .await;
                                     assert!(

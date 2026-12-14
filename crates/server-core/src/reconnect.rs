@@ -10,6 +10,13 @@ pub struct DisconnectInfo {
     pub grace_period: Duration,
 }
 
+/// When a seat was left, and when its reconnect grace runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatAbsence {
+    pub left_at: Instant,
+    pub lapses_at: Instant,
+}
+
 pub struct ReconnectManager {
     pub grace_period: Duration,
     disconnected: HashMap<String, DisconnectInfo>,
@@ -141,6 +148,16 @@ impl ReconnectManager {
             }
         });
         expired
+    }
+
+    /// `player`'s current absence, or `None` when the seat has no disconnect
+    /// record.
+    pub fn absence(&self, game_code: &str, player: PlayerId) -> Option<SeatAbsence> {
+        let key = format!("{}:{}", game_code, player.0);
+        self.disconnected.get(&key).map(|info| SeatAbsence {
+            left_at: info.disconnect_time,
+            lapses_at: info.disconnect_time + info.grace_period,
+        })
     }
 
     pub fn is_disconnected(&self, game_code: &str, player: PlayerId) -> bool {
