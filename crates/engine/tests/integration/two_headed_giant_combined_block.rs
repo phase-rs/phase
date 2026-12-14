@@ -3304,8 +3304,8 @@ fn sole_sacrificed_block_tax_payer_commits_empty() {
         runner.state().waiting_for
     );
 
-    // CR 509.1f: the fully-paid tax is never refunded — the Pet stays
-    // sacrificed even though nothing blocks.
+    // CR 509.1f + CR 509.1g: the tax paid for this completed declaration
+    // stands — the Pet stays sacrificed even though nothing blocks.
     assert_eq!(
         runner.state().objects[&pet].zone,
         Zone::Graveyard,

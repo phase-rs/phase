@@ -9647,7 +9647,7 @@ pub(super) fn commit_attack_declaration_from_snapshot(
 /// [`commit_attack_declaration_from_snapshot`]. An empty survivor list lands
 /// as an empty declaration through [`land_block_declaration`] (which drops
 /// vanished, non-controlled, and non-creature blockers per CR 509.1g and
-/// still lands tapped survivors per CR 509.1f) — this function never routes
+/// still lands tapped survivors per CR 509.1g) — this function never routes
 /// through validation.
 pub(super) fn commit_block_declaration_from_snapshot(
     state: &mut GameState,
