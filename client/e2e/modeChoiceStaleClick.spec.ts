@@ -59,8 +59,11 @@ async function loadChoice(page: Page) {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
-        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 1,
-        pacingMultipliers: { effects: 5, combat: 1, banners: 1 }, priorityPassingMode: "FullControl",
+        // 2x global x 2x effects (the supported maximum for each, per
+        // preferencesStore.ts) gives an 800ms exit window to poll the
+        // departing Cancel's opacity against, without an unsupported value.
+        language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 2,
+        pacingMultipliers: { effects: 2, combat: 1, banners: 1 }, priorityPassingMode: "FullControl",
         masterVolume: 0, sfxVolume: 0, musicVolume: 0, boardBackground: "none",
       },
     }));

@@ -10,7 +10,11 @@ interface DialogMotion extends HTMLAttributes<HTMLDivElement> {
   ref?: Ref<HTMLDivElement>;
   initial?: unknown;
   animate?: { transition: { duration: number } };
-  exit?: unknown;
+  // Must carry no transition of its own: Motion resolves an explicit target
+  // transition ahead of the top-level default, so an exit-local transition
+  // (e.g. a hardcoded 200ms) would silently override `transition` below and
+  // pass every other assertion in this file.
+  exit?: { transition?: { duration: number } };
   // The top-level `transition` prop: `exit` above carries no transition of
   // its own, so this is what actually paces the exit. A fixed-200ms exit
   // would leave `animate.transition.duration` (checked above) untouched.
@@ -97,6 +101,10 @@ describe("DialogShell effects pacing", () => {
       // `animate.transition`) is what paces the exit — a fixed 200ms exit
       // would leave every other assertion in this file green.
       expect(dialog.transition?.duration).toBeCloseTo(duration, 8);
+      // Guards against exactly that regression: an exit-local transition
+      // would override the top-level one above while this matrix stays
+      // green on every assertion that doesn't also check `exit` itself.
+      expect(dialog.exit?.transition).toBeUndefined();
     }
   });
 });

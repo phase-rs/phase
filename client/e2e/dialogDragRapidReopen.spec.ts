@@ -38,7 +38,10 @@ async function openDraft(page: Page) {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 42,
       state: {
-        language: "en", animationSpeedMultiplier: 1, pacingMultipliers: { effects: 5, combat: 1, banners: 1 },
+        // 2x global x 2x effects (the supported maximum for each, per
+        // preferencesStore.ts) gives an 800ms exit window, roomy enough for
+        // the boundingBox settle-polling below without an unsupported value.
+        language: "en", animationSpeedMultiplier: 2, pacingMultipliers: { effects: 2, combat: 1, banners: 1 },
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
       },
     }));
