@@ -57,12 +57,6 @@ function faceBox(container: HTMLElement) {
 }
 
 /** The `-Npx)` box-model offset Framer rests the preview at. */
-function holdOffset(style: string) {
-  const match = /- ([\d.]+)px\)$/.exec(style);
-  expect(match).not.toBeNull();
-  return Number.parseFloat(match![1]);
-}
-
 afterEach(() => {
   cleanup();
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
@@ -92,10 +86,8 @@ describe("CardPreview touch hold", () => {
     const preview = container.querySelector<HTMLElement>("[data-card-preview]");
     expect(preview).not.toBeNull();
     expect(preview).toHaveClass("pointer-events-none");
-    // Safe-area centring is a box-model offset: Framer owns the transform.
-    expect(preview!.style.left).toContain("calc(50%");
-    expect(holdOffset(preview!.style.left)).toBeCloseTo(drawn / 2 + 1, 5);
-    expect(preview!.style.bottom).toContain("env(safe-area-inset-bottom)");
+    expect(Number.parseFloat(preview!.style.left)).toBeCloseTo((width - drawn - 2) / 2, 5);
+    expect(preview!.style.bottom).toBe("0px");
     expect(preview!.style.top).toBe("");
 
     const { width: drawnWidth } = faceBox(container);
@@ -116,7 +108,7 @@ describe("CardPreview touch hold", () => {
     const { face, width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(351 * 0.85, 5);
     expect(face.style.aspectRatio).toBe("7 / 5");
-    expect(preview.style.bottom).toContain("env(safe-area-inset-bottom)");
+    expect(preview.style.bottom).toBe("0px");
   });
 
   it("keeps the 90vw width cap without distorting the card", () => {
@@ -141,8 +133,27 @@ describe("CardPreview touch hold", () => {
 
     const preview = container.querySelector<HTMLElement>("[data-card-preview]");
     expect(preview).not.toBeNull();
-    expect(preview!.style.left).toContain("calc(50%");
+    expect(Number.parseFloat(preview!.style.left)).toBeCloseTo((820 - 354 * 0.85 - 2) / 2, 5);
     expect(faceBox(container).width).toBeCloseTo(354 * 0.85, 5);
+  });
+
+  it("keeps a held wing off the docked log", () => {
+    setViewport(1024, 1366);
+    previewArt.rotated = true;
+    const object = cardIn("Exile");
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+    const row = document.createElement("div");
+    row.dataset.playerHand = "";
+    row.style.setProperty("--game-log-width", "320px");
+    document.body.appendChild(row);
+
+    const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} />);
+
+    const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
+    const right = Number.parseFloat(preview.style.left) + faceBox(container).width + 2;
+    expect(right).toBeLessThanOrEqual(1024 - 320 - 16 + 0.5);
+    row.remove();
   });
 
   it("centres the hold even when the preview-mode preference docks the mouse preview", () => {
@@ -154,7 +165,7 @@ describe("CardPreview touch hold", () => {
     const { container } = render(<CardPreview cardName="Pithing Needle" objectId={object.id} handSourceObjectId={object.id} dockSide />);
 
     const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
-    expect(preview.style.left).toContain("calc(50%");
+    expect(preview.style.bottom).toBe("0px");
     expect(preview.style.right).toBe("");
     expect(preview.style.transformOrigin).toBe("50% 50%");
   });
@@ -225,7 +236,7 @@ describe("CardPreview touch hold", () => {
     act(() => useUiStore.getState().dismissPreview());
 
     const preview = container.querySelector<HTMLElement>("[data-card-preview]")!;
-    expect(preview.style.left).toContain("calc(50%");
+    expect(preview.style.bottom).toBe("0px");
     expect(faceBox(container).width).toBeCloseTo(held, 5);
   });
 

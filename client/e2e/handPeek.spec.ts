@@ -130,6 +130,23 @@ for (const [width, height] of [[1440, 900], [2000, 860], [1024, 1366], [3840, 21
         if (width > height) {
           expect(Math.max(...boxes.map((box) => box.bottom)), "a resting card continues past the bar top")
             .toBeGreaterThan(barTop + 1);
+          // Boxes reach past a clip; a hit test does not. The card must be there, under the bar.
+          expect(await page.locator(hand).evaluateAll((cards, sel) => {
+            const barNode = document.querySelector(sel)!;
+            const top = barNode.getBoundingClientRect().top;
+            const seen = { behind: false, over: false };
+            for (const card of cards) {
+              const rect = card.getBoundingClientRect();
+              for (let y = top + 3; y < Math.min(rect.bottom, innerHeight); y += 4) {
+                const layers = document.elementsFromPoint(rect.left + rect.width / 2, y);
+                const at = layers.findIndex((node) => card.contains(node));
+                if (at < 0) continue;
+                seen.behind = true;
+                if (layers.findIndex((node) => barNode.contains(node)) > at) seen.over = true;
+              }
+            }
+            return seen;
+          }, bar), "the resting card runs on behind the bar, never over it").toEqual({ behind: true, over: false });
         }
         expect(await page.locator(`${bar} button`).evaluateAll((buttons) => buttons
           .filter((button) => {

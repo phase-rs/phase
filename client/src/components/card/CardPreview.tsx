@@ -922,18 +922,18 @@ function CardPreviewInner({
       : undefined;
 
   // A held card sits at the bottom of the screen, over the card it came from
-  // and left of the docked log. A wing has no measured origin and is centred
-  // across the safe area instead.
-  const touchHoldRestLeft = !touchHoldCard
-    ? 0
-    : handOrigin
-      ? Math.max(margin, Math.min(handOrigin.centerX - previewWidth / 2, handOrigin.boardRight - previewWidth - margin))
-      : Math.max(margin, (viewportWidth - previewWidth) / 2);
-  const touchHoldLeft = !touchHoldCard
-    ? 0
-    : handOrigin
-      ? touchHoldRestLeft
-      : `calc(50% + (env(safe-area-inset-left) - env(safe-area-inset-right)) / 2 - ${previewWidth / 2}px)`;
+  // and left of the docked log. A wing has no measured origin: it is centred,
+  // and kept off the log the same way.
+  const handRow = touchHoldCard && !handOrigin
+    ? document.querySelector<HTMLElement>("[data-player-hand]")
+    : null;
+  const holdBoardRight = handOrigin?.boardRight ?? viewportWidth - (handRow ? dockedLogWidth(handRow) : 0);
+  const touchHoldRestLeft = touchHoldCard
+    ? Math.max(margin, Math.min(
+        (handOrigin?.centerX ?? viewportWidth / 2) - previewWidth / 2,
+        holdBoardRight - previewWidth - margin,
+      ))
+    : 0;
   const touchHoldX = touchHoldCard && handOrigin
     ? handOrigin.centerX - (touchHoldRestLeft + previewWidth / 2)
     : 0;
@@ -959,8 +959,11 @@ function CardPreviewInner({
 
   const style: React.CSSProperties = touchHoldCard
     ? {
-        left: touchHoldLeft,
-        bottom: "calc(0px + env(safe-area-inset-bottom))",
+        left: touchHoldRestLeft,
+        // Flush with the screen's edge, like the hand zoom, so the grow and
+        // return offsets are exact. A side notch still pushes it inward.
+        bottom: 0,
+        marginLeft: `calc(max(0px, env(safe-area-inset-left) - ${touchHoldRestLeft}px) - max(0px, env(safe-area-inset-right) - ${viewportWidth - touchHoldRestLeft - previewWidth}px))`,
       }
     : handPreview
     ? {
@@ -1077,7 +1080,7 @@ function CardPreviewInner({
       // scrub cancels this motion and restarts from the next source, so no exit
       // clones accumulate.
       previewControls.set({
-        left: touchHoldCard ? touchHoldLeft : handPreviewLeft,
+        left: touchHoldCard ? touchHoldRestLeft : handPreviewLeft,
         opacity: 1,
         rotate: handOrigin.rotation,
         scale: touchHoldCard ? touchHoldScale : handPreviewScale,
@@ -1091,7 +1094,7 @@ function CardPreviewInner({
       : null;
     void previewControls.start(
       previewRestingPose(
-        touchHoldCard ? touchHoldLeft : handPreview ? handPreviewLeft : undefined,
+        touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
         enterDuration,
       ),
     );
@@ -1110,7 +1113,7 @@ function CardPreviewInner({
     previewControls,
     shouldReduceMotion,
     touchHoldCard,
-    touchHoldLeft,
+    touchHoldRestLeft,
     touchHoldScale,
     touchHoldX,
     touchHoldY,
@@ -1190,7 +1193,7 @@ function CardPreviewInner({
   const hasLeftRef = useRef(false);
   const returnPoseRef = useRef(previewRestingPose(undefined, 0));
   returnPoseRef.current = previewRestingPose(
-    touchHoldCard ? touchHoldLeft : handPreview ? handPreviewLeft : undefined,
+    touchHoldCard ? touchHoldRestLeft : handPreview ? handPreviewLeft : undefined,
     enterDuration,
   );
   useEffect(() => {
