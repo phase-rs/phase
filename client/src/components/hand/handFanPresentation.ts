@@ -1,5 +1,6 @@
 import type { CSSProperties } from "react";
 
+import { HAND_PLAY_THRESHOLD_PX } from "../../game/cardGesture/release.ts";
 import { fanGeometry, spreadFactor } from "../card/fanGeometry.ts";
 
 /** Width one fan may occupy. CSS owns the value: `92vw` everywhere except on
@@ -12,10 +13,10 @@ const HAND_FAN_WIDTH_BUDGET = "var(--hand-fan-width-budget, 92vw)";
  *  enough that the fan's own profile covers more keeps the profile's figure:
  *  the card-width cap below is computed from it. */
 const HAND_MAX_OVERLAP = 0.8;
-/** The slim player hand never shrinks a card for hand size: its fan absorbs the
- *  width budget through overlap instead, past the profile's own 0.8. One
- *  positive spacing is the floor below which the runs would collapse onto each
- *  other and the last cards would have no strip left to take a pointer. */
+/** The slim player hand absorbs its width budget through overlap, past the
+ *  profile's own 0.8, and shrinks a card only once the overlap is exhausted.
+ *  This positive spacing is the floor below which the runs would collapse onto
+ *  each other and the last cards would have no strip left to take a pointer. */
 export const HAND_SLIM_MIN_SPACING_PX = 2;
 /** Lift/straighten a card quickly; ease it back into the fan more slowly. */
 const SLIM_HAND_LIFT_S = 0.12;
@@ -246,9 +247,9 @@ export function handDropZone(
   peek: number,
   /** How far an expanded slim hand lifts its cards above their resting spot. */
   raise = 0,
-  /** The highest a drag may wander and still be a sideways one: just above where
-   *  the card was grabbed (`handDragCeiling`). A hover or selection lifts the
-   *  face above the band, so a grab up there has to stay inside the hand. */
+  /** The highest a drag may wander and still be a sideways one
+   *  (`handDragCeiling`). A hover or selection lifts the face above the band, so
+   *  a grab up there has to stay inside the hand. */
   ceiling = Infinity,
 ): { left: number; right: number; top: number; bottom: number } {
   return {
@@ -263,11 +264,11 @@ export function handDropZone(
   };
 }
 
-/** How far a sideways drag may drift upward from its grab point. */
-const HAND_SIDEWAYS_DRIFT_PX = 32;
-
+/** The highest a drag may wander and still be a sideways one: the play line, so
+ *  every rise too short to play can still reorder. */
 export function handDragCeiling(pointY: number, offsetY: number): number {
-  return pointY - offsetY - HAND_SIDEWAYS_DRIFT_PX;
+  // The threshold is an upward offset, so it is negative.
+  return pointY - offsetY + HAND_PLAY_THRESHOLD_PX;
 }
 
 /** Whether a drag point is over the hand's visible band. */
@@ -315,7 +316,7 @@ export function handFanGeometry(
   // their layout boxes. Full-size cards fill the whole budget, so hold that
   // much back or the last card ends up under the action rail.
   const reserved = slimBar
-    ? `var(${cardWidthVar}) * ${(1 + 2 * slimHandTiltOverhang(geometry.rotation(0)).x).toFixed(4)}`
+    ? `var(${cardWidthVar}) * ${slimHandEndsWidth(geometry.rotation(0))}`
     : `var(${cardWidthVar})${runs > 1 ? ` * ${runs}` : ""}`;
   const overlap = cardWidthVar === "--hand-card-w" && totalCards > runs
     ? `calc(max(${overlapFloor}, min(${geometry.overlap}, calc((${HAND_FAN_WIDTH_BUDGET} - ${reserved}) / ${totalCards - runs} - var(${cardWidthVar})))))`
@@ -327,10 +328,17 @@ export function handFanGeometry(
   };
 }
 
+/** A slim fan's painted width in card widths, apart from the spacing between
+ *  its cards: one whole card plus the tilt of both end cards. */
+function slimHandEndsWidth(rotation: number): string {
+  return (1 + 2 * slimHandTiltOverhang(rotation).x).toFixed(4);
+}
+
 /** Preserve the normal responsive hand-card size until the complete wide fan
  *  would exceed the width budget, then shrink cards just enough to fit. The
- *  slim hand never shrinks: `handFanGeometry` tightens its overlap instead, so
- *  its card size depends only on the base card and the viewport height cap. */
+ *  slim hand tightens its overlap first (`handFanGeometry`), so its card shrinks
+ *  only when one card plus a minimum strip for every other card still cannot
+ *  fit the budget. */
 export function playerHandFanSizingStyle(
   totalCards: number,
   sections = 1,
@@ -338,8 +346,13 @@ export function playerHandFanSizingStyle(
 ): CSSProperties {
   const cardWidth = "calc(var(--card-w) * var(--hand-card-scale))";
   if (slimBar) {
+    const rotation = fanGeometry(totalCards, "--hand-card-w", "wide").rotation(0);
+    const spacing = (totalCards - 1) * HAND_SLIM_MIN_SPACING_PX;
+    const fitCap = totalCards > 1
+      ? `, max(1.5rem, calc((${HAND_FAN_WIDTH_BUDGET} - ${spacing}px) / ${slimHandEndsWidth(rotation)}))`
+      : "";
     return {
-      "--hand-card-w": `min(${cardWidth}, var(--hand-card-viewport-cap, ${cardWidth}))`,
+      "--hand-card-w": `min(${cardWidth}, var(--hand-card-viewport-cap, ${cardWidth})${fitCap})`,
       "--hand-card-h": `calc(var(--hand-card-w) * ${HAND_CARD_HEIGHT_SCALE})`,
     } as CSSProperties;
   }

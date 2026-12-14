@@ -3,8 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanInfo } from "framer-motion";
 
 import { useGameStore } from "../../../stores/gameStore.ts";
-import { useUiStore } from "../../../stores/uiStore.ts";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { hoverOwner, useUiStore } from "../../../stores/uiStore.ts";
+import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
+import type { GameAction } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
@@ -33,7 +34,11 @@ vi.mock("../../../hooks/useEngineCardData.ts", () => ({
 // production code; only the pointer plumbing that would call them is stubbed.
 vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../game/dispatch.ts")>();
-  return { ...actual, dispatchAction: vi.fn() };
+  return {
+    ...actual,
+    dispatchAction: vi.fn(),
+    dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" as const })),
+  };
 });
 
 const dragDouble = vi.hoisted(() => ({
@@ -52,7 +57,8 @@ vi.mock("framer-motion", async (importOriginal) => {
   const React = await import("react");
   const Div = React.forwardRef<HTMLDivElement, Record<string, unknown>>((props, ref) => {
     const id = props["data-object-id"];
-    if (props["data-hand-card"] !== undefined && typeof id === "number") {
+    const card = props["data-hand-card"] ?? props["data-zone-fan-card"];
+    if (card !== undefined && typeof id === "number") {
       dragHandlers.set(id, {
         dragStart: props.onDragStart as (event: unknown, info: PanInfo) => void,
         drag: props.onDrag as (event: unknown, info: PanInfo) => void,
@@ -141,6 +147,7 @@ beforeEach(() => {
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
   vi.mocked(dispatchAction).mockClear();
+  vi.mocked(dispatchActionWithOutcome).mockClear();
 });
 
 afterEach(() => {
@@ -180,15 +187,81 @@ describe("slim hand drag band", () => {
     );
   });
 
-  it("does not reorder a drag that rose off the hand, short of a play", () => {
+  it("reorders a drag that rose 48px above the peek, short of a play", () => {
     setHand();
     const { container } = render(<PlayerHand slimBar />);
     container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
 
-    // Grabbed at y 550, released 50px higher: off the fan, so nothing is sent.
-    drag(HAND[0], pan(500, 500, -50));
+    // Grabbed at y 548, released 48px higher: above the fan, under the play line.
+    drag(HAND[0], pan(500, 500, -48));
 
+    expect(dispatchAction).toHaveBeenCalledWith(
+      { type: "ReorderHand", data: { order: [HAND[1], HAND[2], HAND[0]] } },
+      0,
+    );
+  });
+
+  it("plays an eligible card released just past the play line, above the hand", async () => {
+    setHand();
+    const action = { type: "CastSpell", data: { object_id: HAND[0], card_id: HAND[0], targets: [] } } as GameAction;
+    useGameStore.setState({ legalActions: [action], legalActionsByObject: { [HAND[0]]: [action] } });
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+
+    // 66px up: 2px past the play line, so neither a reorder nor a return.
+    drag(HAND[0], pan(500, 500, -66));
+
+    expect(dispatchActionWithOutcome).toHaveBeenCalledExactlyOnceWith(action);
     expect(dispatchAction).not.toHaveBeenCalled();
+    await act(async () => {});
+  });
+
+  it.each(["hand", "wing"] as const)("leaves another card's touch hold alone when a %s card is dragged", (dragged) => {
+    setHand();
+    const wing = gameObjectFactory.withId(501).inExile().named("Plot Card").build();
+    const state = useGameStore.getState().gameState!;
+    const cast = { type: "CastSpell", data: { object_id: wing.id, card_id: wing.id, targets: [] } } as GameAction;
+    useGameStore.setState({
+      gameState: { ...state, objects: { ...state.objects, [wing.id]: wing }, exile: [wing.id] },
+      legalActions: [cast],
+      legalActionsByObject: { [wing.id]: [cast] },
+    });
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+    const inspect = (id: number) =>
+      useUiStore.getState().inspectObjectSticky(id, undefined, "cursor", undefined, "playerHand", hoverOwner(id));
+    act(() => {
+      inspect(HAND[1]);
+      useUiStore.getState().beginTouchHold(HAND[1]);
+    });
+    const id = dragged === "hand" ? HAND[0] : wing.id;
+
+    // A short drag: it springs home, or reorders the hand, and plays nothing.
+    drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+
+    expect(useUiStore.getState().touchHoldObjectId).toBe(HAND[1]);
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[1]);
+
+    // A later deliberate inspection survives the next drag too.
+    act(() => inspect(HAND[2]));
+    drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[2]);
+  });
+
+  it("still ends the dragged card's own touch hold", () => {
+    setHand();
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+    act(() => {
+      useUiStore.getState().inspectObjectSticky(HAND[0], undefined, "cursor", undefined, "playerHand", hoverOwner(HAND[0]));
+      useUiStore.getState().beginTouchHold(HAND[0]);
+    });
+
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
   });
 
   it("does not turn a flick above the resting peek into a reorder", () => {

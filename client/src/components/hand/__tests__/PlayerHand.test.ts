@@ -84,15 +84,21 @@ describe("player hand fan presentation", () => {
     });
   });
 
-  it("never shrinks a slim hand's card for the number of cards held", () => {
+  it("shrinks a slim hand's card only when minimum strips cannot fit the budget", () => {
     const width = (cards: number) =>
       String((playerHandFanSizingStyle(cards, 1, true) as Record<string, string>)["--hand-card-w"]);
-    // The base card and the height-driven viewport cap only: no hand-count fan
-    // divisor, unlike the non-slim hand below.
-    const base = "min(calc(var(--card-w) * var(--hand-card-scale)), var(--hand-card-viewport-cap, calc(var(--card-w) * var(--hand-card-scale))))";
-    expect(width(1)).toBe(base);
-    for (const cards of [7, 15, 30, 60]) expect(width(cards), `${cards} cards`).toBe(base);
-    expect(width(60)).not.toContain("--hand-fan-width-budget");
+    const base = "calc(var(--card-w) * var(--hand-card-scale))";
+    const capped = `var(--hand-card-viewport-cap, ${base})`;
+    // One card has no strips to lose.
+    expect(width(1)).toBe(`min(${base}, ${capped})`);
+    for (const cards of [2, 10, 30, 60]) {
+      // The only hand-count term: the budget less one minimum strip per further
+      // card, over one card with its tilted ends. Never a spread divisor, so the
+      // face keeps its size until that runs out.
+      const ends = (1 + 2 * slimHandTiltOverhang(handFanGeometry(cards).rotation(0)).x).toFixed(4);
+      const fit = `max(1.5rem, calc((var(--hand-fan-width-budget, 92vw) - ${(cards - 1) * HAND_SLIM_MIN_SPACING_PX}px) / ${ends}))`;
+      expect(width(cards), `${cards} cards`).toBe(`min(${base}, ${capped}, ${fit})`);
+    }
   });
 
   it("tightens a slim hand's overlap past the old 0.8 clamp instead of widening the fan", () => {

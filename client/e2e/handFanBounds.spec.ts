@@ -37,9 +37,10 @@ function stateWithHand(cards: number) {
   };
 }
 
-for (const cards of [24, 40]) {
-  test(`a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+// The 60-card hand at 1024px is past what overlap alone can fit: its faces shrink.
+for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 768, 60]] as const) {
+  test(`${width}x${height}: a ${cards}-card hand stays inside its slot with the game log docked`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest } }));
     await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
@@ -132,6 +133,46 @@ function stateWithWings(cards: number, flashbacks = 1) {
       : player),
   };
 }
+
+// A crowded fan leaves thin strips, too thin for a finger. The hand drawer is the
+// touch surface then, so it has to reach every hand card and every castable wing.
+test.describe("touch tablet", () => {
+  test.use({ viewport: { width: 1024, height: 768 }, hasTouch: true });
+
+  test("every hand and wing card of a dense hand has its own 44px target in the drawer", async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: { forest, island, "think twice": thinkTwice } }));
+    await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
+    await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
+    await page.addInitScript(() => {
+      localStorage.setItem("phase-preferences", JSON.stringify({
+        version: 41,
+        state: {
+          language: "en", animationSpeedMultiplier: 0, boardBackground: "none", nativeEngineEnabled: false,
+          logPanelLastChoice: "closed", priorityPassingMode: "FullControl",
+        },
+      }));
+    });
+    await page.goto("/");
+    await page.getByRole("button", { name: "Load Game State", exact: true }).click();
+    await page.getByRole("textbox").fill(JSON.stringify(stateWithWings(14, 6)));
+    await page.getByRole("button", { name: "Load", exact: true }).click();
+    await expect(page.locator('[data-zone-fan-card="Graveyard"]')).toHaveCount(6);
+    expect(await page.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(true);
+
+    await page.getByRole("button", { name: /View full hand/ }).tap();
+    const targets = page.getByRole("dialog").locator("button[data-object-id]");
+    await expect(targets).toHaveCount(20);
+    for (const target of await targets.all()) {
+      await target.scrollIntoViewIfNeeded();
+      await expect.poll(() => target.evaluate((card) => {
+        const box = card.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return box.width >= 44 && box.height >= 44 && card.contains(hit);
+      })).toBe(true);
+    }
+  });
+});
 
 // Many bordered cards at the width cap: any width a card adds of its own adds up.
 for (const [width, height, hand, flashbacks] of [[1024, 768, 7, 1], [1280, 800, 1, 40]] as const) test(`an unused companion, ${hand} in hand and ${flashbacks} flashback stay inside the slot`, async ({ page }) => {

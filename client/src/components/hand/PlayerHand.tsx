@@ -1170,7 +1170,6 @@ const HandCard = memo(function HandCard({
 
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
-  const dismissPreview = useUiStore((s) => s.dismissPreview);
   const endTouchHold = useUiStore((s) => s.endTouchHold);
   // Touch tablets at the slim-bar breakpoint use this generic long press (the
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
@@ -1253,8 +1252,9 @@ const HandCard = memo(function HandCard({
     commitPlay: () => commitPlay(objectId),
     commitReorder: (point) => commitReorder(objectId, point),
     onLift: () => {
-      // A touch hold that turns into a drag ends its centred view at once.
-      if (useUiStore.getState().touchHoldObjectId != null) dismissPreview();
+      // This card's touch hold ends its centred view at once when it turns into
+      // a drag; another card's hold and a newer inspection are left alone.
+      endTouchHold(objectId);
       leaveInspect(objectId);
       // A lifted card is never hidden for the hand zoom's exit.
       setHandZoomSourceId(null);
@@ -1560,7 +1560,6 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const beginTouchHold = useUiStore((s) => s.beginTouchHold);
-  const dismissPreview = useUiStore((s) => s.dismissPreview);
   const endTouchHold = useUiStore((s) => s.endTouchHold);
   // A touch hold on a castable exile/graveyard wing gets the same centred view
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
@@ -1656,10 +1655,10 @@ const ZoneFanCard = memo(function ZoneFanCard({
     commitPlay: () => commitPlay(objectId),
     onLift: () => {
       if (slimBar) setWingDragging(true);
-      // A touch hold that turns into a flick-to-cast ends its centred view at
-      // once; the deferred inspectObject(null) below can be swallowed by the
-      // pointer still resting on the card.
-      if (useUiStore.getState().touchHoldObjectId != null) dismissPreview();
+      // This card's touch hold ends its centred view at once when it turns into
+      // a flick-to-cast; the deferred inspectObject(null) below can be swallowed
+      // by the pointer still resting on the card. Another card's hold stays.
+      endTouchHold(objectId);
       leaveInspect(objectId);
       onDragStart(objectId);
     },

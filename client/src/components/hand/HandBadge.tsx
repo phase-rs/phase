@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useCastableZoneObjects } from "../../hooks/useCastableZoneObjects.ts";
 
 /**
  * Hand-size chip that opens the full hand. `compact` (short landscape screens)
@@ -17,8 +18,11 @@ export function HandBadge({
   const playerId = usePerspectivePlayerId();
   const handSize = useGameStore((s) => s.gameState?.players[playerId]?.hand.length ?? 0);
   const setMobileHandOpen = useUiStore((s) => s.setMobileHandOpen);
+  // The drawer also lists the castable wings, so an empty hand with wings still needs the way in.
+  const exileCards = useCastableZoneObjects("exile", playerId);
+  const graveyardCards = useCastableZoneObjects("graveyard", playerId);
 
-  if (handSize === 0) return null;
+  if (handSize === 0 && exileCards.length === 0 && graveyardCards.length === 0) return null;
 
   return (
     <button
