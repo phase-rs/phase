@@ -1018,7 +1018,6 @@ interface HandCardProps {
    *  shared order or an earlier run would paint over the run it tucks under. */
   fanIndex: number;
   handSize: number;
-  fanIndex: number;
   insertionSlotMV: MotionValue<number>;
   draggingIndexMV: MotionValue<number>;
   gapPxMV: MotionValue<number>;
@@ -1070,7 +1069,6 @@ const HandCard = memo(function HandCard({
   index,
   fanIndex,
   handSize,
-  fanIndex,
   insertionSlotMV,
   draggingIndexMV,
   gapPxMV,

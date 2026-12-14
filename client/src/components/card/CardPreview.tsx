@@ -471,8 +471,6 @@ function CardPreviewInner({
   // store only names the hold while the finger is down, so mouse hover and the
   // board/drawer previews never take this path.
   const touchHoldObjectId = useUiStore((s) => s.touchHoldObjectId);
-  // False once this zoom has started to leave (AnimatePresence keeps it mounted until then).
-  const isPresent = useIsPresent();
   // Lifting the finger clears the hold in the same update that closes the zoom. The leaving
   // zoom keeps the centred view it had, or it would redraw as the hand hover on its way out.
   const touchHoldPreview = useRetainedWhileStale(
@@ -1301,8 +1299,6 @@ function CardPreviewInner({
               ease: [0.4, 0, 1, 1],
             },
           };
-        },
-      }}
         },
       }}
       data-card-preview
