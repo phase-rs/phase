@@ -12,10 +12,12 @@
 //! does not change: "N or more damage" thresholds and "that much"/"that many"
 //! of a damage or prevention event read i32::MAX, and marked damage from a
 //! spell or ability and damage-dealt-this-turn totals stop at u32::MAX. Every
-//! test reaches its numbers with printed cards: Beacon of Immortality ("Double
-//! target player's life total. …") doubles a 20 life total 26 times to
-//! 1,342,177,280, and Serra Avatar ("Serra Avatar's power and toughness are
-//! each equal to your life total. …") is then 1,342,177,280/1,342,177,280.
+//! test reaches its numbers with printed cards. Most double P0's life total
+//! with Beacon of Immortality ("Double target player's life total. …"), 20
+//! doubled 26 times being 1,342,177,280, and read it through Serra Avatar
+//! ("Serra Avatar's power and toughness are each equal to your life total.
+//! …"). The damage tests double a Fling of that Avatar with Furnace of Rath,
+//! and the Station test reaches past i32::MAX with Bristly Bill's doubling.
 
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
