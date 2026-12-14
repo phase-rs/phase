@@ -275,6 +275,8 @@ export function PeekRestoreTab({
     <motion.button
       type="button"
       data-peek-restore=""
+      // The Un-actions button stands clear of a restore tab (`UnActionsMenu`).
+      data-peek-tab=""
       onClick={onClick}
       onKeyDown={keepActivationKeysLocal}
       aria-label={t("dialogShell.restoreDialog")}

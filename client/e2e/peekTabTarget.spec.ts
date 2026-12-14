@@ -84,6 +84,8 @@ type Scene = {
   database: unknown;
   save: string;
   open: (page: Page) => Promise<void>;
+  /** Extra stored preferences for the run. */
+  preferences?: Record<string, unknown>;
   /** The open tab turns into a 36px square on a narrow viewport only where the surface passes a
    * direction; ChoiceOverlay always draws the tall right-hand tab. */
   narrowOpenIsSquare: boolean;
@@ -189,16 +191,16 @@ async function load(page: Page, scene: Scene): Promise<string[]> {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: scene.database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
-  await page.addInitScript(() => {
+  await page.addInitScript((extra) => {
     localStorage.setItem("phase-preferences", JSON.stringify({
       version: 41,
       state: {
         language: "en", nativeEngineEnabled: false, animationSpeedMultiplier: 0,
         masterVolume: 0, sfxVolume: 0, musicVolume: 0,
-        priorityPassingMode: "Standard", cardPreviewMode: "side", boardBackground: "none",
+        priorityPassingMode: "Standard", cardPreviewMode: "side", boardBackground: "none", ...extra,
       },
     }));
-  });
+  }, scene.preferences ?? {});
   // The import dialog does not scroll: under 300px its Load button is off the screen.
   const size = page.viewportSize()!;
   if (size.height < 300) await page.setViewportSize({ width: size.width, height: 600 });
@@ -463,30 +465,75 @@ test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
   });
 });
 
-// The Un-actions button sits low on the left edge, where the restore tab reaches it on a very short screen.
-const unActions: Scene = {
-  ...named4,
-  save: JSON.stringify({ ...JSON.parse(named4.save), un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] } }),
-};
-test.describe("coarse 640x224 Un-actions button beside a moved-aside dialog", () => {
-  test.use({ viewport: { width: 640, height: 224 }, hasTouch: true });
+// The Un-actions button sits low on the left edge, where a restore tab reaches it on a short or a
+// narrow screen. Touch and Go in the graveyard makes the engine offer the gesture to a player who
+// has opted in, so the menu is the engine's own.
+const touchAndGo = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/t.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"touch and go",'))!) as { card: { card_type: object; triggers: unknown[] } };
+const gotcha = (() => {
+  const state = JSON.parse(named4.save) as { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
+  const card = gameObjectFactory.sorcery().ownedBy(0).named("Touch and Go").withId(900).build();
+  state.objects[900] = {
+    ...card, zone: "Graveyard", base_name: "Touch and Go",
+    card_types: touchAndGo.card.card_type, base_card_types: touchAndGo.card.card_type,
+    trigger_definitions: touchAndGo.card.triggers, base_trigger_definitions: touchAndGo.card.triggers,
+  };
+  state.players[0]!.graveyard = [900];
+  return {
+    ...named4,
+    database: { ...basicCards, "touch and go": touchAndGo.card },
+    save: JSON.stringify(state),
+    preferences: { unCardActionsEnabled: true },
+  } satisfies Scene;
+})();
+const launcherOf = (page: Page) => page.getByRole("button", { name: "Open Un-actions menu", exact: true });
 
-  test("the whole button opens its menu, and the restore tab works after", async ({ page }) => {
-    await load(page, unActions);
+for (const { width, height, rootFont, log } of [
+  { width: 640, height: 224, rootFont: 16, log: false },
+  { width: 812, height: 300, rootFont: 20, log: true },
+  { width: 568, height: 320, rootFont: 16, log: false },
+]) {
+  test.describe(`coarse ${width}x${height} Un-actions button beside a moved-aside dialog`, () => {
+    test.use({ viewport: { width, height }, hasTouch: true });
+
+    test("a touch on the button opens its menu, and the dialog stays moved aside", async ({ page }) => {
+      await load(page, gotcha);
+      await expect(launcherOf(page), "the engine offers the gesture").toBeVisible();
+      await page.addStyleTag({ content: `html { font-size: ${rootFont}px }` });
+      await page.getByLabel(PEEK).tap();
+      const restore = page.getByLabel(RESTORE);
+      await expect(restore).toBeVisible();
+      if (log) {
+        await page.getByRole("button", { name: "Game menu", exact: true }).tap();
+        await page.getByRole("button", { name: "Open Game Log", exact: true }).tap();
+        await expect(page.getByRole("region", { name: "Game log panel", exact: true })).toBeVisible();
+      }
+      await page.waitForTimeout(700);
+      const box = (await launcherOf(page).boundingBox())!;
+      const tab = await probe(page, RESTORE);
+      expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.reach.right);
+      // Its upper left, the part the tab used to take.
+      await page.touchscreen.tap(box.x + 14, box.y + 6);
+      await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the menu opens").toBeVisible();
+      await expect(restore, "the dialog is still moved aside").toHaveCount(1);
+      await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
+      await expect(restore).toBeVisible();
+      await restore.tap();
+      await expect(restore).toHaveCount(0);
+    });
+  });
+}
+
+test.describe("coarse 1180x820 Un-actions button with a dialog moved aside", () => {
+  test.use({ viewport: { width: 1180, height: 820 }, hasTouch: true });
+
+  test("the button does not move: the restore tab is on the right", async ({ page }) => {
+    await load(page, gotcha);
+    const before = (await launcherOf(page).boundingBox())!;
     await page.getByLabel(PEEK).tap();
-    const restore = page.getByLabel(RESTORE);
-    await expect(restore).toBeVisible();
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
     await page.waitForTimeout(700);
-    const launcher = page.getByRole("button", { name: "Open Un-actions menu", exact: true });
-    const box = (await launcher.boundingBox())!;
-    const tab = await probe(page, RESTORE);
-    expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.reach.right);
-    await page.touchscreen.tap(box.x + 14, box.y + 6);
-    await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the button's left end opens the menu").toBeVisible();
-    await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
-    await expect(restore).toBeVisible();
-    await restore.tap();
-    await expect(restore).toHaveCount(0);
+    expect((await launcherOf(page).boundingBox())!.x).toBeCloseTo(before.x, 0);
   });
 });
 
