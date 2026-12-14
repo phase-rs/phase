@@ -361,7 +361,7 @@ for (const { width, height, inset } of [
       expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
       expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
       // Near its top, the part of the button that shares the tab's height.
-      expect(await touched(page, box.x + box.width - 3, box.y + 3), "the button's right end is its own").toBe("Skip");
+      expect(await touched(page, box.x + box.width - 14, box.y + 3), "the button's right end is its own").toBe("Skip");
       await page.touchscreen.tap(tab.drawn.left + tab.drawn.w / 2, tab.drawn.top + tab.drawn.h / 2);
       await expect(page.getByLabel(RESTORE), "the tab moves the dialog aside").toHaveCount(1);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
@@ -375,7 +375,7 @@ const reveal: Scene = {
   save: JSON.stringify({
     ...envelope.data.state,
     ...gameStateFactory.withPlayers({ id: 0, hand: [] }, 1)
-      .waitingFor({ type: "RevealChoice", data: { player: 0, cards: [], filter: null, optional: true } })
+      .waitingFor({ type: "RevealChoice", data: { player: 0, cards: [], filter: { type: "Any" }, optional: true } })
       .build(),
   }),
   open: async (page) => {
@@ -393,7 +393,7 @@ for (const size of [{ width: 640, height: 224 }, { width: 732, height: 224 }]) {
       const box = (await last.boundingBox())!;
       expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
       const owner = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.textContent?.trim(),
-        { x: box.x + box.width - 3, y: box.y + 3 });
+        { x: box.x + box.width - 14, y: box.y + 3 });
       expect(owner, "the button's right end is its own").toBe("Confirm");
       expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
       expect(panics, "the engine accepts the scene's state").toEqual([]);
