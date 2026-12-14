@@ -23,7 +23,7 @@
 //!   * `mind_grind_keeps_its_spell_floor` — the spell ability's own floor still
 //!     reaches the announcement through the new authority.
 //!   * `thieving_skydiver_kicked_without_mana_for_x_is_reversed` — no legal X:
-//!     the cast is reversed (CR 733.1).
+//!     the kicker declaration is refused and the kicker choice stays open.
 //!   * `activated_x_ignores_the_objects_spell_floor` — CR 602.2b + CR 107.3k:
 //!     an activated ability's X is independent of the object's spell floor.
 //!
@@ -241,10 +241,10 @@ fn mind_grind_keeps_its_spell_floor() {
     assert!(max >= 1, "reach guard: a legal X exists (max {max})");
 }
 
-/// CR 601.2b + CR 733.1: kicked, with no mana left for X, Skydiver has no legal
-/// X (min 1 > max 0), so declaring the kicker can't be legally completed. The
-/// engine reverses that action as a whole: no X prompt is offered, the caster is
-/// still at the kicker choice, and declining it completes the cast unkicked.
+/// CR 601.2b + CR 107.3a: kicked, with no mana left for X, Skydiver has no legal
+/// X (min 1 > max 0), so the engine refuses the kicker declaration: no X prompt
+/// is offered, the caster is still at the kicker choice, and declining it
+/// completes the cast unkicked.
 #[test]
 fn thieving_skydiver_kicked_without_mana_for_x_is_reversed() {
     let (mut runner, skydiver) = skydiver_with_islands(2);

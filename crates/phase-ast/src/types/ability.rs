@@ -40187,7 +40187,7 @@ pub enum ActivationManaPaymentRestriction {
 
 /// Structured spell-casting restrictions parsed from Oracle text.
 /// These describe when — and, for `CantSpendMana`, how; for `OnlyFromZones`,
-/// from where; for `MinimumX`, which X may be announced — a spell may be cast.
+/// from where — a spell may be cast; `MinimumX` bounds which X may be announced.
 /// Runtime enforcement can be added independently of parsing/export support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
