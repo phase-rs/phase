@@ -369,6 +369,38 @@ for (const { width, height, inset } of [
   });
 }
 
+// An optional reveal puts two buttons in one row, wider than any other footer.
+const reveal: Scene = {
+  ...named40,
+  save: JSON.stringify({
+    ...envelope.data.state,
+    ...gameStateFactory.withPlayers({ id: 0, hand: [] }, 1)
+      .waitingFor({ type: "RevealChoice", data: { player: 0, cards: [], filter: null, optional: true } })
+      .build(),
+  }),
+  open: async (page) => {
+    await expect(page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true })).toBeVisible();
+  },
+};
+for (const size of [{ width: 640, height: 224 }, { width: 732, height: 224 }]) {
+  test.describe(`coarse ${size.width}x${size.height} optional reveal footer`, () => {
+    test.use({ viewport: size, hasTouch: true });
+
+    test("the row's last button ends short of the open tab's touch area", async ({ page }) => {
+      const panics = await load(page, reveal);
+      const tab = await probe(page, PEEK);
+      const last = page.getByRole("dialog").getByRole("button", { name: "Confirm", exact: true });
+      const box = (await last.boundingBox())!;
+      expect(box.x + box.width, "the button ends short of the tab's touch area").toBeLessThanOrEqual(tab.drawn.left - tab.ext.left + 0.5);
+      const owner = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest("button")?.textContent?.trim(),
+        { x: box.x + box.width - 3, y: box.y + 3 });
+      expect(owner, "the button's right end is its own").toBe("Confirm");
+      expect(tab.reach.w, "touches reach the tab").toBeGreaterThanOrEqual(43);
+      expect(panics, "the engine accepts the scene's state").toEqual([]);
+    });
+  });
+}
+
 // The restore tab is on the left, where the game menu drops down: the tall tab, and on a phone
 // narrower than 640px the square one.
 for (const size of [{ width: 812, height: 375 }, { width: 568, height: 320 }]) {

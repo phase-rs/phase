@@ -1113,7 +1113,9 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
               : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
       }
       footer={
-        <div className="flex gap-2">
+        // Two 320px buttons are wider than the 576px a short screen's footer keeps clear of the
+        // peek tab (`ChoiceOverlay`), so there they share that width.
+        <div className="flex gap-2 max-lg:[@media(max-height:499px)]:mx-auto max-lg:[@media(max-height:499px)]:w-full max-lg:[@media(max-height:499px)]:max-w-xl max-lg:[@media(max-height:499px)]:[&>*]:shrink">
           {isOptional && <ConfirmButton onClick={handleDecline} label={t("cardChoice.buttons.decline")} />}
           <ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />
         </div>
