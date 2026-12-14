@@ -36,7 +36,7 @@ use engine::types::phase::Phase;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::resolution::ResolutionStateWire;
-use engine::types::triggers::TriggerMode;
+use engine::types::triggers::{ExploredCard, TriggerMode};
 use engine::types::zones::{EtbTapState, Zone};
 use serde_json::Value;
 use std::sync::Arc;
@@ -15328,6 +15328,12 @@ fn explore_land_redirect_pauses_before_explore_tail() {
         )),
         "the explore tail must not precede the replacement choice"
     );
+    assert!(
+        !initial_events
+            .iter()
+            .any(|event| matches!(event, GameEvent::Explored { .. })),
+        "CR 701.44b: the permanent has not explored before the land delivery settles"
+    );
 
     let completed = runner
         .act(GameAction::ChooseReplacement { index: 0 })
@@ -15353,6 +15359,20 @@ fn explore_land_redirect_pauses_before_explore_tail() {
             .count(),
         1,
         "a redirected land still completes exactly one explore"
+    );
+    // CR 701.44a: the branch is bound at reveal, so a land redirected away
+    // from the hand still made this an explore of a land card.
+    assert_eq!(
+        initial_events
+            .iter()
+            .chain(completed.events.iter())
+            .filter(|event| matches!(event, GameEvent::Explored { .. }))
+            .collect::<Vec<_>>(),
+        vec![&GameEvent::Explored {
+            explorer,
+            revealed: Some(ExploredCard::Land),
+        }],
+        "a redirected land is still explored as a land card, exactly once"
     );
     assert_eq!(
         initial_events

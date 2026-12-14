@@ -26008,6 +26008,7 @@ fn settle_discard_result(state: &mut GameState, source: ObjectId, events: &[Game
             | GameEvent::CreatureExerted { .. }
             | GameEvent::CreatureEnlisted { .. }
             | GameEvent::ArmyAmassed { .. }
+            | GameEvent::Explored { .. }
             | GameEvent::Foretold { .. }
             | GameEvent::BecameForetold { .. }
             | GameEvent::PlayerLost { .. }

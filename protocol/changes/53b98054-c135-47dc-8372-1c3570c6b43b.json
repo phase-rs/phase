@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "TriggerMode::Explored carries a revealed-card qualifier (Option<ExploredCard>: Land | Nonland) and serializes as {\"Explored\":{\"revealed\":...}} in GameState trigger definitions and card data, and GameEvent gains Explored { explorer, revealed } emitted at each explore completion; a previous full-game or P2P peer cannot decode either. Legacy unit \"Explored\" payloads still decode as an unqualified explore. Adds Nicanzil, Current Conductor (CR 701.44a, CR 701.44b)."
+}

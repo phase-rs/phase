@@ -17,6 +17,7 @@ use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{PlayerLeaveMove, ResolvedRulesJournal};
 use crate::types::stickers::StickerKind;
+use crate::types::triggers::ExploredCard;
 use crate::types::zones::Zone;
 
 /// Resolve a batch of events into structured log entries.
@@ -455,6 +456,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::PermanentTapped { .. }
         | GameEvent::CreatureExerted { .. }
         | GameEvent::CreatureEnlisted { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::Foretold { .. }
         | GameEvent::BecameForetold { .. }
         | GameEvent::MulliganStarted
@@ -587,6 +589,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CreatureEnlisted { .. }
         | GameEvent::SpeedChanged { .. }
         | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. }
         | GameEvent::DieRolled { .. }
         | GameEvent::DieRollIgnored { .. }
         | GameEvent::CoinFlipped { .. }
@@ -1076,7 +1079,9 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::Augmented { .. }
         | GameEvent::BecomesPlotted { .. } => LogCategory::State,
 
-        GameEvent::SpeedChanged { .. } | GameEvent::ArmyAmassed { .. } => LogCategory::Special,
+        GameEvent::SpeedChanged { .. }
+        | GameEvent::ArmyAmassed { .. }
+        | GameEvent::Explored { .. } => LogCategory::Special,
 
         GameEvent::TokenCreated { .. } | GameEvent::ObjectConjured { .. } => LogCategory::Token,
         GameEvent::CardCopyCreated { .. } => LogCategory::Token,
@@ -1329,6 +1334,16 @@ fn format_segments(event: &GameEvent, state: &GameState) -> Vec<LogSegment> {
         GameEvent::ArmyAmassed { object_id, .. } => {
             vec![card_seg(state, *object_id), text(" is amassed")]
         }
+
+        // CR 701.44a + CR 701.44b: name the branch the revealed card took.
+        GameEvent::Explored { explorer, revealed } => vec![
+            card_seg(state, *explorer),
+            text(match revealed {
+                Some(ExploredCard::Land) => " explores a land card",
+                Some(ExploredCard::Nonland) => " explores a nonland card",
+                None => " explores",
+            }),
+        ],
 
         GameEvent::StackPushed { object_id } => {
             vec![card_seg(state, *object_id), text(" added to stack")]
@@ -4469,6 +4484,31 @@ mod counter_count_log_tests {
             "Astral Cornucopia".to_string(),
             Zone::Battlefield,
         )
+    }
+
+    /// CR 701.44a + CR 701.44b: the explore log line names the explorer and the
+    /// branch the revealed card took; an explore that revealed nothing says so
+    /// by naming no card.
+    #[test]
+    fn explored_event_names_the_revealed_branch() {
+        let mut state = GameState::new_two_player(7);
+        let explorer = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        for (revealed, tail) in [
+            (Some(ExploredCard::Land), " explores a land card"),
+            (Some(ExploredCard::Nonland), " explores a nonland card"),
+            (None, " explores"),
+        ] {
+            assert_eq!(
+                format_segments(&GameEvent::Explored { explorer, revealed }, &state),
+                vec![card_seg(&state, explorer), text(tail)]
+            );
+        }
     }
 
     /// CR 107.1 + CR 122.1: a count above `i32::MAX` logs its exact value as

@@ -15,6 +15,7 @@ use crate::types::game_state::{BatchCompletion, GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CounterCause, CounterPlacement, ProposedEvent};
+use crate::types::triggers::ExploredCard;
 
 use super::resolve_ability_chain;
 
@@ -294,6 +295,8 @@ pub fn resolve(
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(_) => {}
         ReplacementResult::Prevented => {
+            // CR 603.2g: a replaced explore emits no `GameEvent::Explored`, so it
+            // triggers nothing; the replacement's own explores emit theirs.
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::from(&ability.effect),
                 source_id: ability.source_id,
@@ -375,6 +378,12 @@ pub(crate) fn resolve_explore_effect(
         // CR 701.44a: Explore with empty library — just put a +1/+1 counter.
         add_explore_counter(state, explorer_id, explorer_pin, events);
 
+        // CR 701.44a + CR 701.44b: the permanent explored even though nothing
+        // was revealed, so no revealed-card qualifier is satisfied.
+        events.push(GameEvent::Explored {
+            explorer: explorer_id,
+            revealed: None,
+        });
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: explorer_id,
@@ -397,80 +406,93 @@ pub(crate) fn resolve_explore_effect(
         card_names: vec![revealed_name],
     });
 
-    // Check if it's a land
-    let is_land = state
+    // CR 701.44a: the revealed card's branch is fixed at reveal; what later
+    // happens to the card does not change which branch the explore took.
+    let revealed = if state
         .objects
         .get(&top_card_id)
-        .map(|obj| obj.card_types.core_types.contains(&CoreType::Land))
-        .unwrap_or(false);
-
-    if is_land {
-        // CR 701.44a + CR 614.1 + CR 616.1: The revealed land's Library→Hand
-        // instruction is a replaceable zone-change event. Keep Explore's
-        // completion event on the typed batch tail so a replacement-ordering
-        // choice settles the move before "whenever [a creature] explores"
-        // triggers or a chained continuation can run.
-        let result = zone_pipeline::move_objects_simultaneously_then(
-            state,
-            vec![ZoneMoveRequest::effect(
-                top_card_id,
-                crate::types::zones::Zone::Hand,
-                ability.source_id,
-            )
-            .actors(crate::game::zone_pipeline::MoveActors::performer_and_owner(
-                controller,
-            ))],
-            Some(BatchCompletion::ExploreLandDeliveryComplete { explorer_id }),
-            events,
-        );
-        if matches!(result, BatchMoveResult::NeedsChoice) {
-            return Ok(());
-        }
+        .is_some_and(|obj| obj.card_types.core_types.contains(&CoreType::Land))
+    {
+        ExploredCard::Land
     } else {
-        // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
-        // then player chooses to put the card back on top or into graveyard.
-        add_explore_counter(state, explorer_id, explorer_pin, events);
+        ExploredCard::Nonland
+    };
 
-        // CR 701.44a: the player may put the revealed nonland card back on top
-        // of their library, or put it into their graveyard. Model with
-        // DigChoice keep_count=1, up_to=true so the player may keep 0 or 1:
-        //   - keep 1 -> kept_destination (top of library, "put it back")
-        //   - keep 0 -> rest_destination (graveyard)
-        // The card must NEVER go to hand for a nonland explore.
-        state.set_waiting_for(WaitingFor::DigChoice {
-            player: controller,
-            library_owner: controller,
-            selectable_cards: vec![top_card_id],
-            cards: vec![top_card_id],
-            keep_count: 1,
-            // CR 701.44a + CR 701.20a: the explored card is revealed to all
-            // players and at most one is kept, so the count is already public.
-            public_keep_count: Some(1),
-            up_to: true,
-            kept_destination: Some(crate::types::zones::Zone::Library),
-            rest_destination: Some(crate::types::zones::Zone::Graveyard),
-            // CR 701.44a: the printed instruction names both dispositions, so
-            // this is a routed remainder, not a silent one.
-            rest_remainder: crate::types::ability::DigRestRemainder::Route,
-            // CR 701.44a: explore reveals exactly ONE card (the top card of the
-            // library) and sends it to one place — hand, graveyard, or left on
-            // top. A single card has no remainder to split.
-            rest_split_top_count: None,
-            rest_order: crate::types::ability::DigRestOrder::Preserve,
-            source_id: Some(ability.source_id),
-            enter_tapped: false,
-            enters_attacking: false,
-            enter_with_counters: vec![],
-            second_keep: None,
-            prior_kept: vec![],
-            constraint: None,
-        });
+    match revealed {
+        ExploredCard::Land => {
+            // CR 701.44a + CR 614.1 + CR 616.1: The revealed land's Library→Hand
+            // instruction is a replaceable zone-change event. Keep Explore's
+            // completion event on the typed batch tail so a replacement-ordering
+            // choice settles the move before "whenever [a creature] explores"
+            // triggers or a chained continuation can run.
+            let result = zone_pipeline::move_objects_simultaneously_then(
+                state,
+                vec![ZoneMoveRequest::effect(
+                    top_card_id,
+                    crate::types::zones::Zone::Hand,
+                    ability.source_id,
+                )
+                .actors(
+                    crate::game::zone_pipeline::MoveActors::performer_and_owner(controller),
+                )],
+                Some(BatchCompletion::ExploreLandDeliveryComplete { explorer_id }),
+                events,
+            );
+            if matches!(result, BatchMoveResult::NeedsChoice) {
+                return Ok(());
+            }
+        }
+        ExploredCard::Nonland => {
+            // CR 701.44a: Nonland revealed — put a +1/+1 counter on the creature,
+            // then player chooses to put the card back on top or into graveyard.
+            add_explore_counter(state, explorer_id, explorer_pin, events);
 
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::from(&ability.effect),
-            source_id: explorer_id,
-            subject: None,
-        });
+            // CR 701.44a: the player may put the revealed nonland card back on top
+            // of their library, or put it into their graveyard. Model with
+            // DigChoice keep_count=1, up_to=true so the player may keep 0 or 1:
+            //   - keep 1 -> kept_destination (top of library, "put it back")
+            //   - keep 0 -> rest_destination (graveyard)
+            // The card must NEVER go to hand for a nonland explore.
+            state.set_waiting_for(WaitingFor::DigChoice {
+                player: controller,
+                library_owner: controller,
+                selectable_cards: vec![top_card_id],
+                cards: vec![top_card_id],
+                keep_count: 1,
+                // CR 701.44a + CR 701.20a: the explored card is revealed to all
+                // players and at most one is kept, so the count is already public.
+                public_keep_count: Some(1),
+                up_to: true,
+                kept_destination: Some(crate::types::zones::Zone::Library),
+                rest_destination: Some(crate::types::zones::Zone::Graveyard),
+                // CR 701.44a: the printed instruction names both dispositions, so
+                // this is a routed remainder, not a silent one.
+                rest_remainder: crate::types::ability::DigRestRemainder::Route,
+                // CR 701.44a: explore reveals exactly ONE card (the top card of the
+                // library) and sends it to one place — hand, graveyard, or left on
+                // top. A single card has no remainder to split.
+                rest_split_top_count: None,
+                rest_order: crate::types::ability::DigRestOrder::Preserve,
+                source_id: Some(ability.source_id),
+                enter_tapped: false,
+                enters_attacking: false,
+                enter_with_counters: vec![],
+                second_keep: None,
+                prior_kept: vec![],
+                constraint: None,
+            });
+
+            // CR 701.44a + CR 701.44b: the permanent explored a nonland card.
+            events.push(GameEvent::Explored {
+                explorer: explorer_id,
+                revealed: Some(ExploredCard::Nonland),
+            });
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::from(&ability.effect),
+                source_id: explorer_id,
+                subject: None,
+            });
+        }
     }
 
     Ok(())
@@ -484,6 +506,12 @@ pub(crate) fn complete_land_delivery(
     explorer_id: ObjectId,
     events: &mut Vec<GameEvent>,
 ) -> BatchMoveResult {
+    // CR 701.44a + CR 701.44b: the permanent explored a land card; the branch
+    // was fixed at reveal, so a redirected delivery still counts.
+    events.push(GameEvent::Explored {
+        explorer: explorer_id,
+        revealed: Some(ExploredCard::Land),
+    });
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Explore,
         source_id: explorer_id,

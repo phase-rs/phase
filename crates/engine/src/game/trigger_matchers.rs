@@ -17,7 +17,8 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
-    AbilityLifecyclePoint, CausedAbilitySource, ControlChangeSide, PlaneswalkRole, TriggerMode,
+    AbilityLifecyclePoint, CausedAbilitySource, ControlChangeSide, ExploredCard, PlaneswalkRole,
+    TriggerMode,
 };
 use crate::types::zones::Zone;
 
@@ -197,7 +198,7 @@ fn trigger_route(mode: &TriggerMode) -> Option<TriggerRoute> {
         TriggerMode::Fight | TriggerMode::FightOnce => silent(match_fight),
         // Matches every event, a departure's included.
         TriggerMode::Immediate | TriggerMode::Always => fires(match_always),
-        TriggerMode::Explored => silent(match_explored),
+        TriggerMode::Explored { .. } => silent(match_explored),
         TriggerMode::TurnFaceUp => silent(match_turn_face_up),
         TriggerMode::ManifestDread => silent(match_manifest_dread),
         TriggerMode::DayTimeChanges => silent(match_day_time_changes),
@@ -459,7 +460,12 @@ pub fn build_trigger_registry() -> HashMap<TriggerMode, TriggerMatcher> {
     r.insert(TriggerMode::FightOnce, match_fight);
     r.insert(TriggerMode::Immediate, match_always);
     r.insert(TriggerMode::Always, match_always);
-    r.insert(TriggerMode::Explored, match_explored);
+    // CR 701.44a + CR 701.44b: one matcher for every revealed-card qualifier;
+    // it reads the qualifier off the trigger's mode. Each qualifier is a
+    // distinct registry key (it participates in `TriggerMode`'s Hash/Eq).
+    for revealed in [None, Some(ExploredCard::Land), Some(ExploredCard::Nonland)] {
+        r.insert(TriggerMode::Explored { revealed }, match_explored);
+    }
 
     // Promoted trigger matchers -- face-down mechanics
     r.insert(TriggerMode::TurnFaceUp, match_turn_face_up);
@@ -1346,6 +1352,7 @@ fn count_matching_trigger_event_subjects(
         GameEvent::CreatureExerted { object_id, .. } => count_one(*object_id),
         GameEvent::CreatureEnlisted { attacker, .. } => count_one(*attacker),
         GameEvent::ArmyAmassed { object_id, .. } => count_one(*object_id),
+        GameEvent::Explored { explorer, .. } => count_one(*explorer),
         GameEvent::ObjectTouched { object_id, .. } => count_one(*object_id),
         // Un-card events carry no object subject.
         GameEvent::UnTellPerformed { .. }
@@ -4802,29 +4809,30 @@ pub(super) fn match_always(
     true
 }
 
-/// CR 701.44b: Explored — fires when a creature explores.
-/// When `valid_card` is set (e.g. "whenever a creature you control explores"),
-/// the filter is checked against the event's source_id (the exploring creature).
+/// CR 701.44b: Explored — fires when a permanent explores (`GameEvent::Explored`).
+/// CR 701.44a: a qualified trigger ("explores a land card" / "explores a nonland
+/// card") fires only when the explore's revealed card took that branch; an
+/// explore that revealed nothing (an empty library) satisfies no qualifier.
+/// `valid_card` (e.g. "whenever a creature you control explores") is checked
+/// against the exploring permanent.
 pub(super) fn match_explored(
     event: &GameEvent,
     trigger: &TriggerDefinition,
     source_context: &TriggerSourceContext,
     state: &GameState,
 ) -> bool {
-    if let GameEvent::EffectResolved {
-        kind: EffectKind::Explore,
-        source_id: explorer_id,
-        ..
-    } = event
-    {
-        if trigger.valid_card.is_some() {
-            valid_card_matches(trigger, state, *explorer_id, source_context)
-        } else {
-            true
+    let GameEvent::Explored { explorer, revealed } = event else {
+        return false;
+    };
+    let TriggerMode::Explored { revealed: required } = &trigger.mode else {
+        return false;
+    };
+    if let Some(required) = required {
+        if *revealed != Some(*required) {
+            return false;
         }
-    } else {
-        false
     }
+    valid_card_matches(trigger, state, *explorer, source_context)
 }
 
 /// CR 701.57a: Discover — fires when a discover effect resolves.
@@ -19645,10 +19653,9 @@ mod tests {
             "Wildgrowth Walker",
         );
 
-        let controlled_event = GameEvent::EffectResolved {
-            kind: EffectKind::Explore,
-            source_id: controlled_explorer,
-            subject: None,
+        let controlled_event = GameEvent::Explored {
+            explorer: controlled_explorer,
+            revealed: Some(ExploredCard::Nonland),
         };
         assert!(match_explored(
             &controlled_event,
@@ -19657,10 +19664,9 @@ mod tests {
             &state
         ));
 
-        let opponent_event = GameEvent::EffectResolved {
-            kind: EffectKind::Explore,
-            source_id: opponent_explorer,
-            subject: None,
+        let opponent_event = GameEvent::Explored {
+            explorer: opponent_explorer,
+            revealed: Some(ExploredCard::Nonland),
         };
         assert!(!match_explored(
             &opponent_event,
@@ -19668,6 +19674,119 @@ mod tests {
             &test_trigger_source_context(&state, source_id),
             &state
         ));
+
+        // CR 701.44b: explore triggers match only `GameEvent::Explored`; the
+        // instruction's `EffectResolved` bookkeeping for the same explorer
+        // (which a replaced explore also emits, CR 603.2g) never fires them.
+        let generic_completion = GameEvent::EffectResolved {
+            kind: EffectKind::Explore,
+            source_id: controlled_explorer,
+            subject: None,
+        };
+        assert!(!match_explored(
+            &generic_completion,
+            &trigger,
+            &test_trigger_source_context(&state, source_id),
+            &state
+        ));
+    }
+
+    /// CR 701.44a + CR 701.44b: each qualified trigger fires only on its own
+    /// revealed-card branch; the unqualified trigger fires on every explore,
+    /// including one that revealed nothing (an empty library).
+    #[test]
+    fn explored_trigger_reads_revealed_card_qualifier() {
+        let mut state = setup();
+        let nicanzil = create_object(
+            &mut state,
+            CardId(345),
+            PlayerId(0),
+            "Nicanzil, Current Conductor".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, nicanzil);
+        let walker = create_object(
+            &mut state,
+            CardId(346),
+            PlayerId(0),
+            "Wildgrowth Walker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, walker);
+        let explorer = create_object(
+            &mut state,
+            CardId(347),
+            PlayerId(0),
+            "Merfolk Branchwalker".to_string(),
+            Zone::Battlefield,
+        );
+        make_creature(&mut state, explorer);
+
+        let land_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.",
+            "Nicanzil, Current Conductor",
+        );
+        let nonland_trigger = parse_trigger_line(
+            "Whenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.",
+            "Nicanzil, Current Conductor",
+        );
+        let any_trigger = parse_trigger_line(
+            "Whenever a creature you control explores, put a +1/+1 counter on this creature and you gain 3 life.",
+            "Wildgrowth Walker",
+        );
+
+        let event = |revealed| GameEvent::Explored { explorer, revealed };
+        let fires = |trigger: &TriggerDefinition, source, revealed| {
+            match_explored(
+                &event(revealed),
+                trigger,
+                &test_trigger_source_context(&state, source),
+                &state,
+            )
+        };
+        let land = Some(ExploredCard::Land);
+        let nonland = Some(ExploredCard::Nonland);
+
+        assert_eq!(
+            [
+                fires(&land_trigger, nicanzil, land),
+                fires(&land_trigger, nicanzil, nonland),
+                fires(&land_trigger, nicanzil, None),
+            ],
+            [true, false, false],
+            "\"explores a land card\" fires only on a revealed land"
+        );
+        assert_eq!(
+            [
+                fires(&nonland_trigger, nicanzil, land),
+                fires(&nonland_trigger, nicanzil, nonland),
+                fires(&nonland_trigger, nicanzil, None),
+            ],
+            [false, true, false],
+            "\"explores a nonland card\" fires only on a revealed nonland card"
+        );
+        assert_eq!(
+            [
+                fires(&any_trigger, walker, land),
+                fires(&any_trigger, walker, nonland),
+                fires(&any_trigger, walker, None),
+            ],
+            [true, true, true],
+            "an unqualified explore trigger fires on every explore"
+        );
+    }
+
+    /// CR 701.44a + CR 701.44b: every revealed-card qualifier is a registry key,
+    /// so coverage reports each explore-trigger shape as supported.
+    #[test]
+    fn trigger_registry_keys_every_explored_qualifier() {
+        let registry = build_trigger_registry();
+        for revealed in [None, Some(ExploredCard::Land), Some(ExploredCard::Nonland)] {
+            assert!(
+                registry.contains_key(&TriggerMode::Explored { revealed }),
+                "registry must key Explored {{ revealed: {revealed:?} }}"
+            );
+        }
     }
 
     #[test]

@@ -28,6 +28,7 @@ use super::mana::{ManaColor, ManaType};
 use super::phase::Phase;
 use super::player::{PlayerCounterKind, PlayerId};
 use super::stickers::StickerKind;
+use super::triggers::ExploredCard;
 use super::zones::Zone;
 
 /// Provenance of an effective P/T report; only committed boundary reports animate.
@@ -1649,6 +1650,15 @@ pub enum GameEvent {
         object_id: ObjectId,
         source_id: ObjectId,
         controller: PlayerId,
+    },
+    /// CR 701.44b: a permanent explored — the CR 701.44a process completed.
+    /// `revealed` is the branch the revealed card took, bound at reveal;
+    /// `None` means nothing was revealed (an empty library, CR 701.44a).
+    /// Explore triggers match this event; `EffectResolved { kind: Explore }`
+    /// stays as the instruction's completion bookkeeping.
+    Explored {
+        explorer: ObjectId,
+        revealed: Option<ExploredCard>,
     },
     /// CR 702.143a: A player foretold a card from their hand.
     Foretold {

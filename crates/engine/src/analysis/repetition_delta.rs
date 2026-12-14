@@ -6729,6 +6729,10 @@ impl AdvanceOperands for GameEvent {
                 tapped.operands(f);
                 tapped_snapshot.operands(f);
             }
+            Self::Explored {
+                explorer,
+                revealed: _,
+            } => explorer.operands(f),
             Self::ArmyAmassed {
                 object_id,
                 source_id,
