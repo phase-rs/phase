@@ -637,9 +637,9 @@ test.describe("short landscape with the game log stacked under the board", () =>
             // Where a resting card overhangs the board's lower edge, the log owns the hit.
             const panel = document.querySelector<HTMLElement>('[role="region"][aria-label="Game log panel"]')!;
             const top = panel.getBoundingClientRect().top;
-            for (const card of Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]"))) {
-              const box = card.getBoundingClientRect();
-              if (box.bottom <= top + 8) continue;
+            for (const face of Array.from(document.querySelectorAll<HTMLElement>("[data-hand-card]:not([data-hand-held-source]) [data-card-carry]"))) {
+              const box = face.getBoundingClientRect();
+              if (box.width === 0 || box.bottom <= top + 8) continue;
               result.overhanging++;
               if (!panel.contains(document.elementFromPoint(box.x + box.width / 2, top + 6))) result.stolen++;
             }
@@ -664,6 +664,30 @@ test.describe("short landscape with the game log stacked under the board", () =>
     const result = await seen.jsonValue();
     expect(result.overhanging).toBeGreaterThan(0);
     expect(result.stolen).toBe(0);
+  });
+});
+
+test.describe("desktop fan hit areas", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test("a tilted card's empty corner belongs to the card showing there", async ({ page }) => {
+    await loadHand(page, 2, Array<string>(7).fill("counterspell"));
+    const shown = await shownHand(page);
+    await restingBox(page, shown[6]);
+    // The rightmost card leans clockwise, so this point of its layout slot lies outside its face.
+    const hit = await page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`).evaluate((slot) => {
+      const box = slot.getBoundingClientRect();
+      const under = document.elementFromPoint(box.left + box.width * 0.04, box.top + box.height * 0.12);
+      return under?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+    });
+    expect(hit).toBe(String(shown[5]));
+    // Its painted face still takes the pointer.
+    const face = await page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`).evaluate((slot) => {
+      const box = slot.getBoundingClientRect();
+      const under = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * 0.12);
+      return under?.closest("[data-hand-card]")?.getAttribute("data-object-id");
+    });
+    expect(face).toBe(String(shown[6]));
   });
 });
 

@@ -476,6 +476,18 @@ html {
   }
 }
 
+/* While a fan card carries, its face turns inside an unrotated layout slot. Only the face (and a lifted
+   card's hover skirt) may take the pointer: a slot's empty corner would take it from the card showing there. */
+@layer components {
+  [data-carry-slot] {
+    pointer-events: none;
+  }
+
+  [data-carry-slot] > :where([data-card-carry], [data-hover-skirt]) {
+    pointer-events: var(--tap-through-events, auto);
+  }
+}
+
 @utility draft-card-area-drop-active {
   isolation: isolate;
   background-color: rgb(255 255 255 / 0.08);

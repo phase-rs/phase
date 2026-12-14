@@ -279,7 +279,7 @@ function CommanderCard({
   return (
     <div
       ref={frameRef}
-      className="relative"
+      className={`relative ${gesture.phase !== "Idle" ? "z-10" : ""}`}
       style={{ width: "var(--card-w)", height: "var(--card-h)" }}
       data-commander-cast-frame={commander.id}
       data-command-card-carried={gesture.phase !== "Idle" || undefined}
