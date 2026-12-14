@@ -2115,9 +2115,10 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         // CR 732.2a is the OPERATIVE rule for this arm, and the mode split is the same one
         // the sibling descending arms already ship: under `Conservative` this stays the
         // byte-identical blanket the CR 603.3b ordering gate and every non-firewall consumer
-        // already see. The tracked-set guard fails CLOSED — `true` resolves the payload
-        // against the PARENT ability's tracked object set, a referent this definition cannot
-        // see. CR 608.2h is operative on the body leg: a delayed body scaled by a board
+        // already see. The tracked-set guard fails CLOSED on every axis but history — `true`
+        // resolves the payload against the PARENT ability's tracked object set, a referent this
+        // definition cannot see.
+        // CR 608.2h is operative on the body leg: a delayed body scaled by a board
         // aggregate "requires information from the game", determined once per application, so
         // each loop iteration re-determines it against a larger board. That body's `cost` is
         // never PAID: a delayed triggered ability is CREATED by an effect (CR 603.7) and is
@@ -2135,8 +2136,14 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             ScanMode::LoopFirewall => {
                 let mut acc = scan_delayed_trigger_condition(condition, mode);
                 acc = acc.or(ability_definition_axes(effect, mode));
+                // CR 603.7c + CR 608.2c: the set is fixed when the trigger is created, so its one
+                // history read is the tracked-set store, judged by `tracked_sets_grow_unread`.
                 if *uses_tracked_set {
-                    acc = Axes::CONSERVATIVE.or(acc);
+                    acc = Axes {
+                        history: HistoryReads::NONE,
+                        ..Axes::CONSERVATIVE
+                    }
+                    .or(acc);
                 }
                 acc
             }
@@ -16150,7 +16157,7 @@ mod tests {
         );
     }
 
-    /// `uses_tracked_set: true` fails CLOSED.
+    /// `uses_tracked_set: true` fails CLOSED on every axis but history.
     ///
     /// The flag resolves the delayed body against the PARENT ability's tracked object set —
     /// a board-dependent referent this definition cannot see — so nothing here can classify
@@ -16181,6 +16188,10 @@ mod tests {
         // PAIRED POSITIVE: the same definition with the read-free body, without the flag,
         // is relieved, so the veto above is the flag's and not the payload's.
         let printed = scan_effect(&chocobo_delayed_node(), ScanMode::LoopFirewall).detached();
+        assert_eq!(
+            axes.history, printed.history,
+            "CR 608.2c: the flag adds no history read"
+        );
         assert_eq!(
             (printed.event, printed.sibling.is_read(), printed.projected),
             (false, false, false),
