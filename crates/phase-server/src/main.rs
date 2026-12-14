@@ -16870,7 +16870,7 @@ mod state_transport_derived_tests {
             GameAction::PassPriority,
             GameAction::TurnFaceUp {
                 object_id: ObjectId(999),
-                x: 0,
+                x: Some(0),
             },
         ];
 
