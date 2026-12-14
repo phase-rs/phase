@@ -73,7 +73,7 @@ import { DiceRollOverlay } from "../components/animation/DiceRollOverlay.tsx";
 import { UnActionsHost } from "../components/unactions/UnActionsHost.tsx";
 import { ScryOutcomeOverlay } from "../components/animation/ScryOutcomeOverlay.tsx";
 import { flashStartingPlayerContest } from "../game/diceContest.ts";
-import { loopDetectionModeFromQuery } from "../game/loopDetectionMode.ts";
+import { loopDetectionModeFromQuery, loopDetectionModeToQuery } from "../game/loopDetectionMode.ts";
 import { BattlefieldBackground } from "../components/board/BattlefieldBackground.tsx";
 import { BoardContextMenu } from "../components/board/BoardContextMenu.tsx";
 import { DebugCardContextMenu } from "../components/chrome/DebugCardContextMenu.tsx";
@@ -1112,6 +1112,7 @@ function GamePageContent({
   // The docked slim bar is the normal-height desktop HUD. Below `lg`, and on
   // compact-height desktops, the stacked HUD stays in the board.
   const slimBar = !isMobile && !isCompactHeight;
+  const cardCarried = useUiStore((s) => s.isDragging || s.cardCarrySettleOwners.size > 0);
   useGameViewportLock();
   const focusedGridTemplateRows = useResolvedGridRows();
   const splitGridTemplateRows = useResolvedSplitGridRows();
@@ -1936,9 +1937,15 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         data-game-board-column=""
+        // The class stays while a card is carried: the stack and the hand nudge find the board by it.
+        // Only the clipping is lifted, so the carried card can leave the column. The layer stays
+        // below DialogHost: a prompt can be up while a card is held or settling.
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
-        style={gamePageStyle}
+        data-card-carried={cardCarried || undefined}
+        style={cardCarried
+          ? { ...gamePageStyle, zIndex: GAME_Z.handReturn, overflow: "visible", contain: "layout" }
+          : gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
         const target = e.target as HTMLElement | null;
@@ -2037,8 +2044,9 @@ function GamePageContent({
             dock under the piles, the dock reaches down into the battlefield's rows, so it
             rises to z-[31] above the battlefield (z-30) and the row gives up its own z-20 so
             that rise is not trapped under it; the pile row takes that z-20 itself, and the hand
-            is isolated, which keeps its per-card z-indexes inside its own box. With no dock the
-            row is exactly as it was. Equal flexible side tracks keep
+            is isolated, which keeps its per-card z-indexes inside its own box. While a card is
+            carried the dock drops the rise, so the card passes over it. With no dock the row is
+            exactly as it was. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
         <div
@@ -2099,11 +2107,11 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`relative z-[31] mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative${cardCarried ? "" : " z-[31]"} mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >
-                        <CommandDock playerId={opponentDockPlayerId} isMirrored large />
+                        <CommandDock playerId={opponentDockPlayerId} isMirrored underPiles />
                       </div>
                     )}
                   </>
@@ -3842,7 +3850,7 @@ export function GameOverScreen({
 
   const handleRematch = () => {
     const newId = crypto.randomUUID();
-    // Preserve the original launch configuration (format, players, match,
+    // Preserve the original launch configuration (format, players,
     // first, source, draftId, …) by copying the current URL's searchParams.
     // Only drop params that are bound to this specific game instance — the
     // P2P join code and per-room name don't apply to a fresh game.
@@ -3851,6 +3859,15 @@ export function GameOverScreen({
     params.delete("roomName");
     if (mode) params.set("mode", mode);
     params.set("difficulty", difficulty);
+    // A resumed game's URL carries no `match` or `loop`; the engine's config is
+    // what this game ran with.
+    const matchConfig = gameState?.match_config;
+    if (matchConfig) {
+      params.set("match", matchConfig.match_type.toLowerCase());
+      const loop = loopDetectionModeToQuery(matchConfig.loop_detection ?? { type: "Off" });
+      if (loop) params.set("loop", loop);
+      else params.delete("loop");
+    }
     // `format` names the format but carries none of its edited knobs, and the
     // saved active-game record is keyed to the game id we are leaving — so a
     // custom starting life would revert to the format default here. Hand over

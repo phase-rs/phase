@@ -29,9 +29,9 @@ interface CommandDockProps {
    *  screen), so the compact popover must open downward instead of upward. */
   isMirrored: boolean;
   splitOverview?: boolean;
-  /** Draw the inline cluster at the larger opponent scale: the page's dock
-   *  under the focused opponent's piles, which has the room. */
-  large?: boolean;
+  /** The page's dock under the focused opponent's piles: its commander damage
+   *  takes the commander card's width. */
+  underPiles?: boolean;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -46,10 +46,9 @@ function dockStyle(scale: number): React.CSSProperties {
   } as React.CSSProperties;
 }
 
-const INLINE_SCALE = 0.68;
-/** The opponent's dock under their piles: 0.9 / 0.68 = 1.32x the inline scale. */
-export const OPPONENT_DOCK_SCALE = 0.9;
-const POPOVER_SCALE = 0.82;
+const INLINE_SCALE = 0.9;
+const SPLIT_INLINE_SCALE = 0.68;
+const POPOVER_SCALE = 1;
 
 /**
  * Command zone (CR 408) rendered as a self-contained corner dock — commander
@@ -60,7 +59,7 @@ const POPOVER_SCALE = 0.82;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false, large = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, underPiles = false }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -120,11 +119,11 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false, large
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(large ? OPPONENT_DOCK_SCALE : INLINE_SCALE)}
+        style={dockStyle(splitOverview ? SPLIT_INLINE_SCALE : INLINE_SCALE)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >
-        {fullContent(splitOverview, large)}
+        {fullContent(splitOverview, underPiles)}
       </div>
     );
   }
@@ -255,6 +254,10 @@ function CompactCommandDock({
   const scheduleCloseDock = () => {
     if (closeTimerRef.current != null) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => {
+      if (popoverRef.current?.querySelector("[data-command-card-carried]")) {
+        scheduleCloseDock();
+        return;
+      }
       setOpen(false);
       closeTimerRef.current = null;
     }, 120);

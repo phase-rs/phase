@@ -1211,6 +1211,46 @@ test("opponent command dock looks again when card-art grouping changes its emble
   await toggleOwnerArt();
   await expect(chips).toHaveCount(1);
   await expect(raised, "grouped again, the dock is raised again").toHaveCount(1);
+test("a blocked commander paints over the chevrons while carried", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  state.next_object_id = 901;
+  await loadBoard(page, {
+    seats: 2, scene: "commanders", commandZoneDisplay: "inline", motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const frame = page.locator('[data-commander-cast-frame="900"]');
+  const card = frame.locator("[data-command-card]");
+  await card.hover();
+  const box = (await card.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 86, { steps: 8 });
+  const lane = frame.locator("[data-commander-cast-affordance][data-blocked]");
+  await expect(lane).toHaveCSS("opacity", "1");
+
+  await expect.poll(() => frame.evaluate((el) => {
+    const card = el.querySelector("[data-command-card]")!;
+    const chevrons = el.querySelectorAll<HTMLElement>('[data-testid="commander-cast-chevrons"] i');
+    for (const arrow of Array.from(chevrons)) {
+      const rect = arrow.getBoundingClientRect();
+      // The decoration normally ignores input; include it in the paint-order
+      // probe without changing its geometry or stacking context.
+      arrow.style.pointerEvents = "auto";
+      const layers = document.elementsFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      arrow.style.removeProperty("pointer-events");
+      const faceIndex = layers.findIndex((node) => card.contains(node));
+      const arrowIndex = layers.indexOf(arrow);
+      if (faceIndex !== -1 && arrowIndex !== -1) return faceIndex < arrowIndex;
+    }
+    return null; // Not overlapping yet.
+  })).toBe(true);
+  await page.mouse.up();
 });
 
 test("4K compact command dock keeps an emblem and two-digit commander damage separate", async ({ page }) => {
@@ -3671,8 +3711,8 @@ for (const display of ["art_crop", "full_card"] as const) {
   }
 }
 
-// The focused opponent's command dock sits under their piles, drawn 1.32x its old inline size
-// (0.9 / 0.68), and no control is under it. Real WASM adapter, real layout: the numbers are read
+// The focused opponent's command dock sits under their piles, drawn at the inline dock's own size,
+// and no control is under it. Real WASM adapter, real layout: the numbers are read
 // from the page, and the scale from the same CSS the dock uses.
 type Box = { x: number; y: number; w: number; h: number };
 type DockMeasure = {
@@ -3685,8 +3725,8 @@ type DockMeasure = {
   labelTop: number | null;
   /** The lowest point the pile row paints: its count badges hang below the row's own box. */
   pilePaintBottom: number | null;
-  /** The card width the dock's new scale gives, and the width the old inline scale (0.68) gives. */
-  cardWidthAt: { large: number; old: number };
+  /** The card width the inline dock's scale (0.9) gives, and the width a split pane's (0.68) gives. */
+  cardWidthAt: { inline: number; split: number };
   inOpponentArea: boolean;
   /** The card's centre takes a tap, meaning nothing covers it. */
   takesTap: boolean;
@@ -3745,7 +3785,7 @@ async function measureDock(page: Page): Promise<DockMeasure> {
           return r.width > 0 && r.height > 0 ? r.bottom : 0;
         }))
         : null,
-      cardWidthAt: { large: widthOf(0.9), old: widthOf(0.68) },
+      cardWidthAt: { inline: widthOf(0.9), split: widthOf(0.68) },
       inOpponentArea: !!dock?.closest('[data-testid^="player-area-"]'),
       takesTap: !!hit && !!card && (hit === card || card.contains(hit)),
       coveredBy: (() => {
@@ -3774,6 +3814,41 @@ async function measureDock(page: Page): Promise<DockMeasure> {
 }
 
 const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDisplay: "inline" } as const;
+
+// The dock rises above the battlefield for its taps; a card carried up from there must still pass over it.
+test("a carried commander paints over the opponent command dock under the piles", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const state = boardState(2, false, "commanders");
+  const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
+  state.objects[commander.id] = commander;
+  state.command_zone.push(commander.id);
+  state.next_object_id = 901;
+  await loadBoard(page, {
+    seats: 2, layout: "focused", ...dockScenes, motion: "normal",
+    dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
+  });
+  const under = page.locator('[data-flex-zone="opponentPiles"] [data-command-dock="opponent"] [data-object-id]').first();
+  await expect(under).toBeVisible();
+  const card = page.locator('[data-commander-cast-frame="900"] [data-command-card]');
+  await card.hover();
+  const from = (await card.boundingBox())!;
+  const to = (await under.boundingBox())!;
+  const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(target.x, target.y, { steps: 20 });
+  await expect.poll(() => page.evaluate(({ x, y }) => {
+    const carried = document.querySelector<HTMLElement>('[data-commander-cast-frame="900"] [data-command-card]')!;
+    const dock = document.querySelector('[data-command-dock="opponent"]')!;
+    carried.style.pointerEvents = "auto";
+    const layers = document.elementsFromPoint(x, y);
+    carried.style.removeProperty("pointer-events");
+    const cardAt = layers.findIndex((node) => carried.contains(node));
+    const dockAt = layers.findIndex((node) => dock.contains(node));
+    return cardAt < 0 || dockAt < 0 ? null : cardAt < dockAt;
+  }, target), { message: "the carried card is above the dock where they cross" }).toBe(true);
+  await page.mouse.up();
+});
 for (const [seats, anchor, dx, dy, width, height] of [
   [4, "opponentPiles", -240, 0, 1920, 1080],
   [4, "opponentPiles", -240, 0, 1180, 820],
@@ -3803,7 +3878,7 @@ for (const [seats, anchor, dx, dy, width, height] of [
       await expect(area.locator(`${dockSelector} [data-object-id="161"]`), "the focused seat draws its own dock").toBeVisible();
       const m = await measureDock(page);
       expect(m.docks).toBe(1);
-      expect(m.card!.w, "the in-area commander has its old inline width").toBeCloseTo(m.cardWidthAt.old, 0);
+      expect(m.card!.w, "the in-area commander has the inline width").toBeCloseTo(m.cardWidthAt.inline, 0);
       expect(m.stripPadding, "no dock-width reservation on the seat strip").toBe(seats === 4 ? 0 : null);
       expect(m.rowPadding, "nor on the opponent's middle row").toBe(0);
       return m;
@@ -3851,7 +3926,7 @@ for (const [seats, anchor, dx, dy, width, height] of [
       await done.click();
       await expect(piles.locator(`${dockSelector} [data-object-id="161"]`), "an explicitly saved zero offset still raises the dock").toBeVisible();
       const raised = await measureDock(page);
-      expect(raised.card!.w, "the raised dock has its larger width").toBeCloseTo(raised.cardWidthAt.large, 0);
+      expect(raised.card!.w, "the raised dock keeps the inline width").toBeCloseTo(raised.cardWidthAt.inline, 0);
     }
   });
 }
@@ -3962,7 +4037,7 @@ for (const { width, height, touch } of [
     for (const withBattle of scene === "dock-board" && seats === 2 ? [false, true] : [false]) {
     test.describe(`opponent command dock ${seats}p ${width}x${height}${scene === "dock-board" ? " with the opponent's permanents" : ""}${withBattle ? " and a battle row" : ""}`, () => {
       test.use({ hasTouch: touch });
-      test("sits under the opponent's piles at 1.32x its old size, clear of every control", async ({ page }) => {
+      test("sits under the opponent's piles at the inline size, clear of every control", async ({ page }) => {
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats, layout: "focused", ...dockScenes, scene, withBattle });
         await expect(page.locator('[data-command-dock="opponent"] [data-object-id]')).toBeVisible();
@@ -3973,9 +4048,7 @@ for (const { width, height, touch } of [
         await expect.poll(async () => (m = await measureDock(page)).touching, { message: "no control or permanent meets the dock's box" }).toEqual([]);
         const dock = m.dock!, card = m.card!, pileRow = m.pileRow!, piles = m.piles!;
         expect(m.inOpponentArea, "the dock is drawn by the page under the piles, not in the opponent's middle row").toBe(false);
-        // 1.32x: the card is the large scale's width, and 0.9 / 0.68 of the old inline card.
-        expect(card.w, "commander card width").toBeCloseTo(m.cardWidthAt.large, 0);
-        expect(card.w / m.cardWidthAt.old, "commander card against the old inline size").toBeCloseTo(0.9 / 0.68, 1);
+        expect(card.w, "commander card width").toBeCloseTo(m.cardWidthAt.inline, 0);
         // Under the piles and right-aligned with them; the label that rises above the card stays clear of the piles.
         expect(dock.y, "dock starts below the pile row").toBeGreaterThanOrEqual(pileRow.y + pileRow.h);
         expect(m.labelTop! - m.pilePaintBottom!, "a gutter between the pile row's badges and the Commander label").toBeGreaterThanOrEqual(4);
@@ -4306,26 +4379,26 @@ for (const { width, height, touch } of [{ width: 1920, height: 1080, touch: fals
   });
 }
 
-// Where the page has no room for the larger dock under the piles, it stays in the opponent's middle row
-// at its old size: a phone, a short window, and the split layout (whose panes draw their own).
+// Where the page has no room for the dock under the piles, it stays in the opponent's middle row:
+// a phone, a short window, and the split layout (whose panes draw their own, smaller).
 for (const { width, height } of [
   { width: 375, height: 812 }, { width: 390, height: 844 }, { width: 812, height: 375 }, { width: 568, height: 320 },
 ]) {
   for (const seats of [2, 4] as const) {
     test.describe(`opponent command dock ${seats}p phone ${width}x${height}`, () => {
       test.use({ hasTouch: true });
-      test("stays in the opponent's area at its old inline size", async ({ page }) => {
+      test("stays in the opponent's area at the inline size", async ({ page }) => {
         await page.setViewportSize({ width, height });
         await loadBoard(page, { seats, layout: "focused", ...dockScenes });
         await expect(page.locator('[data-command-dock="opponent"]')).toBeVisible();
         const m = await measureDock(page);
         expect(m.inOpponentArea, "the dock is still in the opponent's area").toBe(true);
-        expect(m.card!.w / m.cardWidthAt.old, "commander card against the old inline size").toBeCloseTo(1, 1);
+        expect(m.card!.w / m.cardWidthAt.inline, "commander card against the inline size").toBeCloseTo(1, 1);
       });
     });
   }
 }
-test("4-seat split layout: each pane keeps its dock in its area at the old inline size", async ({ page }) => {
+test("4-seat split layout: each pane keeps its dock in its area at the split size", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 4, layout: "split", ...dockScenes });
   await expect(page.locator('[data-command-dock="opponent"] [data-object-id]').first()).toBeVisible();
@@ -4334,7 +4407,7 @@ test("4-seat split layout: each pane keeps its dock in its area at the old inlin
   }
   const m = await measureDock(page);
   expect(m.inOpponentArea).toBe(true);
-  expect(m.card!.w, "a split pane's card is no larger than the old inline one at the pane's own scale").toBeLessThanOrEqual(m.cardWidthAt.old + 1);
-  expect(m.card!.w, "and well short of the larger opponent scale at that same pane scale").toBeLessThan(m.cardWidthAt.large - 1);
+  expect(m.card!.w, "a split pane's card is no larger than the split size at the pane's own scale").toBeLessThanOrEqual(m.cardWidthAt.split + 1);
+  expect(m.card!.w, "and well short of the inline size at that same pane scale").toBeLessThan(m.cardWidthAt.inline - 1);
   expect(m.docks, "one dock per opponent pane").toBe(3);
 });

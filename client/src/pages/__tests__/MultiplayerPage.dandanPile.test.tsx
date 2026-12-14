@@ -260,9 +260,11 @@ describe("MultiplayerPage — host-supplied pile, hosting", () => {
 
   it("starts an all-AI table locally, carrying a named pile and omitting the default", async () => {
     const aiSeats = [{ seatIndex: 1, difficulty: "Medium" }];
+    vi.mocked(saveActiveGame).mockClear();
     renderPage();
     await submitHostSetup(URL_B, { aiSeats, pile: NAMED });
     await submitHostSetup(URL_B, { aiSeats });
+    expect(vi.mocked(saveActiveGame).mock.calls.map(([meta]) => meta.pile)).toEqual(["Pile A", undefined]);
     const [named, standard] = gameNavigations();
     expect(named).toContain("mode=ai");
     expect(named).toContain("pile=Pile%20A");

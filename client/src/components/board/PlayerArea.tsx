@@ -643,7 +643,7 @@ export function PlayerArea({
     // Command zone (CR 408) — `shrink-0` so it claims only its content width.
     // CommandDock renders null when empty, collapsing the cell to nothing.
     command: {
-      className: "z-10 flex shrink-0 items-center self-center pr-2",
+      className: "z-10 flex shrink-0 items-center self-center pr-2 has-[[data-command-card-carried]]:z-40",
       debugLabel: "Command",
       labelKey: "zone.commandZone",
       editClass: "ring-2 ring-amber-400/70 bg-amber-400/10",
