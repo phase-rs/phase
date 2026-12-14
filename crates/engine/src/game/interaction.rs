@@ -8528,6 +8528,9 @@ fn selection_power(
                 .copied()
                 .zip(contributions.iter().copied())
                 .collect();
+            // CR 702.122a + CR 702.171a: Crew N and Saddle N are paid by tapping
+            // creatures "with total power N or greater"; the selection's total is
+            // the sum of each tapped creature's captured contribution.
             crate::game::arithmetic::sum_saturating_i32(
                 selected
                     .iter()

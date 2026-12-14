@@ -321,6 +321,11 @@ fn saddle_accepts_total_power_past_i32() {
 /// Stoic Star-Captain: "Each creature you control crews Vehicles and stations
 /// permanents as though its power were 2 greater." Serra Avatar at
 /// `i32::MAX` crews as though its power were 2 greater.
+///
+/// Stoic Star-Captain is an Arena-only card; it is used here because its
+/// group-wide modifier applies to the Avatar. The paper analogue for the same
+/// Crew contribution arithmetic is Hotshot Mechanic ("This creature crews
+/// Vehicles as though its power were 2 greater."), a self-only modifier.
 #[test]
 fn crew_contribution_delta_saturates() {
     let (mut scenario, beacons) = scenario_with_beacons(20, 27);
