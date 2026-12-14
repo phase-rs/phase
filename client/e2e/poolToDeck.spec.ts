@@ -20,6 +20,50 @@ function basicCardType(name: string): Record<string, string[]> {
     subtypes: BASICS.includes(landType) ? [landType] : [],
   };
 }
+/** Cube-only additions: a nonbasic land and a spell no booster here contains. */
+const CUSTOM_LAND = "Academy Ruins";
+const CUSTOM_SPELL = "Walking Corpse";
+/** A card's Oracle cost: its generic amount and colored symbols (CR 202.1). */
+interface OracleCost {
+  generic: number;
+  shards: string[];
+}
+/** Each nonbasic card's Oracle characteristics, as MTGJSON records them. */
+interface CanonicalCard {
+  cost: OracleCost | null;
+  colors: string[];
+  supertypes: string[];
+  coreTypes: string[];
+  subtypes: string[];
+  keywords: string[];
+}
+const canonicalCreature = (cost: OracleCost, color: string, subtype: string, keywords: string[] = []): CanonicalCard => ({
+  cost, colors: [color], supertypes: [], coreTypes: ["Creature"], subtypes: [subtype], keywords,
+});
+const canonicalLand = (supertypes: string[]): CanonicalCard => ({
+  cost: null, colors: [], supertypes, coreTypes: ["Land"], subtypes: [], keywords: [],
+});
+// Every creature here is 2/2.
+const CARDS: Record<string, CanonicalCard> = {
+  "Walking Corpse": canonicalCreature({ generic: 1, shards: ["Black"] }, "B", "Zombie"),
+  "Grizzly Bears": canonicalCreature({ generic: 1, shards: ["Green"] }, "G", "Bear"),
+  "Wind Drake": canonicalCreature({ generic: 2, shards: ["Blue"] }, "U", "Drake", ["Flying"]),
+  "Silvercoat Lion": canonicalCreature({ generic: 1, shards: ["White"] }, "W", "Cat"),
+  "Evolving Wilds": canonicalLand([]),
+  "Academy Ruins": canonicalLand(["Legendary"]),
+};
+/** CR 202.3: mana value is the total amount of mana in the cost. */
+const manaValue = ({ cost }: CanonicalCard) => cost === null ? 0 : cost.generic + cost.shards.length;
+const typeLine = ({ supertypes, coreTypes, subtypes }: CanonicalCard) =>
+  [...supertypes, ...coreTypes].join(" ") + (subtypes.length > 0 ? ` — ${subtypes.join(" ")}` : "");
+/** A booster sheet's entry for `name`. */
+function sheetCard(name: string, collectorNumber: string): Record<string, unknown> {
+  const card = CARDS[name];
+  return {
+    name, set_code: SET_CODE, collector_number: collectorNumber, rarity: "common", weight: 1,
+    colors: card.colors, cmc: manaValue(card), type_line: typeLine(card),
+  };
+}
 /** Each booster of the set: one nonbasic land and three creatures. */
 const CARDS_PER_BOOSTER = 4;
 
@@ -40,13 +84,11 @@ function draftPools(): Record<string, unknown> {
       pack_variants_total_weight: 1,
       sheets: {
         land: {
-          cards: [{ name: NONBASIC, set_code: SET_CODE, collector_number: "5", rarity: "common", weight: 1, type_line: "Land" }],
+          cards: [sheetCard(NONBASIC, "5")],
           total_weight: 1, foil: false, balance_colors: false,
         },
         common: {
-          cards: SPELLS.map((name, index) => ({
-            name, set_code: SET_CODE, collector_number: String(index + 1), rarity: "common", weight: 1, type_line: "Creature",
-          })),
+          cards: SPELLS.map((name, index) => sheetCard(name, String(index + 1))),
           total_weight: SPELLS.length,
           foil: false,
           balance_colors: false,
@@ -58,17 +100,19 @@ function draftPools(): Record<string, unknown> {
   };
 }
 
-/** card-data.json for the cards in play: the commons as vanilla 1/1s, and the basic lands. */
+/** card-data.json for the cards in play, with each card's Oracle cost and types. */
 function cardDatabase(): Record<string, unknown> {
-  return Object.fromEntries([...SPELLS, NONBASIC, ...ADDABLE_BASICS].map((name) => {
-    const basic = ADDABLE_BASICS.includes(name);
-    const land = basic || name === NONBASIC;
+  return Object.fromEntries([...Object.keys(CARDS), ...ADDABLE_BASICS].map((name) => {
+    const card = CARDS[name];
+    const creatureCard = card?.coreTypes.includes("Creature") === true;
     return [name.toLowerCase(), {
       name,
-      mana_cost: { type: "NoCost" },
-      card_type: basic ? basicCardType(name) : { supertypes: [], core_types: [land ? "Land" : "Creature"], subtypes: [] },
-      power: land ? null : "1",
-      toughness: land ? null : "1",
+      mana_cost: card?.cost ? { type: "Cost", ...card.cost } : { type: "NoCost" },
+      card_type: card
+        ? { supertypes: card.supertypes, core_types: card.coreTypes, subtypes: card.subtypes }
+        : basicCardType(name),
+      power: creatureCard ? { type: "Fixed", value: 2 } : null,
+      toughness: creatureCard ? { type: "Fixed", value: 2 } : null,
       loyalty: null,
       defense: null,
       oracle_text: null,
@@ -76,7 +120,7 @@ function cardDatabase(): Record<string, unknown> {
       triggers: [],
       static_abilities: [],
       replacements: [],
-      keywords: [],
+      keywords: card?.keywords ?? [],
       bracket_signals: { game_changer: false, mass_land_denial: false, extra_turn: false, efficient_tutor: false },
     }];
   }));
@@ -288,7 +332,74 @@ test("Sealed Deck Stats and status agree on the engine's land and spell counts",
   await expect(row("Land")).toContainText("3");
   await expect(row("Basic Land")).toContainText("2");
   await expect(row("Creature")).toContainText("1");
-  await expect(stats.getByRole("meter", { name: "Mana value 0" })).toHaveAttribute("aria-valuenow", "1");
+  // Walking Corpse costs {1}{B}: mana value 2 (CR 202.3).
+  await expect(stats.getByRole("meter", { name: "Mana value 2" })).toHaveAttribute("aria-valuenow", "1");
+  await expect(stats.getByRole("meter", { name: "Mana value 0" })).toHaveAttribute("aria-valuenow", "0");
+});
+
+// R3 through the real draft WASM, for the additions the analysis must classify
+// itself: a Custom-only cube authorizes a nonbasic land and a spell that no
+// drafted card shares a name with, so nothing but the engine's reading of the
+// virtual copies can put them in the land count, the curve, the type rows or
+// the mana symbols. Leaving either addition out of the analysis fails here.
+test("a cube's virtual nonbasic land and spell count in the status, curve and Deck Stats", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await serveDraftData(page);
+  await page.goto("/draft");
+  await page.getByRole("button", { name: /^Cube Draft/ }).click();
+  await page.getByLabel("Seats", { exact: true }).fill("2");
+  await page.getByLabel("Packs", { exact: true }).fill("1");
+  await page.getByLabel("Pack Size", { exact: true }).fill(String(CARDS_PER_BOOSTER));
+  await page.getByRole("button", { name: "Deck Addables", exact: true }).click();
+  await page.getByRole("option", { name: "Custom only", exact: true }).click();
+  await page.getByLabel("Custom Addable Cards", { exact: true }).fill(`${CUSTOM_LAND}\n${CUSTOM_SPELL}`);
+  // Two seats, one booster of four cards each, from cards other than the additions.
+  await page.getByPlaceholder("1 Lightning Bolt").fill(`4 ${SPELLS[1]}\n4 ${NONBASIC}`);
+  await page.getByRole("button", { name: "Start Cube Draft", exact: true }).click();
+  await page.getByRole("button", { name: "Start Drafting", exact: true }).click();
+  for (let pick = 0; pick < CARDS_PER_BOOSTER; pick += 1) {
+    await expect(page.locator("[data-pack-toolbar]")).toContainText(`Pack 1 Pick ${pick + 1}`);
+    await page.locator("[data-pack-card-activation]").first().click();
+    await page.getByRole("button", { name: "Confirm Pick", exact: true }).click();
+  }
+  await expect(page.getByRole("button", { name: "Submit Deck", exact: true })).toBeVisible();
+
+  const workspace = page.locator('[data-workspace-composition="pool-first"]');
+  const deck = workspace.locator('[data-zone="deck"]');
+  for (const name of [CUSTOM_LAND, CUSTOM_SPELL]) {
+    await expect(workspace.getByRole("img", { name, exact: true })).toHaveCount(0);
+  }
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(0);
+  // The cube offers a spell, so the picker adds Cards.
+  await page.getByRole("button", { name: "Add Cards", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Add Cards" });
+  for (const name of [CUSTOM_LAND, CUSTOM_SPELL]) {
+    const add = picker.getByRole("button", { name: `Add ${name}`, exact: true });
+    await expect(add).toBeEnabled();
+    await add.click();
+  }
+  await picker.getByRole("button", { name: "Add Cards", exact: true }).click();
+  for (const name of [CUSTOM_LAND, CUSTOM_SPELL]) {
+    await expect(deck.getByRole("img", { name, exact: true })).toHaveCount(1);
+  }
+  await expect(deck.locator("[data-instance-id]")).toHaveCount(2);
+
+  await expect(page.locator("[data-deck-status]")).toContainText("1 spell + 1 land");
+  await page.getByRole("button", { name: "Deck Stats", exact: true }).click();
+  const stats = page.getByRole("dialog", { name: "Deck Stats" });
+  const row = (label: string) => stats.getByRole("row").filter({ has: page.getByRole("rowheader", { name: label, exact: true }) });
+  await expect(row("Land")).toContainText("1");
+  await expect(row("Basic Land")).toContainText("0");
+  await expect(row("Creature")).toContainText("1");
+  // Walking Corpse costs {1}{B}: mana value 2 (CR 202.3) and one black symbol.
+  await expect(stats.getByRole("meter", { name: "Mana value 2" })).toHaveAttribute("aria-valuenow", "1");
+  await expect(stats.getByRole("meter", { name: "Mana value 0" })).toHaveAttribute("aria-valuenow", "0");
+  const colorRows = stats.locator("table").first().locator("tbody tr");
+  await expect(colorRows).toHaveCount(5);
+  for (const [index, color] of ["W", "U", "B", "R", "G"].entries()) {
+    await expect(colorRows.nth(index).locator("th")).toContainText(color);
+    await expect(colorRows.nth(index).locator("td")).toHaveText(color === "B" ? "1" : "0");
+  }
 });
 
 for (const mode of ["Sealed", "Quick Draft"] as const) {
