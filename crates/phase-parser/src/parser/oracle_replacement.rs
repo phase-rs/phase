@@ -1155,6 +1155,7 @@ fn parse_search_found_replacement(original: &str, lower: &str) -> Option<Replace
                 without_paying_mana_cost: false,
                 land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                 invalidation: None,
+                play_window: None,
             },
             target: parsed.play_permission.target,
             grantee: parsed.play_permission.grantee,
@@ -19151,7 +19152,7 @@ mod tests {
                 counter_type,
                 count,
                 target,
-                scope: crate::types::ability::EffectScope::Single,
+                scope: crate::types::ability::CounterRemovalScope::Single,
             } => {
                 assert_eq!(*counter_type, Some(CounterType::Plus1Plus1));
                 assert_eq!(*target, TargetFilter::SelfRef, "\"from it\" = the source");

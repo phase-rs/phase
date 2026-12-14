@@ -2557,6 +2557,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::BasicLandTypeCount { .. }
         | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution
+        | QuantityRef::InstructionResultAmount { .. }
         | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::PreviousEffectCount
         | QuantityRef::LifeLost { .. }
@@ -3429,6 +3430,9 @@ fn coordinated_exile_play_effect(effect: &Effect) -> Option<Effect> {
                     mana_spend_permission: _,
                     land_enter_tapped: crate::types::zones::EtbTapState::Unspecified,
                     invalidation: None,
+                    // No printed card pairs a play window with the "play lands
+                    // and cast spells" merge; a windowed grant is not merged.
+                    play_window: None,
                     provenance: crate::types::ability::PlayFromExileProvenance::Impulse,
                 },
             target: TargetFilter::TrackedSet { .. },

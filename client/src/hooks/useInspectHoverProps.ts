@@ -27,13 +27,14 @@ import type { ObjectId } from "../adapter/types.ts";
  * swallowed in the CAPTURE phase (which runs before the caller's bubble-phase
  * onClick), so the preview gesture never also toggles selection — callers keep a
  * plain onClick and need no firedRef plumbing.
+ * A caller can supply a touch long-press handler to replace the sticky preview.
  *
  *   const hoverProps = useInspectHoverProps();
  *   <button {...hoverProps(id)} onClick={() => select(id)} />
  *
  * For per-card components (where useCardHover is callable), prefer useCardHover.
  */
-export function useInspectHoverProps() {
+export function useInspectHoverProps(onTouchLongPress?: (id: ObjectId) => void) {
   const inspectObject = useUiStore((s) => s.inspectObject);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
@@ -45,6 +46,10 @@ export function useInspectHoverProps() {
   const { handlers: longPressHandlers, firedRef } = useLongPress(
     useCallback(() => {
       if (pressedIdRef.current != null) {
+        if (onTouchLongPress) {
+          onTouchLongPress(pressedIdRef.current);
+          return;
+        }
         inspectObjectSticky(
           pressedIdRef.current,
           undefined,
@@ -54,7 +59,7 @@ export function useInspectHoverProps() {
           hoverOwner(pressedIdRef.current),
         );
       }
-    }, [inspectObjectSticky]),
+    }, [inspectObjectSticky, onTouchLongPress]),
   );
 
   // `useLongPress` returns a fresh object literal every render, so capture the

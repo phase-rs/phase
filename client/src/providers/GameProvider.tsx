@@ -45,6 +45,7 @@ import { pickRandomDeckCandidate } from "../services/randomDeckSelection";
 import { withCatalogSavedNames } from "../services/randomPoolSelection";
 import { cedhSeatProblem, pickAiSeatDecks, resolveRandomDrawPool } from "../services/aiRandomPool";
 import { resolveLocalAiSeatPlan, type LocalAiSeatPlan } from "../services/localAiSeatPlan";
+import { adoptLoadedReturnMode, priorityModeAtLoadStart } from "../stores/loadedReturnMode";
 import { AI_DECK_RANDOM, usePreferencesStore } from "../stores/preferencesStore";
 import { CEDH_DIFFICULTY, effectiveAiDifficulty } from "../services/cedhLock";
 import { createGameLoopController } from "../game/controllers/gameLoopController";
@@ -53,6 +54,7 @@ import { resyncFromAdapterSafely } from "../game/staleStateWatchdog";
 import { debugLog } from "../game/debugLog";
 import { clearPromptOverlayState } from "../game/sessionCleanup";
 import { useGameplayPreferencesSync } from "../hooks/useGameplayPreferencesSync";
+import { getPlayerId } from "../hooks/usePlayerId";
 import { hostRoom, joinRoom } from "../network/connection";
 import type { BrokerClient } from "../services/brokerClient";
 import { loadP2PSession } from "../services/p2pSession";
@@ -476,6 +478,7 @@ function saveWasmAiResumePointer(
   fallbackDifficulty: string | undefined,
   playerCount: number | undefined,
   formatConfig: FormatConfig | undefined,
+  pile: string | undefined,
 ): void {
   // A start flow that already wrote this game's seat snapshot (Host Game's
   // all-AI path) owns the per-seat difficulty and deck: keep it rather than
@@ -488,6 +491,7 @@ function saveWasmAiResumePointer(
       difficulty: existing.aiSeats[0].difficulty,
       aiSeats: existing.aiSeats,
       formatConfig: existing.formatConfig ?? formatConfig,
+      pile,
     });
     return;
   }
@@ -506,6 +510,7 @@ function saveWasmAiResumePointer(
     difficulty: seats[0]?.difficulty ?? fallbackDifficulty ?? "Medium",
     aiSeats: seats,
     formatConfig,
+    pile,
   });
 }
 
@@ -1709,6 +1714,9 @@ export function GameProvider({
           }
         });
 
+        // A reload rejoins through `tryReconnect`, which loads this game with no
+        // store action: its first board is the load.
+        let rejoinedOn = isReconnect ? priorityModeAtLoadStart() : undefined;
         wsUnsubscribe = wsAdapter.onEvent((event) => {
           if (event.type === "playerIdentity") {
             useMultiplayerStore.getState().setActivePlayerId(event.playerId);
@@ -1737,6 +1745,10 @@ export function GameProvider({
             const needAdapter = !useGameStore.getState().adapter && wsAdapter;
             if (needAdapter) {
               useGameStore.setState({ adapter: wsAdapter });
+            }
+            if (rejoinedOn !== undefined) {
+              adoptLoadedReturnMode(event.snapshot.state, getPlayerId(), rejoinedOn);
+              rejoinedOn = undefined;
             }
             processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets).catch((err) => {
               debugLog(`remote update failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -2539,6 +2551,7 @@ export function GameProvider({
                         }))
                       : undefined,
                     formatConfig,
+                    pile,
                     nativeSession: session,
                   },
             );
@@ -2579,7 +2592,7 @@ export function GameProvider({
                 : "common:engineBadge.inBrowserTooltip",
             ),
           );
-          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig);
+          saveWasmAiResumePointer(gameId, difficulty, playerCount, formatConfig, pile);
           await setupLocal(deckList);
         }
       };

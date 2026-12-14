@@ -178,7 +178,7 @@ pub fn resolve(
                 super::publish_scoped_reveal(state, target_player, Vec::new());
             }
         } else {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: target_player,
                 cards: eligible,
                 filter: card_filter,
@@ -186,7 +186,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -252,7 +252,7 @@ pub fn resolve(
                 Some(ParentTargetMissingReason::RevealHandChoice);
         }
         if choice_optional && ability.sub_ability.is_some() {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: chooser,
                 cards: vec![],
                 filter: card_filter,
@@ -260,7 +260,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -350,7 +350,7 @@ pub fn resolve(
         // hand-off — see `GameState::last_parent_target_missing_reason`.
         state.last_parent_target_missing_reason = Some(ParentTargetMissingReason::RevealHandChoice);
         if choice_optional && ability.sub_ability.is_some() {
-            state.waiting_for = WaitingFor::RevealChoice {
+            state.set_waiting_for(WaitingFor::RevealChoice {
                 player: chooser,
                 cards: vec![],
                 filter: card_filter,
@@ -358,7 +358,7 @@ pub fn resolve(
                 decline_runs_continuation: false,
                 cardinality,
                 pending_mana_ability: None,
-            };
+            });
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Reveal,
@@ -369,7 +369,7 @@ pub fn resolve(
     }
 
     let cardinality = achievable_cardinality(cardinality, eligible.len());
-    state.waiting_for = WaitingFor::RevealChoice {
+    state.set_waiting_for(WaitingFor::RevealChoice {
         player: chooser,
         cards: eligible,
         filter: card_filter,
@@ -377,7 +377,7 @@ pub fn resolve(
         decline_runs_continuation: false,
         cardinality,
         pending_mana_ability: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Reveal,

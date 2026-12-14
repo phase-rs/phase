@@ -2017,7 +2017,7 @@ mod intervening_action {
             player,
             GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             },
         )
         .unwrap();
@@ -2241,7 +2241,7 @@ mod intervening_action {
             assert!(rejected
                 .act(GameAction::TurnFaceUp {
                     object_id: id,
-                    x: 1
+                    x: Some(1)
                 })
                 .is_err());
             priority(&rejected, P2);
@@ -2282,7 +2282,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: seer,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         assert!(
@@ -2351,7 +2351,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let result = runner
@@ -2586,7 +2586,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: hydra,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let check = |runner: &GameRunner| {

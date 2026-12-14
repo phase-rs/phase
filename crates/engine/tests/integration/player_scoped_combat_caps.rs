@@ -1,8 +1,8 @@
 use crate::support::shared_card_db;
 
 use engine::game::combat::{
-    complete_blocker_proposal, find_blocker_proposal, AttackTarget, CombatTaxPosture,
-    MAX_PREFERRED_BLOCKER_PROPOSALS,
+    can_block_pair, complete_blocker_proposal, find_blocker_proposal, AttackTarget,
+    CombatTaxPosture, MAX_PREFERRED_BLOCKER_PROPOSALS,
 };
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
@@ -742,4 +742,72 @@ fn sphinxs_decree_preserves_each_opponents_next_turn_expiry() {
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_eq!(runner.state().active_player, P0);
     resolve_opt(&mut runner, P2, p2_opts[1]);
+}
+
+const DESERT_NOMADS_ORACLE: &str =
+    "Desertwalk\nPrevent all damage that would be dealt to this creature by Deserts.";
+
+/// CR 805.10d + CR 702.14c: P0 attacks P2 with a desertwalker and P3 with a plain
+/// bear, so P3 — P2's teammate — receives a live declaration of its own.
+/// `desert_owner` controls the only Desert on the board. Returns the runner, P3's
+/// blocking bear, and the desertwalker it is trying to block.
+fn two_headed_giant_desertwalk(desert_owner: PlayerId) -> (GameRunner, ObjectId, ObjectId) {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 314);
+    scenario.at_phase(Phase::PreCombatMain);
+    // The curated fixture has no Desert Nomads, so the attacker is built from its
+    // printed Oracle text, verbatim.
+    let nomads = scenario
+        .add_creature_from_oracle(P0, "Desert Nomads", 2, 2, DESERT_NOMADS_ORACLE)
+        .id();
+    let teammate_attacker = bear(&mut scenario, P0);
+    let blocker = bear(&mut scenario, P3);
+    printed(&mut scenario, desert_owner, "Desert", Zone::Battlefield);
+    let mut runner = scenario.build();
+
+    attack(
+        &mut runner,
+        &[
+            (nomads, AttackTarget::Player(P2)),
+            (teammate_attacker, AttackTarget::Player(P3)),
+        ],
+    );
+    // P2 controls no creature, so `run_auto_pass_loop` auto-submits its empty
+    // declaration and P3 receives the only live prompt.
+    (runner, blocker, nomads)
+}
+
+/// CR 702.14c + CR 805.10e: landwalk reads the player the attacker is attacking,
+/// not the controller of the creature that wants to block. Only P3 — the blocking
+/// teammate — controls a Desert, so the block is legal and both gates agree.
+#[test]
+fn desertwalk_accepts_a_blocking_teammates_block_when_only_they_have_a_desert() {
+    let (mut runner, p3_bear, nomads) = two_headed_giant_desertwalk(P3);
+    assert!(
+        can_block_pair(runner.state(), p3_bear, nomads),
+        "pairwise gate: a Desert in the blocker's own seat must not stop a block \
+         against the teammate"
+    );
+    reach_blockers(&mut runner, P3, &[p3_bear]);
+    block(&mut runner, &[(p3_bear, nomads)]);
+    let blockers = &runner.state().combat.as_ref().unwrap().blocker_to_attacker;
+    assert_eq!(blockers[&p3_bear], [nomads]);
+}
+
+/// CR 702.14c + CR 805.10e: the mirror direction. Only P2 — the player the
+/// desertwalker is attacking — controls a Desert, so the identical assignment is
+/// illegal and both gates say so.
+#[test]
+fn desertwalk_rejects_the_block_when_the_attacked_player_has_a_desert() {
+    let (mut runner, p3_bear, nomads) = two_headed_giant_desertwalk(P2);
+    assert!(
+        !can_block_pair(runner.state(), p3_bear, nomads),
+        "pairwise gate: the attacked player's Desert makes the desertwalker unblockable"
+    );
+    // The other attacker keeps P3's blocker eligible. The submitted Nomads pair is illegal.
+    reach_blockers(&mut runner, P3, &[]);
+    reject_blocks(
+        &mut runner,
+        &[(p3_bear, nomads)],
+        "landwalk: defending player controls a matching land",
+    );
 }

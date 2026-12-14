@@ -49,6 +49,7 @@
     "previewEntry": "{{amount}} {{resource}}",
     "previewEntryPlayer": "{{amount}} {{resource}} — {{player}}",
     "allocationTitle": "Répartissez les répétitions entre les cibles :",
+    "allocationTitleDefender": "Répartissez les déclarations d'attaque du raccourci entre les défenseurs :",
     "allocationAria": "Répétitions pour {{subject}}",
     "allocationDecreaseAria": "Diminuer les répétitions pour {{subject}}",
     "allocationIncreaseAria": "Augmenter les répétitions pour {{subject}}",
@@ -239,6 +240,8 @@
     "priorityTooltip": "Passez la priorité. Si la pile est vide, cela avance dans la fenêtre de priorité actuelle. Raccourci : Espace.",
     "pass": "Passer le tour",
     "stopPassing": "Arrêter de passer",
+    "passHint": "Passer la priorité",
+    "spaceKey": "Espace",
     "passToEndTooltip": "Passage automatique jusqu'à l'étape de fin sauf si un choix, un arrêt ou le Contrôle total interrompt. Raccourci : Entrée.",
     "autoPassing": "Passage automatique jusqu'à l'étape de fin...",
     "resolvingStack": "Résolution de la pile..."
@@ -617,10 +620,6 @@
     "pendingCheaper": "Le prochain sort coûte {{amount}} de moins",
     "companion": "Compagnon",
     "unboundedTooltip": "{{resource}} illimité (∞)",
-    "unboundedConditionalTooltip": "{{resource}} illimité (∞) — réduction en attente ; cela peut rester illimité",
-    "unboundedConditionalYouTooltip": "{{resource}} illimité (∞) — réduction en attente ; cela peut rester illimité, et sinon vous indiquerez le nombre",
-    "unboundedMixedTooltip": "{{resource}} illimité (∞) — une partie de ce groupe a une réduction en attente ; une partie reste illimitée",
-    "unboundedConditionalGlyph": "∞→?",
     "boundedLoopGlyph": "≤{{bound}}×",
     "boundedLoopTooltip": "{{resource}} d'une boucle détectée, avec un maximum de {{bound}} répétitions",
     "unboundedManaPoolMarker": "Mana illimité (∞)",
@@ -753,15 +752,6 @@
     "resourceMana": "mana",
     "resourceCounters": "marqueurs",
     "resourceSpeed": "vitesse",
-    "loopCollapseTitleTokens": "Choisissez combien de jetons créer",
-    "loopCollapseTitleCounters": "Choisissez combien de fois ajouter des marqueurs",
-    "loopCollapseTitleLife": "Choisissez combien de fois gagner des points de vie",
-    "loopCollapseTitleMixed": "Choisissez combien de fois répéter la boucle",
-    "loopCollapseAmountTokens_one": "Créer {{count}} jeton",
-    "loopCollapseAmountTokens_other": "Créer {{count}} jetons",
-    "loopCollapseAmountCounters": "Ajouter des marqueurs {{value}}×",
-    "loopCollapseAmountLife": "Gagner des points de vie {{value}}×",
-    "loopCollapseAmountMixed": "Répéter la boucle {{value}}×",
     "manualMana": "Manuel",
     "manualManaTooltip": "Mana manuel — cette partie seulement. Engagez vos propres terrains et mana pour payer.",
     "spendHint": "Cliquez sur votre mana pour le dépenser pour ce coût",
@@ -2826,9 +2816,10 @@
     "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}"
   },
   "counterRemoval": {
-    "title": "Remove {{counter}} counters",
-    "subtitle": "{{source}} has {{count}} available. Remaining: {{remaining}}",
-    "removeLabel": "Remove"
+    "title": "Retirer des marqueurs",
+    "remaining": "Restants : {{remaining}}",
+    "decline": "Refuser",
+    "removeLabel": "Retirer"
   },
   "coinFlip": {
     "keep": {
@@ -2928,6 +2919,7 @@
     "close": "Fermer la fenêtre de décision de l’IA"
   },
   "status": {
+    "chooseAttackers": "Choisir attaquants",
     "yourPriority": "Votre priorité",
     "yourPriorityReason": "Votre priorité — {{reason}}",
     "waitingFor": "Waiting for <player>{{player}}</player>",
@@ -3199,8 +3191,8 @@
     "description": {
       "FullControl": "S’arrête chaque fois que vous recevez la priorité.",
       "Standard": "S’arrête quand vous pouvez agir et aux étapes que vous avez choisies.",
-      "SkipLowUseWindows": "Passe aussi l'entretien, la pioche et la fin de tour avec une pile vide, à chaque tour, même avec un éphémère ou une capacité à utiliser. Vos arrêts s'appliquent toujours.",
-      "AutoPass": "Passe dans toutes les fenêtres de priorité, y compris en réponse aux sorts et capacités de vos adversaires. Ne s’arrête que pour les décisions que le jeu exige de vous, ou jusqu’à ce que vous désactiviez ce mode."
+      "SkipLowUseWindows": "Saute l'entretien, la pioche et la fin de tour vides, même si vous pouviez agir. Vos arrêts s'appliquent toujours.",
+      "AutoPass": "Passe jusqu’au début de votre prochain tour, puis votre mode précédent revient."
     }
   },
   "playerBar": {

@@ -13,8 +13,8 @@ use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    AutoPassMode, CastingVariant, GameState, OwedSpellFinalPart, PendingResolutionCompletion,
-    PendingSpellResolution, PersistedGameState, PersistedRestoreError,
+    AutoPassMode, CastingVariant, DeferredTriggerQueue, GameState, OwedSpellFinalPart,
+    PendingResolutionCompletion, PendingSpellResolution, PersistedGameState, PersistedRestoreError,
     PersistedRestoreFinalization, PostReplacementDrainStack, StackEntry, StackEntryKind,
     StackResolutionAutoPassOverlay, StackResolutionBudget, StackResolutionEntryFence,
     StackResolutionPolicy, StackResolutionSession, WaitingFor,
@@ -323,7 +323,13 @@ fn persisted_unsettled_priority_resolution_fails_closed() {
 #[test]
 fn persisted_terminal_rest_settles_deferred_triggers_before_priority() {
     let mut state = bare_spell_resolution_rest_state();
-    state.deferred_triggers.push(deferred_draw_trigger());
+    state.deferred_triggers = DeferredTriggerQueue::from_contexts_for_tests(
+        [
+            state.deferred_triggers.to_vec(),
+            vec![deferred_draw_trigger()],
+        ]
+        .concat(),
+    );
 
     let state = PersistedGameState::Raw(Box::new(state))
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
@@ -359,7 +365,13 @@ fn forged_settled_priority_recipient_cannot_bypass_resolution_safe_restore() {
             actual_mana_spent: 4,
         },
     });
-    state.deferred_triggers.push(deferred_draw_trigger());
+    state.deferred_triggers = DeferredTriggerQueue::from_contexts_for_tests(
+        [
+            state.deferred_triggers.to_vec(),
+            vec![deferred_draw_trigger()],
+        ]
+        .concat(),
+    );
 
     let mut raw = serde_json::to_value(state).expect("raw state serializes");
     raw["pending_trigger_construction_priority_recipient"] = serde_json::json!(P2.0);
@@ -428,7 +440,13 @@ fn persisted_coherent_stack_session_defers_queued_triggers_to_session_resume() {
             baseline: BTreeMap::new(),
         },
     });
-    state.deferred_triggers.push(deferred_draw_trigger());
+    state.deferred_triggers = DeferredTriggerQueue::from_contexts_for_tests(
+        [
+            state.deferred_triggers.to_vec(),
+            vec![deferred_draw_trigger()],
+        ]
+        .concat(),
+    );
     let state = PersistedGameState::Raw(Box::new(state))
         .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
         .expect("the coherent session is valid persisted automation")
