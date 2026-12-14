@@ -2655,6 +2655,7 @@ mod tests {
 
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -2680,6 +2681,7 @@ mod tests {
         state.all_card_names = Vec::new().into();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,

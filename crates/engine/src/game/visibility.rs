@@ -2697,6 +2697,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     // state. The client needs only the exact public prompt projection, never its
     // LKI/links/cost facts, so strip the private context before serialization.
     if let WaitingFor::NamedChoice {
+        purpose,
         prior_quality_choices,
         substituted_quality,
         decision_subject_id,
@@ -2713,6 +2714,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
             source.context = None;
         }
         filtered.waiting_for = WaitingFor::NamedChoice {
+            purpose: *purpose,
             prior_quality_choices: prior_quality_choices.clone(),
             substituted_quality: substituted_quality.clone(),
             // CR 608.2c + CR 608.2d: the object a per-object choice is for is public
@@ -10570,6 +10572,7 @@ mod tests {
         };
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -10586,6 +10589,7 @@ mod tests {
             source_less_view.waiting_for,
             WaitingFor::NamedChoice {
                 substituted_quality: _,
+                purpose: _,
                 prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
@@ -10617,6 +10621,7 @@ mod tests {
         let expected_prompt = source.prompt.clone();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -15002,6 +15007,7 @@ mod tests {
         state.players[0].chosen_attributes = vec![ChosenAttribute::Number(4)];
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,

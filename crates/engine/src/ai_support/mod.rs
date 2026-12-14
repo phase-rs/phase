@@ -7785,6 +7785,7 @@ mod tests {
         // engine can produce no legal `ChooseOption`, so no submitter can act.
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,

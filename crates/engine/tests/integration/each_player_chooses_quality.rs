@@ -3,10 +3,10 @@ use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::filter_state_for_viewer;
-use engine::types::ability::{ChosenAttribute, Effect};
+use engine::types::ability::{ChoiceType, ChosenAttribute, Effect};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{NamedChoicePurpose, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -329,13 +329,28 @@ fn harsh_mercy_two_headed_giant_lets_each_team_choose_its_second_seat_first() {
         (P2, P3, ["2", "3"], "Zombie", "Human"),
     ] {
         assert!(
-            matches!(&runner.state().waiting_for,
-                WaitingFor::NamedChoice { player, options: offered, source: None, .. }
-                    if *player == team && offered == &options),
+            matches!(filter_state_for_viewer(runner.state(), team).waiting_for,
+                WaitingFor::NamedChoice {
+                    player,
+                    options: ref offered,
+                    source: None,
+                    purpose: Some(NamedChoicePurpose::PerPlayerChoiceOrder),
+                    ..
+                }
+                    if player == team && offered == &options),
             "expected team order for {team:?}, got {:?}",
             runner.state().waiting_for,
         );
         choose(&mut runner, team, options[1]);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::NamedChoice {
+                player,
+                choice_type: ChoiceType::CreatureType { .. },
+                purpose: None,
+                ..
+            } if player == second
+        ));
         choose(&mut runner, second, first_answer);
         // CR 101.4b: the next teammate sees the answer just given.
         let view = filter_state_for_viewer(runner.state(), team);

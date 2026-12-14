@@ -190,6 +190,7 @@ mod tests {
         AiDecisionContext {
             waiting_for: WaitingFor::NamedChoice {
                 substituted_quality: None,
+                purpose: None,
                 prior_quality_choices: vec![],
                 decision_subject_id: None,
                 player,
@@ -493,6 +494,7 @@ mod tests {
 
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             player: AI,

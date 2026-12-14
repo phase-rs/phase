@@ -354,14 +354,19 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
   }, [dispatch, selected]);
 
   const answerSeat = "persist_player" in data ? data.persist_player : undefined;
-  const subtitle = "substituted_quality" in data && data.substituted_quality
-    ? t("zoneOpponentChooser.substituteSubtitle")
-    : answerSeat != null && answerSeat !== data.player
-      ? t("namedChoice.delegatedSubtitle", {
-          player: getPlayerDisplayName(answerSeat, undefined, "seat"),
-        })
-      : t("namedChoice.buttonSubtitle");
-  const title = t(CHOICE_TYPE_TITLE_KEYS.get(typeKey) ?? "namedChoice.title.fallback");
+  const ordersPlayers = "purpose" in data && data.purpose === "PerPlayerChoiceOrder";
+  const subtitle = ordersPlayers
+    ? t("zoneOpponentChooser.orderSubtitle")
+    : "substituted_quality" in data && data.substituted_quality
+      ? t("zoneOpponentChooser.substituteSubtitle")
+      : answerSeat != null && answerSeat !== data.player
+        ? t("namedChoice.delegatedSubtitle", {
+            player: getPlayerDisplayName(answerSeat, undefined, "seat"),
+          })
+        : t("namedChoice.buttonSubtitle");
+  const title = ordersPlayers
+    ? t("zoneOpponentChooser.orderTitle")
+    : t(CHOICE_TYPE_TITLE_KEYS.get(typeKey) ?? "namedChoice.title.fallback");
   const isPlayerChoice = typeKey === "Player" || typeKey === "Opponent";
   const showFilter = !isPlayerChoice && data.options.length > FILTERABLE_OPTION_THRESHOLD;
 

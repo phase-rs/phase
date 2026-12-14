@@ -81,6 +81,7 @@ fn setup_emissary_choosing_creature(db: &CardDatabase) -> (GameState, ObjectId, 
     let source = crate::support::exact_named_choice_source(runner.state(), emissary);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,

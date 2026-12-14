@@ -64,6 +64,7 @@ fn place_and_choose(
     let source = crate::support::exact_named_choice_source(runner.state(), obj);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,

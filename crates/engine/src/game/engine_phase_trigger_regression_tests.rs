@@ -2033,6 +2033,7 @@ fn card_name_choice_validates_against_all_card_names() {
     state.all_card_names = vec!["Lightning Bolt".to_string(), "Counterspell".to_string()].into();
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
@@ -2055,6 +2056,7 @@ fn card_name_choice_validates_against_all_card_names() {
     // Reset state for invalid test
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
@@ -2081,6 +2083,7 @@ fn card_name_choice_is_case_insensitive() {
     state.all_card_names = vec!["Lightning Bolt".to_string()].into();
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
@@ -3630,6 +3633,7 @@ fn choose_option_with_exact_source_stores_chosen_attribute() {
     // Set up an exact-object prompt (simulating a persist=true Choose).
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
@@ -3747,6 +3751,7 @@ fn restricted_color_choice_rejects_excluded_color() {
     let mut state = GameState::new_two_player(42);
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,

@@ -195,6 +195,7 @@ pub fn resolve(
         Vec::new()
     };
     state.waiting_for = WaitingFor::NamedChoice {
+        purpose: None,
         prior_quality_choices,
         substituted_quality: None,
         decision_subject_id: None,
@@ -788,7 +789,11 @@ pub(crate) fn table_quality_team_order_prompt(
 ) -> Option<WaitingFor> {
     let &first = team.first().filter(|_| team.len() > 1)?;
     let mut prompt = crate::game::turns::team_order_prompt(state, first, team.iter().copied());
-    if let WaitingFor::NamedChoice { player, .. } = &mut prompt {
+    if let WaitingFor::NamedChoice {
+        player, purpose, ..
+    } = &mut prompt
+    {
+        *purpose = Some(crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder);
         if !crate::game::players::is_alive(state, *player) {
             // CR 800.4g + CR 800.4h: the team's obligations survive departure.
             let entry = state.resolving_stack_entry.as_ref()?;
@@ -1805,6 +1810,7 @@ mod tests {
         match &state.waiting_for {
             WaitingFor::NamedChoice {
                 substituted_quality: _,
+                purpose: _,
                 prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
@@ -2159,6 +2165,7 @@ mod tests {
         match &state.waiting_for {
             WaitingFor::NamedChoice {
                 substituted_quality: _,
+                purpose: _,
                 prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,

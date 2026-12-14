@@ -112,6 +112,7 @@ fn morophon_creature_type_choice_marks_layers_dirty() {
     let source = crate::support::exact_named_choice_source(runner.state(), morophon);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
@@ -161,6 +162,7 @@ fn card_name_choice_marks_layers_dirty_for_chosen_name_static() {
     let choice_source = crate::support::exact_named_choice_source(runner.state(), source);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,

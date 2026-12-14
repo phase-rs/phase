@@ -4166,6 +4166,7 @@ pub(super) fn team_order_prompt(
 ) -> WaitingFor {
     WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         player: super::topology::normalize_shared_turn_recipient(state, member),
         choice_type: crate::types::ability::ChoiceType::player(),

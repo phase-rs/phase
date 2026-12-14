@@ -67,6 +67,26 @@ afterEach(() => {
 });
 
 describe("NamedChoiceModal", () => {
+  it("explains that the selected teammate answers next", () => {
+    const data: NamedChoiceData = {
+      player: 0,
+      purpose: "PerPlayerChoiceOrder",
+      choice_type: "Player",
+      options: ["0", "1"],
+    };
+    render(<NamedChoiceModal data={data} />);
+
+    expect(screen.getByText("Choose Next Player")).toBeInTheDocument();
+    expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", {
+      name: getPlayerDisplayName(1),
+    }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
+      type: "ChooseOption", data: { choice: "1" },
+    });
+  });
+
   describe("creature type suggestions", () => {
     const options = ["Bear", "Dragon", "Druid", "Elf", "Faerie", "Goblin", "Human", "Merfolk", "Rogue", "Scout", "Shapeshifter", "Warrior", "Wizard"];
     const data: NamedChoiceData = {

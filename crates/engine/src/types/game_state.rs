@@ -17992,6 +17992,7 @@ impl ManaRecipientChoiceResume {
         source.pending_mana_ability = Some(Box::new(self.pending));
         WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             player,
@@ -26496,6 +26497,12 @@ pub struct LibraryTopSet {
     pub cards: Vec<ObjectId>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NamedChoicePurpose {
+    /// CR 805.6: select the teammate who makes the next choice.
+    PerPlayerChoiceOrder,
+}
+
 // clippy::large_enum_variant: Intentional. `WaitingFor` is stored inline in
 // `GameState`; the stack budget that matters is the `GameState` ceiling in
 // `types/game_state_size.rs`, and this enum's inline size is already inside
@@ -27854,6 +27861,8 @@ pub enum WaitingFor {
     /// Player must choose from a named set of options (creature type, color, etc.).
     NamedChoice {
         player: PlayerId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        purpose: Option<NamedChoicePurpose>,
         /// CR 101.4b: public answers from earlier seats in this instruction.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         prior_quality_choices: Vec<(PlayerId, String)>,

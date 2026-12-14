@@ -4257,6 +4257,7 @@ pub(crate) fn reconcile_table_quality_choice(state: &mut GameState) {
         persist_player: Some(*seat),
         free_entry: None,
         decision_subject_id: *decision_subject_id,
+        purpose: None,
         prior_quality_choices: prior_quality_choices.clone(),
         substituted_quality: Some(original),
     };
@@ -5836,6 +5837,7 @@ mod tests {
         let context = source_context(&state, source);
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -5976,6 +5978,7 @@ mod tests {
         let mut state = setup_three_player();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,

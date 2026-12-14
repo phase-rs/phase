@@ -56824,6 +56824,7 @@ pub mod tests {
             },
             WaitingFor::NamedChoice {
                 substituted_quality: None,
+                purpose: None,
                 prior_quality_choices: vec![],
                 decision_subject_id: None,
                 player: PlayerId(0),

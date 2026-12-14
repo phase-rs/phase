@@ -10524,6 +10524,7 @@ pub(super) fn handle_resolution_choice(
         }
         (
             WaitingFor::NamedChoice {
+                purpose: _,
                 substituted_quality,
                 prior_quality_choices,
                 decision_subject_id,
@@ -10604,6 +10605,7 @@ pub(super) fn handle_resolution_choice(
                     ));
                 }
                 let waiting_for = WaitingFor::NamedChoice {
+                    purpose: None,
                     player: substitute,
                     choice_type: original.choice_type,
                     options: original.options,
@@ -17966,6 +17968,7 @@ mod tests {
         );
         let waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -18021,6 +18024,7 @@ mod tests {
         );
         let waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,

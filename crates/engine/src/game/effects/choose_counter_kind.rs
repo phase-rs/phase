@@ -162,6 +162,7 @@ pub fn resolve(
     let options: Vec<String> = kinds.iter().map(|k| k.as_str().into_owned()).collect();
     state.waiting_for = WaitingFor::NamedChoice {
         substituted_quality: None,
+        purpose: None,
         prior_quality_choices: vec![],
         decision_subject_id: None,
         player: ability.controller,

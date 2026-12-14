@@ -729,6 +729,7 @@ fn random_card_predicate_guess(
 
     let WaitingFor::NamedChoice {
         substituted_quality: _,
+        purpose: _,
         prior_quality_choices: _,
         decision_subject_id: _,
         free_entry: _,
@@ -15194,6 +15195,7 @@ mod tests {
         );
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -15297,6 +15299,7 @@ mod tests {
         );
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -15338,6 +15341,7 @@ mod tests {
         state.all_card_names = vec!["Forest".to_string(), "Island".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -15361,6 +15365,7 @@ mod tests {
         state.all_card_names = vec!["Forest".to_string()].into();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -15397,6 +15402,7 @@ mod tests {
         state.all_card_names = Vec::new().into();
         state.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
@@ -19470,6 +19476,7 @@ mod tests {
         );
         guess.waiting_for = WaitingFor::NamedChoice {
             substituted_quality: None,
+            purpose: None,
             prior_quality_choices: vec![],
             decision_subject_id: None,
             free_entry: None,
