@@ -2059,12 +2059,12 @@ function GamePageContent({
                 // Raised over the board, the widget takes taps only where it draws: the dock is narrower than
                 // the pile row above it, and the room beside it belongs to the battlefield. The board's reconnect
                 // gate (`--tap-through-events`) keeps what it draws switched off too.
-                className={`${opponentDockDrawn ? "pointer-events-none relative z-[31] *:[pointer-events:var(--tap-through-events,auto)] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
+                className={`${opponentDockDrawn ? "pointer-events-none *:[pointer-events:var(--tap-through-events,auto)] " : ""}flex flex-col items-end justify-self-end gap-2 px-1 py-1`}
                 style={playerZoneRailStyle}
               >
                 {activeOpponentId != null ? (
                   <>
-                    <div className="flex items-start gap-1.5">
+                    <div data-pile-row="" className={`flex items-start gap-1.5${opponentDockDrawn ? " relative z-20" : ""}`}>
                     <ExilePile
                       playerId={activeOpponentId}
                       size={pileSize}
@@ -2099,7 +2099,7 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative z-[31] mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >

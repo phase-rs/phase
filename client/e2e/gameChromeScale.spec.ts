@@ -4048,6 +4048,9 @@ for (const { width, height, touch } of [
           card: node.querySelector("[data-object-id]")!.getBoundingClientRect().width,
         }));
         expect(widths.dock, "the damage column is as narrow as the commander card allows").toBeLessThanOrEqual(Math.max(widths.card, 76) + 2);
+        // And each badge names its commander by the short name.
+        await expect(entries.first()).toContainText("Tana", { useInnerText: true });
+        await expect(entries.first()).not.toContainText("Tana, the Bloodsower", { useInnerText: true });
       } else {
         // Where there is room, the badges keep their usual width (8.75rem) and full names.
         expect((await entries.first().boundingBox())!.width, "the badges keep their usual width").toBeCloseTo(140, 0);
@@ -4180,6 +4183,37 @@ test("opponent command dock stays inline beside an Archenemy scheme panel", asyn
 
 // Eight seats with the log docked: the tabs stop at their minimum width, so beside the large dock the
 // strip would run under it. There the dock stays in the opponent's row; with room it is raised again.
+for (const [name, bands] of [
+  ["default bands", undefined],
+  ["40px top band", { top: { pct: 6, pxCap: 40 }, bottom: { pct: 6, pxCap: 40 } }],
+] as const) {
+  test(`opponent command dock: the pile row leaves the seat strip its taps on a short desktop, ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 520 });
+    // Every opponent has a graveyard and an exile pile, so the pile row is wider than the dock.
+    const state = boardState(8, false, "commanders") as unknown as {
+      objects: Record<number, unknown>; players: Array<{ graveyard: number[] }>; exile: number[]; next_object_id: number;
+    };
+    for (let seat = 1; seat < 8; seat++) {
+      const dead = 900 + seat, gone = 920 + seat;
+      state.objects[dead] = boardObject("forest", dead, seat, "Graveyard");
+      state.objects[gone] = boardObject("forest", gone, seat, "Exile");
+      state.players[seat]!.graveyard = [dead];
+      state.exile.push(gone);
+      state.next_object_id = Math.max(state.next_object_id, gone + 1);
+    }
+    await loadBoard(page, {
+      seats: 8, layout: "focused", bands, ...dockScenes, restoredState: state, dismissedHints: ["flow", "sandbox", "report"],
+    });
+    await expect(page.locator("[data-command-dock='opponent']")).toHaveCount(1);
+    await page.waitForTimeout(700);
+    const covered = await page.locator('[data-flex-zone="opponentHud"] button:visible').evaluateAll((buttons) => buttons.filter((button) => {
+      const box = button.getBoundingClientRect();
+      return !button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    }).map((button) => button.getAttribute("aria-label") ?? button.textContent));
+    expect(covered, "every strip control takes its own tap").toEqual([]);
+  });
+}
+
 test("opponent command dock stays inline where the seat strip cannot give up its width", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, { seats: 8, layout: "focused", ...dockScenes, logPanelLastChoice: "open" });
