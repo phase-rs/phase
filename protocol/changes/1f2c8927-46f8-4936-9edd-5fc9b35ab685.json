@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The resolved rules journal's ObjectProvenanceEdit gains EntryGroup { old, new }, the simultaneous battlefield entry a permanent records (CR 613.7m); an older full-game or P2P peer cannot decode a journal holding it"
+}

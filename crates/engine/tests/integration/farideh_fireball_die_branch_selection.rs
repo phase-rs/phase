@@ -52,7 +52,6 @@ fn cast_fireball(seed: u64) -> (CastOutcome, ObjectId) {
     let mut committed = runner.cast(spell).target_object(victim).commit();
     let state = committed.state_mut();
     state.rng_seed = seed;
-    state.rng_word_pos = 0;
     state.rng = GameRng::seed_from_u64(seed);
     (committed.resolve(), victim)
 }
@@ -166,7 +165,6 @@ fn fireball_onto(
         let mut committed = runner.cast(spell).target_object(victim).commit();
         let state = committed.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         committed.events().to_vec()
     };

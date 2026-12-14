@@ -5381,7 +5381,7 @@ fn stack_entry_controller_matches(
             .and_then(|ability| ability.chosen_players.get(*index as usize).copied())
             .is_some_and(|pid| pid == entry_controller),
         Some(ControllerRef::TriggeringPlayer) => {
-            crate::game::quantity::triggering_event_player(state)
+            crate::game::quantity::triggering_event_player_in(state, ctx.stack_trigger_context)
                 .is_some_and(|pid| pid == entry_controller)
         }
         // CR 303.4b: The player the source Aura is attached to.
@@ -8657,7 +8657,7 @@ fn filter_inner_for_object(
                             // combat-damage trigger. Mirrors the TriggeringPlayer
                             // arm below; inert outside a trigger.
                             DeclaredPlayerTarget::Undeclared => {
-                                crate::game::quantity::triggering_event_player(state)
+                                crate::game::quantity::triggering_event_player_in(state, stack_trigger_context)
                             }
                         };
                         match target_player {
@@ -8756,7 +8756,7 @@ fn filter_inner_for_object(
                     // CR 603.2 + CR 109.4: "an opponent who controls F" — match
                     // the object's controller against the triggering player.
                     ControllerRef::TriggeringPlayer => {
-                        match crate::game::quantity::triggering_event_player(state) {
+                        match crate::game::quantity::triggering_event_player_in(state, stack_trigger_context) {
                             Some(pid) if pid == obj_ctrl => {}
                             _ => return false,
                         }
@@ -9609,7 +9609,7 @@ fn zone_change_filter_inner(
                             // Tyrant's "all artifacts that player controls" on a
                             // combat-damage trigger. Inert outside a trigger.
                             DeclaredPlayerTarget::Undeclared => {
-                                crate::game::quantity::triggering_event_player(state)
+                                crate::game::quantity::triggering_event_player_in(state, ctx.stack_trigger_context)
                             }
                         };
                         match target_player {
@@ -11562,6 +11562,10 @@ fn source_controller_ref_player(
         }
         ControllerRef::SourceChosenPlayer => source_chosen_player(source),
         ControllerRef::EnchantedPlayer => source_enchanted_player(source),
+        // CR 603.2: a bound stack entry's own triggering player.
+        ControllerRef::TriggeringPlayer => {
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
+        }
         _ => controller_ref_player(
             state,
             source.id,
@@ -12639,7 +12643,8 @@ pub(crate) fn owned_axis_admits(
             .is_some_and(|pid| pid == owner),
         // CR 603.2 + CR 109.4: Ownership relative to the triggering player.
         ControllerRef::TriggeringPlayer => {
-            crate::game::quantity::triggering_event_player(state).is_some_and(|pid| pid == owner)
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
+                .is_some_and(|pid| pid == owner)
         }
         // CR 303.4b: Resolve enchanted player via source's attached_to.
         ControllerRef::EnchantedPlayer => {
@@ -12679,13 +12684,16 @@ fn matches_filter_prop(
         // player predicate. Delegates to the single-authority player-scope matcher
         // (obj.controller as the candidate; source controller/id for opponent-relative
         // inner filters like OpponentDealtDamage).
-        FilterProp::ControllerMatches { player } => crate::game::effects::matches_player_scope(
-            state,
-            obj.controller,
-            player,
-            source.controller.unwrap_or(obj.controller),
-            source.id,
-        ),
+        FilterProp::ControllerMatches { player } => {
+            crate::game::effects::matches_player_scope_in_trigger_context(
+                state,
+                obj.controller,
+                player,
+                source.controller.unwrap_or(obj.controller),
+                source.id,
+                source.stack_trigger_context,
+            )
+        }
         // CR 305.1 + CR 601.2a: "played by" entry replacements (Uphill Battle).
         FilterProp::WasPlayed => obj.played_from_zone.is_some() || obj.cast_from_zone.is_some(),
         // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
@@ -13719,13 +13727,7 @@ pub(crate) fn entry_targets_satisfy(
     let slots = stack_entry_counted_targets(state, entry);
     let check = |t: &TargetRef| match t {
         TargetRef::Object(id) => matches_stack_entry_object_target(state, *id, filter, ctx),
-        TargetRef::Player(pid) => player_matches_target_filter_in_state(
-            state,
-            filter,
-            *pid,
-            ctx.source_controller,
-            Some(ctx.source_id),
-        ),
+        TargetRef::Player(pid) => player_matches_target_filter_in_context(state, filter, *pid, ctx),
     };
     if require_all {
         // CR 115.9c + CR 115.9b: exactly one different object or player was chosen,
@@ -14597,7 +14599,7 @@ fn attachment_controller_matches(
             .is_some_and(|pid| pid == attachment_controller),
         // CR 603.2 + CR 109.4: Attachment controller relative to the triggering player.
         Some(ControllerRef::TriggeringPlayer) => {
-            crate::game::quantity::triggering_event_player(state)
+            crate::game::quantity::triggering_event_player_in(state, source.stack_trigger_context)
                 .is_some_and(|pid| pid == attachment_controller)
         }
         // CR 303.4b: Resolve enchanted player via source's attached_to.
@@ -15349,7 +15351,7 @@ fn most_prevalent_creature_types_in_zone(
         }
     }
 
-    let max_count = counts.values().copied().max().unwrap_or(0);
+    let max_count = crate::game::extremum::greatest(counts.values().copied()).unwrap_or(0);
     counts
         .into_iter()
         .filter_map(|(creature_type, count)| (count == max_count).then_some(creature_type))
@@ -15667,6 +15669,45 @@ pub fn player_matches_target_filter_in_state(
     source_controller: Option<PlayerId>,
     source_id: Option<ObjectId>,
 ) -> bool {
+    player_matches_target_filter_in_trigger_context(
+        state,
+        filter,
+        player_id,
+        source_controller,
+        source_id,
+        None,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_matches_target_filter_in_state`] with the
+/// stack entry bound in `ctx`, and "you" and the source from `ctx`.
+pub(crate) fn player_matches_target_filter_in_context(
+    state: &GameState,
+    filter: &TargetFilter,
+    player_id: PlayerId,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    player_matches_target_filter_in_trigger_context(
+        state,
+        filter,
+        player_id,
+        ctx.source_controller,
+        Some(ctx.source_id),
+        ctx.stack_trigger_context,
+    )
+}
+
+/// CR 603.2 + CR 115.7d: [`player_matches_target_filter_in_state`] for a
+/// `PlayerMatching` predicate evaluated against one bound stack entry's
+/// trigger event (`None`: the resolving trigger's).
+pub(crate) fn player_matches_target_filter_in_trigger_context(
+    state: &GameState,
+    filter: &TargetFilter,
+    player_id: PlayerId,
+    source_controller: Option<PlayerId>,
+    source_id: Option<ObjectId>,
+    stack_trigger_context: Option<crate::game::targeting::StackTriggerContext<'_>>,
+) -> bool {
     player_matches_target_filter_with(
         filter,
         player_id,
@@ -15688,9 +15729,16 @@ pub fn player_matches_target_filter_in_state(
         // "you": with no controller the payload's `relation` axis is unanswerable,
         // so fail closed — likewise with no source object.
         &|player, candidate| match (source_controller, source_id) {
-            (Some(controller), Some(source)) => crate::game::effects::matches_player_scope(
-                state, candidate, player, controller, source,
-            ),
+            (Some(controller), Some(source)) => {
+                crate::game::effects::matches_player_scope_in_trigger_context(
+                    state,
+                    candidate,
+                    player,
+                    controller,
+                    source,
+                    stack_trigger_context,
+                )
+            }
             _ => false,
         },
     )

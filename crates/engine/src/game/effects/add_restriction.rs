@@ -20,7 +20,7 @@ pub fn resolve(
             if !fill_runtime_fields(state, &mut restriction, ability) {
                 continue;
             }
-            state.restrictions.push(restriction);
+            state.append_restriction(restriction);
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::AddRestriction,

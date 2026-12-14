@@ -154,7 +154,7 @@ fn add_player_counter_core(
         }
         replacement::ReplacementResult::Prevented => Ok(PlayerCounterAdditionOutcome::Prevented),
         replacement::ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for = replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(replacement::replacement_choice_waiting_for(player, state));
             Ok(PlayerCounterAdditionOutcome::NeedsChoice)
         }
     }
