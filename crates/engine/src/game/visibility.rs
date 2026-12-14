@@ -4016,6 +4016,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     if let WaitingFor::EffectZoneChoice {
         player,
         ref cards,
+        ref prior_choices,
         count,
         min_count,
         up_to,
@@ -4119,6 +4120,7 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
                 } else {
                     cards.iter().map(|_| ObjectId(0)).collect()
                 },
+                prior_choices: prior_choices.clone(),
                 count: if redact_bounds { 0 } else { count },
                 min_count: if redact_bounds { 0 } else { min_count },
                 // Normalize the selection mode too: an empty mixed prompt and

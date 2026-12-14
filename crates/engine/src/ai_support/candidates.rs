@@ -9521,6 +9521,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let cards: Vec<ObjectId> = (1..=20).map(ObjectId).collect();
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards,
@@ -11605,6 +11606,7 @@ mod tests {
             ],
         };
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             privacy_zones: None,
             player: PlayerId(0),

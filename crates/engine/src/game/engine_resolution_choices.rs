@@ -3552,7 +3552,8 @@ fn handle_pending_damage_rider_choice(
             ));
         }
     }
-    let (next, completed_pending) = {
+    let public_answer = effects::public_zone_choices_for_selection(state, player, chosen);
+    let (next, completed_pending, prior_choices) = {
         let frame = state
             .ability_continuation_at_top_or_parent_mut()
             .expect("the validated parked damage continuation remains active");
@@ -3573,6 +3574,8 @@ fn handle_pending_damage_rider_choice(
             .find(|entry| entry.selected.is_none())
             .expect("the validated rider remains unanswered");
         entry.selected = Some(chosen.to_vec());
+        pending.prior_choices.extend(public_answer);
+        let prior_choices = pending.prior_choices.clone();
         let next = pending
             .entries
             .iter()
@@ -3584,10 +3587,10 @@ fn handle_pending_damage_rider_choice(
                 .take()
                 .expect("the final rider answer owns the parked choice walk")
         });
-        (next, completed)
+        (next, completed, prior_choices)
     };
     if let Some(next) = next {
-        effects::set_player_scope_sacrifice_waiting_for(
+        effects::set_player_scope_sacrifice_waiting_for_with_prior(
             state,
             effects::PlayerScopeSacrificePrompt {
                 player: next.player,
@@ -3597,6 +3600,7 @@ fn handle_pending_damage_rider_choice(
                 up_to: next.up_to,
             },
             next.source,
+            prior_choices,
         );
         return Ok(Some(ResolutionChoiceOutcome::WaitingFor(
             state.waiting_for.clone(),
@@ -8370,6 +8374,7 @@ pub(super) fn handle_resolution_choice(
             WaitingFor::EffectZoneChoice {
                 player,
                 cards,
+                prior_choices: _,
                 count,
                 min_count,
                 up_to,
@@ -8399,6 +8404,7 @@ pub(super) fn handle_resolution_choice(
                 // The prompt-owned scope is retired by replacing
                 // `waiting_for`; the answer path does not read it.
                 privacy_zones: _,
+                ..
             },
             GameAction::SelectCards { cards: chosen },
         ) => {
@@ -18039,6 +18045,7 @@ mod tests {
         ));
 
         let waiting = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![eligible],
@@ -18154,6 +18161,7 @@ mod tests {
                 rider.set_optional_effect_performed_recursive(!pick);
                 state.park_ability_continuation(PendingContinuation::new(Box::new(rider), &state));
                 let waiting = WaitingFor::EffectZoneChoice {
+                    prior_choices: Default::default(),
                     performed_by: None,
                     player: PlayerId(0),
                     cards: vec![eligible],

@@ -14,6 +14,9 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
+use engine::types::PlayerId;
+
+const P2: PlayerId = PlayerId(2);
 
 use crate::support::shared_card_db;
 
@@ -390,10 +393,11 @@ fn oracle_text_joined_damage_preserves_prevention_through_replacement_pause() {
     assert_eq!(runner.state().objects[&same_name].damage_marked, 0);
     assert_eq!(runner.life(P0), life_before + 3);
     assert!(runner.state().stack.is_empty());
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "automatic Dralnu collection did not settle: {:?}",
+        runner.state().waiting_for
+    );
 }
 
 /// CR 101.4 + CR 608.2f + CR 614.6: Homing Lightning's two same-name
@@ -410,10 +414,10 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     let p1_dralnu = scenario
         .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
         .id();
-    let p0_lands: Vec<_> = (0..3)
+    let p0_lands: Vec<_> = (0..8)
         .map(|_| scenario.add_basic_land(P0, engine::types::mana::ManaColor::Red))
         .collect();
-    let p1_lands: Vec<_> = (0..4)
+    let p1_lands: Vec<_> = (0..8)
         .map(|_| scenario.add_basic_land(P1, engine::types::mana::ManaColor::Blue))
         .collect();
     let spell = scenario
@@ -437,28 +441,27 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
             runner.state().waiting_for
         );
     };
-    assert_eq!(*player, P1);
+    assert_eq!(*player, P0);
     assert_eq!(*count, 4);
     assert_eq!(*min_count, 0);
     assert!(!*up_to);
-    for id in p0_lands.iter().chain(std::iter::once(&p0_dralnu)) {
-        assert_eq!(
-            runner.state().objects[id].zone,
-            Zone::Battlefield,
-            "P0's automatic choice must not move permanents before P1 answers"
-        );
-    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: p0_lands[..4].to_vec(),
+        })
+        .expect("P0 must choose four permanents before P1's Dralnu choice");
 
     let WaitingFor::EffectZoneChoice {
         player,
         count,
         min_count,
         up_to,
+        prior_choices,
         ..
     } = &runner.state().waiting_for
     else {
         panic!(
-            "Homing Lightning must pause for P1's Dralnu replacement choice, got {:?}",
+            "Homing Lightning must pause for P1's Dralnu replacement choice after P0 answers, got {:?}",
             runner.state().waiting_for
         );
     };
@@ -466,6 +469,41 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
     assert_eq!(*count, 4);
     assert_eq!(*min_count, 0);
     assert!(!*up_to);
+    assert!(
+        !prior_choices.is_empty(),
+        "P1's public prompt must carry P0's public selection ledger"
+    );
+    let canonical_history = serde_json::to_value(prior_choices).expect("public history serializes");
+    let p1_view = engine::game::visibility::filter_state_for_viewer(runner.state(), P1);
+    let observer_view = engine::game::visibility::filter_state_for_unseated_viewer(runner.state());
+    for view in [&p1_view, &observer_view] {
+        let WaitingFor::EffectZoneChoice { prior_choices, .. } = &view.waiting_for else {
+            panic!("viewer projection must retain the public sacrifice prompt");
+        };
+        assert_eq!(
+            serde_json::to_value(prior_choices).expect("projected history serializes"),
+            canonical_history,
+            "all viewers must see the same prior public selections"
+        );
+    }
+    let reconnected_waiting: WaitingFor = serde_json::from_value(
+        serde_json::to_value(&p1_view.waiting_for).expect("reconnect prompt serializes"),
+    )
+    .expect("reconnect prompt restores its public history");
+    let WaitingFor::EffectZoneChoice { prior_choices, .. } = reconnected_waiting else {
+        panic!("reconnect must preserve the sacrifice prompt");
+    };
+    assert_eq!(
+        serde_json::to_value(prior_choices).expect("restored history serializes"),
+        canonical_history
+    );
+    for id in p0_lands.iter().chain(std::iter::once(&p0_dralnu)) {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Battlefield,
+            "P0's selected permanents must remain on the battlefield until the shared sacrifice resolves"
+        );
+    }
     runner
         .act(GameAction::SelectCards {
             cards: p1_lands[..4].to_vec(),
@@ -473,16 +511,43 @@ fn oracle_text_homing_lightning_orders_dralnu_replacements_apnap() {
         .expect("P1 must choose four permanents after P0's automatic choice");
     runner.advance_until_stack_empty();
 
-    for id in p0_lands
+    let selected: Vec<_> = p0_lands[..4]
         .iter()
-        .chain(std::iter::once(&p0_dralnu))
         .chain(p1_lands[..4].iter())
-    {
+        .copied()
+        .collect();
+    for id in &selected {
         assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
     }
-    assert_eq!(runner.state().objects[&p1_dralnu].zone, Zone::Battlefield);
+    for id in p0_lands[4..]
+        .iter()
+        .chain(p1_lands[4..].iter())
+        .chain(std::iter::once(&p0_dralnu))
+        .chain(std::iter::once(&p1_dralnu))
+    {
+        assert_eq!(runner.state().objects[id].zone, Zone::Battlefield);
+    }
     assert_eq!(runner.state().objects[&p0_dralnu].damage_marked, 0);
     assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
+    for id in &selected {
+        let record = runner
+            .state()
+            .zone_changes_this_turn
+            .iter()
+            .find(|record| record.object_id == *id && record.from_zone == Some(Zone::Battlefield))
+            .expect("each selected permanent must have one battlefield departure record");
+        assert_eq!(
+            record.co_departed.len(),
+            selected.len() - 1,
+            "all eight selected permanents must share one departure group"
+        );
+        assert!(
+            record.co_departed.iter().any(|other| {
+                runner.state().objects[other].owner != runner.state().objects[id].owner
+            }),
+            "the departure group must cross player boundaries"
+        );
+    }
 }
 
 #[test]
@@ -547,6 +612,13 @@ fn oracle_text_gisela_replacements_offer_the_affected_player_a_real_order() {
                     .position(|candidate| candidate.source == second_source)
             })
             .expect("the other Gisela replacement must remain eligible");
+        let WaitingFor::ReplacementChoice { player, .. } = &runner.state().waiting_for else {
+            panic!("the second Gisela replacement must remain a live choice");
+        };
+        assert_eq!(
+            *player, P1,
+            "the affected player must choose the second Gisela replacement"
+        );
         runner
             .act(GameAction::ChooseReplacement { index: second })
             .expect("the affected player chooses the second Gisela replacement");
@@ -563,6 +635,70 @@ fn oracle_text_gisela_replacements_offer_the_affected_player_a_real_order() {
 
     assert_eq!(run(false), (0, 0));
     assert_eq!(run(true), (1, 1));
+}
+
+/// CR 101.4 + CR 608.2f + CR 614.6: in a three-player game, two automatic
+/// Dralnu substitutions are still one collected sacrifice instruction.  The
+/// P1/P2 selections are made without a prompt, depart together, and leave both
+/// Dralnus with no damage marked before the resolving spell returns priority.
+#[test]
+fn oracle_text_homing_lightning_collects_automatic_three_player_dralnu_riders() {
+    let mut scenario = GameScenario::new_n_player(3, 11);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p1_dralnu = scenario
+        .add_creature_from_oracle(P1, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p2_dralnu = scenario
+        .add_creature_from_oracle(P2, "Dralnu, Lich Lord", 3, 3, DRALNU_ORACLE)
+        .id();
+    let p1_lands: Vec<_> = (0..3)
+        .map(|_| scenario.add_basic_land(P1, engine::types::mana::ManaColor::Blue))
+        .collect();
+    let p2_lands: Vec<_> = (0..3)
+        .map(|_| scenario.add_basic_land(P2, engine::types::mana::ManaColor::Green))
+        .collect();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Homing Lightning", true, HOMING_LIGHTNING_ORACLE)
+        .id();
+    scenario.with_mana_pool(P0, red_mana(4));
+
+    let mut runner = scenario.build();
+    let outcome = runner.cast(spell).target_object(p1_dralnu).resolve();
+
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "automatic Dralnu collection did not settle: {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(runner.state().objects[&p1_dralnu].damage_marked, 0);
+    assert_eq!(runner.state().objects[&p2_dralnu].damage_marked, 0);
+    let selected: Vec<_> = p1_lands
+        .iter()
+        .chain(std::iter::once(&p1_dralnu))
+        .chain(p2_lands.iter())
+        .chain(std::iter::once(&p2_dralnu))
+        .copied()
+        .collect();
+    for id in &selected {
+        assert_eq!(runner.state().objects[id].zone, Zone::Graveyard);
+    }
+    for id in &selected {
+        let record = runner
+            .state()
+            .zone_changes_this_turn
+            .iter()
+            .find(|record| record.object_id == *id && record.from_zone == Some(Zone::Battlefield))
+            .expect("each automatic selection must have one battlefield departure record");
+        assert_eq!(record.co_departed.len(), selected.len() - 1);
+        assert!(record.co_departed.iter().any(|other| {
+            runner.state().objects[other].owner != runner.state().objects[id].owner
+        }));
+    }
+    assert!(outcome
+        .events()
+        .iter()
+        .any(|event| matches!(event, GameEvent::EffectResolved { .. })));
 }
 
 #[test]

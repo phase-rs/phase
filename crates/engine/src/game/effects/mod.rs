@@ -27304,6 +27304,37 @@ pub(crate) struct PlayerScopeSacrificePrompt {
     pub(crate) up_to: bool,
 }
 
+/// CR 608.2d: turn a public-zone answer into the viewer-safe ledger carried by
+/// the next prompt. Hidden-zone identities are intentionally omitted.
+pub(crate) fn public_zone_choices_for_selection(
+    state: &GameState,
+    player: PlayerId,
+    cards: &[ObjectId],
+) -> crate::types::resolution::PublicZoneChoices {
+    let mut choices = crate::types::resolution::PublicZoneChoices::default();
+    if cards.is_empty() {
+        choices.push(crate::types::resolution::PublicZoneChoice {
+            player,
+            chosen: None,
+        });
+    } else {
+        for card in cards {
+            let public_name = state
+                .objects
+                .get(card)
+                .and_then(|object| object.zone.is_public().then(|| object.name.clone()));
+            choices.push(crate::types::resolution::PublicZoneChoice {
+                player,
+                chosen: Some(crate::types::resolution::PublicZoneObject {
+                    id: *card,
+                    public_name,
+                }),
+            });
+        }
+    }
+    choices
+}
+
 /// CR 101.4 + CR 701.21a: derive a damage replacement's sacrifice prompt
 /// without performing the sacrifice.  The joined damage collector uses this
 /// to expose every APNAP choice before it hands the selections to the existing
@@ -27426,10 +27457,23 @@ pub(crate) fn set_player_scope_sacrifice_waiting_for(
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
+    set_player_scope_sacrifice_waiting_for_with_prior(state, prompt, source_id, Default::default());
+}
+
+/// CR 608.2d: install a public battlefield-choice prompt with the answers
+/// already made by earlier APNAP choosers.  The ledger contains only public
+/// identities; the selected authoritative vector remains in its carrier.
+pub(crate) fn set_player_scope_sacrifice_waiting_for_with_prior(
+    state: &mut GameState,
+    prompt: PlayerScopeSacrificePrompt,
+    source_id: ObjectId,
+    prior_choices: crate::types::resolution::PublicZoneChoices,
+) {
     state.set_waiting_for(WaitingFor::EffectZoneChoice {
         performed_by: None,
         player: prompt.player,
         cards: prompt.cards,
+        prior_choices,
         count: prompt.count,
         min_count: prompt.min_count,
         up_to: prompt.up_to,
@@ -52572,6 +52616,7 @@ mod tests {
             .trigger_definitions
             .push(trigger);
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(1),
             cards: vec![victim_id],
@@ -62287,6 +62332,7 @@ mod tests {
             .tracked_object_sets
             .insert(set_id, vec![first, second]);
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![first, second],
@@ -62337,6 +62383,7 @@ mod tests {
         let _outcome = crate::game::engine_resolution_choices::handle_resolution_choice(
             &mut state,
             WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards: vec![first, second],

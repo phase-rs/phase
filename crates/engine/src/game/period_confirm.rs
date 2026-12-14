@@ -9129,6 +9129,7 @@ mod tests {
         let zone = |cards: Vec<ObjectId>, count: usize, up_to: bool, is_cost_payment: bool| {
             let mut state = GameState::new_two_player(7);
             state.waiting_for = WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: PlayerId(0),
                 cards,

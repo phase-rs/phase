@@ -35,8 +35,8 @@ use crate::types::events::{DamageResultSource, GameEvent};
 use crate::types::game_state::{
     CombatPreventionTally, DamageBatchLedger, DamageRecord, DistributionScope, DrainStatus,
     EventLosses, GameState, HeldBatchRider, PendingContinuation, PendingDamagePostCounter,
-    PendingLifelinkGain, PreventedDamageEntry, ResidentDrainPolicy, RiderTiming, StackEntryKind,
-    TriggerSourceRead, WaitingFor,
+    PendingLifelinkGain, PendingPlayerScopeSacrificeCompletion, PreventedDamageEntry,
+    ResidentDrainPolicy, RiderTiming, StackEntryKind, TriggerSourceRead, WaitingFor,
 };
 use crate::types::identifiers::{DamageDeliveryOwnerId, ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::{Keyword, KeywordKind, MatchedProtectionQuality};
@@ -2928,36 +2928,106 @@ fn run_damage_batch_phases(
     // complete APNAP walk while every permanent remains on the battlefield;
     // the existing collector is called only after its last answer.
     if let Some(pending) = prepare_pending_damage_rider_choices(state, held.make_contiguous()) {
-        let first = pending
+        if let Some(first) = pending
             .entries
             .iter()
             .find(|entry| entry.selected.is_none())
-            .expect("a pending rider choice has an unanswered entry");
-        super::set_player_scope_sacrifice_waiting_for(
+        {
+            super::set_player_scope_sacrifice_waiting_for_with_prior(
+                state,
+                super::PlayerScopeSacrificePrompt {
+                    player: first.player,
+                    cards: first.cards.clone(),
+                    count: first.count,
+                    min_count: first.min_count,
+                    up_to: first.up_to,
+                },
+                first.source,
+                pending.prior_choices.clone(),
+            );
+            let outcomes = take_event_outcomes(state);
+            let prevention_tally = take_batch_prevention_tally(state);
+            return park_delivery(
+                state,
+                &[],
+                ParkedDamageBatch {
+                    outcomes,
+                    prevention_tally,
+                    schedule,
+                    pending_rider_choices: Some(pending),
+                    ..ParkedDamageBatch::default()
+                },
+                events,
+            );
+        }
+
+        // CR 101.4 + CR 614.6: even when every controller's population is small
+        // enough for an automatic selection, all Dralnu-style substitution
+        // actions are one collected sacrifice instruction.  Do not drain the
+        // held riders one at a time: that would create one departure group per
+        // rider instead of one cross-player simultaneous departure.
+        let selections = pending
+            .entries
+            .into_iter()
+            .map(|entry| (entry.player, entry.selected.unwrap_or_default()))
+            .filter(|(_, cards)| !cards.is_empty())
+            .collect();
+        let completion = PendingPlayerScopeSacrificeCompletion {
+            effect_kind: Some(EffectKind::Sacrifice),
+            propagate_parent_context: false,
+            publish_tracked_set: false,
+            ..Default::default()
+        };
+        match super::perform_collected_player_scope_sacrifices_with_completion(
             state,
-            super::PlayerScopeSacrificePrompt {
-                player: first.player,
-                cards: first.cards.clone(),
-                count: first.count,
-                min_count: first.min_count,
-                up_to: first.up_to,
-            },
-            first.source,
-        );
-        let outcomes = take_event_outcomes(state);
-        let prevention_tally = take_batch_prevention_tally(state);
-        return park_delivery(
-            state,
-            &[],
-            ParkedDamageBatch {
-                outcomes,
-                prevention_tally,
-                schedule,
-                pending_rider_choices: Some(pending),
-                ..ParkedDamageBatch::default()
-            },
+            ability.source_id,
+            ability.controller,
+            selections,
+            completion,
             events,
-        );
+        )
+        .map_err(|error| EffectError::InvalidParam(error.to_string()))?
+        {
+            super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
+                unreachable!("an all-automatic damage rider cannot open a player choice")
+            }
+            super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
+                let outcomes = take_event_outcomes(state);
+                let prevention_tally = take_batch_prevention_tally(state);
+                return park_delivery(
+                    state,
+                    &[],
+                    ParkedDamageBatch {
+                        outcomes,
+                        prevention_tally,
+                        schedule,
+                        ..ParkedDamageBatch::default()
+                    },
+                    events,
+                );
+            }
+            super::PendingPlayerScopeSacrificeOutcome::Completed {
+                events_before_sacrifice,
+                events_after_sacrifice,
+                sacrificed_count,
+            } => {
+                crate::game::triggers::collect_sacrifice_answer_observers(
+                    state,
+                    events,
+                    ability.source_id,
+                    events_before_sacrifice..events_after_sacrifice,
+                );
+                super::stamp_active_player_action_completion(
+                    state,
+                    ability.source_id,
+                    crate::types::ability::EffectResolutionResult {
+                        cause: crate::types::ability::ThisWayCause::Sacrificed,
+                        count: sacrificed_count,
+                    },
+                );
+                held.clear();
+            }
+        }
     }
     let mut settled = false;
     // CR 615.13: what the batch prevented, once its event is complete.
@@ -3689,8 +3759,10 @@ fn prepare_pending_damage_rider_choices(
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    (entries.iter().any(|entry| entry.selected.is_none()))
-        .then_some(Box::new(PendingDamageRiderChoices { entries }))
+    (!entries.is_empty()).then_some(Box::new(PendingDamageRiderChoices {
+        entries,
+        prior_choices: Default::default(),
+    }))
 }
 
 /// CR 120.4a–b: partition original damage before proposing either leg for

@@ -15,7 +15,7 @@ use crate::types::ability::{
     PlayerFilter, PostReplacementContinuation, PreventionAmount, PreventionFormula, QuantityExpr,
     QuantityModification, QuantityRef, RedirectionLifetime, ReplacementChoiceAuthority,
     ReplacementCondition, ReplacementDefinition, ReplacementMode, ResolvedAbility, RoundingMode,
-    ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
+    SacrificeSelection, ShieldKind, SplitDamagePortion, TapStateChange, TargetFilter, TargetRef,
 };
 use crate::types::actions::ReplacementAutoChoice;
 use crate::types::card_type::CoreType;
@@ -4566,6 +4566,28 @@ fn damage_execute_substitutes_event_type(state: &GameState, rid: ReplacementId) 
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
     repl.is_some_and(is_damage_substitution)
+}
+
+/// CR 614.6 + CR 701.21a: joined damage needs the collector only for a
+/// replacement action whose event-context quantity becomes one player-scope
+/// sacrifice instruction.  Other non-damage execute bodies (including
+/// prevention riders that remove counters or redirect damage) remain on their
+/// per-clause path so their existing event cardinality is preserved.
+fn damage_event_has_joined_sacrifice_action(state: &GameState, rid: ReplacementId) -> bool {
+    stored_replacement_definition(state, rid).is_some_and(|repl| {
+        is_damage_substitution(repl)
+            && repl.execute.as_deref().is_some_and(|execute| {
+                matches!(
+                    &*execute.effect,
+                    Effect::Sacrifice {
+                        count: SacrificeSelection::Count(QuantityExpr::Ref {
+                            qty: QuantityRef::EventContextAmount,
+                        }),
+                        ..
+                    }
+                )
+            })
+    })
 }
 
 /// CR 614.1a + CR 614.6: the definition-level predicate behind
@@ -11860,12 +11882,10 @@ pub fn find_applicable_replacements(
     find_applicable_replacements_on_entry_board(state, event, registry, None)
 }
 
-/// CR 614.6 + CR 608.2f: a replacement definition with an execute body may
-/// leave an action choice or other post-replacement continuation standing.
-/// The simultaneous damage scheduler must admit the whole instruction before
-/// such a recipient-side action can pause one portion ahead of its siblings.
-/// Virtual candidates are conservative: without a definition, the pipeline
-/// remains the authority and the instruction is still safe to batch.
+/// CR 614.6 + CR 608.2f: a replacement definition with a material damage
+/// modification or a joined sacrifice action can require the simultaneous
+/// damage scheduler to admit the whole instruction before one portion pauses.
+/// Ordinary prevention riders stay on their established per-clause path.
 pub(crate) fn damage_event_may_have_replacement_action(
     state: &GameState,
     event: &ProposedEvent,
@@ -11875,12 +11895,19 @@ pub(crate) fn damage_event_may_have_replacement_action(
     // work. This matters for joined damage whose individual portions have no
     // post-replacement action but whose competing damage modifiers still need
     // the affected player to choose an order.
-    (candidates.len() >= 2 && replacement_ordering_is_material(state, &candidates, event))
-        || candidates.into_iter().any(|rid| {
-            stored_replacement_definition(state, rid).is_none_or(|definition| {
-                definition.execute.is_some() || definition.runtime_execute.is_some()
+    (candidates.len() >= 2
+        && candidates
+            .iter()
+            .filter(|rid| {
+                stored_replacement_definition(state, **rid)
+                    .is_some_and(|definition| definition.damage_modification.is_some())
             })
-        })
+            .count()
+            >= 2
+        && replacement_ordering_is_material(state, &candidates, event))
+        || candidates
+            .into_iter()
+            .any(|rid| damage_event_has_joined_sacrifice_action(state, rid))
 }
 
 fn find_applicable_replacements_on_entry_board(

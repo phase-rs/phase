@@ -2604,6 +2604,7 @@ pub(super) fn resolve_with_arrivals(
             .any(|zone| !zone.is_public())
             .then_some(scan_zones.clone());
         state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             player: filter_controller,
             cards: eligible,
             count: choice_count,
@@ -3764,6 +3765,7 @@ fn mass_library_order_effect_zone_choice(
         .map(|member| member.identity.object_id)
         .collect();
     WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         // CR 401.4 + CR 101.1: the arranger the instruction names, else the owner.
         player: batch.chooser(),
@@ -18227,6 +18229,7 @@ mod tests {
         // canonical card that emits this exact prompt with both shocks
         // present, so the test drives the resume path directly.
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![shock_a, shock_b, graveyard_land],

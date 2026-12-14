@@ -5414,6 +5414,7 @@ impl AdvanceOperands for WaitingFor {
                 duration: _,
                 performed_by: _,
                 privacy_zones: _,
+                ..
             } => {
                 cards.operands(f);
                 source_id.operands(f);

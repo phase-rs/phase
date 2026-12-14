@@ -28044,6 +28044,11 @@ pub enum WaitingFor {
     EffectZoneChoice {
         player: PlayerId,
         cards: Vec<ObjectId>,
+        /// CR 608.2d: public selections already made for the same resolving
+        /// instruction.  The authoritative private answer stays in the
+        /// continuation carrier; this is only the public ledger.
+        #[serde(default, skip_serializing_if = "PublicZoneChoices::is_empty")]
+        prior_choices: PublicZoneChoices,
         count: usize,
         /// CR 107.1c: Minimum number of cards that must be selected when a
         /// choice allows a range. Defaults to 0 for ordinary "up to" choices.
@@ -55609,6 +55614,7 @@ mod drain_stack_reentrancy_tests {
             Zone::Battlefield,
         );
         state.waiting_for = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             privacy_zones: None,
             player: PlayerId(0),
@@ -76494,6 +76500,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             ),
         }));
         variants.push(Box::new(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![ObjectId(1)],
@@ -77804,6 +77811,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             arranger: None,
         };
         let wf = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![ObjectId(1), ObjectId(2)],
@@ -79379,6 +79387,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn effect_zone_choice_modern_shape_roundtrips_with_player_id() {
         let wf = WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: PlayerId(0),
             cards: vec![],
@@ -79481,6 +79490,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
     #[test]
     fn effect_zone_choice_performer_roundtrips_and_defaults_when_missing() {
         let wf = |performed_by| WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by,
             privacy_zones: None,
             player: PlayerId(0),

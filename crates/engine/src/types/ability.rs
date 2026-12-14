@@ -2211,6 +2211,14 @@ pub struct PendingDamageRiderChoice {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PendingDamageRiderChoices {
     pub entries: Vec<PendingDamageRiderChoice>,
+    /// CR 608.2d: public answers already made for this APNAP walk.  The
+    /// authoritative selected ids remain in `entries`; this ledger is the
+    /// viewer/reconnect projection for public-zone choices only.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::types::resolution::PublicZoneChoices::is_empty"
+    )]
+    pub prior_choices: crate::types::resolution::PublicZoneChoices,
 }
 
 /// CR 104.3e + CR 104.3f + CR 104.4a: the effect-stated wins and losses of one simultaneous
