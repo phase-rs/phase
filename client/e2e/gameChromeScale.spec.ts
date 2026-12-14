@@ -3824,6 +3824,7 @@ const dockScenes = { scene: "commanders", display: "art_crop", commandZoneDispla
 for (const { width, height, cardSize, casts } of [
   { width: 1024, height: 520, cardSize: "small", casts: 0 }, { width: 1024, height: 520, cardSize: "small", casts: 1 },
   { width: 1024, height: 1366, cardSize: "small", casts: 1 }, { width: 1024, height: 520, cardSize: "medium", casts: 0 },
+  { width: 1024, height: 1366, cardSize: "medium", casts: 1 },
 ] as const) test(`opponent command dock keeps a ten-pip commander cost on its card, clear of the ribbon and name, ${width}x${height} ${cardSize} cards, ${casts} casts`, async ({ page }) => {
   await page.setViewportSize({ width, height });
   const state = boardState(6, false, "commanders");

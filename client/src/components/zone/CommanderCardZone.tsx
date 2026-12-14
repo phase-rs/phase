@@ -395,8 +395,8 @@ function CommanderCard({
           <CardArtFallback
             name={displayName}
             variant="artCrop"
-            // A wrapped cost takes the card's upper part, so the name sits at the bottom.
-            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end ${tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:truncate [&_[role=img]]:leading-[10px]" : ""}` : ""}`}
+            // A wrapped cost takes the card's upper part, so the name sits at the bottom, on one line.
+            className={`h-full w-full ${wrapCost ? `[&>div]:justify-end [&_[role=img]]:truncate ${tax > 0 ? (tightCost ? "[&>div]:pb-1.5" : "[&>div]:pb-2") : ""} ${tightCost ? "[&_[role=img]]:leading-[10px]" : ""}` : ""}`}
           />
         )}
 
