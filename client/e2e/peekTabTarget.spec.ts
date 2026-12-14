@@ -463,6 +463,33 @@ test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
   });
 });
 
+// The Un-actions button sits low on the left edge, where the restore tab reaches it on a very short screen.
+const unActions: Scene = {
+  ...named4,
+  save: JSON.stringify({ ...JSON.parse(named4.save), un_actions: { enabled_players: [0], menu: [{ type: "Physical", data: "TouchFace" }] } }),
+};
+test.describe("coarse 640x224 Un-actions button beside a moved-aside dialog", () => {
+  test.use({ viewport: { width: 640, height: 224 }, hasTouch: true });
+
+  test("the whole button opens its menu, and the restore tab works after", async ({ page }) => {
+    await load(page, unActions);
+    await page.getByLabel(PEEK).tap();
+    const restore = page.getByLabel(RESTORE);
+    await expect(restore).toBeVisible();
+    await page.waitForTimeout(700);
+    const launcher = page.getByRole("button", { name: "Open Un-actions menu", exact: true });
+    const box = (await launcher.boundingBox())!;
+    const tab = await probe(page, RESTORE);
+    expect(box.x, "the button stands clear of the tab").toBeGreaterThanOrEqual(tab.reach.right);
+    await page.touchscreen.tap(box.x + 14, box.y + 6);
+    await expect(page.getByRole("menuitem", { name: /touch your face/i }), "the button's left end opens the menu").toBeVisible();
+    await page.getByRole("button", { name: "Close Un-actions menu", exact: true }).tap();
+    await expect(restore).toBeVisible();
+    await restore.tap();
+    await expect(restore).toHaveCount(0);
+  });
+});
+
 // Below `lg` the game log takes the bottom half of the screen, and its controls span it.
 for (const height of [375, 498]) {
   test.describe(`coarse 812x${height} game log under a moved-aside dialog`, () => {
