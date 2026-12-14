@@ -1662,8 +1662,8 @@ mod tests {
     /// CR 701.44a + CR 701.44b: every `revealed` qualifier round-trips through
     /// serde in the struct-variant form; the legacy unit tag written before the
     /// qualifier existed, and a map with the field omitted, both decode as the
-    /// unqualified explore. The integration-card fixtures hold the legacy form,
-    /// so removing the `Deserialize` shim fails their consumers.
+    /// unqualified explore. No committed fixture holds the legacy form any
+    /// longer, so this test is the shim's guard for older card data and saves.
     #[test]
     fn explored_qualifiers_round_trip_and_legacy_unit_decodes_as_unqualified() {
         for (revealed, json) in [
