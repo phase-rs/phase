@@ -46,9 +46,19 @@ afterEach(cleanup);
 describe("hand drawer wings", () => {
   it("offers the drawer when only castable wings are held", () => {
     render(<HandBadge />);
-    expect(screen.queryByRole("button")).not.toBeNull();
+    // The hand count stays true; the wings are counted beside it.
+    expect(screen.getByRole("button").textContent).toBe("Hand 0+2");
     fireEvent.click(screen.getByRole("button"));
     expect(useUiStore.getState().mobileHandOpen).toBe(true);
+  });
+
+  it("names the wing zones in its title, and each card that has no art", () => {
+    useUiStore.getState().setMobileHandOpen(true);
+    render(<MobileHandDrawer />);
+
+    expect(screen.queryByText("Hand (0) · Exile (1) · Graveyard (1)")).not.toBeNull();
+    expect(screen.queryByText("Plot Card")).not.toBeNull();
+    expect(screen.queryByText("Flashback Card")).not.toBeNull();
   });
 
   it.each([

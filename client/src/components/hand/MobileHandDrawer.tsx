@@ -258,7 +258,11 @@ export function MobileHandDrawer({ interactionDisabled = false }: MobileHandDraw
                 <div className="flex shrink-0 flex-col gap-2 px-4 pt-3 pb-2">
                   <div className="flex items-center justify-between">
                     <span id={titleId} className="text-sm font-semibold text-white/80">
-                      {t("hand.handTitle", { count: handCardIds.length })}
+                      {[
+                        t("hand.handTitle", { count: handCardIds.length }),
+                        // The wings sit below the hand, so the title says they are there.
+                        ...wings.filter((wing) => wing.cards.length > 0).map((wing) => `${wing.label} (${wing.cards.length})`),
+                      ].join(" · ")}
                     </span>
                     <button
                       ref={closeRef}
@@ -471,8 +475,6 @@ const DrawerCard = memo(function DrawerCard({
       ref={cardRef}
       className={`relative aspect-[5/7] w-full overflow-hidden rounded-lg bg-gray-800 ${glowClass} ${!isPlayable && refusalRose ? UNPLAYABLE_ROSE_EDGE : ""}`}
       data-object-id={objectId}
-      // Art supplies the name through its alt; without it the button names itself.
-      aria-label={src ? undefined : cardName}
       onClick={handleClick}
       {...handlers}
     >
@@ -488,7 +490,9 @@ const DrawerCard = memo(function DrawerCard({
           onError={() => advanceFailedSource?.(src)}
         />
       ) : (
-        <div className="h-full w-full bg-gray-700" />
+        <div className="flex h-full w-full items-center justify-center bg-gray-700 p-2 text-center text-xs text-white/80">
+          {cardName}
+        </div>
       )}
       {/* @container overlay sized to the card so the pips scale in cqi with the
           drawer card's width instead of a fixed px size. */}

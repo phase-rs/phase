@@ -130,13 +130,17 @@ function pan(x: number, y: number, offsetY = 0): PanInfo {
 /** A pointer event stub: the hook reads only the id, never a coordinate. */
 const pointer = (type: string) => ({ type, pointerId: 1 }) as unknown as PointerEvent;
 
-/** Lift, move to the release offset and let go: one whole production gesture. */
-function drag(id: number, at: PanInfo) {
+/** Lift, move to the release offset and let go: one whole production gesture.
+ * `whileLifted` runs between the move and the release. */
+function drag(id: number, at: PanInfo, whileLifted?: () => void) {
   const handlers = dragHandlers.get(id);
   if (!handlers?.dragStart || !handlers.drag || !handlers.dragEnd) throw new Error(`no drag handlers for ${id}`);
   act(() => {
     handlers.dragStart!(pointer("pointerdown"), pan(at.point.x, at.point.y));
     handlers.drag!(pointer("pointermove"), at);
+  });
+  if (whileLifted) act(whileLifted);
+  act(() => {
     handlers.dragEnd!(pointer("pointerup"), at);
   });
 }
@@ -253,6 +257,17 @@ describe("slim hand drag band", () => {
     act(() => inspect(HAND[2]));
     shortDrag();
 
+    expect(useUiStore.getState().inspectedObjectId).toBe(HAND[2]);
+    expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[2]);
+
+    // Even when the finger lifts while the other card is still in the air.
+    drag(id, pan(500, BAND_ABOVE_RESTING_PEEK, -10), () => {
+      vi.advanceTimersByTime(200);
+      useUiStore.getState().endTouchHold(HAND[1]);
+    });
+    act(() => vi.advanceTimersByTime(200));
+
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
     expect(useUiStore.getState().inspectedObjectId).toBe(HAND[2]);
     expect(useUiStore.getState().deliberateInspection?.id).toBe(HAND[2]);
     vi.useRealTimers();

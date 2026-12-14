@@ -22,11 +22,15 @@ export function HandBadge({
   const exileCards = useCastableZoneObjects("exile", playerId);
   const graveyardCards = useCastableZoneObjects("graveyard", playerId);
 
-  if (handSize === 0 && exileCards.length === 0 && graveyardCards.length === 0) return null;
+  const wingCount = exileCards.length + graveyardCards.length;
+
+  if (handSize === 0 && wingCount === 0) return null;
+  const label = t("hand.viewFullHand", { count: handSize });
 
   return (
     <button
-      aria-label={t("hand.viewFullHand", { count: handSize })}
+      // "+N" is the castable graveyard and exile cards the drawer also lists.
+      aria-label={wingCount > 0 ? `${label} +${wingCount}` : label}
       className={`flex items-center justify-center gap-1.5 rounded-full border border-cyan-400/20 bg-slate-950/64 py-1 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-300 ring-1 ring-cyan-400/15 backdrop-blur-xl transition-all duration-200 hover:border-cyan-300/40 hover:text-white hover:ring-cyan-300/30 lg:px-3.5 lg:py-1.5 lg:text-[11px] touch-tablet:min-h-11 ${compact ? "px-2" : "px-3"} ${className ?? ""}`}
       onClick={() => setMobileHandOpen(true)}
     >
@@ -44,6 +48,7 @@ export function HandBadge({
         <path d="M9 7l11 3-3 11-7-2" />
       </svg>
       {compact ? handSize : t("hand.handLabel", { count: handSize })}
+      {wingCount > 0 && <span className="text-cyan-300">+{wingCount}</span>}
     </button>
   );
 }

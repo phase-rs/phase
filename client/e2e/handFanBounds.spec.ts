@@ -87,15 +87,14 @@ for (const [width, height, cards] of [[1280, 800, 24], [1280, 800, 40], [1024, 7
           logWidth: getComputedStyle(row).getPropertyValue("--game-log-width").trim(),
           slotLeft: box.left + parseFloat(style.paddingLeft),
           slotRight: box.right - parseFloat(style.paddingRight),
-          // A tilted card's corners reach a little past its layout box.
-          tilt: faces[0].offsetWidth * 0.25,
           left: Math.min(...rects.map((rect) => rect.left)),
           right: Math.max(...rects.map((rect) => rect.right)),
         };
       });
       expect(read.logWidth).toBe("20rem");
-      expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - read.tilt);
-      expect(read.right).toBeLessThanOrEqual(read.slotRight + read.tilt);
+      // The painted boxes already include each card's tilt; 1px is rounding.
+      expect(read.left).toBeGreaterThanOrEqual(read.slotLeft - 1);
+      expect(read.right).toBeLessThanOrEqual(read.slotRight + 1);
     }).toPass({ timeout: 10_000 });
 
     // The pile cluster and the action rail on either side still take the pointer.

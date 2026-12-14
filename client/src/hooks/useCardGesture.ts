@@ -130,6 +130,8 @@ interface CardGesture {
   staticRefusal: boolean;
   /** The preview request count at the release: a later request is deliberate. */
   releaseMark: number;
+  /** A finger was holding some other card's view when this one lifted. */
+  heldElsewhere: boolean;
 }
 
 interface CardPress {
@@ -427,6 +429,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         returnAnimation: null,
         staticRefusal: false,
         releaseMark: 0,
+        heldElsewhere: false,
       };
       gestureRef.current = gesture;
       liveRef.current = true;
@@ -452,6 +455,8 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
       apply({ type: "lift" });
       optionsRef.current.onLift?.();
+      // Read after onLift has ended the dragged card's own hold.
+      gesture.heldElsewhere = useUiStore.getState().touchHoldObjectId != null;
     },
     [acquireHold, apply, endHold],
   );
@@ -499,8 +504,9 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       const moved = movedRef.current || movedPastPanStart(info.offset);
       optionsRef.current.onRelease?.();
       // The pointer crossed cards while dragging; a drag leaves nothing to
-      // inspect. (A click keeps whatever it is inspecting.)
-      if (moved) useUiStore.getState().inspectObject(null);
+      // inspect. (A click keeps whatever it is inspecting.) With a finger on
+      // another card at the lift, what shows is that player's, whenever they lift it.
+      if (moved && !gesture.heldElsewhere) useUiStore.getState().inspectObject(null);
       gesture.releaseMark = useUiStore.getState().previewRequestMark();
 
       if (!moved) {
