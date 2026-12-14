@@ -1265,6 +1265,65 @@ mod tests {
         // fixture, instead.
     }
 
+    /// CR 805.10b: on a shared attack declaration parked on the human
+    /// representative, the AI teammate is driven — it submits the combined
+    /// declaration through its own contract. Pre-fix every declaration was
+    /// holder-stamped, so the teammate's contract domain was empty and the
+    /// driver stopped with `ChooseActionNone`, faulting the game and
+    /// rejecting even later human actions.
+    #[test]
+    fn ai_ally_declares_attackers_on_shared_team_turn() {
+        use engine::game::combat::AttackTarget;
+
+        let rep = PlayerId(0);
+        let ally = PlayerId(1);
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::DeclareAttackers;
+        state.active_player = rep;
+        let bear = create_object(
+            &mut state,
+            CardId(1),
+            rep,
+            "Ally Bear".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&bear)
+            .expect("created bear must exist")
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        let obj = state
+            .objects
+            .get_mut(&bear)
+            .expect("created bear must exist");
+        obj.power = Some(2);
+        obj.toughness = Some(2);
+        obj.summoning_sick = false;
+        state.waiting_for = WaitingFor::DeclareAttackers {
+            player: rep,
+            valid_attacker_ids: vec![bear],
+            valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
+            valid_attack_targets_by_attacker: None,
+            attacker_constraints: Default::default(),
+        };
+
+        let ai_players = HashSet::from([ally]);
+        let ai_configs = HashMap::from([(ally, AiConfig::default())]);
+        let session = AiSession::arc_from_game(&state);
+        let mut rng = rand::rngs::SmallRng::seed_from_u64(42);
+        match run_ai_action(&mut state, &ai_players, &ai_configs, &mut rng, &session) {
+            std::ops::ControlFlow::Continue(result) => assert!(
+                matches!(result.action, GameAction::DeclareAttackers { .. }),
+                "the AI teammate must submit the combined declaration"
+            ),
+            std::ops::ControlFlow::Break(stop) => {
+                panic!("the AI teammate must declare, got driver stop {stop:?}")
+            }
+        }
+    }
+
     /// CR 805.5b Stage-2 honesty on a live stack: the AI ally's pass records
     /// on a dedicated 2HG fixture. Stage 1's horde fixture cannot carry this
     /// proof — its unbounded drain ends the game — so this test parks a live

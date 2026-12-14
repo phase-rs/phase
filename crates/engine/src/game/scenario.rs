@@ -949,6 +949,42 @@ impl GameScenario {
         builder
     }
 
+    /// CR 310.1 + CR 310.12: Add a Siege card to hand with abilities
+    /// parsed from Oracle text. Siege-subtyped before synthesis so the
+    /// face carries the Siege intrinsics (as-enters protector choice,
+    /// CR 310.12a), and battle-typed from the start, so a cast Siege
+    /// enters as a Siege with its ETB ability — never a converted
+    /// creature. Set
+    /// printed defense plus counters on the battlefield object after
+    /// the cast (CR 310.4b sets them from the printed card, which an
+    /// Oracle-text card does not carry).
+    pub fn add_siege_to_hand_from_oracle(
+        &mut self,
+        player: PlayerId,
+        name: &str,
+        oracle_text: &str,
+    ) -> CardBuilder<'_> {
+        let card_id = CardId(self.state.next_object_id);
+        let id = create_object(
+            &mut self.state,
+            card_id,
+            player,
+            name.to_string(),
+            Zone::Hand,
+        );
+        let obj = self.state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Battle);
+        obj.card_types.subtypes = vec!["Siege".to_string()];
+        obj.base_card_types = obj.card_types.clone();
+
+        let mut builder = CardBuilder {
+            state: &mut self.state,
+            id,
+        };
+        builder.from_oracle_text(oracle_text);
+        builder
+    }
+
     /// Add an enchantment card to hand with abilities parsed from Oracle text.
     ///
     /// Mirrors `add_artifact_to_hand_from_oracle` for enchantments (CR 303.1).
@@ -1458,6 +1494,17 @@ impl<'a> CardBuilder<'a> {
         obj.base_loyalty = Some(loyalty);
         if obj.zone == Zone::Battlefield {
             obj.counters.insert(CounterType::Loyalty, loyalty);
+        }
+        self.sync_base_card_types();
+        self
+    }
+
+    /// Add the Basic supertype (CR 205.4c). Set any land subtypes separately
+    /// with `.with_subtypes(..)`.
+    pub fn as_basic(&mut self) -> &mut Self {
+        let obj = self.obj();
+        if !obj.card_types.supertypes.contains(&Supertype::Basic) {
+            obj.card_types.supertypes.push(Supertype::Basic);
         }
         self.sync_base_card_types();
         self
