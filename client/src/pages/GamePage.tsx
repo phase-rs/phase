@@ -2044,8 +2044,9 @@ function GamePageContent({
             dock under the piles, the dock reaches down into the battlefield's rows, so it
             rises to z-[31] above the battlefield (z-30) and the row gives up its own z-20 so
             that rise is not trapped under it; the pile row takes that z-20 itself, and the hand
-            is isolated, which keeps its per-card z-indexes inside its own box. While a card is
-            carried the dock drops the rise, so the card passes over it. With no dock the row is
+            is isolated, which keeps its per-card z-indexes inside its own box. While the viewer's
+            own commander is carried the dock drops the rise, so the card passes over it; other
+            carried cards paint above the dock already, and it keeps taking the pointer. With no dock the row is
             exactly as it was. Equal flexible side tracks keep
             the focused hand centered on the viewport while the piles remain
             right-aligned; split layouts render their hands inside seat panes. */}
@@ -2107,7 +2108,7 @@ function GamePageContent({
                       <div
                         ref={setOpponentDockHost}
                         data-opponent-cards=""
-                        className={`relative${cardCarried ? "" : " z-[31]"} mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
+                        className={`relative z-[31] [body:has([data-command-dock=player]_[data-command-card-carried])_&]:z-auto mt-[calc(0.5rem*var(--screen-scale))] flex flex-col items-end${opponentDockRoom == null ? "" : " thin-scrollbar -mr-1 touch-pan-y overflow-y-auto overscroll-contain pl-2 pr-1 pt-[calc(1rem*var(--screen-scale))]"}${opponentDockRoom?.more ? " [mask-image:linear-gradient(to_bottom,black_calc(100%_-_1.5rem*var(--screen-scale)),transparent)]" : ""}`}
                         style={opponentDockRoom == null ? undefined : { maxHeight: opponentDockRoom.height }}
                         {...(opponentDockRoom == null ? {} : { role: "region", tabIndex: 0, "aria-label": t("zone.commandZone") })}
                       >

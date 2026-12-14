@@ -1211,6 +1211,8 @@ test("opponent command dock looks again when card-art grouping changes its emble
   await toggleOwnerArt();
   await expect(chips).toHaveCount(1);
   await expect(raised, "grouped again, the dock is raised again").toHaveCount(1);
+});
+
 test("a blocked commander paints over the chevrons while carried", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = boardState(2, false, "commanders");
@@ -3822,7 +3824,10 @@ test("a carried commander paints over the opponent command dock under the piles"
   const commander = boardObject("progenitus", 900, 0, "Command", { is_commander: true });
   state.objects[commander.id] = commander;
   state.command_zone.push(commander.id);
-  state.next_object_id = 901;
+  const held = boardObject("forest", 902, 0, "Hand");
+  state.objects[held.id] = held;
+  state.players[0]!.hand.push(held.id);
+  state.next_object_id = 903;
   await loadBoard(page, {
     seats: 2, layout: "focused", ...dockScenes, motion: "normal",
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
@@ -3834,6 +3839,20 @@ test("a carried commander paints over the opponent command dock under the piles"
   const from = (await card.boundingBox())!;
   const to = (await under.boundingBox())!;
   const target = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  // Carrying some other card leaves the dock taking the pointer.
+  const hand = page.locator('[data-hand-card][data-object-id="902"]');
+  await hand.hover();
+  const card902 = (await hand.boundingBox())!;
+  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3);
+  await page.mouse.down();
+  await page.mouse.move(card902.x + card902.width / 2, card902.y - 120, { steps: 10 });
+  await expect(page.locator("[data-card-carried]"), "the hand card is carried").toHaveCount(1);
+  expect(await under.evaluate((node, at) => node.contains(document.elementFromPoint(at.x, at.y)), target),
+    "the dock takes the pointer during an unrelated carry").toBe(true);
+  await page.mouse.move(card902.x + card902.width / 2, card902.y + card902.height / 3, { steps: 10 });
+  await page.mouse.up();
+  await expect(page.locator("[data-card-carried]")).toHaveCount(0);
+  await card.hover();
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
   await page.mouse.move(target.x, target.y, { steps: 20 });
@@ -4254,7 +4273,7 @@ test("opponent command dock stays inline beside an Archenemy scheme panel", asyn
   }), "the opponent's commander takes a pointer").toBe(true);
 });
 
-// Eight seats with the log docked: the tabs stop at their minimum width, so beside the large dock the
+// Eight seats with the log docked: the tabs stop at their minimum width, so beside the raised dock the
 // strip would run under it. There the dock stays in the opponent's row; with room it is raised again.
 for (const [name, bands] of [
   ["default bands", undefined],
