@@ -2718,9 +2718,9 @@ function presentNativeMatchEnd(
  * the Full route's terminal recovery: a retained delivery is re-read and
  * acknowledged, otherwise the terminal bootstrap is asked with that match's
  * key and credential. The credential is released only once the delivery is
- * acknowledged. A bootstrap that answers none says no terminal has committed
- * for that match yet, so the credential is kept for the next reattach, as on
- * a failed request; a later match's install replaces it, and the end of the
+ * acknowledged. An empty bootstrap returns no delivery for the supplied key
+ * and token, so the credential is kept for a later reattach to try again, as
+ * on a failed request; a later match's install replaces it, and the end of the
  * seat's record removes it. It runs in the installed owner's lifecycle and
  * publishes nothing once that ends.
  */
