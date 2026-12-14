@@ -1,4 +1,4 @@
-import { createStore, del, get, keys, promisifyRequest, set, setMany, update } from "idb-keyval";
+import { del, get, keys, promisifyRequest, set, setMany, update } from "idb-keyval";
 
 import type {
   EngineAdapter,
@@ -8,7 +8,7 @@ import type {
   PersistedGameState,
   PlayerId,
 } from "../adapter/types";
-import { isCustomGameFormat } from "../adapter/types";
+import { decodeTrustedCheckpoint, isCustomGameFormat } from "../adapter/types";
 import { formatMetadata } from "../data/formatRegistry";
 import type { SeatState } from "../multiplayer/seatTypes";
 import {
@@ -23,6 +23,8 @@ import type { P2PSessionKey } from "./p2pSession";
 import type { DraftRoomHostAdmission } from "../network/draftProtocol";
 import { isValidP2PTerminalResult, loadP2PTerminalResult, type P2PTerminalResult } from "./p2pTerminalResult";
 import { ACTIVE_GAME_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX } from "../constants/storage";
+import { getGameStore, isTerminalPersistedState } from "./gamePersistenceStore";
+import type { SaveReply, SaveRequest } from "./gamePersistenceWorker";
 
 /** Snapshot of an AI seat's configuration at game-start time. `deckId` is read
  *  once, at a fresh game start, to pick the seat's deck (`null` = Random;
@@ -252,19 +254,6 @@ export interface FullTerminalCleanupObligation {
   deliveries: FullTerminalCleanupDelivery[];
 }
 
-/**
- * Dedicated IndexedDB store for game state persistence.
- * Game state can easily exceed localStorage's ~5MB quota (120+ serialized
- * GameObjects with full ability definitions), so we use IndexedDB which
- * has no practical size limit.
- *
- * ActiveGameMeta remains in localStorage — it's small and benefits from
- * synchronous access for instant menu rendering.
- *
- * The IDB store is lazily created on first use to avoid errors in
- * environments where IndexedDB is unavailable (tests, SSR).
- */
-let _gameStore: ReturnType<typeof createStore> | undefined;
 const gameWriteQueues = new Map<string, Promise<void>>();
 
 /** Serialize lifecycle writes so a delayed autosave cannot follow terminal cleanup. */
@@ -337,19 +326,43 @@ async function hasTerminalCleanup(gameId: string): Promise<boolean> {
   return await get<unknown>(cleanupKey(gameId), getGameStore()) !== undefined;
 }
 
-function isTerminalPersistedState(state: PersistedGameState): boolean {
-  const publicState = "state" in state ? state.state : state;
-  return (
-    publicState.match_phase === "Completed"
-    || (!publicState.match_phase && publicState.waiting_for.type === "GameOver")
-  );
-}
+// Document lifetime: replacing or disposing an engine must not cancel an admitted save.
+let workerStarted = false;
+let readyWorker: Worker | undefined;
+let nextSaveId = 0;
+const pendingSaves = new Map<number, { resolve(saved: boolean): void; reject(error: Error): void }>();
 
-function getGameStore(): ReturnType<typeof createStore> {
-  if (!_gameStore) {
-    _gameStore = createStore("phase-game-state", "phase-game-state");
+function startSaveWorker(): void {
+  if (workerStarted) return;
+  workerStarted = true;
+  let worker: Worker;
+  try {
+    worker = new Worker(new URL("./gamePersistenceWorker.ts", import.meta.url), { type: "module" });
+  } catch {
+    return;
   }
-  return _gameStore;
+  const disable = () => {
+    readyWorker = undefined;
+    worker.onmessage = null;
+    worker.terminate();
+    // Posted writes may already have committed. Never replay them on main.
+    for (const pending of pendingSaves.values()) pending.reject(new Error("Game save worker failed"));
+    pendingSaves.clear();
+  };
+  worker.onerror = disable;
+  worker.onmessageerror = disable;
+  worker.onmessage = ({ data }: MessageEvent<SaveReply>) => {
+    if (data.type === "ready") {
+      readyWorker = worker;
+      return;
+    }
+    if (data.type === "unavailable") return disable();
+    const pending = pendingSaves.get(data.id);
+    if (!pending) return;
+    pendingSaves.delete(data.id);
+    if (data.type === "error") pending.reject(new Error(data.message));
+    else pending.resolve(data.saved);
+  };
 }
 
 // ── Game State (IndexedDB) ──────────────────────────────────────────────
@@ -374,13 +387,29 @@ export async function saveGame(gameId: string, state: PersistedGameState): Promi
 /** Write already-captured trusted bytes only while their local session owns the save. */
 export async function saveOwnedLocalGame(
   gameId: string,
-  state: PersistedGameState,
+  state: PersistedGameState | string,
   ownsWrite: () => boolean,
   prunedCheckpoints?: PersistedGameState[],
 ): Promise<boolean> {
-  if (isTerminalPersistedState(state)) return false;
+  if (typeof state === "string") startSaveWorker();
+  else if (isTerminalPersistedState(state)) return false;
   return withGameWriteLock(gameId, async () => {
     if (!ownsWrite() || await hasTerminalCleanup(gameId) || !ownsWrite()) return false;
+    if (typeof state === "string") {
+      if (readyWorker && prunedCheckpoints === undefined) {
+        const id = ++nextSaveId;
+        const result = new Promise<boolean>((resolve, reject) => pendingSaves.set(id, { resolve, reject }));
+        try {
+          readyWorker.postMessage({ id, key: GAME_KEY_PREFIX + gameId, json: state } satisfies SaveRequest);
+          return result;
+        } catch {
+          // A synchronous throw means the message was never queued.
+          pendingSaves.delete(id);
+        }
+      }
+      state = decodeTrustedCheckpoint(state);
+      if (isTerminalPersistedState(state)) return false;
+    }
     const store = getGameStore();
     if (prunedCheckpoints === undefined) {
       await set(GAME_KEY_PREFIX + gameId, state, store);

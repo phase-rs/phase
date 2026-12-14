@@ -5559,7 +5559,15 @@ export type LocalCapture<T> =
   | { kind: "stale" };
 
 export type LocalCaptureWire = LocalCapture<{ json: string }>;
-export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState }>;
+export type LocalCaptureResult = LocalCapture<{ state: PersistedGameState; json?: string }>;
+
+export function decodeTrustedCheckpoint(json: string): TrustedGameStateEnvelope {
+  const saved = JSON.parse(json) as TrustedGameStateEnvelope | null;
+  if (!saved?.state || !saved.state.waiting_for) {
+    throw new Error("Local engine returned an invalid trusted checkpoint");
+  }
+  return saved;
+}
 
 export type LocalPersistenceResult<T> =
   | { kind: "captured"; captured: T }

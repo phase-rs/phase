@@ -82,6 +82,7 @@ import * as engineWasm from "@wasm/engine";
 import {
   appliedSubmitResult,
   clearLocalInstallationInline,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   type ActionRejection,
   type AiActionProposal,
@@ -886,7 +887,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "captureLocalCheckpoint": {
-        result(msg.id, capture_local_checkpoint(msg.expectedPosition));
+        const capture = capture_local_checkpoint(msg.expectedPosition) as LocalCaptureWire;
+        // Recovery can use the capture before (or without) an authorized write.
+        if (capture.kind === "captured") decodeTrustedCheckpoint(capture.json);
+        result(msg.id, capture);
         break;
       }
 

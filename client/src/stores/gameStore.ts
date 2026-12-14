@@ -1163,7 +1163,7 @@ function wakeLocalReplacementSave(binding: LocalGameBinding): void {
 export async function captureOwnedLocalPosition(
   binding: LocalGameBinding,
   position: LocalGamePosition,
-  save: boolean,
+  save: boolean | "ordinary",
   pruned?: PersistedGameState[] | ((capture: TrustedLocalCapture) => PersistedGameState[]),
   existing?: TrustedLocalCapture,
   awaitWrite = false,
@@ -1196,7 +1196,7 @@ export async function captureOwnedLocalPosition(
     binding.trusted = captured;
     if (save && binding.gameId) {
       const gameId = binding.gameId;
-      const state = captured.state;
+      const state = save === "ordinary" && !replacement ? captured.json ?? captured.state : captured.state;
       const prunedCheckpoints = typeof pruned === "function" ? pruned(captured) : pruned;
       const writer = { position: position.position, waiting: false, resume };
       const canWrite = () => ownsPosition() && binding.writing === writer
@@ -1319,7 +1319,8 @@ function captureLocalDelivery(
   // The original decision already covers this batch's ring intent. Any
   // additional posted slots must also prove a tail at this exact position.
   const canPersist = () => !!provenLocalDelivery(binding, useGameStore.getState().localPosition, after);
-  const promise = captureOwnedLocalPosition(binding, after, save, checkpoints, undefined, false, canPersist);
+  const intent = save && !turn && !batch.crossedBoundary ? "ordinary" : save;
+  const promise = captureOwnedLocalPosition(binding, after, intent, checkpoints, undefined, false, canPersist);
   binding.capture = { position: after.position, promise };
   if (turn) return promise;
 }
