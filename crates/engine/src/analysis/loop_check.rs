@@ -577,7 +577,7 @@ pub fn detect_loop(
         // residual and an exact recurrence's residual is empty.
         residual_board_delta: crate::analysis::resource::board_delta(cycle_start, cycle_end),
         // CR 732.2a: `detect_loop` states no CR 704 repetition bound, so it publishes no
-        // per-period signature either. Only the bounded-cycle offer does.
+        // per-period signature either.
         per_cycle: None,
     })
 }

@@ -6288,7 +6288,7 @@ struct ConsumptionBound {
 /// reduction measures nothing here published a prediction THIS board no longer supports. A consumer
 /// that cannot tell them apart grants the second the first's fall-through.
 enum ConsumptionDerivation {
-    /// No per-period signature: nothing to re-derive, and no prediction to diverge from.
+    /// No signature a producer bounded the count with: nothing to re-derive, and no prediction to diverge from.
     Unsigned,
     /// Signed, and the re-derived reduction consumed no living seat on this board, so it measured
     /// no CR 704 threshold — CR 800.4 + CR 102.1 put the period's victims outside the population

@@ -5613,7 +5613,6 @@ const ALTAR_MILL: Board = Board {
     ..PLAIN
 };
 
-/// The life one repetition of the offer at `state` moves, by seat.
 /// The standing offer's per-repetition signature.
 fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
@@ -5625,6 +5624,7 @@ fn offered_signature(state: &GameState) -> Option<&PeriodSignature> {
     certificate.per_cycle.as_ref()
 }
 
+/// The life one repetition of the offer at `state` moves, by seat.
 fn per_cycle_life(state: &GameState) -> BTreeMap<PlayerId, i64> {
     let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
         panic!(
