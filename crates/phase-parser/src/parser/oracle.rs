@@ -7712,6 +7712,7 @@ fn parse_normalized_oracle_ir(
                 if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                     merge_kicker_additional_cost(&mut result.additional_cost, cost);
                     additional_cost_line.get_or_insert(item_line);
+                    emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 }
                 for __item in extracted {
                     emitter.keyword_at(item_line, __item);
@@ -9613,6 +9614,7 @@ fn parse_normalized_oracle_ir(
             if let Some(cost) = parse_kicker_additional_cost_line(&line, &lower) {
                 merge_kicker_additional_cost(&mut result.additional_cost, cost);
                 additional_cost_line.get_or_insert(item_line);
+                emit_kicker_x_floor(&mut emitter, item_line, min_x_value);
                 recorded = true;
             }
             if let Some(kw) = parse_router_keyword_fragment(&lower) {
@@ -15267,6 +15269,18 @@ fn x_annotation_min_value(line: &str) -> u32 {
         1
     } else {
         0
+    }
+}
+
+/// CR 601.2b + CR 107.3a: a kicker line's "X can't be 0." ("Kicker {X}. X can't be
+/// 0.", Thieving Skydiver) floors the X announced for the kicker. The line is
+/// consumed as a keyword plus an additional cost and a permanent spell has no
+/// spell node to carry the floor, so it rides the object as
+/// `CastingRestriction::MinimumX`. Only the kicker consumers call this: a Suspend
+/// X annotation bounds the special action's X (CR 107.3d + CR 116.2f), never a cast (CR 107.3b).
+fn emit_kicker_x_floor(emitter: &mut DocEmitter<'_>, line: usize, min_x_value: u32) {
+    if min_x_value > 0 {
+        emitter.casting_restriction_at(line, CastingRestriction::MinimumX { value: min_x_value });
     }
 }
 

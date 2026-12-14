@@ -1927,6 +1927,10 @@ fn casting_restriction_applies(
         // CR 601.2b / CR 601.2h: "Spend only ... on X" restricts how the cost is paid,
         // never when. Always satisfied here; enforced in the mana-payment path.
         CastingRestriction::SpendOnlyOnX { .. } => true,
+        // CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X, never when the
+        // spell may be cast. Always satisfied here; enforced at the announcement
+        // (`casting::announced_x_floor`).
+        CastingRestriction::MinimumX { .. } => true,
         // CR 601.3 + CR 113.6f: the cast's ORIGIN zone must be one the object
         // may be cast from. Consulted at announcement, where the object still
         // occupies its origin — unless an in-flight pending cast (CR 601.2a has
@@ -1975,7 +1979,7 @@ fn restriction_permits_cast_origin(
         CastingRestriction::OnlyFromZones { zones, pool } => origin.is_some_and(|origin| {
             zones.contains(&origin.zone) && cast_origin_in_pool(origin, *pool, caster)
         }),
-        // Timing, condition and payment restrictions say nothing about origin.
+        // Timing, condition, payment and announcement restrictions say nothing about origin.
         CastingRestriction::AsSorcery
         | CastingRestriction::DuringCombat
         | CastingRestriction::DuringOpponentsTurn
@@ -1994,7 +1998,8 @@ fn restriction_permits_cast_origin(
         | CastingRestriction::AfterCombat
         | CastingRestriction::RequiresCondition { .. }
         | CastingRestriction::CantSpendMana
-        | CastingRestriction::SpendOnlyOnX { .. } => true,
+        | CastingRestriction::SpendOnlyOnX { .. }
+        | CastingRestriction::MinimumX { .. } => true,
     }
 }
 
@@ -3468,6 +3473,34 @@ mod tests {
         assert!(
             restrictions_permit_cast_origin(&[CastingRestriction::AsSorcery], me, None),
             "an origin-independent restriction permits any origin"
+        );
+    }
+
+    /// CR 601.2b + CR 107.3a: "X can't be 0" bounds the announced X only. It
+    /// never gates when the spell may be cast (CR 601.3) nor where from.
+    #[test]
+    fn minimum_x_never_gates_timing_or_origin() {
+        let floor = [CastingRestriction::MinimumX { value: 1 }];
+        let me = PlayerId(0);
+        assert!(
+            restrictions_permit_cast_origin(&floor, me, None),
+            "an announcement floor permits any origin, even an unknown one"
+        );
+
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        let src = ObjectId(10);
+        state.active_player = me;
+        state.priority_player = me;
+        state.waiting_for = WaitingFor::Priority { player: me };
+        state.phase = Phase::DeclareBlockers;
+        // Reach guard: outside a main phase a timing restriction is refused here.
+        assert!(
+            check_casting_restrictions(&state, me, src, &[CastingRestriction::AsSorcery]).is_err(),
+            "AsSorcery must be refused in combat, or this state proves nothing"
+        );
+        assert!(
+            check_casting_restrictions(&state, me, src, &floor).is_ok(),
+            "an announcement floor is not a timing restriction"
         );
     }
 

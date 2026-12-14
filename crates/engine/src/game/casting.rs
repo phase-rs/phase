@@ -14339,6 +14339,34 @@ pub(crate) fn spend_only_on_x_info(
     )
 }
 
+/// CR 601.2b + CR 107.3a: the lowest X the caster may announce. The larger of the
+/// ability's own floor (`min_x_value`: an instant's or sorcery's "X can't be 0", an
+/// activation's) and the object's `CastingRestriction::MinimumX`, the only carrier
+/// for a spell with no spell ability (Thieving Skydiver's "Kicker {X}"). CR 107.3i:
+/// one X per object, so the object floor binds whichever cost announces it.
+/// CR 602.2b + CR 107.3k: an activated ability's X is its own, so the object's
+/// spell floor never applies to an activation.
+pub(crate) fn announced_x_floor(state: &GameState, pending: &PendingCast) -> u32 {
+    let ability_floor = pending.ability.min_x_value;
+    if pending.activation_ability_index.is_some() {
+        return ability_floor;
+    }
+    let object_floor = state
+        .objects
+        .get(&pending.object_id)
+        .and_then(|obj| {
+            obj.casting_restrictions
+                .iter()
+                .filter_map(|r| match r {
+                    crate::types::ability::CastingRestriction::MinimumX { value } => Some(*value),
+                    _ => None,
+                })
+                .max()
+        })
+        .unwrap_or(0);
+    ability_floor.max(object_floor)
+}
+
 /// CR 601.2f: Recompute the FULL concrete pending cost for a known X. Floors
 /// run LAST so they lock in against the real total (CR 601.2f "locked in").
 /// Order: base (tax-inclusive) → concretize_x (CR 107.1b) → non-target
