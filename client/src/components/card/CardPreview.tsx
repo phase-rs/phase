@@ -957,7 +957,7 @@ function CardPreviewInner({
   const style: React.CSSProperties = touchHoldCard
     ? {
         left: touchHoldLeft,
-        bottom: "env(safe-area-inset-bottom)",
+        bottom: "calc(0px + env(safe-area-inset-bottom))",
       }
     : handPreview
     ? {

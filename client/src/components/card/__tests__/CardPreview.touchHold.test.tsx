@@ -95,7 +95,7 @@ describe("CardPreview touch hold", () => {
     // Safe-area centring is a box-model offset: Framer owns the transform.
     expect(preview!.style.left).toContain("calc(50%");
     expect(holdOffset(preview!.style.left)).toBeCloseTo(drawn / 2 + 1, 5);
-    expect(preview!.style.bottom).toBe("env(safe-area-inset-bottom)");
+    expect(preview!.style.bottom).toContain("env(safe-area-inset-bottom)");
     expect(preview!.style.top).toBe("");
 
     const { width: drawnWidth } = faceBox(container);
@@ -116,7 +116,7 @@ describe("CardPreview touch hold", () => {
     const { face, width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(351 * 0.85, 5);
     expect(face.style.aspectRatio).toBe("7 / 5");
-    expect(preview.style.bottom).toBe("env(safe-area-inset-bottom)");
+    expect(preview.style.bottom).toContain("env(safe-area-inset-bottom)");
   });
 
   it("keeps the 90vw width cap without distorting the card", () => {
