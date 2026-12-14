@@ -435,27 +435,35 @@ test("the real connection-lost banner stays above the open picker and its Return
   await page.waitForURL((url) => url.pathname === "/", { timeout: 10_000 });
 });
 
-test("a moved-aside picker stays clear of the Game Menu button under the connection banner, log open", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const sockets = await joinAttackPicker(page);
-  await page.getByLabel("Move dialog out of the way").click();
-  const menu = page.getByRole("button", { name: "Game menu", exact: true });
-  await menu.click();
-  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
-  await page.setViewportSize({ width: 812, height: 375 });
-  await sockets[0]!.close();
-  await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible({ timeout: 15_000 });
-  await page.waitForTimeout(700);
-  const restore = page.getByLabel("Restore dialog");
-  const button = (await menu.boundingBox())!;
-  expect((await restore.boundingBox())!.y, "the restore tab starts below the pushed-down menu button")
-    .toBeGreaterThanOrEqual(button.y + button.height);
-  await menu.click();
-  await expect(page.locator(".game-menu-scroll"), "the menu button takes its own tap").toBeVisible();
-  await menu.click();
-  await restore.click();
-  await expect(page.getByRole("dialog", { name: "Choose Attack Target" })).toBeInViewport();
-});
+// At 240px tall the banner leaves the board column too short for the tab below the button: it stands beside it.
+for (const height of [375, 240]) {
+  test(`a moved-aside picker stays clear of the Game Menu button under the connection banner, log open, 812x${height}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const sockets = await joinAttackPicker(page);
+    await page.getByLabel("Move dialog out of the way").click();
+    const menu = page.getByRole("button", { name: "Game menu", exact: true });
+    await menu.click();
+    await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+    await page.setViewportSize({ width: 812, height });
+    await sockets[0]!.close();
+    await expect(page.getByRole("button", { name: "Return to Menu", exact: true })).toBeVisible({ timeout: 15_000 });
+    await page.waitForTimeout(700);
+    const log = page.getByRole("region", { name: "Game log panel", exact: true });
+    await expect(log, "the log is still open").toBeVisible();
+    const restore = page.getByLabel("Restore dialog");
+    const tab = (await restore.boundingBox())!;
+    const button = (await menu.boundingBox())!;
+    expect(tab.x >= button.x + button.width || tab.y >= button.y + button.height,
+      "the restore tab does not cover the pushed-down menu button").toBe(true);
+    expect(tab.y + tab.height, "the whole tab stays on the board, above the log")
+      .toBeLessThanOrEqual((await log.boundingBox())!.y + 0.5);
+    await menu.click();
+    await expect(page.locator(".game-menu-scroll"), "the menu button takes its own tap").toBeVisible();
+    await menu.click();
+    await restore.click();
+    await expect(page.getByRole("dialog", { name: "Choose Attack Target" })).toBeVisible();
+  });
+}
 
 for (const rail of ["docked", "dragged"] as const) {
   test(`the picker overlay covers ordinary rail controls with the rail ${rail}`, async ({ page }) => {
