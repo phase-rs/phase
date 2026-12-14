@@ -29,6 +29,12 @@ interface CommandDockProps {
    *  screen), so the compact popover must open downward instead of upward. */
   isMirrored: boolean;
   splitOverview?: boolean;
+  /** Extra multiplier from the Middle Row's own overflow fit (PlayerArea.tsx):
+   *  shrinks the inline dock, together with lands/support, only when the row's
+   *  natural content is wider than its seat column (item 3, 2026-12-14).
+   *  1 everywhere the row already fits - the popover (full fidelity, not part
+   *  of the row's own flow width) is never affected. */
+  fit?: number;
 }
 
 /** Card-size CSS vars the dock's children read (`CommanderCardZone` → --card-*,
@@ -55,7 +61,7 @@ const POPOVER_SCALE = 0.82;
  *  - **compact**: a collapsed pile (commander thumbnail + emblem/damage badges)
  *    that expands to a popover on hover/click.
  */
-export function CommandDock({ playerId, isMirrored, splitOverview = false }: CommandDockProps) {
+export function CommandDock({ playerId, isMirrored, splitOverview = false, fit = 1 }: CommandDockProps) {
   const { t } = useTranslation("game");
   const mode = useResolvedCommandZoneDisplay();
   const gameState = useGameStore((s) => s.gameState);
@@ -115,7 +121,7 @@ export function CommandDock({ playerId, isMirrored, splitOverview = false }: Com
     return (
       <div
         className="flex max-w-none flex-col items-end gap-1 overflow-visible"
-        style={dockStyle(INLINE_SCALE)}
+        style={dockStyle(INLINE_SCALE * fit)}
         data-debug-label="Command"
         data-command-dock={isMirrored ? "opponent" : "player"}
       >

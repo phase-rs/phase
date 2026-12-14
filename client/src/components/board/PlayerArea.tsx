@@ -451,6 +451,18 @@ export function PlayerArea({
   const supportProbe = useRef<HTMLSpanElement>(null);
   const creatureLane = useRef<HTMLDivElement>(null);
   const [capacity, setCapacity] = useState({ lands: Infinity, support: Infinity, creatures: Infinity });
+  // The middle row (lands/support/command) has no overflow containment: a
+  // seat narrower than its own natural content lets a card paint into the
+  // next seat's column instead of either cropping (fails the no-clipping
+  // rule) or growing the column past its own bounds. Shrink lands, support
+  // and command TOGETHER, only by the amount their own overflow needs, only
+  // when `middle.scrollWidth` exceeds its own `clientWidth` - never when the
+  // row already fits (item 3, 2026-12-14). Converges via this effect's own
+  // dependency on its own last value: each pass multiplies the current fit
+  // by (clientWidth / scrollWidth) measured at that fit, a contraction
+  // mapping for this row's mostly-fixed-gap layout (settles in a handful of
+  // renders - verified empirically, not just asserted).
+  const [middleRowFit, setMiddleRowFit] = useState(1);
   const hasSeat = Boolean(gameState) && mode !== "compact";
   const middleFraction = isCompactHeight ? 0.4 : 0.5;
   useLayoutEffect(() => {
@@ -490,13 +502,18 @@ export function PlayerArea({
         creatures: inlineGroupCapacity(contentWidth(lane), lane.clientHeight, MINI_CARD_H * aspect, MINI_CARD_H, CREATURE_ROW_GAP_PX),
       };
       setCapacity((prev) => prev.lands === next.lands && prev.support === next.support && prev.creatures === next.creatures ? prev : next);
+      if (middle.clientWidth > 0 && middle.scrollWidth > 0) {
+        const ratio = middle.clientWidth / middle.scrollWidth;
+        const nextFit = Math.min(1, Math.max(MIN_ZONE_SCALE, middleRowFit * ratio));
+        if (Math.abs(nextFit - middleRowFit) > 0.002) setMiddleRowFit(nextFit);
+      }
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     for (const node of [area, middle, command, lane, lands, support]) observer.observe(node);
     return () => observer.disconnect();
-  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay]);
+  }, [hasSeat, flexEditMode, mode, splitOverview, stacksMiddleRow, middleFraction, landSupportRatio, battlefieldCardDisplay, middleRowFit]);
   // Each permanent with its card types and what it is attached to: a type change (a land becoming a creature) or an Equipment
   // moving onto a creature takes it out of its row, which can free room as well as take it, so the seat fit counts it as one
   // permanent leaving and another arriving.
@@ -619,8 +636,8 @@ export function PlayerArea({
   const supportDividerIndex = supportLen > 0 && planeswalkerLen > 0 ? supportLen : undefined;
   const landBase = isCompactHeight ? LAND_BASE_SCALE_COMPACT : LAND_BASE_SCALE;
   const supportBase = isCompactHeight ? OTHER_BASE_SCALE_COMPACT : OTHER_BASE_SCALE;
-  const landStyle = zoneStyle(zoneScale(landBase, landCount));
-  const supportStyle = zoneStyle(zoneScale(supportBase, supportCount));
+  const landStyle = zoneStyle(zoneScale(landBase, landCount) * middleRowFit);
+  const supportStyle = zoneStyle(zoneScale(supportBase, supportCount) * middleRowFit);
 
   // Middle row of three reorderable cells — lands, support, command. The lands
   // and support tracks split the row by `landSupportRatio` (flexGrow); command
@@ -703,6 +720,7 @@ export function PlayerArea({
           playerId={playerId}
           isMirrored={isMirrored}
           splitOverview={splitOverview}
+          fit={middleRowFit}
         />
       ),
     },
@@ -738,6 +756,7 @@ export function PlayerArea({
         onReorder={setFlexMiddleRowOrder}
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-middle-row-fit={middleRowFit}
       >
         {middleOrder.map((key) => (
           <MiddleRowCell
@@ -759,6 +778,7 @@ export function PlayerArea({
       <div
         className={middleRowClass}
         data-debug-label="Middle Row"
+        data-middle-row-fit={middleRowFit}
         data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
