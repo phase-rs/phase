@@ -46419,7 +46419,8 @@ impl GameState {
             ResolvedPlayerEdit::Speed { .. } => {
                 Some(crate::game::layers::LayerInvalidationDimension::Speed)
             }
-            // CR 119: the life-change sites escalate `LifeTotal`; escalating here too would scan twice.
+            // CR 119: a game action's life change escalates `LifeTotal` where it is made;
+            // escalating here too would scan twice.
             ResolvedPlayerEdit::Life { .. } => None,
         };
         if let Some(dimension) = dimension {
