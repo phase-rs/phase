@@ -435,6 +435,7 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
               <PlayerOptionButton
                 key={option}
                 option={option}
+                fallback={ordersPlayers ? "seat" : "opponent"}
                 isSelected={isSelected}
                 index={index}
                 onClick={onClick}
@@ -474,11 +475,13 @@ function ButtonGrid({ data, typeKey }: { data: OptionChoice["data"]; typeKey: st
  *  we render presentation here and pass the raw id back on confirm. */
 function PlayerOptionButton({
   option,
+  fallback,
   isSelected,
   index,
   onClick,
 }: {
   option: string;
+  fallback: NonNullable<Parameters<typeof getPlayerDisplayName>[2]>;
   isSelected: boolean;
   index: number;
   onClick: () => void;
@@ -488,7 +491,7 @@ function PlayerOptionButton({
   const seatColor = useSeatColor(playerId);
   const avatarIdentity = useMultiplayerStore((s) => s.playerAvatars.get(playerId) ?? null);
   const avatar = usePlayerAvatarImage(avatarIdentity);
-  const displayName = getPlayerDisplayName(playerId, myId);
+  const displayName = getPlayerDisplayName(playerId, myId, fallback);
   const activeAvatarSrc = avatar.src;
 
   return (

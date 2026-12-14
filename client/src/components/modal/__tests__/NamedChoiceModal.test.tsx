@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { WaitingFor } from "../../../adapter/types.ts";
-import { getPlayerDisplayName } from "../../../stores/multiplayerStore.ts";
+import { getPlayerDisplayName, useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -67,7 +67,13 @@ afterEach(() => {
 });
 
 describe("NamedChoiceModal", () => {
-  it("explains that the selected teammate answers next", () => {
+  it("explains that the selected teammate answers next", ({ onTestFinished }) => {
+    const { playerNames } = useMultiplayerStore.getState();
+    onTestFinished(() => {
+      useMultiplayerStore.setState({ playerNames });
+    });
+    useMultiplayerStore.setState({ playerNames: new Map() });
+
     const data: NamedChoiceData = {
       player: 0,
       purpose: "PerPlayerChoiceOrder",
@@ -78,9 +84,11 @@ describe("NamedChoiceModal", () => {
 
     expect(screen.getByText("Choose Next Player")).toBeInTheDocument();
     expect(screen.getByText("Choose whose selection comes next.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", {
-      name: getPlayerDisplayName(1),
-    }));
+    const teammate = screen.getByRole("button", { name: "Seat 2" });
+    expect(teammate).toHaveTextContent("Seat 2");
+    expect(screen.queryByText("Opp 2")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Opp 2" })).not.toBeInTheDocument();
+    fireEvent.click(teammate);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     expect(dispatchMock).toHaveBeenCalledExactlyOnceWith({
       type: "ChooseOption", data: { choice: "1" },
