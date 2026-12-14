@@ -4348,6 +4348,10 @@ fn a_random_outcome_is_offered(
     let period = crate::loop_period_remade_token_source::p0_period(state)
         .expect("the offer states its cards");
     assert_eq!(period.entries, None);
+    let WaitingFor::LoopShortcut { certificate, .. } = &state.waiting_for else {
+        unreachable!("an offer")
+    };
+    assert_eq!(certificate.period_objects.delta, None);
     offer_accepted_is_a_draw(offered);
     for drive in EVERY_DRIVE {
         if run_off(board, drive, 40).is_none() {

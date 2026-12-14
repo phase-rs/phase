@@ -208,6 +208,23 @@ pub struct LoopCertificate {
 }
 
 impl LoopCertificate {
+    /// CR 732.2a: installs `objects`, publishing its measured repetition only under a signature of
+    /// one counted repetition, the one offer whose net change reads it.
+    pub(crate) fn with_period_objects(
+        self,
+        mut objects: crate::analysis::resource::PeriodObjects,
+    ) -> Self {
+        if (self.per_cycle.as_ref()).map(|signature| signature.scope)
+            != Some(crate::analysis::resource::SignatureScope::OneRepetition)
+        {
+            objects.delta = None;
+        }
+        Self {
+            period_objects: objects,
+            ..self
+        }
+    }
+
     /// True iff `self.unbounded` is a superset of every axis in `expected`
     /// (order-independent). The corpus harness uses this: a certificate must name
     /// *at least* the combo's documented unbounded axis (it may legitimately name

@@ -852,7 +852,7 @@ fn the_smaug_offer_states_what_one_repetition_does() {
                     change: ObjectChange::Remade,
                 },
             ],
-            delta: certificate.period_objects.delta.clone(),
+            delta: None,
         }
     );
     assert!(!certificate.period_objects.sources.contains(&bonesplitter));

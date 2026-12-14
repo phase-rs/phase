@@ -4391,8 +4391,9 @@ fn offer_draw(
             mandatory: false,
             residual_board_delta: residual,
             per_cycle: signature,
-            period_objects: objects,
-        },
+            period_objects: Default::default(),
+        }
+        .with_period_objects(objects),
         schema: build_shortcut_schema(Vec::new(), count, None),
         declaration: None,
         counted_take,
@@ -7721,14 +7722,13 @@ fn try_offer_object_growth_shortcut(
     // CR 732.2a: a period is offered at its stated count — the threshold authority's for a loss
     // period (CR 704.5a), the counting replay's for a spend.
     if let Some(mut parts) = confirmation.bounded {
-        parts.certificate.period_objects = confirmation.objects;
+        parts.certificate = parts.certificate.with_period_objects(confirmation.objects);
         super::play_trace::note_offered(state, span);
         return Some((parts, confirmation.period));
     }
     let [s_n1, s_n2] = *confirmation.frames;
     let certificate = crate::analysis::loop_check::LoopCertificate {
         per_cycle: confirmation.signature,
-        period_objects: confirmation.objects,
         ..build_cert(
             &s_n1,
             &s_n2,
@@ -7739,7 +7739,8 @@ fn try_offer_object_growth_shortcut(
                 .as_ref()
                 .map(|certified| &certified.per_victim),
         )
-    };
+    }
+    .with_period_objects(confirmation.objects);
     // CR 732.2a: an UNBOUNDED object-growth offer is not repeated a CR 704-limited number of
     // times, so it MEASURES no repetition threshold and passes the absence, leaving the
     // constructor to derive a capacity at the engine's own budget.

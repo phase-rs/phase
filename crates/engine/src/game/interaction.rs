@@ -4728,9 +4728,9 @@ fn loop_shortcut_projection(
     })
 }
 
-/// CR 732.2a: one repetition's net change — the published count-1 element when the signature
-/// states every repetition, else the repetition the statement's objects describe, folded once;
-/// `None` without a signature.
+/// CR 732.2a: one repetition's net change — a signature stating every repetition gives its
+/// published count-1 element, else itself folded once; any other gives the repetition the
+/// statement's objects describe, folded once; `None` when neither states one.
 fn loop_shortcut_net_change(
     projection: &LoopShortcutProjection,
     preview: &[InteractionShortcutPreview],
