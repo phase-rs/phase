@@ -566,8 +566,8 @@ for (const height of [375, 498]) {
 
 // The attack picker draws its restore tab inside the board column, which the open log cuts to half
 // the screen and which clips what hangs below it.
-// On the shorter screen the tab stops under the Game Menu button, and only part of it shows.
-for (const { height, rootFont, shown } of [{ height: 200, rootFont: 16, shown: 43.5 }, { height: 160, rootFont: 20, shown: 19.5 }]) {
+// On the shorter screen the column cannot hold the tab under the Game Menu button: it stands beside it.
+for (const { height, rootFont } of [{ height: 200, rootFont: 16 }, { height: 160, rootFont: 20 }]) {
   test.describe(`coarse 812x${height} attack picker moved aside with the game log open`, () => {
     test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 
@@ -588,7 +588,12 @@ for (const { height, rootFont, shown } of [{ height: 200, rootFont: 16, shown: 4
       await expect(page.locator(".game-menu-scroll")).toHaveCount(0);
       const box = (await page.getByLabel(RESTORE).boundingBox())!;
       const foot = Math.min(box.y + box.height, (await log.boundingBox())!.y);
-      expect(foot - box.y, "enough of the tab shows above the log").toBeGreaterThanOrEqual(shown);
+      expect(foot - box.y, "44px of the tab shows above the log").toBeGreaterThanOrEqual(43.5);
+      const tab = await probe(page, RESTORE);
+      expect(tab.reach.w, "and it is hittable across 44px").toBeGreaterThanOrEqual(43.5);
+      const button = (await menu.boundingBox())!;
+      expect(tab.area.left >= button.x + button.width || box.y >= button.y + button.height,
+        "its touch area covers no part of the Game Menu button").toBe(true);
       await page.touchscreen.tap(box.x + box.width / 2, (box.y + foot) / 2);
       await expect(page.getByLabel(RESTORE)).toHaveCount(0);
       await expect(log, "the log stays open").toBeVisible();
@@ -599,6 +604,61 @@ for (const { height, rootFont, shown } of [{ height: 200, rootFont: 16, shown: 4
 // The status row wraps its chips upward when they do not fit, which with some fonts puts the hand
 // badge up in the middle of the screen. The row is squeezed until it wraps as high as it goes, and
 // the badge is touched at its left end.
+// Abrade cast with two Mountains against Grizzly Bears, so the engine raises its own mode prompt.
+const fixtureCard = (key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
+    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: unknown };
+  }).card;
+const abradeModes = (() => {
+  const abrade = fixtureCard("abrade");
+  const spell = {
+    ...gameObjectFactory.instant().inHand().ownedBy(0).named("Abrade").withId(301).build(),
+    card_id: 301, base_name: "Abrade", card_types: abrade.card_type, base_card_types: abrade.card_type,
+    mana_cost: abrade.mana_cost, base_mana_cost: abrade.mana_cost, color: ["Red"], base_color: ["Red"],
+    abilities: abrade.abilities, base_abilities: abrade.abilities, modal: abrade.modal,
+  };
+  const mountains = [302, 303].map((id) => gameObjectFactory.land().onBattlefield().ownedBy(0).named("Mountain").withId(id).params({
+    card_id: id, card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: ["Mountain"] },
+  }).build());
+  const bears = gameObjectFactory.creature(2, 2).onBattlefield().ownedBy(1).named("Grizzly Bears").withId(304)
+    .params({ card_id: 304, card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Bear"] } })
+    .build();
+  return {
+    ...named4,
+    database: { ...basicCards, abrade, "grizzly bears": fixtureCard("grizzly bears") },
+    save: JSON.stringify({
+      ...envelope.data.state,
+      ...gameStateFactory.withPlayers({ id: 0, hand: [301] }, 1)
+        .withObjects(spell as never, ...mountains, bears)
+        .build(),
+    }),
+    open: async (page: Page) => {
+      await page.locator('[data-hand-card][data-object-id="301"]').dispatchEvent("dblclick");
+      await expect(page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ })).toBeVisible();
+    },
+  } satisfies Scene;
+})();
+
+test.describe("coarse 812x375 modal spell beside the open tab", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+
+  test("a mode's right edge takes its own touch, and the tab keeps 44px", async ({ page }) => {
+    const panics = await load(page, abradeModes);
+    const mode = page.getByRole("dialog").getByRole("button", { name: /deals 3 damage/ });
+    const tab = await probe(page, PEEK);
+    const row = (await mode.boundingBox())!;
+    const top = Math.max(row.y, tab.drawn.top), bottom = Math.min(row.y + row.height, tab.drawn.bottom);
+    expect(bottom - top, "the mode is level with the tab").toBeGreaterThan(0);
+    expect(tab.reach.w, "the tab keeps 44px of reach").toBeGreaterThanOrEqual(43.5);
+    expect(tab.stolen, "its added area covers no control").toEqual([]);
+    expect(row.x + row.width, "the mode ends short of the tab's touch area").toBeLessThanOrEqual(tab.area.left);
+    await page.touchscreen.tap(row.x + row.width - 2, (top + bottom) / 2);
+    await expect(mode, "the touch chose the mode").toHaveCount(0);
+    await expect(page.getByLabel(RESTORE), "and did not move the dialog").toHaveCount(0);
+    expect(panics, "the engine accepts the scene's state").toEqual([]);
+  });
+});
+
 test.describe("coarse 812x375 hand badge under a wrapped status row", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
 

@@ -16,7 +16,7 @@ import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { FocusScope } from "../ui/FocusScope.tsx";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { useIsNarrowViewport } from "./DialogHost.tsx";
-import { PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
+import { PEEK_BODY_CLEARANCE, PEEK_TAB_PLACEMENT, type PeekTabPlacement } from "./peekTabGeometry.ts";
 
 interface DialogShellProps {
   eyebrow?: ReactNode;
@@ -251,7 +251,7 @@ export function DialogShell({
               onHandlePointerDown={startHeaderDrag}
             />
             {onClose ? <CloseButton onClose={onClose} /> : null}
-            <div className={BODY_CLASS}>{children}</div>
+            <div className={peek ? `${BODY_CLASS} ${PEEK_BODY_CLEARANCE}` : BODY_CLASS}>{children}</div>
             {footer ? (
               <div className="shrink-0 border-t border-white/5 px-3 py-3 lg:px-5 lg:py-4">
                 {footer}

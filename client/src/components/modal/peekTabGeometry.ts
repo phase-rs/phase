@@ -106,6 +106,12 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
   tight: `right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)))] pointer-coarse:right-[max(-12px,calc((100%_-_100cqw)/2_-_max(env(safe-area-inset-right),0.75rem)_+_4px))] ${HIT_BOTH_SIDES}`,
 };
 
+/** What a `DialogShell` body adds on its right while the open tab is beside it, on a touch screen
+ * 640px or more wide, so a row there ends before the tab's touch area: the tab reaches up to 36px
+ * into a card that fills the overlay (28px otherwise, and from `lg`), and the bodies already pad
+ * 12px (20px from `lg`). */
+export const PEEK_BODY_CLEARANCE = "sm:pointer-coarse:pr-6 lg:pointer-coarse:pr-2";
+
 /** The restore tab is `fixed`, vertically centred on the right edge, 12px in,
  * 36x96. At 499px of height or less (a phone on its side, `useIsCompactHeight`'s
  * threshold) the right edge is crowded at that height: the status row wraps the
@@ -129,7 +135,8 @@ export const PEEK_TAB_PLACEMENT: Record<PeekTabPlacement, string> = {
  * above the board's middle instead (`data-log-open`), clear of the log's controls.
  *
  * The attack picker's tab is positioned in the board column, which the open log halves, so every
- * `top` here is also held inside its box, but never above the Game Menu button's foot (3rem).
+ * `top` here is also held inside its box, but never above the Game Menu button's foot (3rem). A
+ * column too short for that foot plus 44px puts the tab beside the button (`PEEK_RESTORE_BESIDE_MENU`).
  *
  * Its added 8px of touch area is always on the board side. */
 export const PEEK_RESTORE_TAB = [
@@ -145,4 +152,13 @@ export const PEEK_RESTORE_TAB = [
   "pointer-coarse:before:absolute pointer-coarse:before:inset-y-0 pointer-coarse:before:content-['']",
   "[@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-left-[9px] [@media_not_all_and_(max-height:499px)]:pointer-coarse:before:-right-px",
   `[@media(max-height:499px)]:pointer-coarse:before:-left-px [@media(max-height:499px)]:pointer-coarse:before:-right-[9px]`,
+].join(" ");
+
+/** For a restore tab inside a size container as tall as the board column (the attack picker's): where
+ * the open log leaves the column too short for the Game Menu button's foot (3rem) with 44px under it,
+ * the tab stands beside the button, at the column's bottom. `[data-peek-tab]` outranks the log-open
+ * `top` above. */
+export const PEEK_RESTORE_BESIDE_MENU = [
+  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:5.74rem)]:left-[calc(3rem_+_2px_+_env(safe-area-inset-left,0px))]!",
+  "[body:has([data-log-open])_&[data-peek-tab]]:[@container(max-height:5.74rem)]:top-[max(env(safe-area-inset-top,0px),100%_-_2.75rem)]!",
 ].join(" ");
