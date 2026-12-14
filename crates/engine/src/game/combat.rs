@@ -666,6 +666,99 @@ pub(super) fn release_pre_payment_board(state: &mut GameState) {
     }
 }
 
+impl CombatState {
+    /// CR 508.4 + CR 509.1h: each attack and block record that names `from` names `to` instead,
+    /// for a comparison frame that identifies the two objects.
+    pub(crate) fn rename_object_for_loop(&mut self, from: ObjectId, to: ObjectId) {
+        let rename = |id: &mut ObjectId| {
+            if *id == from {
+                *id = to;
+            }
+        };
+        fn rekey<V>(map: &mut HashMap<ObjectId, V>, from: ObjectId, to: ObjectId) {
+            if let Some(value) = map.remove(&from) {
+                map.insert(to, value);
+            }
+        }
+        fn remap<T: Eq + std::hash::Hash>(set: &mut HashSet<T>, f: impl Fn(&mut T)) {
+            *set = std::mem::take(set)
+                .into_iter()
+                .map(|mut t| {
+                    f(&mut t);
+                    t
+                })
+                .collect();
+        }
+        let CombatState {
+            attackers,
+            attacked_permanents,
+            attacked_permanent_kinds,
+            blocker_assignments,
+            blocker_to_attacker,
+            blockers_declared_by: _,
+            pending_blocker_declaration_events: _,
+            declared_block_pairs,
+            chosen_block_pairs,
+            // Transient (`#[serde(skip)]`, never persisted): excluded from equality.
+            pre_payment_board: _,
+            attacked_defenders_this_combat: _,
+            creature_attacked_defenders_this_combat,
+            attacking_incarnations_this_combat,
+            creature_blocked_attackers_this_combat,
+            removed_attackers_this_combat,
+            removed_attacker_defenders,
+            // Compared only under `RenderingStrict`.
+            damage_assignments: _,
+            first_strike_done: _,
+            first_strike_participants,
+            damage_step_index: _,
+            pending_damage: _,
+            regular_damage_done: _,
+        } = self;
+        for attacker in attackers.iter_mut() {
+            rename(&mut attacker.object_id);
+            if let AttackTarget::Planeswalker(id) | AttackTarget::Battle(id) =
+                &mut attacker.attack_target
+            {
+                rename(id);
+            }
+        }
+        rekey(attacked_permanents, from, to);
+        attacked_permanents
+            .values_mut()
+            .for_each(|pin| rename(&mut pin.object_id));
+        rekey(attacked_permanent_kinds, from, to);
+        for map in [&mut *blocker_assignments, &mut *blocker_to_attacker] {
+            rekey(map, from, to);
+            map.values_mut().flatten().for_each(rename);
+        }
+        // Compared block records: a remade token named in a pair must read as
+        // its spent twin, or the frames stay unequal.
+        for pair in declared_block_pairs
+            .iter_mut()
+            .chain(chosen_block_pairs.iter_mut().flatten())
+        {
+            rename(&mut pair.0);
+            rename(&mut pair.1);
+        }
+        rekey(creature_attacked_defenders_this_combat, from, to);
+        remap(attacking_incarnations_this_combat, |pin| {
+            rename(&mut pin.object_id)
+        });
+        remap(creature_blocked_attackers_this_combat, |pair| {
+            rename(&mut pair.blocker.object_id);
+            rename(&mut pair.attacker.object_id);
+        });
+        remap(removed_attackers_this_combat, |id| rename(id));
+        removed_attacker_defenders
+            .iter_mut()
+            .for_each(|removed| rename(&mut removed.attacker.object_id));
+        if let Some(set) = first_strike_participants.as_mut() {
+            remap(set, |id| rename(id));
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AttackerInfo {
     pub object_id: ObjectId,

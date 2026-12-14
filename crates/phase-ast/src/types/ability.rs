@@ -34009,18 +34009,27 @@ impl TargetFilter {
         &mut self,
         concrete: crate::types::identifiers::TrackedSetId,
     ) {
+        self.rebind_tracked_set(crate::types::identifiers::TrackedSetId(0), concrete);
+    }
+
+    /// CR 608.2c: every tracked-set reference naming `from` names `to` instead.
+    pub fn rebind_tracked_set(
+        &mut self,
+        from: crate::types::identifiers::TrackedSetId,
+        to: crate::types::identifiers::TrackedSetId,
+    ) {
         match self {
             TargetFilter::TrackedSet { id } | TargetFilter::TrackedSetFiltered { id, .. }
-                if *id == crate::types::identifiers::TrackedSetId(0) =>
+                if *id == from =>
             {
-                *id = concrete;
+                *id = to;
             }
             TargetFilter::Or { filters } | TargetFilter::And { filters } => {
                 for f in filters {
-                    f.rebind_tracked_set_sentinel(concrete);
+                    f.rebind_tracked_set(from, to);
                 }
             }
-            TargetFilter::Not { filter } => filter.rebind_tracked_set_sentinel(concrete),
+            TargetFilter::Not { filter } => filter.rebind_tracked_set(from, to),
             _ => {}
         }
     }
