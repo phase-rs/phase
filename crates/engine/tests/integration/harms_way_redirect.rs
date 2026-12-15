@@ -5184,6 +5184,34 @@ mod finite_allocation {
         assert!(budgets(r.state()).is_empty());
     }
 
+    // CR 400.7 + CR 609.7a: a whole redirect cannot follow a chosen
+    // permanent through exile, even if it returns with the same object ID.
+    #[test]
+    fn reflect_damage_does_not_follow_a_returned_staticaster() {
+        let mut s = board(2);
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
+        let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+        let mut r = s.build();
+        pass_to_redirect_seat(&mut r, P1);
+        r.state_mut()
+            .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .unwrap();
+        r.cast(reflect).resolve();
+        r.act(GameAction::ChooseDamageSource { source }).unwrap();
+        assert_eq!(r.state().objects[&reflect].zone, Zone::Graveyard);
+        let old = r.state().objects[&source].incarnation;
+        add_white_mana(&mut r);
+        r.cast(blink).target_object(source).resolve();
+        assert_ne!(r.state().objects[&source].incarnation, old);
+        let mut r = reload_redirect(&r);
+        activate(&mut r, source, a);
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[(Object(a), 1), (Object(b), 1)]);
+        assert_eq!(r.life(P0), 20);
+    }
+
     // CR 400.7 + CR 614.9 + CR 704.5g: a finite redirect with no source
     // choice still refers to the original destination after a zone change.
     #[test]
@@ -7027,6 +7055,55 @@ mod finite_allocation {
                 nighthawk_duel::<2>(slot, route);
             }
         }
+    }
+
+    // CR 510.2 + CR 615.5 + CR 616.1 + CR 101.4: the active player
+    // orders their prevention counters before the defending player.
+    #[test]
+    fn combat_orders_mixed_prevention_counters_active_player_first() {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::End);
+        for seat in [P0, P1] {
+            s.with_library_top(seat, &["Plains"; 4]);
+            for _ in 0..2 {
+                s.add_basic_land(seat, engine::types::mana::ManaColor::White);
+            }
+        }
+        let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let blocker = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+        card(&mut s, P0, "Vigor", Zone::Battlefield);
+        let scales = [P1, P0].map(|seat| {
+            card(&mut s, seat, "Doubling Season", Zone::Battlefield);
+            card(&mut s, seat, "Hardened Scales", Zone::Battlefield)
+        });
+        let faith = card(&mut s, P1, "Test of Faith", Zone::Hand);
+        let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        let mut r = block_one(s, [a, b], a, blocker);
+        passage(&mut r, P1, faith, a);
+        combat_shield(&mut r, way, Player(P1), b);
+        for _ in 0..2 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        for (seat, source) in [P1, P0].into_iter().zip(scales) {
+            let WaitingFor::ReplacementChoice {
+                player, candidates, ..
+            } = &r.state().waiting_for
+            else {
+                panic!(
+                    "expected a counter choice for {seat:?}, got {:?}",
+                    r.state().waiting_for
+                );
+            };
+            assert_eq!(*player, seat);
+            let index = candidates
+                .iter()
+                .position(|c| c.source_id == source)
+                .unwrap();
+            r = reload_redirect(&r);
+            r.act(GameAction::ChooseReplacement { index }).unwrap();
+        }
+        assert_eq!([a, blocker].map(|id| counters(&r, id)), [6, 6]);
+        combat_done(&r, a, blocker, [20, 18], Some(0), 0);
     }
 
     // CR 615.7. Before redirection, only Baloth can spend Faith's three points.

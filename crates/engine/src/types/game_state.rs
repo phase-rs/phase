@@ -30344,7 +30344,8 @@ pub struct PendingCombatLifelink {
     /// here (CR 608.2c).
     #[serde(deserialize_with = "deserialize_prevention_tally_with_legacy_reject")]
     pub prevention_tally: Vec<PreventedDamageEntry>,
-    /// CR 615.12: selected counter removals that still follow this batch's damage.
+    /// CR 615.5 + CR 615.12: held counter placements and selected removals
+    /// that still follow this batch's damage. Retain the original wire name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unpreventable_counter_riders: Vec<HeldBatchRider>,
     /// CR 510.4: which sub-step owns this batch. Snapshotted because
@@ -42411,7 +42412,8 @@ pub(crate) struct DamageBatchLedger {
     /// (`replacement::hold_damage_rider`) instead of running between those choices; the batch
     /// runs them after its damage. `None` everywhere else, where riders run at once.
     pub(crate) held_riders: Option<Vec<HeldBatchRider>>,
-    /// CR 615.12: combat holds only the selected unpreventable counter removals.
+    /// CR 615.5 + CR 615.12: combat holds printed counter placements
+    /// alongside selected unpreventable counter removals.
     pub(crate) unpreventable_combat_riders: Option<Vec<HeldBatchRider>>,
     /// `ContinuationPortion` identifies an already-started legacy instruction
     /// finishing its work under the replacement policy it started with.

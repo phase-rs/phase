@@ -1155,7 +1155,16 @@ fn hold_damage_rider(
     recipient: Option<&TargetRef>,
     drain: PostReplacementDrain,
 ) -> Option<PostReplacementDrain> {
-    if !damage_batch_holds_riders(state) {
+    // CR 510.2 + CR 615.5 + CR 616.1: in a combat consult, a printed
+    // counter placement and a resolved shield's placement compete for
+    // the same APNAP order. Keep the event target on the printed action.
+    let combat_counter = collecting_damage(state)
+        && matches!(&drain.status,
+            DrainStatus::Ready(PostReplacementContinuation::Template(action))
+                if matches!(action.effect.as_ref(), Effect::PutCounter { .. }))
+        && stored_replacement_definition(state, rid)
+            .is_some_and(|def| damage_shape_prevents(def) == Some(true));
+    if !damage_batch_holds_riders(state) && !combat_counter {
         return Some(drain);
     }
     // CR 614.6: a substitution's action is the modified event; CR 615.5: any other rider is a
@@ -1181,18 +1190,20 @@ fn hold_damage_rider(
         })
         .or(drain.controller)
         .unwrap_or(state.active_player);
-    if let Some(held) = state
-        .damage_batch_ledger
-        .as_mut()
-        .and_then(|ledger| ledger.held_riders.as_mut())
-    {
-        held.push(HeldBatchRider {
-            authority,
-            timing,
-            drain,
-            host_incarnation,
-        });
-    }
+    let Some(held) = state.damage_batch_ledger.as_mut().and_then(|ledger| {
+        ledger
+            .held_riders
+            .as_mut()
+            .or(ledger.unpreventable_combat_riders.as_mut())
+    }) else {
+        return Some(drain);
+    };
+    held.push(HeldBatchRider {
+        authority,
+        timing,
+        drain,
+        host_incarnation,
+    });
     None
 }
 
@@ -14308,17 +14319,14 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
-    // CR 614.9 + CR 609.7a: an impossible finite redirect cannot compete
+    // CR 614.9 + CR 609.7a: an impossible one-shot redirect cannot compete
     // in an ordering tier or use up the shield. The two registry scans above
     // remain authoritative for the live source and victim qualifiers.
     if matches!(event, ProposedEvent::Damage { .. }) {
         candidates.retain(|&rid| {
             !matches!(
                 shield_kind_for_rid(state, rid),
-                Some(ShieldKind::Redirection {
-                    amount: PreventionAmount::Next(_),
-                    ..
-                })
+                Some(ShieldKind::Redirection { lifetime, .. }) if lifetime.is_one_opportunity()
             ) || redirect_destination(state, event, rid).is_some()
         });
     }
@@ -21222,14 +21230,14 @@ fn held_damage_rider_host_is_current(state: &GameState, rider: &HeldBatchRider) 
         .is_some_and(GameObject::is_phased_in_permanent)
 }
 
-/// CR 615.12 + CR 608.2c: dispatch one selected counter removal in its own
-/// frame. A pending removal and other resident work keep distinct owners.
-pub(crate) fn drain_held_unpreventable_damage_rider(
+/// CR 615.5 + CR 615.12 + CR 608.2c: dispatch one held counter action in its
+/// own frame. Only a selected unpreventable removal needs a current host.
+pub(crate) fn drain_held_counter_rider(
     state: &mut GameState,
     rider: HeldBatchRider,
     events: &mut Vec<GameEvent>,
 ) -> DamageRiderDrain {
-    if !held_damage_rider_host_is_current(state, &rider) {
+    if rider.host_incarnation.is_some() && !held_damage_rider_host_is_current(state, &rider) {
         return DamageRiderDrain::Completed;
     }
 
@@ -22343,7 +22351,7 @@ pub(crate) struct CombatDamageReplacementPass {
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
-    /// CR 615.12: actions selected by the pass that follow the batch results.
+    /// CR 615.5 + CR 615.12: counter actions that follow the batch results.
     pub(crate) unpreventable_counter_riders: Vec<HeldBatchRider>,
     /// CR 615.8: successful one-shot applications so far (installed as
     /// `DamageBatchLedger::applications` while the pass runs).

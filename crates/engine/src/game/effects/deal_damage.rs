@@ -3373,29 +3373,24 @@ fn run_damage_batch_phases(
         }
         // CR 101.4 + CR 616.1: compare the two queues before taking either
         // rider. A pause must retain the other queue's front for the answer.
-        let entries = prevention.as_deref().unwrap_or_default();
-        let prefix = next.map_or(entries.len(), |rider| {
-            crate::game::combat_damage::prevention_entries_before(state, entries, rider.authority)
+        let outcome = prevention.as_mut().and_then(|entries| {
+            crate::game::combat_damage::drain_prevention_prefix(
+                state,
+                entries,
+                next.map(|rider| rider.authority),
+                schedule.origin,
+                events,
+            )
         });
-        let rider_paused = if prefix > 0 {
-            use crate::game::combat_damage::{
-                fire_batch_prevention_riders, BatchRiderDrainOutcome,
-            };
-            let outcome =
-                fire_batch_prevention_riders(state, &entries[..prefix], schedule.origin, events);
-            let (published, paused) = match outcome {
-                BatchRiderDrainOutcome::Completed => (prefix, false),
-                BatchRiderDrainOutcome::Paused { published_entries } => (published_entries, true),
-            };
-            prevention
-                .as_mut()
-                .expect("a nonempty prevention prefix")
-                .drain(..published);
-            paused
+        let rider_paused = if let Some(outcome) = outcome {
+            matches!(
+                outcome,
+                crate::game::combat_damage::BatchRiderDrainOutcome::Paused { .. }
+            )
         } else if let Some(rider) = held.pop_front() {
             if is_unpreventable_counter_removal(&rider) {
                 matches!(
-                    replacement::drain_held_unpreventable_damage_rider(state, rider, events),
+                    replacement::drain_held_counter_rider(state, rider, events),
                     replacement::DamageRiderDrain::Paused { .. }
                 )
             } else {

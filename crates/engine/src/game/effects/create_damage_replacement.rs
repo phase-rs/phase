@@ -363,9 +363,7 @@ pub fn resolve(
                 | DamageRedirectTarget::SourceObject
                 | DamageRedirectTarget::AttachedToSource => (recipient, None),
             };
-            if redirect_lifetime.is_one_opportunity()
-                && matches!(redirect_amount, Some(PreventionAmount::Next(1..)))
-            {
+            if redirect_lifetime.is_one_opportunity() {
                 // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
                 // choice alongside its qualifier when the shield requires one.
                 if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {

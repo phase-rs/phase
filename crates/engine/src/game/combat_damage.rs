@@ -3704,62 +3704,40 @@ fn drain_combat_lifelink(
     // the last gain, so no rider continuation can ever run while a CR 616.1
     // prompt is open, and after nothing else can stamp `last_effect_count`.
     // CR 104.1: a gain that ended the game ends the batch; no rider runs after it.
-    if state.game_end.is_none() {
-        let prevention_tally = std::mem::take(&mut record.prevention_tally);
-        let prevention_tally = order_prevention_riders(state, prevention_tally);
-        // CR 608.2c + CR 608.2d: a rider that asks its player a choice (Channel
-        // Harm's "you may have Channel Harm deal that much damage") stops Phase D:
-        // the later shields wait beneath the prompt as the unpublished remainder,
-        // and the answer's resume fires them (`resume_combat_damage_replacements`,
-        // whose `replacement` is `None` here, re-enters this drain with nothing
-        // else owed).
-        if let BatchRiderDrainOutcome::Paused { published_entries } = fire_batch_prevention_riders(
-            state,
-            &prevention_tally,
-            DamageBatchOrigin::BatchInstruction,
-            &mut record.batch_events,
-        ) {
-            if state.game_end.is_none() {
-                record.prevention_tally = prevention_tally
-                    .into_iter()
-                    .skip(published_entries)
-                    .collect();
-                let waiting_for = state.waiting_for.clone();
-                let events = record.batch_events.clone();
-                state.pending_combat_lifelink = Some(Box::new(record));
-                return CombatDamageBatch::Paused {
-                    events,
-                    waiting_for: Box::new(waiting_for),
-                };
-            }
-        }
-    }
-    // CR 615.12: the selected actions follow the batch results. Their amount
-    // and recipient were fixed while Phase B settled each damage proposal.
+    let tally = std::mem::take(&mut record.prevention_tally);
+    record.prevention_tally = order_prevention_riders(state, tally);
+    // CR 101.4 + CR 615.5 + CR 615.12: compare the next held counter
+    // action with the same ordered shield groups as noncombat damage.
     let mut riders = std::mem::take(&mut record.unpreventable_counter_riders);
     let rank = apnap_ranker(state);
     riders.sort_by_key(|rider| rank(rider.authority));
-    let mut riders = riders.into_iter();
+    let mut riders = riders.into_iter().peekable();
     while state.game_end.is_none() {
-        let Some(rider) = riders.next() else {
+        let paused = if let Some(outcome) = drain_prevention_prefix(
+            state,
+            &mut record.prevention_tally,
+            riders.peek().map(|rider| rider.authority),
+            DamageBatchOrigin::BatchInstruction,
+            &mut record.batch_events,
+        ) {
+            matches!(outcome, BatchRiderDrainOutcome::Paused { .. })
+        } else if let Some(rider) = riders.next() {
+            matches!(
+                replacement::drain_held_counter_rider(state, rider, &mut record.batch_events),
+                replacement::DamageRiderDrain::Paused { .. }
+            )
+        } else {
             break;
         };
-        if let replacement::DamageRiderDrain::Paused { .. } =
-            replacement::drain_held_unpreventable_damage_rider(
-                state,
-                rider,
-                &mut record.batch_events,
-            )
-        {
-            if state.game_end.is_none() {
-                record.unpreventable_counter_riders = riders.collect();
-                let events = record.batch_events.clone();
-                state.pending_combat_lifelink = Some(Box::new(record));
-                return CombatDamageBatch::Paused {
-                    events,
-                    waiting_for: Box::new(state.waiting_for.clone()),
-                };
-            }
+        // CR 608.2c + CR 608.2d: retain both unpublished tails for the answer.
+        if paused && state.game_end.is_none() {
+            record.unpreventable_counter_riders = riders.collect();
+            let events = record.batch_events.clone();
+            state.pending_combat_lifelink = Some(Box::new(record));
+            return CombatDamageBatch::Paused {
+                events,
+                waiting_for: Box::new(state.waiting_for.clone()),
+            };
         }
     }
 
@@ -3813,7 +3791,7 @@ fn prevention_group_rank(
 /// CR 101.4 + CR 616.1: an earlier chooser on an aggregate shield
 /// precedes the next per-event rider. Keep ties and unranked tails in
 /// their existing order and never split a shield across the pause.
-pub(crate) fn prevention_entries_before(
+fn prevention_entries_before(
     state: &GameState,
     ordered: &[PreventedDamageEntry],
     player: PlayerId,
@@ -3832,6 +3810,30 @@ pub(crate) fn prevention_entries_before(
         }
     }
     prefix
+}
+
+/// CR 101.4 + CR 615.5 + CR 608.2c: dispatch whole prevention groups up
+/// to the next held action. Only published entries leave the queue.
+pub(crate) fn drain_prevention_prefix(
+    state: &mut GameState,
+    entries: &mut Vec<PreventedDamageEntry>,
+    before: Option<PlayerId>,
+    origin: DamageBatchOrigin,
+    events: &mut Vec<GameEvent>,
+) -> Option<BatchRiderDrainOutcome> {
+    let prefix = before.map_or(entries.len(), |seat| {
+        prevention_entries_before(state, entries, seat)
+    });
+    if prefix == 0 {
+        return None;
+    }
+    let outcome = fire_batch_prevention_riders(state, &entries[..prefix], origin, events);
+    let published = match outcome {
+        BatchRiderDrainOutcome::Completed => prefix,
+        BatchRiderDrainOutcome::Paused { published_entries } => published_entries,
+    };
+    entries.drain(..published);
+    Some(outcome)
 }
 
 /// CR 615.13: convert a `HashMap`-backed prevention tally into the deterministically
