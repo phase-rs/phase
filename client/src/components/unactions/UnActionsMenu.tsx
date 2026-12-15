@@ -62,11 +62,15 @@ export function UnActionsMenu() {
   return (
     // With square Restore on the log's right, park the launcher above the
     // log on the left. The transparent wrapper must not intercept taps.
-    <div className="pointer-events-none fixed bottom-28 left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto [body:has([data-log-open]):has([data-peek-tab=square])_&]:bottom-[calc(min(50dvh,28rem)_+_4px)]">
+    <div className={[
+      "pointer-events-none fixed left-3 z-40 flex flex-col items-start gap-2 *:pointer-events-auto",
+      "[--un-bottom:7rem] [body:has([data-log-open]):has([data-peek-tab=square])_&]:[--un-bottom:calc(min(50dvh,28rem)_+_4px)]",
+      "bottom-[var(--un-bottom)] max-h-[calc(100dvh_-_var(--un-bottom)_-_env(safe-area-inset-top,0px))]",
+    ].join(" ")}>
       <AnimatePresence>
         {open && (
           <motion.div
-            className="w-56 max-w-[calc(100dvw_-_1.5rem_-_env(safe-area-inset-left,0px)_-_env(safe-area-inset-right,0px))] ml-[env(safe-area-inset-left,0px)] rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
+            className="w-56 max-w-[calc(100dvw_-_1.5rem_-_env(safe-area-inset-left,0px)_-_env(safe-area-inset-right,0px))] ml-[env(safe-area-inset-left,0px)] overflow-y-auto rounded-xl border border-fuchsia-300/30 bg-slate-950/95 p-2 shadow-2xl backdrop-blur-md"
             initial={{ opacity: 0, y: 12, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.95 }}
@@ -145,7 +149,7 @@ export function UnActionsMenu() {
         // reaches (5.25rem and 8px, past a left-docked stack's tab) at any root font size. The offset is the
         // button's alone, past the wrapper's 12px, so the menu above keeps its place on screen.
         className={gameButtonClass({ tone: "indigo", size: "md", className: [
-          "relative text-xl",
+          "relative shrink-0 text-xl",
           "[body:has([data-peek-tab]:not([data-peek-tab=square]))_&]:[@media(max-height:499px)]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
           "[body:has([data-peek-tab=square]):not(:has([data-log-open]))_&]:left-[calc(5.25rem_+_env(safe-area-inset-left,0px))]",
           "[body:has([data-peek-tab=square]):has([data-log-open])_&]:left-[env(safe-area-inset-left,0px)]",
