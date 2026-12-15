@@ -193,7 +193,7 @@ describe("useSelectionPreview", () => {
     expect(result.current).toBe(false);
   });
 
-  it("drops a confirmable answer at once when the prompt changes", async () => {
+  it("drops a confirmable answer when the prompt changes", async () => {
     const pending = deferredSeam();
     const { result, rerender } = renderPreview({ interactionId: A, selected: new Set([1]) });
     await settle();
