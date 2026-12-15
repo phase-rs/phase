@@ -13461,7 +13461,15 @@ fn a_gate_on_an_ability_that_adds_no_mana_is_not_read_for_mana() {
         .find(|selection| selection.source.object_id == knoll)
         .expect("Spinerock Knoll taps for mana");
     let pool = runner.state().players[0].mana_pool.total();
-    let read = reads(|| act(&mut runner, GameAction::TapLandForMana { selection }));
+    let read = reads(|| {
+        act(
+            &mut runner,
+            GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            },
+        )
+    });
     assert_eq!(runner.state().players[0].mana_pool.total(), pool + 1);
     assert!(!read);
 }

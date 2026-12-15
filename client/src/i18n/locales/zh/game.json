@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "放置顺序",
+    "top": "第1张牌将位于牌库顶。",
+    "bottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于其拥有者的牌库底。",
+    "mulliganBottom": "第1张牌将位于这叠牌的顶部，最后一张牌将位于你的牌库底。"
+  },
   "priorZoneChoices": {
     "heading": "先前的选择",
     "declined": "未选择",
@@ -590,7 +596,7 @@
       "hintSplitOrderOnly": "拖动或使用箭头按钮在各牌堆内重新排序 · 另一位牌手已选择哪些牌置于牌库顶",
       "subtitleExact_one": "选择{{count}}张牌置于{{destination}}",
       "subtitleExact_other": "选择{{count}}张牌置于{{destination}}",
-      "subtitleReorder": "按从上到下的顺序选择全部{{count}}张牌",
+      "subtitleReorder": "按从上到下的顺序排列这些牌",
       "subtitleSplit_one": "安排{{count}}张牌置于你牌库顶；其余的{{remaining}}张置于牌库底",
       "subtitleSplit_other": "安排这些牌：{{count}}张置于你牌库顶，其余的{{remaining}}张置于牌库底",
       "subtitleUpTo_one": "至多选择{{count}}张牌置于{{destination}}",
@@ -1295,8 +1301,6 @@
     "floor": "费用不能减少到{{count}}点法术力以下",
     "lockedCost": "锁定的总计费用",
     "lockedCostUnknown": "与下方某个总计费用相同",
-    "moveDown": "下移",
-    "moveUp": "上移",
     "multiplier": "×{{count}}",
     "outcomesHeading": "你可以锁定的总计费用",
     "reachColoredOnly": "只能减少有色法术力",
@@ -2556,11 +2560,9 @@
     "chooseSubtitle": "选择要让哪个替代性效应生效。",
     "composesNote": "每个效应都会生效 —— 顺序会改变它们的结合方式。",
     "confirmOrder": "确认顺序",
-    "dragHandleNamed": "拖动{{name}}以重新排序",
+    "dragHandleAtPosition": "拖动位置 {{position}} 的{{card}}以重新排序",
     "dragHint": "拖动 <grip>⠿</grip> 手柄以重新排序，或使用箭头。",
     "eyebrow": "结算顺序",
-    "moveDownNamed": "将{{name}}后移",
-    "moveUpNamed": "将{{name}}前移",
     "orderSubtitle": "这些效应都会改变此事件的发生方式。拖动以设定它们的生效顺序 —— 最后生效的那个才会实际起作用（CR 616.1）。",
     "orderSubtitleComposing": "这些效应都会改变此事件的发生方式。拖动以设定它们的生效顺序 —— 每个效应都会生效，因此顺序会改变结果（CR 616.1）。",
     "positionAnnounce": "第{{position}}位，共{{total}}个",
@@ -2883,8 +2885,6 @@
   "triggerOrder": {
     "confirmOrder": "确认顺序",
     "eyebrow": "结算顺序",
-    "moveDown": "下移",
-    "moveUp": "上移",
     "resolvesFirst": "最先结算（堆叠顶部）",
     "resolvesLast": "最后结算（堆叠底部）",
     "subtitle": "选择这些触发式异能进入堆叠的顺序。此列表最上方的一项最后结算（CR 405.3）。",
@@ -3175,7 +3175,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "说出“{{phrase}}”",
+      "sayTimes": "说出“{{phrase}}”{{count}}次",
+      "progress": "已说出{{said}}/{{required}}",
+      "quickly": "不要停顿，不要结巴——每次点击都要在一秒内完成！",
       "stayQuiet": "Stay quiet"
     },
     "fx": {

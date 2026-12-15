@@ -74,7 +74,7 @@ fn land_mana_row(runner: &GameRunner, land: ObjectId, index: usize) -> Option<Ga
     grouped.into_values().flatten().find(|action| {
         matches!(
             action,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
                 if selection.source.object_id == land && selection.ability_index == Some(index)
         )
     })

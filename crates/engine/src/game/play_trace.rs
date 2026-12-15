@@ -981,7 +981,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
             ability_index,
             ..
         } => Choice::Play(Play::Activate(*source_id, *ability_index)),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. } | GameAction::ActivateManaSource { selection } => {
             Choice::Play(Play::Mana(
                 selection.source.object_id,
                 selection.ability_index,
@@ -1102,6 +1102,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
         | GameAction::RespondToSpliceOffer { .. }
         | GameAction::DecideOptionalEffectAndRemember { .. }
         | GameAction::PayUnlessCost { .. }
+        | GameAction::SayPhrase { .. }
         | GameAction::ChooseUnlessCostBranch { .. }
         | GameAction::ChooseActivationCostBranch { .. }
         | GameAction::PayCombatTax { .. }

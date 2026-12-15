@@ -1,4 +1,10 @@
 {
+  "placementOrder": {
+    "title": "Ablagereihenfolge",
+    "top": "Position 1 liegt danach oben auf der Bibliothek.",
+    "bottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter der Bibliothek ihres Besitzers.",
+    "mulliganBottom": "Position 1 liegt danach oben auf diesem Stapel. Die letzte Karte liegt unter deiner Bibliothek."
+  },
   "priorZoneChoices": {
     "heading": "Bisherige Entscheidungen",
     "declined": "Verzichtet",
@@ -1562,7 +1568,7 @@
     "dig": {
       "titleReorder": "Karten neu anordnen",
       "title": "Karten wählen",
-      "subtitleReorder": "Wähle alle {{count}} Karten in der Reihenfolge von oben nach unten",
+      "subtitleReorder": "Ordne die Karten von oben nach unten an",
       "subtitleExact_one": "Wähle {{count}} Karte, um sie {{destination}} zu legen",
       "subtitleExact_other": "Wähle {{count}} Karten, um sie {{destination}} zu legen",
       "subtitleUpTo_one": "Wähle bis zu {{count}} Karte, um sie {{destination}} zu legen",
@@ -2670,9 +2676,7 @@
     "appliedEarlier": "Früher angewendet",
     "appliedLater": "Später angewendet",
     "composesNote": "Jeder Effekt wird angewendet — die Reihenfolge ändert ihre Kombination.",
-    "moveUpNamed": "{{name}} nach vorne verschieben",
-    "moveDownNamed": "{{name}} nach hinten verschieben",
-    "dragHandleNamed": "{{name}} zum Umsortieren ziehen",
+    "dragHandleAtPosition": "{{card}} an Position {{position}} zum Umsortieren ziehen",
     "positionAnnounce": "Position {{position}} von {{total}}"
   },
   "retargetChoice": {
@@ -2726,8 +2730,6 @@
     "confirmOrder": "Reihenfolge bestätigen",
     "resolvesLast": "Löst sich zuletzt auf (unten im Stapel)",
     "resolvesFirst": "Löst sich zuerst auf (oben im Stapel)",
-    "moveUp": "Nach oben verschieben",
-    "moveDown": "Nach unten verschieben",
     "triggerFallback": "Trigger {{number}}"
   },
   "costReductionOrder": {
@@ -2745,8 +2747,6 @@
     "multiplier": "×{{count}}",
     "confirmOrder": "Reihenfolge bestätigen",
     "cancel": "Abbrechen",
-    "moveUp": "Nach oben verschieben",
-    "moveDown": "Nach unten verschieben",
     "reductionFallback": "Reduzierung {{number}}",
     "floor": "Kann die Kosten nicht unter {{count}} Mana senken"
   },
@@ -3175,7 +3175,10 @@
     },
     "sayPhrase": {
       "title": "Say it to stop the effect",
-      "say": "Say “{{phrase}}”",
+      "say": "Sag „{{phrase}}“",
+      "sayTimes": "Sag „{{phrase}}“ {{count}} Mal",
+      "progress": "{{said}} von {{required}} gesagt",
+      "quickly": "Nicht pausieren und nicht stocken – jeder Klick muss innerhalb einer Sekunde kommen!",
       "stayQuiet": "Stay quiet"
     },
     "fx": {
