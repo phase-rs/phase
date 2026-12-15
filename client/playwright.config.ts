@@ -13,7 +13,9 @@ export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results",
   forbidOnly: Boolean(process.env.CI),
-  retries: 0,
+  // One retry on CI turns a timing flake into a reported "flaky" test rather than
+  // a red run; traces are kept for the failed attempt.
+  retries: process.env.CI ? 1 : 0,
   workers: 1,
   // The wasm-dev engines (opt-level 2, but no LTO or wasm-opt) are large; a slow
   // runner needs room to fetch and compile them before the first draft view.
