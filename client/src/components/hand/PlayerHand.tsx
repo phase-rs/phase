@@ -50,8 +50,6 @@ import { CardOrganizerToolbar } from "../modal/cardChoice/CardOrganizerToolbar.t
 import { PopoverMenu } from "../menu/PopoverMenu.tsx";
 import { CompanionFanCard } from "./CompanionFanCard.tsx";
 import {
-  HAND_STAGGER_SECONDS,
-  HAND_TWEEN_SECONDS,
   handFanGeometry,
   handFanReach,
   handFanVerticalMetrics,
