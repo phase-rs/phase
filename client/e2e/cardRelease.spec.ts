@@ -792,33 +792,28 @@ test.describe("desktop fan hit areas", () => {
     expect(face).toBe(String(shown[6]));
   });
 
-  test("a lifted card keeps its hover over its bare corner and leaves the press to what shows there", async ({ page }) => {
+  test("a straightened card holds its original strip and leaves the adjacent strip clickable", async ({ page }) => {
     await loadHand(page, 2, Array<string>(7).fill("counterspell"));
     const shown = await shownHand(page);
     const slot = page.locator(`[data-hand-card][data-object-id="${shown[6]}"]`);
-    const skirt = slot.locator("[data-hover-skirt]");
+    const layer = slot.locator("..");
+    const patch = layer.locator("[data-hand-hold-patch]");
     await restingBox(page, shown[6]);
     const face = await pointOn(page, shown[6]);
     await page.mouse.move(face.x, face.y);
     await page.mouse.move(face.x + 1, face.y);
-    await expect(skirt).toHaveCount(1);
+    await expect(patch).toHaveCount(1);
     const lifted = await restingBox(page, shown[6]);
-    // The raised lower corner of a clockwise-tilted card: inside its slot, below its face.
-    const corner = { x: lifted.x + lifted.width * 0.04, y: lifted.y + lifted.height - lifted.width * 0.04 };
-    // Whatever shows at the corner is outside the lifted card and takes the press.
-    const under = () => page.evaluate(({ x, y }) => {
-      const hit = document.elementFromPoint(x, y)!;
-      return { card: hit.closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none", tag: hit.tagName };
-    }, corner);
-    await page.mouse.move(corner.x, corner.y);
-    const shows = await under();
-    expect(shows.card).not.toBe(String(shown[6]));
+    // The lifted card is now upright. The original hover point belongs
+    // to its layer throughout the lift, including where the face moved away.
+    await page.mouse.move(face.x, face.y);
+    expect(await layer.evaluate((el, point) => el.contains(document.elementFromPoint(point.x, point.y)), face)).toBe(true);
     // Every frame of a dwell longer than the preview's dismissal poll keeps the lift.
-    expect(await slot.evaluate((el) => new Promise<number>((done) => {
+    expect(await layer.evaluate((el) => new Promise<number>((done) => {
       let dropped = 0;
       const until = performance.now() + 800;
       const sample = () => {
-        if (!el.querySelector("[data-hover-skirt]")) dropped++;
+        if (!el.querySelector("[data-hand-hold-patch]")) dropped++;
         if (performance.now() < until) requestAnimationFrame(sample);
         else done(dropped);
       };
@@ -829,34 +824,33 @@ test.describe("desktop fan hit areas", () => {
     await expect(page.locator("[data-card-preview]")).toBeVisible();
     // Coming back does not stretch the strip over the player bar.
     const bar = (await page.locator("[data-player-bar-layout]").boundingBox())!;
-    const strip = (await skirt.boundingBox())!;
+    const strip = (await patch.boundingBox())!;
     expect(strip.y + strip.height).toBeLessThanOrEqual(bar.y + 1);
-    await page.mouse.move(corner.x, corner.y);
+    // The neighbouring strip must remain reachable from above. A press
+    // there must go to that card, even after the pointer pauses to lift it.
+    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
+    const near = await pointOn(page, shown[5]);
+    await page.mouse.move(near.x, near.y, { steps: 40 });
+    await expect(neighbour.locator("..").locator("[data-hand-hold-patch]")).toHaveCount(1);
+    await expect(patch).toHaveCount(0);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
-      document.body.dataset.pressed = (event.target as Element).closest("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
+      const layer = (event.target as Element).closest("[data-hand-peek]");
+      document.body.dataset.pressed = layer?.querySelector("[data-hand-card]")?.getAttribute("data-object-id") ?? "none";
     }, { capture: true, once: true }));
     await page.mouse.down();
     await page.mouse.up();
-    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(shows.card);
-
-    // Slowly on to the neighbour's face: it takes the hover and this card gives it up.
-    const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
-    const near = (await neighbour.boundingBox())!;
-    await page.mouse.move(corner.x, corner.y);
-    await page.mouse.move(near.x + near.width * 0.3, near.y + near.height * 0.5, { steps: 40 });
-    await expect(neighbour.locator("[data-hover-skirt]")).toHaveCount(1);
-    await expect(skirt).toHaveCount(0);
+    expect(await page.evaluate(() => document.body.dataset.pressed)).toBe(String(shown[5]));
 
     // Away from the card altogether, it lets go.
     await page.mouse.move(720, 200);
-    await expect(skirt).toHaveCount(0);
+    await expect(patch).toHaveCount(0);
 
     // A press on the face still grabs the lifted card.
     await restingBox(page, shown[6]);
     const again = await pointOn(page, shown[6]);
     await page.mouse.move(again.x, again.y);
     await page.mouse.move(again.x + 1, again.y);
-    await expect(skirt).toHaveCount(1);
+    await expect(patch).toHaveCount(1);
     const from = await restingBox(page, shown[6]);
     const grab = await pointOn(page, shown[6]);
     await page.mouse.move(grab.x, grab.y);
