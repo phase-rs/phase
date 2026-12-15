@@ -3244,6 +3244,7 @@ impl ResourceVector {
         &self,
         state: &GameState,
         seat_life_charge: &[(PlayerId, i64)],
+        instructed_mills: Option<&BTreeMap<PlayerId, InstructedMill>>,
     ) -> Option<EliminationBound> {
         // CR 800.4 + CR 102.1: an ELIMINATED seat has left the game and is not one of the
         // people in the game, so a corpse at 1 life cannot pin the bound to zero.
@@ -3252,7 +3253,7 @@ impl ResourceVector {
             .iter()
             .filter(|p| !p.is_eliminated)
             .filter_map(|p| {
-                self.seat_headroom_bound(state, p, seat_life_charge)
+                self.seat_headroom_bound(state, p, seat_life_charge, instructed_mills)
                     .map(|bound| (p.id, bound))
             })
             .collect();
@@ -3327,6 +3328,7 @@ impl ResourceVector {
         state: &GameState,
         p: &crate::types::player::Player,
         seat_life_charge: &[(PlayerId, i64)],
+        instructed_mills: Option<&BTreeMap<PlayerId, InstructedMill>>,
     ) -> Option<i64> {
         // UNIFORM over EVERY living player, including the proposer: `net_progress_for`
         // reads only the proposer's mana and life, so a proposer who drains themselves is
@@ -3354,19 +3356,23 @@ impl ResourceVector {
             (pool.to_threshold - 1, pool.moved_by(&self.poison))
         });
         // CR 104.3c + CR 121.4 (drawing from an empty library loses): for shared libraries,
-        // the headroom is the pile size and this test-only helper's drain magnitude is the
-        // seat's draws per period alone; it counts no mills (the production crossing in
-        // `seat_crossing` adds measured mills). For normal libraries, the drain is the
-        // library delta.
+        // the headroom is the pile size plus mills (mills deplete the pile but don't cause a
+        // loss; only the drawing seat loses on the empty draw). For normal libraries, the
+        // drain is the library delta.
         let library_axis = if state.shared_zone_holder(Zone::Library).is_some() {
             // Shared library (Dandân format override): headroom is pile size, magnitude is
-            // this seat's draws per period only. Non-drawing seats have magnitude 0
-            // (infinite headroom).
+            // this seat's draws per period plus mills from the holder. Non-drawing seats
+            // have magnitude 0 (infinite headroom).
             let draws = self.library_draws.get(&p.id).copied().unwrap_or(0);
             if draws > 0 {
                 let holder = state.shared_zone_holder(Zone::Library);
-                let _ = holder; // Mills are not tracked here; only draws count for shared library.
-                let mills = 0;
+                let mills = holder
+                    .and_then(|h| {
+                        instructed_mills
+                            .and_then(|m| m.get(&h))
+                            .map(|m| m.per_repetition)
+                    })
+                    .unwrap_or(0);
                 Some((state.library_of(p.id).len() as i64, draws + mills))
             } else {
                 None
@@ -3522,7 +3528,7 @@ impl ResourceVector {
     /// CR 401.2 + CR 732.2a: the delta an offer publishes for the period `before` -> `after`.
     pub(crate) fn published_period(before: &GameState, after: &GameState) -> ResourceVector {
         let delta = Self::period(before, after);
-        match certify_instructed_library_departure(before, after, [before, after]) {
+        match certify_instructed_library_departure(before, after, [before, after], None) {
             Some(certified) => delta.without_relieved_life(&certified.relieved_life),
             None => delta,
         }
@@ -4842,17 +4848,32 @@ pub(crate) fn period_instructed_mills(
 }
 
 /// CR 701.17a: `libraries` are the frames before projection; a departure leaves from the top, so C1b compares their order.
+///
+/// If `events` is provided, draw attribution uses replay events (works across turn boundaries).
+/// If `events` is `None`, falls back to `cards_drawn_this_turn` journal (same-turn only).
 pub(crate) fn certify_instructed_library_departure(
     prior: &GameState,
     current: &GameState,
     libraries: [&GameState; 2],
+    events: Option<&[GameEvent]>,
 ) -> Option<CertifiedInstructedDeparture> {
     // C1a, action conjunct.
-    let drawn_this_period: HashSet<ObjectId> = drawn_between(prior, current)?
-        .into_values()
-        .flatten()
-        .copied()
-        .collect();
+    // Compute drawn cards from events if available, else from journal.
+    let drawn_this_period: HashSet<ObjectId> = if let Some(events) = events {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::CardDrawn { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect()
+    } else {
+        drawn_between(prior, current)?
+            .into_values()
+            .flatten()
+            .copied()
+            .collect()
+    };
 
     // C1a, candidate set. Present in BOTH frames (CR 400.7 makes the departed card a new
     // object at the rules level; it does not make it a new `ObjectId` here, and nothing
@@ -5318,7 +5339,7 @@ pub(crate) fn fodder_classes_growth_cover_refusals(
     // authority each obligation would re-derive the set from its own frames and the four could
     // drift, which is the same reason `project_out_player_consumables` and
     // `projected_player_axes` exist as a pair.
-    let certified = certify_instructed_library_departure(&pa, &pb, [&pf, &cf]);
+    let certified = certify_instructed_library_departure(&pa, &pb, [&pf, &cf], None);
 
     // The GROWING set = ALL fodder ids in BOTH projected frames (the drifting/growing pile)
     // UNIONED with every id the certificate accounts. Unlike the object-growth
@@ -5663,6 +5684,7 @@ fn certifying_cover(
         &projected_prior,
         &projected_current,
         [prior, current],
+        None,
     )
     .is_some_and(|certified| {
         grown_objects_are_inert(&cf, &certified.departed)
@@ -6460,6 +6482,7 @@ fn library_departures_cover(
         &project_out_resources(&flush_clone(prior)),
         &project_out_resources(&restored),
         [prior, &copy],
+        None,
     )
     .is_some_and(|certified| {
         grown_objects_are_inert(&restored, &certified.departed)
@@ -20369,7 +20392,7 @@ mod tests {
         divisor: &[(PlayerId, i64)],
     ) -> EliminationBound {
         delta
-            .elimination_bounds(state, divisor)
+            .elimination_bounds(state, divisor, None)
             .expect("this board consumes a living seat, so the reduction measures a threshold")
     }
 
@@ -20568,8 +20591,8 @@ mod tests {
             let divisor = delta.seat_life_charges(&[]);
             assert_eq!(
                 delta
-                    .seat_headroom_bound(&board, &board.players[1], &divisor)
-                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor)),
+                    .seat_headroom_bound(&board, &board.players[1], &divisor, None)
+                    .zip(delta.seat_headroom_bound(&board, &board.players[2], &divisor, None)),
                 Some((4999, 4999)),
                 "BOARD CLASS: two seats really tied at the floor, so the tie is not degenerate"
             );
@@ -20839,10 +20862,10 @@ mod tests {
         let c = measured(&delta, &second, &divisor);
         assert!(
             delta
-                .seat_headroom_bound(&second, &second.players[1], &divisor)
+                .seat_headroom_bound(&second, &second.players[1], &divisor, None)
                 .is_some()
                 && delta
-                    .seat_headroom_bound(&second, &second.players[2], &divisor)
+                    .seat_headroom_bound(&second, &second.players[2], &divisor, None)
                     .is_some(),
             "reach-guard: BOTH seats are in the reduction, so 'only one seat could ever be \
              named' does not satisfy the assertion below"
@@ -20861,7 +20884,7 @@ mod tests {
         // ⓓ nothing consumed at all: there is no count to predict against, so the whole
         //   answer is absent rather than a count paired with an absent seat.
         assert_eq!(
-            ResourceVector::default().elimination_bounds(&one, &[]),
+            ResourceVector::default().elimination_bounds(&one, &[], None),
             None,
             "a reduction consuming no living seat measures no threshold at all"
         );
@@ -20889,7 +20912,7 @@ mod tests {
         //   reduction: with no floor the divisor is empty, P1's life axis is unarmed, and the
         //   reduction measures NO threshold — the absent ceiling this floor exists to replace.
         assert_eq!(
-            delta.elimination_bounds(&board, &[]),
+            delta.elimination_bounds(&board, &[], None),
             None,
             "CONTROL: an unfloored empty publication consumes no seat at all"
         );
@@ -21848,7 +21871,7 @@ mod tests {
         //   instead, and the two answers differ by exactly one.
         let at = bound_board(&[40, cap as i32]);
         assert_eq!(
-            delta.seat_headroom_bound(&at, &at.players[1], &divisor),
+            delta.seat_headroom_bound(&at, &at.players[1], &divisor, None),
             Some(i64::from(cap) - 1),
             "BOARD CLASS: the strict floor sits one below the budget, which is what makes the \
              relief's landing observable at all"
@@ -21881,7 +21904,7 @@ mod tests {
 
         // ⓐ a delta with no loss axis at all and no charged slot: nothing consumes a seat.
         assert_eq!(
-            ResourceVector::default().elimination_bounds(&board, &[]),
+            ResourceVector::default().elimination_bounds(&board, &[], None),
             None
         );
 
@@ -25325,7 +25348,7 @@ mod tests {
     }
 
     fn certify(prior: &GameState, current: &GameState) -> Option<CertifiedInstructedDeparture> {
-        certify_instructed_library_departure(prior, current, [prior, current])
+        certify_instructed_library_departure(prior, current, [prior, current], None)
     }
 
     /// Put one battlefield permanent carrying exactly `def` on `current`, so the C2 walk has
@@ -29591,11 +29614,11 @@ mod tests {
         let state = shared_pile_state(5);
         let v = shared_drain(&[PlayerId(0), PlayerId(1)]);
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[]),
+            v.seat_headroom_bound(&state, &state.players[0], &[], None),
             Some(5)
         );
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[1], &[]),
+            v.seat_headroom_bound(&state, &state.players[1], &[], None),
             Some(5)
         );
 
@@ -29613,7 +29636,7 @@ mod tests {
         let mut v = ResourceVector::default();
         v.library_delta.insert(PlayerId(1), -1); // P1 loses 1 card per period
         assert_eq!(
-            v.seat_headroom_bound(&standard, &standard.players[1], &[]),
+            v.seat_headroom_bound(&standard, &standard.players[1], &[], None),
             Some(4)
         );
     }
@@ -29630,11 +29653,11 @@ mod tests {
 
         // P0's headroom: 5 cards / 1 draw per cycle = 5 cycles
         assert_eq!(
-            v.seat_headroom_bound(&state, &state.players[0], &[]),
+            v.seat_headroom_bound(&state, &state.players[0], &[], None),
             Some(5)
         );
         // P1's headroom: infinite (no drain) -> None
-        assert_eq!(v.seat_headroom_bound(&state, &state.players[1], &[]), None);
+        assert_eq!(v.seat_headroom_bound(&state, &state.players[1], &[], None), None);
     }
 
     /// The C1b residual compares STORED containers pairwise: a stray id in the seat

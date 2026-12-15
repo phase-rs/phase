@@ -2911,12 +2911,13 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
     // A spend verdict asks the sign check only for its refusals.
     let sign = match (&verdict, verdict.certifies()) {
         (ObjectGrowthVerdict::Spend, _) => {
-            period_sign_check(prior, current, holder, library_cost).map(|_| PeriodSign::Spend)
+            period_sign_check(prior, current, holder, library_cost, Some(&events))
+                .map(|_| PeriodSign::Spend)
         }
         (
             ObjectGrowthVerdict::FodderGrowth(_) | ObjectGrowthVerdict::ResourceRecurrence(_),
             true,
-        ) => period_sign_check(prior, current, holder, library_cost),
+        ) => period_sign_check(prior, current, holder, library_cost, Some(&events)),
         (
             ObjectGrowthVerdict::FodderGrowth(_) | ObjectGrowthVerdict::ResourceRecurrence(_),
             false,
@@ -2927,7 +2928,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
         // is the library running out, not the period.
         Err(OfferRefusal::NoAxis)
             if second == CycleEnd::CameRound
-                && certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1])
+                && certify_instructed_library_departure(&s_n, &s_n1, [&s_n, &s_n1], None)
                     .is_some_and(|certified| {
                         certified.per_victim.keys().any(|&seat| {
                             s_n1.players
@@ -2936,7 +2937,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
                         })
                     }) =>
         {
-            period_sign_check(&s_n, &s_n1, holder, library_cost)
+            period_sign_check(&s_n, &s_n1, holder, library_cost, Some(&events))
         }
         // CR 603.5 + CR 104.4b: a period of answers alone, one of them optional, is no mandatory
         // loop, so it is a finite proposal with its answers pinned (CR 732.2a) that each other
@@ -2975,7 +2976,7 @@ pub(crate) fn confirm(frame: &GameState, span: NamedSpan) -> Result<Confirmation
             Err(OfferRefusal::Cover(_)) | Ok(PeriodSign::Unbounded(_) | PeriodSign::LossAxis(_)),
             CycleEnd::HolderLeft(_) | CycleEnd::HolderCleanup(_) | CycleEnd::Departed(_),
         ) if first_pair_certifies(&verdict) && !loss_departed => {
-            period_sign_check(&s_n, &s_n1, holder, library_cost).map(|_| PeriodSign::Spend)
+            period_sign_check(&s_n, &s_n1, holder, library_cost, Some(&events)).map(|_| PeriodSign::Spend)
         }
         (sign, _) => sign,
     };

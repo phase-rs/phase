@@ -8031,11 +8031,14 @@ pub(crate) enum PeriodSign {
 /// The sign check on a period's frame pair: progress for the caster, or no axis; then whether
 /// something of the caster's own falls, whether anyone has a loss axis, or neither.
 /// `library_cost` is a play of the period whose cost moves a library card.
+/// If `events` is provided, draw attribution uses replay events (works across turn boundaries).
+/// If `events` is `None`, falls back to `cards_drawn_this_turn` journal (same-turn only).
 pub(crate) fn period_sign_check(
     s_n1: &GameState,
     s_n2: &GameState,
     caster: PlayerId,
     library_cost: Option<super::play_trace::PlayLocus>,
+    events: Option<&[GameEvent]>,
 ) -> Result<PeriodSign, OfferRefusal> {
     // CR 119 / CR 122.1 / CR 704.5g sign-check on the last pair (RAW un-projected frames):
     // progress for the caster, then its own life and every driving consumable (energy / poison /
@@ -8065,7 +8068,7 @@ pub(crate) fn period_sign_check(
     // mandatory-draw arms, where relieving this would turn an unbreakable mandatory mill loop
     // into a draw (CR 104.4b needs the game state to REPEAT, and a shrinking library does not).
     let certified_departure =
-        crate::analysis::resource::certify_instructed_library_departure(s_n1, s_n2, [s_n1, s_n2]);
+        crate::analysis::resource::certify_instructed_library_departure(s_n1, s_n2, [s_n1, s_n2], events);
     // CR 401.2 + CR 732.2a: the relieved observers' gain rests on hidden cards, so no axis,
     // progress included, reads it.
     if let Some(certified) = &certified_departure {
