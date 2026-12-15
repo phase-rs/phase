@@ -3371,6 +3371,11 @@ mod finite_allocation {
 
     // CR 602.2b + CR 609.7a. The dealer is the permanent, not its stack entry.
     fn activate(r: &mut GameRunner, source: ObjectId, target: ObjectId) {
+        announce_activation(r, source, target);
+        assert!(r.state().objects[&source].tapped);
+    }
+
+    fn announce_activation(r: &mut GameRunner, source: ObjectId, target: ObjectId) {
         r.act(GameAction::ActivateAbility {
             source_id: source,
             ability_index: 0,
@@ -3381,7 +3386,6 @@ mod finite_allocation {
             targets: vec![Object(target)],
         })
         .unwrap();
-        assert!(r.state().objects[&source].tapped);
     }
 
     fn staticaster<const N: usize>() -> (GameRunner, ObjectId, [ObjectId; N]) {
@@ -3938,6 +3942,164 @@ mod finite_allocation {
                 GameEvent::CounterRemoved { .. } | GameEvent::DamageDealt { .. }
             )));
             finish_conjurants(&mut live, pyro, ids, removed);
+        }
+    }
+
+    // CR 602.2b + CR 614.9. Resolve each Nomads activation above Staticaster,
+    // then name Staticaster as the source for the shared shield.
+    fn nomads_batch(
+        mut s: GameScenario,
+        other: Option<ObjectId>,
+    ) -> (GameRunner, ObjectId, [ObjectId; 2]) {
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        card(&mut s, P0, "Furnace of Rath", Zone::Battlefield);
+        let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Nomads en-Kor", Zone::Battlefield));
+        let [way] = shields(&mut s);
+        let mut r = s.build();
+        activate(&mut r, source, a);
+        for destination in std::iter::once(b).chain(other) {
+            pass_to_redirect_seat(&mut r, P1);
+            announce_activation(&mut r, a, destination);
+            resolve_top(&mut r);
+            assert_eq!(r.state().stack.len(), 1);
+        }
+        protect(&mut r, way, Player(P0), source);
+        paused(&mut r, source, &[a, b], &[2]);
+        (r, source, [a, b])
+    }
+
+    // CR 614.5 + CR 616.1f. Only B's original point can still double.
+    // The point moved from A keeps Furnace's history through both redirects.
+    #[test]
+    fn local_redirect_preserves_origin_and_route_for_equal_hits_after_reload() {
+        let (mut r, source, [a, b]) = nomads_batch(board(2), None);
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!("expected Furnace and both redirects");
+        };
+        let furnace = candidates
+            .iter()
+            .position(|candidate| {
+                candidate.source_name == "Furnace of Rath"
+                    && candidate.damage.as_ref().is_some_and(
+                        |op| matches!(op.rows.as_slice(), [row] if row.recipient == Object(a)),
+                    )
+            })
+            .expect("double A before selecting either redirect");
+        order(&mut r, furnace);
+        r = reload_redirect(&r);
+        let nomads = operation(
+            r.state(),
+            |op| matches!(op.rows.as_slice(), [row] if row.recipient == Object(a) && row.incoming == 2),
+        );
+        order(&mut r, nomads);
+        r = reload_redirect(&r);
+        let way = redirect(r.state(), Player(P0));
+        order(&mut r, way);
+        r = reload_redirect(&r);
+        assert_eq!(budgets(r.state()), [2]);
+        let viewer = filter_state_for_viewer(r.state(), P1);
+        let offered = rows(&viewer, Player(P0));
+        assert_eq!(offered.len(), 3);
+        let occurrence = |recipient, origin, via: &[ObjectId]| {
+            offered
+                .iter()
+                .find(|row| {
+                    row.recipient == Object(recipient)
+                        && row.origin == Object(origin)
+                        && row.via == via
+                        && row.source == Some(source)
+                        && row.incoming == 1
+                })
+                .expect("public origin and redirect path identify the point")
+                .occurrence
+        };
+        let residual = occurrence(a, a, &[]);
+        let original = occurrence(b, b, &[]);
+        let child = occurrence(b, a, &[a]);
+        for (chosen, on_b, on_player) in [(child, 2, 2), (original, 1, 3)] {
+            let mut live = reload_redirect(&r);
+            let events = allocate(&mut live, Player(P0), |row| {
+                u32::from(row.occurrence == residual || row.occurrence == chosen)
+            });
+            settled(
+                &live,
+                &events,
+                source,
+                &[(Object(b), on_b), (Player(P0), on_player)],
+            );
+            assert_eq!(live.life(P0), 20 - on_player as i32);
+            // CR 704.5g. B takes lethal damage in both branches.
+            assert_eq!(live.state().objects[&a].zone, Zone::Battlefield);
+            assert_eq!(damage_marked(&live, a), 0);
+            assert_eq!(live.state().objects[&b].zone, Zone::Graveyard);
+        }
+    }
+
+    // CR 616.1e + CR 614.9. A has just one point, so the first local
+    // redirect chosen determines where it goes. Double B first and spend
+    // Harm's Way on B's two points to isolate that destination.
+    #[test]
+    fn joint_order_distinguishes_two_local_destinations_on_the_same_hit() {
+        let mut s = board(2);
+        let bear = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+        let (mut r, source, [a, b]) = nomads_batch(s, Some(bear));
+        let furnace = local(r.state(), b);
+        order(&mut r, furnace);
+        r = reload_redirect(&r);
+        let viewer = filter_state_for_viewer(r.state(), P1);
+        let [to_b, to_bear] = [b, bear].map(|destination| {
+            operation(&viewer, |op| {
+                op.destination == Some(Object(destination))
+                    && matches!(op.rows.as_slice(), [row] if row.recipient == Object(a)
+                        && row.incoming == 1 && row.max == 1)
+            })
+        });
+        assert_ne!(to_b, to_bear);
+        for (index, destination, survivor) in [(to_b, b, bear), (to_bear, bear, b)] {
+            let mut live = reload_redirect(&r);
+            order(&mut live, index);
+            live = reload_redirect(&live);
+            let way = redirect(live.state(), Player(P0));
+            order(&mut live, way);
+            live = reload_redirect(&live);
+            let offered = rows(live.state(), Player(P0));
+            assert_eq!(offered.len(), 2);
+            assert!(offered
+                .iter()
+                .any(|row| row.recipient == Object(destination) && row.incoming == 1));
+            assert!(offered
+                .iter()
+                .any(|row| row.recipient == Object(b) && row.incoming == 2));
+            let events = allocate(
+                &mut live,
+                Player(P0),
+                |row| {
+                    if row.incoming == 2 {
+                        2
+                    } else {
+                        0
+                    }
+                },
+            );
+            // CR 614.5 + CR 704.5g. Only the local redirect still doubles.
+            settled(
+                &live,
+                &events,
+                source,
+                &[(Object(destination), 2), (Player(P0), 2)],
+            );
+            assert_eq!(live.life(P0), 18);
+            assert_eq!(live.state().objects[&destination].zone, Zone::Graveyard);
+            for id in [a, survivor] {
+                assert_eq!(live.state().objects[&id].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&live, id), 0);
+            }
         }
     }
 

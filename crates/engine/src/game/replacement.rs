@@ -7269,16 +7269,18 @@ fn is_finite_redirect(definition: &ReplacementDefinition) -> bool {
 
 /// CR 609.7a + CR 614.9: a budget shared across a protected set has both
 /// a source constraint and a recipient filter, including in older saves.
-/// A shield hosted on one recipient still splits a hit locally.
+/// A shield hosted on one recipient alone does not start a consult.
 fn is_shared_redirect(definition: &ReplacementDefinition) -> bool {
     is_finite_redirect(definition)
         && definition.damage_source_filter.is_some()
         && definition.damage_target_filter.is_some()
 }
 
+/// CR 614.5 + CR 614.9: during a consult even a local split can feed
+/// another shield. Use the same child identity and history for both.
 fn intercepts_redirect(state: &GameState, event: &ProposedEvent, rid: ReplacementId) -> bool {
     matches!(event, ProposedEvent::Damage { .. })
-        && stored_replacement_definition(state, rid).is_some_and(is_shared_redirect)
+        && stored_replacement_definition(state, rid).is_some_and(is_finite_redirect)
 }
 
 /// CR 400.7 + CR 609.7a: compare to the proposed source (including LKI).
@@ -7644,11 +7646,23 @@ pub(crate) fn damage_decision(
         .into_iter()
         .find(|player| offers.iter().any(|offer| offer.player == *player))
         .ok_or_else(invalid_damage_operation)?;
-    let mut at_seat = offers
-        .into_iter()
-        .filter(|offer| offer.player == player)
-        .peekable();
+    // CR 616.1: a consult can outlive its shared shield or concern a
+    // different dealer. Keep independent local tiers in ordinary order.
+    let joint = offers.iter().any(|offer| {
+        offer.player == player
+            && (offer.members.len() > 1
+                || offer
+                    .operation
+                    .definition
+                    .as_deref()
+                    .is_some_and(is_shared_redirect))
+    });
+    let mut at_seat = offers.into_iter().filter(|offer| offer.player == player);
     let first = at_seat.next().ok_or_else(invalid_damage_operation)?;
+    let occurrence = first.operation.occurrence;
+    let mut at_seat = at_seat
+        .take_while(|offer| joint || offer.operation.occurrence == occurrence)
+        .peekable();
     // A lone local tier with a saved tail still runs the normal identity
     // check. An ordering preference cannot decide a multi-member allocation.
     if at_seat.peek().is_none()
@@ -32468,24 +32482,40 @@ mod tests {
         ReplacementDefinition::new(ReplacementEvent::DamageDone).damage_modification(modification)
     }
 
-    /// CR 616.1f + CR 614.5: object-hosted shields have exact identities.
-    /// A replayed order must leave the proposal unmarked and hand its tail
-    /// to the batch before the ordinary replay epilogue clears it.
-    #[test]
-    fn finite_redirect_remembered_order_intercepts_before_spending() {
-        let host = ObjectId(10);
-        let shield = make_repl(ReplacementEvent::DamageDone)
+    fn shared_redirect_shield(source: ObjectId) -> ReplacementDefinition {
+        make_repl(ReplacementEvent::DamageDone)
+            .damage_source_filter(TargetFilter::SpecificObject { id: source })
+            .damage_target_filter(DamageTargetFilter::PlayerOrPermanentsControlledBy {
+                player: DamageTargetPlayerScope::Controller,
+                permanent_type: None,
+                source_scope: SourceExclusion::Include,
+            })
             .redirection_shield(
                 DamageRedirectTarget::ChosenTarget,
                 PreventionAmount::Next(2),
                 RedirectionLifetime::OneOpportunity,
             )
-            .redirect_target(TargetFilter::SpecificPlayer { id: P0 });
+            .redirect_target(TargetFilter::SpecificPlayer { id: P0 })
+    }
+
+    /// CR 616.1f + CR 614.5: exercise replay with an object-hosted shield.
+    /// Floating shields such as Harm's Way have no rememberable identity.
+    /// Replay must hand the unmarked proposal and its tail to the batch.
+    #[test]
+    fn finite_redirect_remembered_order_intercepts_before_spending() {
+        let host = ObjectId(10);
+        let source = ObjectId(50);
+        let shield = shared_redirect_shield(source);
         let mut state = test_state_with_damage_repl(
             host,
             P1,
             vec![shield, damage_repl(DamageModification::Double)],
         );
+        state
+            .objects
+            .insert(source, make_creature(source, P0, Zone::Battlefield));
+        state.battlefield.push_back(source);
+        assert!(damage_may_require_allocation(&state));
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
             consult: Some(DamageIntercept::Collect),
             ..Default::default()
@@ -32538,16 +32568,12 @@ mod tests {
     /// the private histories before the public damage event merges them.
     #[test]
     fn finite_redirect_split_keeps_per_occurrence_history_and_debits_once() {
-        let mut state = GameState::new_two_player(42);
-        let mut shield = make_repl(ReplacementEvent::DamageDone)
-            .redirection_shield(
-                DamageRedirectTarget::ChosenTarget,
-                PreventionAmount::Next(2),
-                RedirectionLifetime::OneOpportunity,
-            )
-            .redirect_target(TargetFilter::SpecificPlayer { id: P0 });
+        let source = ObjectId(50);
+        let mut state = test_state_with_damage_repl(source, P0, Vec::new());
+        let mut shield = shared_redirect_shield(source);
         shield.source_controller = Some(P1);
         state.pending_damage_replacements.push(shield);
+        assert!(damage_may_require_allocation(&state));
         let rid = ReplacementId {
             source: ObjectId(0),
             index: 0,
@@ -32557,7 +32583,6 @@ mod tests {
             index: 0,
         };
         let doubler = AppliedReplacementKey::object(ObjectId(21), 0);
-        let source = ObjectId(50);
         let context = DamageContext::fallback(source, P0).capped_child_source();
         let original = DeferredDamageChoice {
             occurrence: Some(DamageOccurrence {

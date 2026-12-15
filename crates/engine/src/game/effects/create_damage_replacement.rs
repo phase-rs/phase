@@ -1465,8 +1465,8 @@ mod tests {
         );
     }
 
-    /// CR 614.9: An amount-capped redirection with an illegal destination does
-    /// nothing to the original event; the capped amount must not disappear.
+    /// CR 614.9 + CR 609.7b: an illegal destination leaves both the
+    /// original damage and the finite shield's capacity intact.
     #[test]
     fn amount_capped_redirection_illegal_recipient_keeps_original_damage() {
         let mut state = GameState::new_two_player(42);
@@ -1494,6 +1494,10 @@ mod tests {
         );
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
+        assert!(crate::game::replacement::damage_may_split(&state));
+        assert!(!crate::game::replacement::damage_may_require_allocation(
+            &state
+        ));
         state.objects.get_mut(&chosen).unwrap().zone = Zone::Graveyard;
 
         let ctx = deal_damage::DamageContext::from_source(&state, attacker).unwrap();
@@ -1513,10 +1517,15 @@ mod tests {
             3,
             "illegal redirect target means no damage is redirected or lost"
         );
-        assert!(
-            state.objects.get(&en_kor).unwrap().replacement_definitions[0].is_consumed,
-            "the one-shot opportunity is still spent"
-        );
+        let shield = &state.objects[&en_kor].replacement_definitions[0];
+        assert!(!shield.is_consumed);
+        assert!(matches!(
+            shield.shield_kind,
+            ShieldKind::Redirection {
+                amount: PreventionAmount::Next(1),
+                ..
+            }
+        ));
     }
 
     /// Discriminating contrast: a continuous static `damage_modification`
