@@ -211,11 +211,12 @@ struct LandForecast {
 struct LandOption {
     use_back: bool,
     fetched: Option<ObjectId>,
+    fetched_available_early: bool,
 }
 
 struct AssignmentPlan {
     cards: Vec<(ObjectId, bool)>,
-    fetched_owners: Vec<(ObjectId, ObjectId)>,
+    fetched_owners: Vec<(ObjectId, ObjectId, bool)>,
 }
 
 fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> LandForecast {
@@ -344,16 +345,19 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
             land_options.push(LandOption {
                 use_back,
                 fetched: None,
+                fetched_available_early: true,
             });
             for fetched in matched {
-                if filter.is_some_and(|filter| {
-                    fetch_candidate_viable(state, player, id, use_back, filter, fetched, &land_ids)
-                }) {
-                    land_options.push(LandOption {
-                        use_back,
-                        fetched: Some(fetched),
-                    });
-                }
+                let Some(min_lands) = filter.and_then(|filter| {
+                    fetch_min_turn_lands(state, player, id, use_back, filter, fetched, &land_ids)
+                }) else {
+                    continue;
+                };
+                land_options.push(LandOption {
+                    use_back,
+                    fetched: Some(fetched),
+                    fetched_available_early: min_lands < 3,
+                });
             }
         }
         choices.push((id, land_options));
@@ -365,7 +369,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
         index: usize,
         choices: &[(ObjectId, Vec<LandOption>)],
         current: &mut Vec<(ObjectId, bool)>,
-        fetched_owners: &mut Vec<(ObjectId, ObjectId)>,
+        fetched_owners: &mut Vec<(ObjectId, ObjectId, bool)>,
         used_library: &mut Vec<ObjectId>,
         out: &mut Vec<AssignmentPlan>,
     ) {
@@ -386,7 +390,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                     continue;
                 }
                 used_library.push(fetched);
-                fetched_owners.push((fetched, *id));
+                fetched_owners.push((fetched, *id, option.fetched_available_early));
             }
             current.push((*id, option.use_back));
             if let Some(fetched) = option.fetched {
@@ -450,7 +454,7 @@ fn land_forecast(state: &GameState, player: PlayerId, hand: &[ObjectId]) -> Land
                 let hand_source = plan
                     .fetched_owners
                     .iter()
-                    .find_map(|(fetched, owner)| (*fetched == *projected_id).then_some(*owner))
+                    .find_map(|(fetched, owner, _)| (*fetched == *projected_id).then_some(*owner))
                     .unwrap_or(*projected_id);
                 if !viable_hand_sources.contains(&hand_source) {
                     viable_hand_sources.push(hand_source);
@@ -490,11 +494,23 @@ fn early_projections_for_plan(
             super::entry_sacrifice_lands_replacement_for_face(object, use_back).is_some()
         })
     };
+    let unavailable_fetched: Vec<ObjectId> = plan
+        .fetched_owners
+        .iter()
+        .filter(|(_, _, available)| !available)
+        .map(|(fetched, _, _)| *fetched)
+        .collect();
     if !hand_cards
         .iter()
         .any(|(id, use_back)| has_entry_sacrifice(*id, *use_back))
     {
-        return vec![lands.clone().with_progression_mana()];
+        let mut early = lands.clone().with_progression_mana();
+        for fetched in unavailable_fetched {
+            if let Some(object) = early.state_mut().objects.get_mut(&fetched) {
+                object.tapped = true;
+            }
+        }
+        return vec![early];
     }
     // Play the ordinary lands first, then entry-sacrifice lands, so the
     // resulting line actually pays the sacrifice cost when it can.
@@ -502,7 +518,7 @@ fn early_projections_for_plan(
     let fetched_for = |owner: ObjectId| {
         plan.fetched_owners
             .iter()
-            .filter_map(|(fetched, fetch_owner)| (*fetch_owner == owner).then_some(*fetched))
+            .filter_map(|(fetched, fetch_owner, _)| (*fetch_owner == owner).then_some(*fetched))
             .collect::<Vec<_>>()
     };
     let mut boards = Vec::new();
@@ -520,7 +536,13 @@ fn early_projections_for_plan(
                     cards.push((fetched, false));
                 }
             }
-            let board = HandProjection::for_cards_with_faces_applying_entries(state, player, cards);
+            let mut board =
+                HandProjection::for_cards_with_faces_applying_entries(state, player, cards);
+            for fetched in &unavailable_fetched {
+                if let Some(object) = board.state_mut().objects.get_mut(fetched) {
+                    object.tapped = true;
+                }
+            }
             boards.push(if size < 3 {
                 board.with_progression_mana()
             } else {
@@ -582,7 +604,7 @@ fn effect_reduces_board(effect: &Effect) -> bool {
 /// CR 305.2 + CR 614.12a: verify a fetch result on a legal turn-three board
 /// (at most three lands from hand), paying the fetch ability and then the
 /// fetched land's entry sacrifice cost on that same board.
-fn fetch_candidate_viable(
+fn fetch_min_turn_lands(
     state: &GameState,
     player: PlayerId,
     fetch_id: ObjectId,
@@ -590,14 +612,10 @@ fn fetch_candidate_viable(
     filter: &TargetFilter,
     fetched_id: ObjectId,
     hand_land_ids: &[ObjectId],
-) -> bool {
-    let Some(fetch_object) = state.objects.get(&fetch_id) else {
-        return false;
-    };
+) -> Option<u8> {
+    let fetch_object = state.objects.get(&fetch_id)?;
     let (activated_abilities, triggered_search) = if fetch_use_back {
-        let Some(face) = modal_back_face(fetch_object) else {
-            return false;
-        };
+        let face = modal_back_face(fetch_object)?;
         (
             activated_search_indices(&face.abilities, filter),
             face.trigger_definitions.iter_all().any(|entry| {
@@ -622,7 +640,7 @@ fn fetch_candidate_viable(
         )
     };
     if activated_abilities.is_empty() && !triggered_search {
-        return false;
+        return None;
     }
     let fetched_entry_cost = state
         .objects
@@ -680,14 +698,14 @@ fn fetch_candidate_viable(
                     triggered_search,
                 )
             {
-                return true;
+                return Some(1 + size as u8);
             }
             if !next_combination(&mut indices, other_lands.len()) {
                 break;
             }
         }
     }
-    false
+    None
 }
 
 fn activated_search_indices(abilities: &[AbilityDefinition], filter: &TargetFilter) -> Vec<usize> {

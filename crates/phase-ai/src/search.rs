@@ -21630,6 +21630,26 @@ mod tests {
             "Urza's Cave cannot fetch Lotus Vale without paying its entry cost"
         );
 
+        // A Swamp fetched by Urza's Cave on turn three enters tapped and
+        // cannot supply black for Baleful Strix until turn four.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Urza's Cave");
+        add_real_hand(&mut scenario, "Ancient Tomb");
+        for _ in 0..3 {
+            add_real_hand(&mut scenario, "Island");
+        }
+        add_real_hand(&mut scenario, "Baleful Strix");
+        add_real_hand(&mut scenario, "Baleful Strix");
+        for _ in 0..3 {
+            add_real_library(&mut scenario, "Island");
+        }
+        add_real_library(&mut scenario, "Swamp");
+        let swamp_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&swamp_state),
+            "a Swamp fetched by Urza's Cave on turn three is tapped for the Strix cutoff"
+        );
+
         // Control: Evolving Wilds into Island still supplies blue for Ponder.
         let mut scenario = live_scenario(FormatConfig::pauper());
         add_real_hand(&mut scenario, "Mountain");
