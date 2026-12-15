@@ -1995,10 +1995,11 @@ test("a dragged rail remains reachable when its dock starts scrolling", async ({
   const resolve = rail.getByRole("button", { name: "Resolve", exact: true });
   const dragLeft = async () => {
     await resolve.scrollIntoViewIfNeeded();
-    const box = (await resolve.boundingBox())!;
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    const box = (await rail.boundingBox())!;
+    const y = Math.max(box.y, (await dock.boundingBox())!.y) + 6;
+    await page.mouse.move(box.x + box.width - 4, y);
     await page.mouse.down();
-    await page.mouse.move(20, box.y + box.height / 2, { steps: 12 });
+    await page.mouse.move(20, y, { steps: 12 });
     await page.mouse.up();
   };
   const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
@@ -2021,8 +2022,10 @@ test("a held rail adopts and leaves scroll bounds without releasing the pointer"
   const dock = page.locator("[data-action-dock]");
   const rail = dock.locator('[data-flex-zone="actionRail"]');
   const left = () => rail.evaluate((node) => node.getBoundingClientRect().left - node.parentElement!.getBoundingClientRect().left);
-  const box = (await rail.getByRole("button", { name: "Resolve", exact: true }).boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // The Resolve button can sit under the hand splitter in edit mode.
+  // Grab the outlined widget above it to start a rail drag.
+  const box = (await rail.boundingBox())!;
+  await page.mouse.move(box.x + box.width - 4, box.y + 6);
   await page.mouse.down();
   await page.mouse.move(180, 290, { steps: 12 });
   await expect.poll(left).toBeLessThan(-700);

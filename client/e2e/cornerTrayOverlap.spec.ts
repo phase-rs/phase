@@ -854,6 +854,7 @@ test("scrolling a rail in a fixed pane releases and restores the rows' clearance
     };
   });
   const { pane } = await read();
+  const seat = page.locator("[data-fit-middle-row]");
   for (const scrollTop of [-160, 0, -160]) {
     await dock.evaluate((element, offset) => { element.scrollTop = offset; }, scrollTop);
     await expect.poll(async () => {
@@ -866,6 +867,14 @@ test("scrolling a rail in a fixed pane releases and restores the rows' clearance
     if (scrollTop === 0) expect(after.padding).toBe(0);
     else expect(after.padding).toBeGreaterThan(0);
   }
+  // A shorter viewport can hide the top controls without changing the
+  // rail's own dimensions. Only the painted portion can displace a card.
+  await dock.evaluate((element) => { element.style.setProperty("height", "100px", "important"); });
+  await settledGeometry(page);
+  const edge = (await dock.boundingBox())!.y;
+  const parts = (await seat.getAttribute("data-fit-rail"))!.split(",").map(Number);
+  expect(parts.length).toBeGreaterThanOrEqual(4);
+  for (let i = 2; i < parts.length; i += 4) expect(parts[i]).toBeGreaterThanOrEqual(Math.floor(edge));
 });
 
 test("moving the lands and support divider adds the row's room for the rail and gives it back", async ({ page }) => {
