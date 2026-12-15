@@ -26053,6 +26053,13 @@ pub enum PersistedRestoreError {
     LegacyTriggerPlacementNotRestorable,
     #[error("RESTORE_INCOMPATIBLE_ESCAPE_ENTRY: This saved game was paused while a permanent cast with Escape was entering. The earlier version could apply both counter amounts. Load a save from before the cast or start a new game.")]
     LegacyEscapeEntryNotRestorable,
+    /// CR 701.61a: an older writer offered a different player's graveyard
+    /// cards for a cost that must be paid from the payer's graveyard.
+    #[error("RESTORE_INCOMPATIBLE_GRAVEYARD_COST_CHOICE: This saved game was paused while paying a cost with cards from your graveyard, but the choice includes cards outside your graveyard. Load a save from before the card choice or start a new game.")]
+    LegacyGraveyardCostChoiceNotRestorable,
+    /// CR 118.3 + CR 608.2d: the saved menu offers an option that cannot be paid.
+    #[error("RESTORE_INCOMPATIBLE_OPTIONAL_PAYMENT_CHOICE: This saved game's optional payment menu is no longer valid. Load a save from before the payment choice or start a new game.")]
+    LegacyOptionalPaymentChoiceNotRestorable,
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -26212,6 +26219,38 @@ impl GameState {
             turn_number: self.turn_number,
         }
     }
+
+    pub(crate) fn live_optional_payment_options(
+        &self,
+        player: PlayerId,
+        source_id: ObjectId,
+    ) -> Option<Vec<ResolutionOptionalPaymentOption>> {
+        let frame = self
+            .active_optional_effect_frame()
+            .filter(|frame| frame.ability.source_id == source_id)?;
+        let (payer, options) =
+            crate::game::effects::resolution_optional_payment_options(self, &frame.ability)?;
+        (payer == player).then_some(options)
+    }
+
+    fn validate_restored_optional_payment_choice(&self) -> Result<(), PersistedRestoreError> {
+        let WaitingFor::ResolutionOptionalPaymentChoice {
+            player,
+            source_id,
+            costs,
+        } = &self.waiting_for
+        else {
+            return Ok(());
+        };
+        if self
+            .live_optional_payment_options(*player, *source_id)
+            .is_some_and(|options| costs.iter().all(|offered| options.contains(offered)))
+        {
+            Ok(())
+        } else {
+            Err(PersistedRestoreError::LegacyOptionalPaymentChoiceNotRestorable)
+        }
+    }
 }
 
 impl PreparedPersistedGameState {
@@ -26256,6 +26295,7 @@ impl PreparedPersistedGameState {
             .validate_recovered_prompt_answerable()
             .map_err(PersistedRestoreError::InvalidPaymentTransaction)?;
         crate::game::engine::finalize_persisted_restore(&mut state, self.recovered_terminal_rest)?;
+        state.validate_restored_optional_payment_choice()?;
         // Check after rehydration and layer reconciliation, so only functioning
         // hand-size sources compete. The recovery checkpoint is restored state
         // too; its layer pass above supplies the same live-definition view.
@@ -26460,6 +26500,7 @@ impl PersistedGameState {
         finalization: PersistedRestoreFinalization,
     ) -> Result<PreparedPersistedGameState, PersistedRestoreError> {
         let mut state = self.into_game_state_unchecked();
+        crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
         if let Some(checkpoint) = state
             .payment_transaction
