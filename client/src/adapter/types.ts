@@ -2701,7 +2701,7 @@ export interface ChoicePresentation {
   trigger_events: TriggerContextDisplay[];
   question: ChoiceQuestion;
   outcomes: ChoiceOutcomeView[];
-  default_answer: AutoMayChoice;
+  default_answer: AutoMayChoice | null;
 }
 
 export interface TriggerContextDisplay {

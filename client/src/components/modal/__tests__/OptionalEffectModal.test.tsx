@@ -583,6 +583,42 @@ describe("choice presentation", () => {
     expect(screen.getByLabelText("Don't ask again this game")).not.toBeChecked();
   });
 
+  it("leaves a Generic Temporal Extortion poll unfocused and untrapped on fresh Enter", async () => {
+    const dispatch = vi.fn();
+    const description = "Pay half your life, rounded up?";
+    const waitingFor = opponentMayChoiceWaitingForFactory
+      .withData({ player: 0, source_id: 100, description, remaining: [1] })
+      .build();
+    const presentation: ChoicePresentation = {
+      source: { name: "Temporal Extortion", object_id: 100 },
+      trigger_events: [],
+      question: { type: "Generic", description },
+      default_answer: null,
+      outcomes: [
+        { answer: { type: "Accept" }, label: { type: "Accept" }, remembered_label: null, tone: "neutral" },
+        { answer: { type: "Decline" }, label: { type: "Decline" }, remembered_label: null, tone: "neutral" },
+      ],
+    };
+    render(
+      <>
+        <OptionalEffectModalContent presentation={presentation} waitingFor={waitingFor} dispatch={dispatch} />
+        <button>Outside</button>
+      </>,
+    );
+    const yes = screen.getByRole("button", { name: "Yes" });
+    const no = screen.getByRole("button", { name: "No" });
+    expect(yes).not.toHaveFocus();
+    expect(no).not.toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(dispatch).not.toHaveBeenCalled();
+    await userEvent.tab();
+    expect(yes).toHaveFocus();
+    await userEvent.tab();
+    expect(no).toHaveFocus();
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus();
+  });
+
   it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {
     const dispatch = vi.fn();
     render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalWaitingFor()} dispatch={dispatch} />);

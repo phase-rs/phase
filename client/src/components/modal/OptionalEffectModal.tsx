@@ -136,8 +136,8 @@ function OptionalEffectPrompt({
           { label: questionText, state: "current" },
         ],
       }}
-      defaultOptionId={presentation?.default_answer.type}
-      trapFocus={presentation != null}
+      defaultOptionId={presentation?.default_answer?.type}
+      trapFocus={presentation?.default_answer != null}
       subtitle={description}
       previewCardName={previewObj?.name}
       previewObjectId={previewObj?.id}

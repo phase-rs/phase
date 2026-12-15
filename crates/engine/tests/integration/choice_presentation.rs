@@ -5,7 +5,9 @@ use engine::game::derived_views::ClientGameStateRef;
 use engine::game::interaction::bind_interaction_authority;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{ControllerRef, StaticDefinition, TargetFilter, TypedFilter};
+use engine::types::ability::{
+    ControllerRef, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::display_only::rules_projection;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -72,6 +74,7 @@ fn generic(r: &GameRunner, seat: PlayerId) {
         view["question"],
         json!({"type":"Generic","description":description})
     );
+    assert_eq!(view.get("default_answer"), Some(&Value::Null));
     assert_eq!(view["outcomes"][0]["label"]["type"], "Accept");
     assert_eq!(view["outcomes"][1]["label"]["type"], "Decline");
 }
@@ -337,6 +340,110 @@ fn bident() -> GameRunner {
 }
 
 #[test]
+fn bident_draw_prompt_does_not_link_a_blinked_damage_source() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Island"]);
+    card(&mut s, P0, "Bident of Thassa", Zone::Battlefield);
+    card(&mut s, P0, "Plains", Zone::Battlefield);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    blink_bident_attacker(&mut build(s), bears, blink, None);
+}
+
+fn choose_clone_donor(r: &mut GameRunner, donor: ObjectId) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::CopyTargetChoice { .. }
+    ));
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(donor)),
+    })
+    .unwrap();
+}
+
+#[test]
+fn bident_draw_prompt_does_not_credit_a_blinked_clone_returning_as_memnite() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain)
+        .with_library_top(P0, &["Forest", "Island"])
+        .with_library_top(P1, &["Mountain"]);
+    card(&mut s, P0, "Bident of Thassa", Zone::Battlefield);
+    card(&mut s, P0, "Plains", Zone::Battlefield);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let memnite = card(&mut s, P0, "Memnite", Zone::Battlefield);
+    let clone = card(&mut s, P0, "Clone", Zone::Hand);
+    let blink = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    mana(&mut s, ManaType::Blue, 4);
+    let mut r = build(s);
+    r.cast(clone).commit();
+    r.pass_both_players();
+    choose_clone_donor(&mut r, bears);
+    // CR 302.6: wait until the next turn of Clone's controller before attacking.
+    for _ in 0..2 {
+        r.advance_to_end_step();
+        if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            r.declare_attackers(&[]).unwrap();
+            r.advance_to_end_step();
+        }
+        r.advance_to_phase(Phase::PreCombatMain);
+    }
+    assert_eq!(r.state().active_player, P0);
+    assert_eq!(r.state().objects[&clone].name, "Grizzly Bears");
+    blink_bident_attacker(&mut r, clone, blink, Some(memnite));
+}
+
+fn blink_bident_attacker(
+    r: &mut GameRunner,
+    attacker: ObjectId,
+    blink: ObjectId,
+    copy_on_return: Option<ObjectId>,
+) {
+    r.advance_to_combat();
+    r.declare_attackers(&[(attacker, AttackTarget::Player(P1))])
+        .unwrap();
+    // CR 510.3: respond to Bident after combat damage, before its draw decision.
+    for _ in 0..12 {
+        if r.state().phase == Phase::CombatDamage {
+            break;
+        }
+        match r.state().waiting_for {
+            WaitingFor::Priority { .. } => r.act(GameAction::PassPriority).unwrap(),
+            WaitingFor::DeclareBlockers { .. } => r.declare_blockers(&[]).unwrap(),
+            ref other => panic!("unexpected prompt before combat damage: {other:?}"),
+        };
+    }
+    assert_eq!(r.state().phase, Phase::CombatDamage);
+    assert_eq!(r.state().stack.len(), 1, "{:?}", r.state().waiting_for);
+    let original = r.state().objects[&attacker].incarnation;
+    r.cast(blink).target_object(attacker).commit();
+    if let Some(donor) = copy_on_return {
+        r.pass_both_players();
+        choose_clone_donor(r, donor);
+        assert_eq!(r.state().objects[&attacker].name, "Memnite");
+    }
+    r.advance_until_stack_empty();
+    // CR 400.7: the returned creature is a new object at the same storage ID.
+    assert_eq!(r.state().objects[&attacker].zone, Zone::Battlefield);
+    assert!(r.state().objects[&attacker].incarnation > original);
+    let view = choice(r, P0);
+    assert_eq!(view["question"]["type"], "DrawCards");
+    let event = &view["trigger_events"][0];
+    assert_eq!(event["player"], 1);
+    assert!(event["object_id"].is_null(), "{event}");
+    assert_eq!(event["label"], "A source dealt 2 combat damage to Player 1");
+    let hand = r.state().players[0].hand.len();
+    decide(r, true);
+    assert_eq!(r.state().players[0].hand.len(), hand + 1);
+    assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+}
+
+#[test]
 fn bident_damage_and_remembered_answers_apply_to_the_next_firing() {
     for (answer, scope, drawn) in [
         (
@@ -356,9 +463,15 @@ fn bident_damage_and_remembered_answers_apply_to_the_next_firing() {
             view["question"],
             json!({"type":"DrawCards","player":{"type":"You"},"count":1})
         );
+        assert_eq!(view["default_answer"], json!({"type":"Accept"}));
         assert_eq!(view["trigger_events"].as_array().unwrap().len(), 1);
         let event = &view["trigger_events"][0];
         assert_eq!(event["player"], 1);
+        let source: ObjectId = serde_json::from_value(event["object_id"].clone()).unwrap();
+        assert!(event["label"]
+            .as_str()
+            .unwrap()
+            .starts_with(&r.state().objects[&source].name));
         assert!(event["label"].as_str().unwrap().contains("combat damage"));
         assert_eq!(
             view["outcomes"][0]["remembered_label"],

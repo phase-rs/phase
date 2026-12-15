@@ -26,7 +26,7 @@ use crate::game::combat_damage::{
 };
 use crate::game::effects::deal_damage::DamageContext;
 use crate::game::filter::{matches_target_filter, FilterContext};
-use crate::game::game_object::{AttachTarget, DisplaySource, GameObject};
+use crate::game::game_object::{AttachTarget, DisplaySource, GameObject, ObjectIncarnationRefExt};
 use crate::game::players::{poison_loss_measure, PoisonLossScope};
 use crate::game::stack::{
     effective_stack_ability, stack_display_controller, stack_display_groups,
@@ -729,7 +729,7 @@ pub struct ChoicePresentation {
     pub trigger_events: Vec<TriggerContextDisplay>,
     pub question: ChoiceQuestion,
     pub outcomes: Vec<ChoiceOutcomeView>,
-    pub default_answer: AutoMayChoice,
+    pub default_answer: Option<AutoMayChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -885,11 +885,16 @@ fn choice_presentation(
                 ),
             )
         });
-    let default_answer = outcomes
-        .iter()
-        .find(|o| o.tone == ChoiceOutcomeTone::Safe)
-        .unwrap_or(&outcomes[0])
-        .answer;
+    let default_answer = match question {
+        ChoiceQuestion::Generic { .. } => None,
+        ChoiceQuestion::ShuffleLibrary { .. } | ChoiceQuestion::DrawCards { .. } => Some(
+            outcomes
+                .iter()
+                .find(|o| o.tone == ChoiceOutcomeTone::Safe)
+                .unwrap_or(&outcomes[0])
+                .answer,
+        ),
+    };
     Some(ChoicePresentation {
         interaction_id: super::interaction::single_prompt_id_for_viewer(state, player, viewer),
         source,
@@ -4167,19 +4172,34 @@ fn trigger_event_display(state: &GameState, event: &GameEvent) -> Option<Trigger
             amount,
             is_combat,
             ..
-        } => Some(TriggerContextDisplay {
-            label: format!(
-                "{} dealt {amount} {}damage to {}",
-                target_label(state, &TargetRef::Object(*source_id)),
-                if *is_combat { "combat " } else { "" },
-                target_label(state, target)
-            ),
-            object_id: Some(*source_id),
-            player: match target {
-                TargetRef::Player(player) => Some(*player),
-                TargetRef::Object(_) => None,
-            },
-        }),
+        } => {
+            // CR 400.7: a later object at the same ID did not deal or receive this damage.
+            let source = super::targeting::event_recorded_pin(event, *source_id)
+                .filter(|pin| pin.is_current(state))
+                .map(|pin| pin.object_id);
+            let source_label = source.map_or_else(
+                || "A source".to_owned(),
+                |id| target_label(state, &TargetRef::Object(id)),
+            );
+            let (recipient, player) = match target {
+                TargetRef::Player(player) => (player_label(state, *player), Some(*player)),
+                TargetRef::Object(id)
+                    if super::targeting::event_target_incarnation_for_state(state, event, *id)
+                        .is_some_and(|pin| pin.is_current(state)) =>
+                {
+                    (target_label(state, target), None)
+                }
+                TargetRef::Object(_) => ("an object".to_owned(), None),
+            };
+            Some(TriggerContextDisplay {
+                label: format!(
+                    "{source_label} dealt {amount} {}damage to {recipient}",
+                    if *is_combat { "combat " } else { "" },
+                ),
+                object_id: source,
+                player,
+            })
+        }
         GameEvent::ZoneChanged {
             object_id,
             record,

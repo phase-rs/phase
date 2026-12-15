@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Derived choice presentation and the resolution's arranged libraries protect against accidental shuffles on both peers"
+  "reason": "Derived choice presentation carries a nullable keyboard default so both peers can protect arranged libraries from accidental shuffles and leave generic prompts unfocused"
 }
