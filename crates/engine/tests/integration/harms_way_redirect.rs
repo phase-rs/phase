@@ -4713,13 +4713,14 @@ mod finite_allocation {
 
     // CR 508.2 + CR 509.2. Leave the post-block priority window open for shields.
     fn block(s: GameScenario, attacker: ObjectId, blocker: ObjectId) -> GameRunner {
-        block_first(s, [attacker], blocker)
+        block_one(s, [attacker], attacker, blocker)
     }
 
-    // CR 509.1a. Leave every attacker after the first unblocked.
-    fn block_first<const N: usize>(
+    // CR 509.1a. Choose the blocked attacker independently of declaration order.
+    fn block_one<const N: usize>(
         s: GameScenario,
         attackers: [ObjectId; N],
+        blocked: ObjectId,
         blocker: ObjectId,
     ) -> GameRunner {
         let mut r = s.build();
@@ -4743,7 +4744,7 @@ mod finite_allocation {
             r.state().waiting_for,
             WaitingFor::DeclareBlockers { player: P0, .. }
         ));
-        r.declare_blockers(&[(blocker, attackers[0])]).unwrap();
+        r.declare_blockers(&[(blocker, blocked)]).unwrap();
         assert!(matches!(
             r.state().waiting_for,
             WaitingFor::Priority { player: P1 }
@@ -5183,10 +5184,19 @@ mod finite_allocation {
         }
     }
 
-    // CR 510.2 + CR 101.4c + CR 615.7. Each attacker would deal four to P0.
-    // P0 can prevent Angel's damage first, then split Dreadmaw's redirect.
     #[test]
     fn combat_shared_prevention_can_cover_the_second_attacker_before_trample_allocation() {
+        shared_prevention_duel(|dreadmaw, angel| [dreadmaw, angel]);
+    }
+
+    #[test]
+    fn combat_shared_prevention_offers_trample_prevention_when_angel_attacks_first() {
+        shared_prevention_duel(|dreadmaw, angel| [angel, dreadmaw]);
+    }
+
+    // CR 510.2 + CR 101.4c + CR 615.7. Each attacker would deal four to P0.
+    // P0 can prevent Angel's damage first, then split Dreadmaw's redirect.
+    fn shared_prevention_duel(declaration_order: impl FnOnce(ObjectId, ObjectId) -> [ObjectId; 2]) {
         let (mut s, dreadmaw, bear, first) = trample_board(2, "Grizzly Bears");
         let angel = card(&mut s, P1, "Serra Angel", Zone::Battlefield);
         let hands = card(&mut s, P0, "Mending Hands", Zone::Hand);
@@ -5194,7 +5204,8 @@ mod finite_allocation {
         for _ in 0..2 {
             s.add_basic_land(P0, engine::types::mana::ManaColor::White);
         }
-        let mut r = block_first(s, [dreadmaw, angel], bear);
+        let attackers = declaration_order(dreadmaw, angel);
+        let mut r = block_one(s, attackers, dreadmaw, bear);
         pass_to_redirect_seat(&mut r, P0);
         r.cast(hands).target_player(P0).commit();
         resolve_top(&mut r);
