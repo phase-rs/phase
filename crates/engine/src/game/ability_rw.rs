@@ -2790,8 +2790,8 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: _ }
+        | FilterProp::IsChosenColor { chosen_by: _ }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -3139,8 +3139,8 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { chosen_by: _ }
+        | FilterProp::IsChosenColor { chosen_by: _ }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -4579,6 +4579,14 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
             p.current_pt_reads.add(PtReadScope::Source);
             p
         }
+        // CR 101.4b: Table answers are resolution-local player state,
+        // independent of the source and of any event object's snapshot.
+        FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::ObjectController,
+        }
+        | FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer,
+        } => reads_player_of(StateKind::Other),
         // Props whose only operands are nested filters / props / player filters,
         // which the walk visits as their own nodes.
         FilterProp::CanEnchant { .. }
@@ -4653,9 +4661,13 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType {
+            chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source,
+        }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor {
+            chosen_by: crate::types::ability::ChosenColorBy::Source,
+        }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget

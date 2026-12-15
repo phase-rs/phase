@@ -8069,6 +8069,34 @@ impl AttachmentReferent {
     }
 }
 
+/// CR 105.4 + CR 110.2: whose named color an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenColorBy {
+    #[default]
+    Source,
+    ObjectController,
+}
+
+impl ChosenColorBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
+/// CR 205.3e + CR 205.3m: whose named creature type an object filter reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChosenCreatureTypeBy {
+    #[default]
+    Source,
+    AnyPlayer,
+}
+
+impl ChosenCreatureTypeBy {
+    fn is_source(&self) -> bool {
+        *self == Self::Source
+    }
+}
+
 /// Individual filter properties that can be combined in a Typed filter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -8425,7 +8453,10 @@ pub enum FilterProp {
     },
     /// Matches objects whose subtypes include the source object's chosen creature type.
     /// Used for "of the chosen type" patterns (Cavern of Souls, Metallic Mimic).
-    IsChosenCreatureType,
+    IsChosenCreatureType {
+        #[serde(default, skip_serializing_if = "ChosenCreatureTypeBy::is_source")]
+        chosen_by: ChosenCreatureTypeBy,
+    },
     /// CR 205.3m + CR 701.23a: Matches creature cards whose creature type is
     /// tied for the highest count among creature cards in the named player's
     /// named zone. CR 205.3m defines the creature subtype set being counted;
@@ -8447,7 +8478,10 @@ pub enum FilterProp {
     /// Matches objects whose colors include the source object's chosen color.
     /// Used for "of the chosen color" patterns (Hall of Triumph, Runed Stalactite).
     /// Reads `ChosenAttribute::Color` from the source permanent.
-    IsChosenColor,
+    IsChosenColor {
+        #[serde(default, skip_serializing_if = "ChosenColorBy::is_source")]
+        chosen_by: ChosenColorBy,
+    },
     /// Matches objects whose core type includes the source object's chosen card type.
     /// Used for "spells of the chosen type" patterns (Archon of Valor's Reach).
     /// Reads `ChosenAttribute::CardType` from the source permanent.
@@ -8833,6 +8867,13 @@ pub enum FilterProp {
 }
 
 impl FilterProp {
+    pub const CHOSEN_COLOR: Self = Self::IsChosenColor {
+        chosen_by: ChosenColorBy::Source,
+    };
+    pub const CHOSEN_CREATURE_TYPE: Self = Self::IsChosenCreatureType {
+        chosen_by: ChosenCreatureTypeBy::Source,
+    };
+
     /// Returns true if `self` and `other` are the same enum variant (ignoring inner values).
     /// Used by `distribute_properties_to_or` to avoid duplicating property kinds.
     pub fn same_kind(&self, other: &Self) -> bool {
@@ -8923,9 +8964,9 @@ impl FilterProp {
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -10202,9 +10243,9 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10469,9 +10510,9 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -10774,9 +10815,9 @@ pub fn filter_prop_grammar_any(
             | FilterProp::CardTypeCount { .. }
             | FilterProp::ManaSymbolCount { .. }
             | FilterProp::HasSupertype { .. }
-            | FilterProp::IsChosenCreatureType
+            | FilterProp::IsChosenCreatureType { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
-            | FilterProp::IsChosenColor
+            | FilterProp::IsChosenColor { .. }
             | FilterProp::IsChosenCardType
             | FilterProp::MatchesLastChosenCardPredicate
             | FilterProp::HasSingleTarget
@@ -11092,7 +11133,7 @@ pub fn retarget_chosen_card_type_to_creature_type(filter: &mut TargetFilter) -> 
         &mut |_, _, _| {},
         &mut |prop| {
             if matches!(prop, FilterProp::IsChosenCardType) {
-                *prop = FilterProp::IsChosenCreatureType;
+                *prop = FilterProp::CHOSEN_CREATURE_TYPE;
             }
         },
         &mut |_| {},
@@ -11455,9 +11496,9 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -14078,8 +14119,8 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -31789,9 +31830,9 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -32040,9 +32081,9 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::PtComparison { .. }
         | FilterProp::PowerGTSource
         | FilterProp::ManaSymbolCount { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -59763,5 +59804,25 @@ mod counter_removal_scope_tests {
             }
         ));
         assert!(serde_json::to_value(single).unwrap().get("scope").is_none());
+    }
+}
+
+#[cfg(test)]
+mod chosen_quality_serde_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_chosen_quality_filters_default_to_source() {
+        for (tag, expected) in [
+            ("IsChosenColor", FilterProp::CHOSEN_COLOR),
+            ("IsChosenCreatureType", FilterProp::CHOSEN_CREATURE_TYPE),
+        ] {
+            let legacy = serde_json::json!({ "type": tag });
+            assert_eq!(
+                serde_json::from_value::<FilterProp>(legacy.clone()).unwrap(),
+                expected
+            );
+            assert_eq!(serde_json::to_value(expected).unwrap(), legacy);
+        }
     }
 }

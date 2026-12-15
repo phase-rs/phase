@@ -762,6 +762,9 @@ pub(crate) fn begin_variable_speed_payment(
     pending.activation_trigger_collection = activation_trigger_collection;
     state.pending_cast = Some(Box::new(pending));
     WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         player,
         options: (min..=max).map(|value| value.to_string()).collect(),
@@ -1315,9 +1318,9 @@ fn captured_cast_name_property(prop: &FilterProp) -> bool {
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -16731,9 +16734,9 @@ impl<'a> SpellCostView<'a> {
                 | FilterProp::CardTypeCount { .. }
                 | FilterProp::ManaSymbolCount { .. }
                 | FilterProp::HasSupertype { .. }
-                | FilterProp::IsChosenCreatureType
+                | FilterProp::IsChosenCreatureType { .. }
                 | FilterProp::MostPrevalentCreatureTypeIn { .. }
-                | FilterProp::IsChosenColor
+                | FilterProp::IsChosenColor { .. }
                 | FilterProp::IsChosenCardType
                 | FilterProp::MatchesLastChosenCardPredicate
                 | FilterProp::HasSingleTarget
@@ -39534,8 +39537,8 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenCreatureType { .. }
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget

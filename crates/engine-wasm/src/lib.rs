@@ -12114,6 +12114,11 @@ mod tests {
         );
         state.waiting_for = WaitingFor::NamedChoice {
             player: PlayerId(0),
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
+            free_entry: None,
+            decision_subject_id: None,
             choice_type: ChoiceType::card_name(),
             options: Vec::new(),
             source: None,
@@ -12282,6 +12287,11 @@ mod tests {
         let predicates = ChoiceType::land_or_nonland_card_predicate_options();
         state.waiting_for = WaitingFor::NamedChoice {
             player: PlayerId(1),
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
+            free_entry: None,
+            decision_subject_id: None,
             choice_type: ChoiceType::CardPredicateGuess {
                 options: predicates.clone(),
             },

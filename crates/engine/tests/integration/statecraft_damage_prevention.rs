@@ -708,7 +708,7 @@ fn defang_and_charm_school_parser_shape() {
     assert_eq!(
         prevention.damage_source_filter,
         Some(TargetFilter::Typed(
-            TypedFilter::default().properties(vec![FilterProp::IsChosenColor])
+            TypedFilter::default().properties(vec![FilterProp::CHOSEN_COLOR])
         )),
         "Charm School's source clause ('sources of the chosen color') must scope \
          the shield to the linked chosen color — an unscoped shield prevents \

@@ -5779,9 +5779,9 @@ fn filter_prop_reads_player_state(
         | FilterProp::CardTypeCount { .. }
         | FilterProp::ManaSymbolCount { .. }
         | FilterProp::HasSupertype { .. }
-        | FilterProp::IsChosenCreatureType
+        | FilterProp::IsChosenCreatureType { .. }
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
-        | FilterProp::IsChosenColor
+        | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
         | FilterProp::HasSingleTarget
@@ -12787,10 +12787,14 @@ fn target_filter_controller_is_relative(filter: &TargetFilter) -> bool {
 fn target_filter_uses_chosen_color(filter: &TargetFilter) -> bool {
     use crate::types::ability::FilterProp;
     match filter {
-        TargetFilter::Typed(tf) => tf
-            .properties
-            .iter()
-            .any(|p| matches!(p, FilterProp::IsChosenColor)),
+        TargetFilter::Typed(tf) => tf.properties.iter().any(|p| {
+            matches!(
+                p,
+                FilterProp::IsChosenColor {
+                    chosen_by: crate::types::ability::ChosenColorBy::Source
+                }
+            )
+        }),
         TargetFilter::Or { filters } | TargetFilter::And { filters } => {
             filters.iter().any(target_filter_uses_chosen_color)
         }
@@ -12829,9 +12833,14 @@ fn resolve_chosen_color_in_filter(
     match filter {
         TargetFilter::Typed(tf) => {
             let mut resolved = tf.clone();
-            resolved
-                .properties
-                .retain(|p| !matches!(p, FilterProp::IsChosenColor));
+            resolved.properties.retain(|p| {
+                !matches!(
+                    p,
+                    FilterProp::IsChosenColor {
+                        chosen_by: crate::types::ability::ChosenColorBy::Source
+                    }
+                )
+            });
             if let Some(color) = chosen_color {
                 resolved.properties.push(FilterProp::HasColor { color });
             }
@@ -31490,7 +31499,7 @@ mod tests {
             ),
             (
                 TargetFilter::Typed(
-                    TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 ),
                 true,
             ),

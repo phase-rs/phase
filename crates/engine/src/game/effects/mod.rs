@@ -7155,7 +7155,14 @@ fn bind_parent_chain_context(
         ..SpellContext::default()
     };
     let child_resolving_controller = child.context.resolving_controller;
+    // CR 101.4b: only the scoped producer legs publish seat answers. A later
+    // ordinary choice cannot inherit that authority from the parent.
+    let child_table_quality_choice_seat = child.context.table_quality_choice_seat;
+    let child_table_quality_choice_team =
+        std::mem::take(&mut child.context.table_quality_choice_team);
     child.context = parent.context.clone();
+    child.context.table_quality_choice_team = child_table_quality_choice_team;
+    child.context.table_quality_choice_seat = child_table_quality_choice_seat;
     child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
     child.context.resolving_controller =
@@ -30398,6 +30405,7 @@ fn reset_top_level_resolution_state(state: &mut GameState) {
             )
         });
     }
+    choose::clear_player_quality_choices(state, None);
     // CR 608.2c + CR 109.5 + CR 120.10: "that much", its excess twin and the player-action
     // accumulator "each opponent who searched this way" reads reset per top-level chain.
     begin_top_level_resolution_continuations(state);
@@ -31187,6 +31195,14 @@ fn resolve_chain_body(
         return Ok(ResolutionProgress::Complete);
     }
 
+    if let Some(prompt) =
+        choose::table_quality_team_order_prompt(state, &ability.context.table_quality_choice_team)
+    {
+        append_to_pending_continuation(state, Some(Box::new(ability.clone())));
+        super::public_state::sync_waiting_for(state, &prompt);
+        return Ok(ResolutionProgress::Waiting);
+    }
+
     // CR 608.2c + CR 616.1: a node parked behind a damage instruction that paused
     // before dealing its damage reads that instruction's result now, before its
     // conditions and quantities do.
@@ -31613,12 +31629,33 @@ fn resolve_chain_body(
         let controller = ability.controller;
         // CR 101.4 + CR 800.4: Join Forces overrides the APNAP anchor with
         // "Starting with you"; otherwise this remains standard APNAP order.
-        let apnap = crate::game::players::apnap_order_from(
-            state,
-            ability.starting_with.clone(),
-            controller,
-        );
+        let table_quality_choice = (*scope == PlayerFilter::All)
+            .then(|| choose::per_player_quality_choice(ability))
+            .flatten();
+        let quality_groups = if table_quality_choice.is_some()
+            && state.format_config.topology().has_shared_team_turns()
+        {
+            let anchor = crate::game::players::explicit_apnap_anchor(
+                state,
+                ability.starting_with.clone(),
+                controller,
+            );
+            crate::game::topology::apnap_choice_groups_from(
+                state,
+                anchor.map_or(state.active_player, |anchor| anchor.start_seat()),
+            )
+        } else {
+            Vec::new()
+        };
+        let apnap = if quality_groups.is_empty() {
+            crate::game::players::apnap_order_from(state, ability.starting_with.clone(), controller)
+        } else {
+            quality_groups.iter().flatten().copied().collect()
+        };
         let matching_players = player_scope_members(state, scope, ability, apnap);
+        if let Some(choice_type) = table_quality_choice {
+            choose::clear_player_quality_choices(state, Some(choice_type));
+        }
         begin_player_scope_reveal(state, ability, &matching_players);
         // CR 608.2e + CR 603.10d: an `Unobservable` scoped control shape fails
         // closed before any coordinator below takes its seats.
@@ -31961,6 +31998,18 @@ fn resolve_chain_body(
         } else {
             &matching_players
         };
+        let bind_seat = |seat| {
+            let mut leg = bind_scoped_seat(&scoped_template, controller, seat);
+            leg.context.table_quality_choice_seat = table_quality_choice.map(|_| seat);
+            // CR 805.6: each group's first leg opens the team-order prompt
+            // before any teammate receives a quality prompt.
+            leg.context.table_quality_choice_team = quality_groups
+                .iter()
+                .find(|group| group.len() > 1 && group.first() == Some(&seat))
+                .cloned()
+                .unwrap_or_default();
+            leg
+        };
         for (i, pid) in seats.iter().enumerate() {
             // CR 608.2c + CR 101.3: Each scoped iteration is a fresh
             // sub-resolution of the scoped template — read the whole
@@ -31975,13 +32024,10 @@ fn resolve_chain_body(
             // safety: no corpus card relies on cross-iteration carry-over
             // of this flag.
             state.cost_payment_failed_flag = false;
-            let Some(scoped) = bind_seat_created_referent(
-                state,
-                bind_scoped_seat(&scoped_template, controller, *pid),
-                *pid,
-                created_referent.as_ref(),
-            )
-            .into_leg() else {
+            let Some(scoped) =
+                bind_seat_created_referent(state, bind_seat(*pid), *pid, created_referent.as_ref())
+                    .into_leg()
+            else {
                 continue;
             };
             let seat_events_before = events.len();
@@ -32073,7 +32119,7 @@ fn resolve_chain_body(
                     // resumes against the same objects.
                     let bound_leg = bind_seat_created_referent(
                         state,
-                        bind_scoped_seat(&scoped_template, controller, remaining_pid),
+                        bind_seat(remaining_pid),
                         remaining_pid,
                         created_referent.as_ref(),
                     );
@@ -69259,7 +69305,7 @@ mod tests {
                 origin: Some(Zone::Graveyard),
                 destination: Zone::Hand,
                 target: TargetFilter::Typed(
-                    TypedFilter::card().properties(vec![FilterProp::IsChosenCreatureType]),
+                    TypedFilter::card().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
                 ),
                 owner_library: false,
                 enter_transformed: false,
@@ -72413,7 +72459,7 @@ mod tests {
         );
         let condition = AbilityCondition::RevealedHasCardType {
             card_types: vec![CoreType::Creature],
-            additional_filter: Some(FilterProp::IsChosenCreatureType),
+            additional_filter: Some(FilterProp::CHOSEN_CREATURE_TYPE),
             subtype_filter: None,
         };
 
