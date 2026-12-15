@@ -828,23 +828,23 @@ test("moving the lands and support divider adds the row's room for the rail and 
   await page.setViewportSize({ width: 1366, height: 768 });
   await loadBoard(page, 2, "art_crop", { supportLeft: true });
   await expect(page.locator("[data-rail-yield]").first()).toBeAttached({ timeout: 30_000 });
+  const commander = page.locator("[data-command-dock='player'] [data-object-id]");
+  await expect(commander).toBeVisible();
+  await page.keyboard.press("Control+Shift+L");
   const splitter = page.locator("[data-flex-splitter='lands-support']");
   const drag = async (x: number) => {
-    await page.keyboard.press("Control+Shift+L");
     await expect(splitter).toBeVisible();
     const box = (await splitter.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
     await page.mouse.move(x, box.y + box.height / 2, { steps: 10 });
     await page.mouse.up();
-    // Measure the cards without the editor's alignment controls.
-    await page.keyboard.press("Escape");
-    await expect(splitter).toBeHidden();
   };
   const room = () => page.evaluate(() => document.querySelector<HTMLElement>("[data-rail-yield]:has([data-debug-label='Middle Row'])")!.style.paddingRight);
   for (const [x, padded] of [[1360, true], [200, false], [1360, true]] as const) {
     await drag(x);
     await expect.poll(async () => (await room()) !== "", `divider at ${x}`).toBe(padded);
+    await expect(commander).toBeVisible();
     await expect.poll(async () => (await geometry(page)).railOverlaps, `divider at ${x}`).toEqual([]);
   }
 });

@@ -106,10 +106,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const cards = row.querySelectorAll(`${CARD_SURFACES}, [data-cell-align]`);
         for (const card of cards) resized.observe(card);
         const box = row.getBoundingClientRect();
+        const zoom = row.offsetWidth ? box.width / row.offsetWidth : 1;
         // Making room shrinks and moves the cards, which would then look clear of the rail. So a
         // padded row is decided again only when the rail, the row, its columns or its cards have changed.
         const question = [
-          ...[box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
+          zoom, ...[box.left, box.width, box.height, box.top, cards.length, ...footprints.flatMap(Object.values)].map(Math.round),
           ...Array.from(row.querySelectorAll<HTMLElement>("[data-flex-zone], [data-debug-label='Middle Row'] > *"),
             (column) => `${column.className} ${column.style.flexGrow}`),
           row.querySelectorAll("[data-exile-ghost]").length,
@@ -117,11 +118,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (row.dataset.railPadded === question) continue;
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
-        // A zoomed seat (split view) paints its pixels smaller than it lays them out.
-        const zoom = row.offsetWidth ? row.getBoundingClientRect().width / row.offsetWidth : 1;
+        const command = row.querySelector<HTMLElement>("[data-command-dock='player']");
+        command?.style.removeProperty("translate");
         const boxes = Array.from(cards, painted);
-        const under = footprints.some((part) => boxes.some((card) =>
-          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top));
+        const underRail = (card: Footprint) => footprints.some((part) =>
+          card.right > part.left - RAIL_GAP_PX && card.left < part.right && card.top < part.bottom && card.bottom > part.top);
+        const under = boxes.some(underRail);
         // Then make room for every part level with the row, wherever its cards move to: on whichever
         // side of the row that takes less of it (the right, unless the player dragged the rail left).
         const bottom = Math.max(row.getBoundingClientRect().bottom, ...boxes.map((card) => card.bottom));
@@ -130,6 +132,24 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const fromLeft = Math.max(0, ...level.map((part) => part.right - box.left + RAIL_GAP_PX));
         const side = fromLeft < fromRight ? "paddingLeft" : "paddingRight";
         const reach = Math.min(fromLeft, fromRight);
+        // The command dock is outside the lands/support split. If it alone
+        // reaches the rail, use the free end of the row without moving the
+        // divider. Fall back to padding when another surface needs that gap.
+        if (command?.closest("[data-command-cell]:last-child") && side === "paddingRight" && reach > RAIL_GAP_PX && zoom > 0) {
+          const shift = Math.ceil(reach / zoom);
+          const dock = painted(command);
+          const left = dock.left - shift * zoom;
+          const right = dock.right - shift * zoom;
+          if (left >= box.left && boxes.every((card, i) =>
+            command.contains(cards[i]) || (!underRail(card) &&
+              (card.right + RAIL_GAP_PX <= left || card.left >= right + RAIL_GAP_PX)))) {
+            command.style.translate = `-${shift}px`;
+            delete row.dataset.railPadded;
+            delete row.dataset.railLeft;
+            delete row.dataset.railCrowded;
+            continue;
+          }
+        }
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
         row.style[side] = padding;
         row.toggleAttribute("data-rail-left", !!padding && side === "paddingLeft");
@@ -228,6 +248,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         delete row.dataset.railPadded;
         delete row.dataset.railLeft;
         delete row.dataset.railCrowded;
+        row.querySelector<HTMLElement>("[data-command-dock='player']")?.style.removeProperty("translate");
       }
       const plate = area.querySelector<HTMLElement>("[data-player-hud-anchor]");
       plate?.style.removeProperty("--rail-shift");
