@@ -28558,11 +28558,14 @@ fn try_parse_targeted_damage_fanout_inner(
     })
 }
 
-/// CR 115.10a + CR 207.2c: the fixed-amount targeted fan-out family has a
-/// closed relation vocabulary. The printed "it" is the selected primary
-/// target, not the spell or ability source; lower the two shared-quality
-/// spellings directly to `ParentTarget` so an activated ability whose subject
-/// is `SelfRef` cannot resolve the relation against its source.
+/// CR 115.10a + CR 608.2c: in the fixed-amount targeted fan-out family the
+/// primary target is the object the text identifies with "target", and
+/// reading the whole text by the rules of English makes the printed "it" that
+/// selected primary target, not the spell or ability source. The accepted
+/// relations (same name, shared quality) are this parser's scope; lower the
+/// two shared-quality spellings directly to `ParentTarget` so an activated
+/// ability whose subject is `SelfRef` cannot resolve the relation against its
+/// source.
 fn parse_targeted_damage_fanout_relation<'a>(
     input: &'a str,
     ctx: &ParseContext,
