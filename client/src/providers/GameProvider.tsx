@@ -1243,10 +1243,7 @@ export function GameProvider({
             // WASM hosts persist the engine state plus P2P metadata. Native
             // hosts persist only P2P metadata and local phase-server tokens:
             // the server owns the authoritative game state.
-            const [savedState, savedSession] = await Promise.all([
-              loadGame(gameId),
-              loadP2PHostSession(gameId),
-            ]);
+            const savedSession = await loadP2PHostSession(gameId);
             signal.throwIfAborted();
             if (savedSession?.draftRoom) {
               onNoDeckRef.current?.();
@@ -1267,6 +1264,8 @@ export function GameProvider({
               }
             }
 
+            const savedState = isNativeResume ? null : await loadGame(gameId);
+            signal.throwIfAborted();
             const isWasmResume =
               !isNativeResume
               && savedState !== null
