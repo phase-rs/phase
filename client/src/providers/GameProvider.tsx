@@ -1271,13 +1271,12 @@ export function GameProvider({
               && savedSession !== null
               && savedSession.gameStarted;
             const isResume = isNativeResume || isWasmResume;
-            if (!isResume) activateOwnGameSleeve(gameId, 0, selection.localSleeve);
             if (!isNativeResume && (savedState !== null) !== (savedSession !== null)) {
-              // Inconsistent: one record present, the other missing.
-              // Drop both so the menu's Resume button doesn't re-offer.
-              await clearGameStrict(gameId);
-              signal.throwIfAborted();
+              // These reads can straddle another tab publishing a valid pair.
+              // Neither deletion nor fresh initialization is safe on a mismatch.
+              throw new Error("The hosted game and its checkpoint do not match. Try reopening the game.");
             }
+            if (!isResume) activateOwnGameSleeve(gameId, 0, selection.localSleeve);
 
             // Native P2P state belongs to the local phase-server, never the
             // browser's WASM snapshot. For a fresh room, start that binary
