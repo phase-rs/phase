@@ -996,6 +996,8 @@ describe("engine recovery session fencing", () => {
     binding.trusted = undefined;
     const restored = pair(2, "ring-recovery");
     const gameId = "owned-game";
+    // This case exercises confirmed primary absence after the retry.
+    idb.records.delete(GAME_KEY_PREFIX + gameId);
     const ring = [restored.state, { ...restored.state, game_number: binding.lastVerifiedGameNumber + 1 }];
     checkpoints(gameId, ring);
     resume.mockResolvedValueOnce({ kind: "failed" }).mockResolvedValueOnce(installed(restored, false));

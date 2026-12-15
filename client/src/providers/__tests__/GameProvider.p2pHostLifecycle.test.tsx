@@ -581,6 +581,27 @@ describe("GameProvider P2P host lifecycle", () => {
     expect(clearGameStrict).not.toHaveBeenCalled();
   });
 
+  it("keeps a valid host published between metadata and gameplay reads", async () => {
+    const session = { gameStarted: true, roomCode: "ABCDE", sessionKey: "published", hostDeckData: retainedHost };
+    const state = { state: { turn_number: 6 } };
+    loadP2PHostSession.mockResolvedValueOnce(null);
+    loadGame.mockImplementationOnce(async () => {
+      loadP2PHostSession.mockResolvedValue(session);
+      loadGame.mockResolvedValue(state);
+      return state;
+    });
+    const event = vi.fn();
+    const mount = () => render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={event}><div /></GameProvider>);
+    const first = mount();
+    await waitFor(() => expect(event).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })));
+    expect(clearGameStrict).not.toHaveBeenCalled();
+    expect(gameStore.initGame).not.toHaveBeenCalled();
+    first.unmount();
+    mount();
+    await waitFor(() => expect(gameStore.resumeP2PHost).toHaveBeenCalledOnce());
+    expect(adapters[0].constructorArgs[10]).toMatchObject({ resumeData: { session, state } });
+  });
+
   it("reconnects a native host even when the browser checkpoint lock would be refused", async () => {
     const session = {
       gameStarted: true, roomCode: "ABCDE", sessionKey: "session-key",
