@@ -818,7 +818,10 @@ test("eight-seat crowded split fits the 1440p creature lanes and recovers 85px f
       // The measured row fits Sol Ring and Pithing Needle inline at this width.
       const support = area.locator('[data-debug-label="Support"] [data-permanent-card]');
       await expect(support).toHaveCount(2);
-      for (const card of await support.all()) await expect(card).toBeInViewport({ ratio: 0.95 });
+      for (const card of await support.all()) {
+        await expect(card).toBeInViewport({ ratio: 0.95 });
+        await expect.poll(() => cardTakesTapAtCentre(card)).toBe(true);
+      }
     }
   }
 });
@@ -1900,7 +1903,7 @@ async function expectRailInDock(page: Page) {
   })).toBe(true);
 }
 
-async function dragIntoBattlefield(page: Page) {
+async function dragIntoBattlefield(page: Page, checkHint = false) {
   await expectRailInDock(page);
   const rail = (await page.locator("[data-mobile-action-right]").boundingBox())!;
   const board = (await page.locator('[data-flex-zone="battlefield"]').boundingBox())!;
@@ -1912,6 +1915,7 @@ async function dragIntoBattlefield(page: Page) {
     return Math.hypot(e, f);
   })).toBeGreaterThan(40);
   await expect.poll(() => railClearance(page)).toBeLessThan(-40);
+  if (checkHint) expect(new Set(await railHintCountsOverFrames(page, 12))).toEqual(new Set([1]));
   await page.mouse.up();
   await expect.poll(() => railClearance(page)).toBeLessThan(-40);
 }
@@ -2157,7 +2161,7 @@ for (const { hint: hintName, railScale, dismissedHints, viewport } of railHintCa
     await loadBoard(page, { seats: 2, scene: "tapped", layout: "focused", railScale, dismissedHints });
     await expect(page.locator(`[data-rail-nudge="${hintName}"]`)).toBeVisible();
     await openCustomizeLayout(page);
-    await dragIntoBattlefield(page);
+    await dragIntoBattlefield(page, true);
     expect(new Set(await railHintCountsOverFrames(page))).toEqual(new Set([1]));
   });
 }
