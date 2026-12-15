@@ -10,6 +10,7 @@ import { createInstance } from "i18next";
 import germanGame from "../../i18n/locales/de/game.json";
 
 const art = vi.hoisted(() => ({
+  translate: (key: string) => key,
   face: vi.fn(), printings: vi.fn(), bounds: vi.fn(), activeDeck: vi.fn(),
   hostPayloads: [] as unknown[], guestArguments: [] as unknown[][],
   joinRoom: vi.fn(), loadP2PSession: vi.fn(),
@@ -276,7 +277,7 @@ vi.mock("../../stores/preferencesStore", () => ({
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({ t: art.translate }),
 }));
 
 import { GameProvider } from "../GameProvider";
@@ -292,6 +293,7 @@ const retainedHost = { player: { main_deck: ["Island"], sideboard: [], printings
 describe("GameProvider P2P host lifecycle", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    art.translate = (key: string) => key;
     art.preferences.artChain = [];
     art.preferences.artOverrides = {};
     art.hostPayloads.length = 0;
@@ -585,6 +587,9 @@ describe("GameProvider P2P host lifecycle", () => {
   });
 
   it("keeps a valid host published between metadata and gameplay reads", async () => {
+    const locale = createInstance();
+    await locale.init({ lng: "de", defaultNS: "game", resources: { de: { game: germanGame } } });
+    art.translate = (key) => locale.t(key);
     const session = { gameStarted: true, roomCode: "ABCDE", sessionKey: "published", hostDeckData: retainedHost };
     const state = { state: { turn_number: 6 } };
     loadP2PHostSession.mockResolvedValueOnce(null);
@@ -597,6 +602,9 @@ describe("GameProvider P2P host lifecycle", () => {
     const mount = () => render(<GameProvider gameId="p2p-game" mode="p2p-host" onP2PEvent={event}><div /></GameProvider>);
     const first = mount();
     await waitFor(() => expect(event).toHaveBeenCalledWith(expect.objectContaining({ type: "error" })));
+    expect(event).toHaveBeenCalledWith({
+      type: "error", message: "Das gehostete Spiel und sein Speicherstand stimmen nicht überein. Öffne das Spiel erneut.",
+    });
     expect(clearGameStrict).not.toHaveBeenCalled();
     expect(clearGame).not.toHaveBeenCalled();
     expect(clearP2PHostSession).not.toHaveBeenCalled();

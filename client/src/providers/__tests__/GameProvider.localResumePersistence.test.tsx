@@ -1,3 +1,6 @@
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import germanGame from "../../i18n/locales/de/game.json";
 import { FifoWebLocks } from "../../test/helpers/fifoWebLocks";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -366,8 +369,13 @@ describe("local GameProvider resume with usable installed state", () => {
       if (key === checkpointsKey) throw new Error("history unavailable");
       return io.records.get(key);
     });
-    render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    const locale = createInstance();
+    await locale.init({ lng: "de", resources: { de: { game: germanGame } } });
+    render(<I18nextProvider i18n={locale}>
+      <GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>
+    </I18nextProvider>);
     await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
+    expect(onNoDeck).toHaveBeenCalledWith("Der gespeicherte Zugverlauf konnte nicht gelesen werden. Öffne das Spiel erneut.");
     expect(io.get.mock.calls.filter(([key]) => key === checkpointsKey)).toHaveLength(2);
     expect(backend.resumeLocalGame).not.toHaveBeenCalled();
     expect(onResumeReset).not.toHaveBeenCalled();
