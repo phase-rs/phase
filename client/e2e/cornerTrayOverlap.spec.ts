@@ -1130,7 +1130,7 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
 });
 
 const opponentFaceWidths = (page: Page) => page.locator("[data-split-seats] [data-debug-label='Middle Row'] [data-permanent-card]")
-  .evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().width)));
+  .evaluateAll((cards) => cards.map((card) => card.getBoundingClientRect().width));
 
 test("middle row fit: closing the log restores the same ten opponent cards", async ({ page }) => {
   await page.setViewportSize({ width: 1366, height: 1024 });

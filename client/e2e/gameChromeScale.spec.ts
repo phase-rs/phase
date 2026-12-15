@@ -2590,12 +2590,11 @@ test("split seat: the stack arc follows the visible face across horizontal scrol
     await target.evaluate((card, fraction) => {
       const seats = card.closest<HTMLElement>("[data-split-seats]")!;
       const box = card.getBoundingClientRect();
-      seats.scrollLeft += box.left + fraction * box.width - seats.getBoundingClientRect().right;
+      seats.scrollLeft += box.left + fraction * box.width - (seats.getBoundingClientRect().left + seats.clientLeft + seats.clientWidth);
     }, fraction);
     await expect.poll(async () => {
       const box = (await target.boundingBox())!;
-      const port = (await band.boundingBox())!;
-      const edge = port.x + port.width;
+      const edge = await band.evaluate((el) => el.getBoundingClientRect().left + el.clientLeft + el.clientWidth);
       const x = await arrow.evaluate((path) => {
         if (!(path instanceof SVGPathElement)) throw new Error("Missing stack arrow");
         return path.getPointAtLength(path.getTotalLength()).x;

@@ -10,6 +10,22 @@ function stubRect(el: Element, r: DOMRect) {
 }
 
 describe("visibleRect", () => {
+  it("anchors to the inside edge of a split seat scrollbar at non-unit zoom", () => {
+    const band = document.createElement("div");
+    band.dataset.splitSeats = "";
+    const card = document.createElement("div");
+    band.append(card);
+    stubRect(band, rect(0, 150, 10, 362));
+    Object.defineProperties(band, {
+      offsetWidth: { value: 704 }, offsetHeight: { value: 300 },
+      clientWidth: { value: 688 }, clientHeight: { value: 300 },
+    });
+    stubRect(card, rect(20, 60, 370, 400));
+    expect(visibleRect(card)).toMatchObject({ left: 354, width: 0 });
+    stubRect(card, rect(20, 60, 330, 380));
+    expect(visibleRect(card)).toMatchObject({ left: 330, width: 24 });
+  });
+
   it("follows a split seat across both horizontal edges as the band scrolls", () => {
     const band = document.createElement("div");
     band.dataset.splitSeats = "";
