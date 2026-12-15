@@ -4317,9 +4317,9 @@ fn loop_shortcut_preview_never_routes_through_the_clone_apply_previewer() {
     );
     assert_eq!(
         params_of("loop_shortcut_net_change"),
-        "projection: &LoopShortcutProjection, preview: &[InteractionShortcutPreview]",
-        "type-level pin: one repetition's net change is read from the projection and the \
-         published preview alone, neither of which reaches a `GameState`"
+        "projection: &LoopShortcutProjection, objects: &PeriodObjects, preview: &[InteractionShortcutPreview]",
+        "type-level pin: one repetition's net change is read from the projection, the offer's \
+         period objects and the published preview alone, none of which reaches a `GameState`"
     );
     assert_eq!(
         params_of("declared_shortcut_projection"),

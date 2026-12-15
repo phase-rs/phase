@@ -17,6 +17,7 @@ use crate::analysis::decision_template::{
     DecisionTemplate, IterationCount, PinnedDecision, Ranking, ReplayMode, TargetPin,
     TargetSchedule,
 };
+use crate::analysis::resource::PeriodObjects;
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
     DoorLockOp, EffectKind, LibraryPosition, ObjectProperty, SearchSelectionConstraint,
@@ -1735,9 +1736,6 @@ struct LoopShortcutProjection {
     /// CR 732.2a: the outcome the declarer's selected ending reaches (`loop_shortcut_outcome`);
     /// `None` on a responder's copy, whose outcome rides `ShortcutReply` instead.
     outcome: Option<InteractionShortcutOutcome>,
-    /// CR 732.2a: the objects one repetition names, which only the authoritative offer carries;
-    /// empty on a responder's copy.
-    period_objects: crate::analysis::resource::PeriodObjects,
 }
 
 #[derive(Debug, Clone)]
@@ -4447,7 +4445,6 @@ fn declared_shortcut_projection(waiting_for: &WaitingFor) -> Option<DeclaredSequ
             suggestion: None,
             leading_aims: proposal.leading_aims.clone(),
             outcome: None,
-            period_objects: Default::default(),
         },
         segments,
     })
@@ -4779,7 +4776,6 @@ fn loop_shortcut_projection(
         suggestion: schema.suggestion(declaration.as_ref()).cloned(),
         leading_aims: schema.leading_aims.clone(),
         outcome,
-        period_objects: Default::default(),
     })
 }
 
@@ -4788,6 +4784,7 @@ fn loop_shortcut_projection(
 /// statement's objects describe, folded once; `None` when neither states one.
 fn loop_shortcut_net_change(
     projection: &LoopShortcutProjection,
+    objects: &PeriodObjects,
     preview: &[InteractionShortcutPreview],
 ) -> Option<Vec<InteractionShortcutPreviewEntry>> {
     match projection.per_cycle.as_ref()?.every_repetition() {
@@ -4795,8 +4792,7 @@ fn loop_shortcut_net_change(
             Some(element) => element.entries.clone(),
             None => shortcut_preview_entries(period, 1, None),
         }),
-        None => (projection.period_objects.delta.as_ref())
-            .map(|delta| shortcut_preview_entries(delta, 1, None)),
+        None => (objects.delta.as_ref()).map(|delta| shortcut_preview_entries(delta, 1, None)),
     }
 }
 
@@ -4805,12 +4801,11 @@ fn loop_shortcut_net_change(
 /// own budget.
 fn loop_shortcut_period(
     filtered_state: &GameState,
-    projection: &LoopShortcutProjection,
+    objects: &PeriodObjects,
     entries: Option<Vec<InteractionShortcutPreviewEntry>>,
 ) -> Option<InteractionShortcutPeriod> {
     use crate::analysis::resource::ObjectChange;
     let amount = |amount: i64| amount.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
-    let objects = &projection.period_objects;
     let changes: Vec<_> = (objects.changes.iter())
         .filter_map(|changed| {
             Some(InteractionShortcutObjectChange {
@@ -9752,7 +9747,7 @@ fn opportunity_for_slot(
             )
         }
         HumanResponseModel::LoopShortcut => {
-            let mut projection = match loop_shortcut_projection(&filtered_state.waiting_for) {
+            let projection = match loop_shortcut_projection(&filtered_state.waiting_for) {
                 Ok(projection) => projection,
                 Err(reason) => {
                     return (
@@ -9771,9 +9766,11 @@ fn opportunity_for_slot(
                 }
             };
             // CR 732.2a: the viewer's state carries no statement, so it is read from the offer.
-            if let WaitingFor::LoopShortcut { certificate, .. } = &authoritative_state.waiting_for {
-                projection.period_objects = certificate.period_objects.clone();
-            }
+            let WaitingFor::LoopShortcut { certificate, .. } = &authoritative_state.waiting_for
+            else {
+                unreachable!("loop-shortcut model matched the wrong authoritative waiting state")
+            };
+            let objects = &certificate.period_objects;
             let candidates =
                 loop_shortcut_choices(&slot.interaction_id, &projection, filtered_state);
             let points = loop_shortcut_points(&slot.interaction_id, &projection);
@@ -9782,8 +9779,8 @@ fn opportunity_for_slot(
             let preview = loop_shortcut_preview(&slot.interaction_id, &projection);
             let period = loop_shortcut_period(
                 filtered_state,
-                &projection,
-                loop_shortcut_net_change(&projection, &preview),
+                objects,
+                loop_shortcut_net_change(&projection, objects, &preview),
             );
             let pin_minimum = projection
                 .points
