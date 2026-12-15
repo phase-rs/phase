@@ -2435,7 +2435,11 @@ fn quantity_expr_uses_chosen_filter(expr: &QuantityExpr) -> bool {
     quantity_expr_uses_filter_prop(expr, &|prop| {
         matches!(
             prop,
-            FilterProp::IsChosenCreatureType | FilterProp::IsChosenColor
+            FilterProp::IsChosenCreatureType {
+                chosen_by: crate::types::ability::ChosenCreatureTypeBy::Source
+            } | FilterProp::IsChosenColor {
+                chosen_by: crate::types::ability::ChosenColorBy::Source
+            }
         )
     })
 }
@@ -2533,6 +2537,7 @@ fn quantity_ref_uses_filter_prop(qty: &QuantityRef, pred: &impl Fn(&FilterProp) 
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
@@ -6940,12 +6945,16 @@ fn parse_normalized_oracle_ir(
     // the card's spell is not rewritten at cast:
     // - fuse (CR 702.102d): the right half follows the left half;
     // - splice (CR 702.47a): the card's text is added to another spell;
-    // - gift (CR 702.174j for a spell: the gift effect happens first): the
-    //   engine wraps the card's first ability, a spell or an activated ability
-    //   (triggers are kept apart in `face.triggers`), under a `GiftDelivery`
-    //   root (`synthesize_gift`, an engine behaviour rather than a rule). It keys on the MTGJSON gift keyword, and the keyword router
-    //   cannot type every printed gift line ("Gift an Octopus", "Gift a Rhystic
-    //   Study"), so a gift card is read from either source;
+    // - gift on an instant or sorcery card (CR 702.174j: the gift effect happens
+    //   first): the engine wraps the card's first ability, a spell or an
+    //   activated ability (triggers are kept apart in `face.triggers`), under a
+    //   `GiftDelivery` root (`synthesize_gift`, an engine behaviour rather than
+    //   a rule). A card with a permanent card type gets a separate entry trigger
+    //   instead (CR 702.174b), so its spell line is not rewritten by the gift.
+    //   The engine keys on the router-typed gift keyword; this read stays
+    //   conservative and also counts an untyped printed gift line ("Gift an
+    //   Octopus", "Gift a Rhystic Study") as a gift card from its MTGJSON name,
+    //   so a gift card is read from either source;
     // - overload (CR 702.96b): the overloaded spell requires no targets;
     // - awaken (CR 702.113a): the awaken spell ability is appended below it;
     // - an Arcane spell (CR 702.47b): the spliced text is appended below it.
@@ -6997,11 +7006,13 @@ fn parse_normalized_oracle_ir(
     } else {
         ResolvedChainRoot::Proven
     };
-    // The engine wraps a gift card's FIRST ability, a spell or an activated
-    // ability, under a `GiftDelivery` root (`synthesize_gift`), so a gift
-    // card's activated ability is no resolved root either. The other rewrites
-    // above touch only the spell ability.
-    ctx.activated_chain_root = if gift_card {
+    // For instants/sorceries with gift, the engine wraps the first spell ability
+    // under a `GiftDelivery` root (`synthesize_gift`; CR 702.174j), so the spell
+    // ability is not a resolved root. For permanents with gift, the engine creates
+    // an ETB trigger for the gift (CR 702.174b), so the permanent's activated
+    // abilities (like Equip) remain resolved roots. The `activated_chain_root`
+    // is only Unproven for instants/sorceries with gift.
+    ctx.activated_chain_root = if gift_card && ctx.source_is_instant_or_sorcery() {
         ResolvedChainRoot::Unproven
     } else {
         ResolvedChainRoot::Proven
@@ -7719,6 +7730,12 @@ fn parse_normalized_oracle_ir(
                 i += 1;
                 continue;
             }
+        }
+
+        if let Some(gift) = super::oracle_keyword::parse_untyped_gift_declaration(&line) {
+            emitter.keyword_at(item_line, gift);
+            i += 1;
+            continue;
         }
 
         // Normalize card self-references for static parsing (replace card name with ~).
@@ -9100,7 +9117,7 @@ fn parse_normalized_oracle_ir(
             // at resolution time the resolver reads ChosenAttribute::Color from
             // the source object and converts to a concrete HasColor filter.
             let mut source_filter = TypedFilter::default();
-            source_filter.properties.push(FilterProp::IsChosenColor);
+            source_filter.properties.push(FilterProp::CHOSEN_COLOR);
             let def = AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Choose {
@@ -9953,6 +9970,28 @@ fn parse_normalized_oracle_ir(
 
             if is_instead || is_cross_line_dig_alt || is_instead_replacement_line(&effect_line) {
                 if binds_override {
+                    // CR 601.2c + CR 614.15: The alternate damage uses the
+                    // original recipient. Until the compound recipient and its
+                    // prevention rider can be lowered together, keep the whole
+                    // alternative as a gap to avoid adding an announcement slot.
+                    if scan_at_word_boundaries(&parse_line.to_lowercase(), |input| {
+                        (
+                            tag("damage to "),
+                            tag("that permanent or player"),
+                            tag(" and "),
+                            alt((tag("the damage "), tag("that damage "))),
+                            alt((tag("can't be prevented"), tag("cannot be prevented"))),
+                        )
+                            .parse(input)
+                    })
+                    .is_some()
+                    {
+                        apply_instead_override_residual_floor(
+                            &mut ability_ir,
+                            &description,
+                            ResidualConditionPolicy::Preserve,
+                        );
+                    }
                     let base = emitter
                         .last_ability_id()
                         .expect("a bound override has a preceding ability");

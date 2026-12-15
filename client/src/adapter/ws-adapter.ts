@@ -61,6 +61,7 @@ import {
   commitFullTerminalDelivery,
   isValidFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "../services/fullTerminalResult";
 import {
   STATE_CODEC_PREPARATION_TIMEOUT_MS,
@@ -656,9 +657,11 @@ export class NativeEngineVersionMismatchError extends Error {
  * 88 — WaitingFor.DeclareBlockers gains block_capacities (CR 509.1a +
  *      CR 101.1): each able blocker's block limit, null for any number — see
  *      PROTOCOL_VERSION's own `/// 88` entry in
- *      crates/lobby-broker/src/protocol.rs. This client renders the map
- *      directly as the pile stepper's ceiling; the exact-match version check
- *      at connect refuses a mismatched pairing.
+ *      crates/lobby-broker/src/protocol.rs. The prompt later also carries the
+ *      rooms built from it (`block_draft_rooms`, a later protocol record), which
+ *      size the pile stepper and the click draft (a missing row grants no
+ *      additions); the exact-match version check at connect refuses a
+ *      mismatched pairing.
  * 87 — WaitingFor.DigRestSplitChoice and Effect.Dig.rest_split_top_count
  *      extend serialized game state for Telling Time-class rest piles. The
  *      exact handshake refuses v86 peers; P2P moves in lockstep (wire 69).
@@ -4782,8 +4785,10 @@ export class WebSocketAdapter implements EngineAdapter {
         // surfaced as `terminalUnavailable`.
         this.terminalCleanupPending = true;
         const terminalSession = this.currentSession();
+        // The delivery is retained for this seat's player token, read at admission.
+        const recipient: FullTerminalRecipient = { endpoint: this.serverUrl, playerToken: this.playerToken ?? "" };
         void (async () => {
-          if (!(await commitFullTerminalDelivery(delivery))) {
+          if (!(await commitFullTerminalDelivery(recipient, delivery))) {
             this.emit({
               type: "terminalUnavailable",
               message: "Failed to retain terminal delivery",

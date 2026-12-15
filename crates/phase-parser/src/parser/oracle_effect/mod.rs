@@ -6033,9 +6033,7 @@ fn parse_enter_from_zone_redirect_replacement(norm_lower: &str) -> Option<Effect
 ///
 /// Emits `Effect::PreventDamage { amount: All, target: ParentTarget,
 /// scope: AllDamage }` with `duration: UntilEndOfTurn`, and (when the rider is
-/// present) a `PutCounter` sub-ability with `repeat_for: EventContextAmount`.
-/// The CR 615.5 prevented-amount stash by the runtime damage applier resolves
-/// the repeat count to the prevented amount per fired prevention event.
+/// present) a `PutCounter` sub-ability that repeats for the damage offered.
 ///
 /// Distinct from `try_parse_next_time_source_damage_replacement` (which covers
 /// "the next time X would deal damage" — a depletion-by-event-source shape).
@@ -6114,13 +6112,12 @@ fn try_parse_conditional_damage_prevention_with_followup(text: &str) -> Option<P
             .ok()?;
             parse_optional_period_and_end(rest)?;
             // CR 615.5 + CR 609.7: emit the rider as a `PutCounter` with `count: 1`
-            // and `repeat_for: EventContextAmount` so the runtime invokes the
-            // counter effect once per damage prevented this fire. Mirrors the
-            // shape produced for Brace for Impact and other "for each 1 damage
-            // prevented this way, put a counter on that creature" cards.
+            // and a repeat count bound to the damage offered to this prevention.
             Some(AbilityDefinition {
                 repeat_for: Some(QuantityExpr::Ref {
-                    qty: QuantityRef::EventContextAmount,
+                    qty: QuantityRef::PreventionDamageAmount {
+                        basis: crate::types::ability::PreventionDamageBasis::Offered,
+                    },
                 }),
                 ..AbilityDefinition::new(
                     AbilityKind::Spell,
@@ -7490,7 +7487,7 @@ fn compose_chosen_type_next_spell_filter(
     }
     Some(match type_prefix {
         Some(TargetFilter::Typed(mut tf)) if tf.type_filters.contains(&TypeFilter::Creature) => {
-            tf.properties.push(FilterProp::IsChosenCreatureType);
+            tf.properties.push(FilterProp::CHOSEN_CREATURE_TYPE);
             TargetFilter::Typed(tf)
         }
         Some(TargetFilter::Typed(mut tf)) => {
@@ -7498,7 +7495,7 @@ fn compose_chosen_type_next_spell_filter(
             TargetFilter::Typed(tf)
         }
         None => TargetFilter::Typed(
-            TypedFilter::default().properties(vec![FilterProp::IsChosenCreatureType]),
+            TypedFilter::default().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
         ),
         Some(filter) => filter,
     })
@@ -7636,12 +7633,13 @@ fn try_parse_grant_next_spell_ability(tp: TextPair) -> Option<ParsedEffectClause
     None
 }
 
-/// CR 614.16: Parse "Damage can't be prevented [this turn]" into Effect::AddRestriction.
+/// CR 615.12: Parse a resolving instruction that disables damage prevention.
 ///
-/// Handles variants:
-///   - "Damage can't be prevented this turn"
-///   - "Combat damage that would be dealt by creatures you control can't be prevented"
-fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClause> {
+/// Ongoing prevention prohibitions on permanents belong to the static dispatcher.
+fn try_parse_damage_prevention_disabled(
+    tp: TextPair,
+    stated_duration: Option<&Duration>,
+) -> Option<ParsedEffectClause> {
     // Guard: must contain both "damage" and a prevention-disabled phrase.
     // Use word-boundary scanning to avoid substring false positives.
     let has_prevention_disabled = scan_contains_phrase(tp.lower, "can't be prevented")
@@ -7653,7 +7651,6 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
         return None;
     }
 
-    // Determine expiry: "this turn" → EndOfTurn, otherwise EndOfTurn as default
     let expiry = crate::types::ability::RestrictionExpiry::EndOfTurn;
 
     // CR 608.2c + CR 615.12: an anaphoric subject ("The damage can't be
@@ -7673,6 +7670,19 @@ fn try_parse_damage_prevention_disabled(tp: TextPair) -> Option<ParsedEffectClau
     )
     .parse(tp.lower)
     .is_ok();
+
+    // A durationless subject reaching this path needs a modeled event-local
+    // anaphor. A floating restriction would lose the printed scope.
+    if !names_preceding_damage
+        && !matches!(
+            stated_duration,
+            Some(Duration::UntilEndOfTurn | Duration::UntilEndOfGrantedTurn { .. })
+        )
+        && !scan_contains_phrase(tp.lower, "this turn")
+        && !scan_contains_phrase(tp.lower, "during that turn")
+    {
+        return None;
+    }
 
     // Determine scope from the subject phrase
     let scope = if names_preceding_damage {
@@ -12239,6 +12249,19 @@ fn parse_effect_clause_with_damage_context_inner(
     // CR 608.2c: "do X unless [game state]" — strip trailing unless suffix and
     // attach the negated gate before body parsing (payment-unless uses
     // `unless_pay` / `extract_resolution_unless_pay_modifier` instead).
+    let probe = strip_leading_sequence_connector(text).trim();
+    let lower = probe.to_lowercase();
+    if imperative::has_controller_color_exile_exception(&lower) {
+        return imperative::parse_exile_ast(probe, &lower, ctx)
+            .map(imperative::lower_zone_counter_ast)
+            .map_or_else(
+                || parsed_unless_unsupported_clause(text, probe),
+                parsed_clause,
+            );
+    }
+    if let Some(effect) = imperative::parse_table_chosen_type_instruction(&lower, ctx) {
+        return parsed_clause(effect);
+    }
     let (unless_strip, clause_text) = strip_unless_entered_suffix(text, ctx);
     let mut unless_pay_deferred = None;
     let (unless_condition, text) = match unless_strip {
@@ -15064,8 +15087,10 @@ fn parse_effect_clause_inner_with_damage_context(
         return clause;
     }
 
-    // CR 614.16: "Damage can't be prevented [this turn]" → Effect::AddRestriction
-    if let Some(clause) = try_parse_damage_prevention_disabled(tp) {
+    // CR 615.12: A resolving instruction can disable damage prevention.
+    if let Some(clause) =
+        try_parse_damage_prevention_disabled(tp, ctx.stated_clause_duration.as_ref())
+    {
         return clause;
     }
 
@@ -18894,6 +18919,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::StartingDeckSize { .. }
         | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount
+        | QuantityRef::PreventionDamageAmount { basis: _ }
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::ObjectCount { .. }
         | QuantityRef::ObjectCountDistinct { .. }
@@ -20078,7 +20104,7 @@ fn try_parse_reveal_until_card_of_chosen_creature_type(filter_text: &str) -> Opt
     .parse(filter_text)
     .ok()?;
     Some(TargetFilter::Typed(
-        TypedFilter::creature().properties(vec![FilterProp::IsChosenCreatureType]),
+        TypedFilter::creature().properties(vec![FilterProp::CHOSEN_CREATURE_TYPE]),
     ))
 }
 
@@ -28564,6 +28590,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::StartingDeckSize { .. }
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
+            | QuantityRef::PreventionDamageAmount { basis: _ }
             | QuantityRef::TriggeringScryBottomCount
             | QuantityRef::ObjectCount { .. }
             | QuantityRef::ObjectCountDistinct { .. }
@@ -48539,11 +48566,8 @@ fn strip_trailing_activation_restriction_sentence(text: &str) -> String {
 
 /// CR 608.2c + CR 107.1a: Apply `f` to every `QuantityExpr` reachable through
 /// the common quantity-bearing fields of an `Effect`. This is a pragmatic
-/// visitor — it covers the subset of `Effect` variants whose counts /
-/// amounts meaningfully reference player-scoped possessives ("their life",
-/// "their hand") in Oracle text. Variants not listed here keep their
-/// expressions untouched; add arms here when a new variant surfaces a
-/// possessive quantity.
+/// visitor — it covers the `Effect` variants whose counts or amounts can
+/// carry the contextual references rewritten by its callers.
 pub(crate) fn each_quantity_expr_mut(effect: &mut Effect, f: &mut impl FnMut(&mut QuantityExpr)) {
     match effect {
         Effect::LoseLife { amount, .. }
@@ -48555,7 +48579,8 @@ pub(crate) fn each_quantity_expr_mut(effect: &mut Effect, f: &mut impl FnMut(&mu
         | Effect::Discard { count, .. }
         | Effect::Scry { count, .. }
         | Effect::Surveil { count, .. }
-        | Effect::PutCounter { count, .. } => f(count),
+        | Effect::PutCounter { count, .. }
+        | Effect::RemoveCounter { count, .. } => f(count),
         Effect::Sacrifice { count, .. } => {
             if let Some(count) = count.count_expr_mut() {
                 f(count);
@@ -58666,6 +58691,14 @@ fn parse_effect_chain_ir_body(
             chosen_player_count: chain_chosen_player_count,
             next_declared_player_group: chain_declared_groups.max(ctx.next_declared_player_group),
             // CR 608.2c: propagate the committed `ChoiceType` to the guess clause.
+            preceding_table_choice: builder.clauses().last().and_then(|clause| {
+                match (&clause.player_scope, &clause.parsed.effect) {
+                    (Some(PlayerFilter::All), Effect::Choose { choice_type, .. }) => {
+                        Some(choice_type.clone())
+                    }
+                    _ => None,
+                }
+            }),
             pending_choice_type: chain_pending_choice_type.clone(),
             // CR 201.4a: propagate the card-name choice's dropped characteristic.
             pending_card_name_characteristic: chain_pending_card_name_characteristic.clone(),
@@ -59953,6 +59986,15 @@ fn parse_effect_chain_ir_body(
             }
         }
         lift_distributive_exile_top_scope(&mut clause.effect, &mut player_scope);
+        // CR 608.2f: the return reads the table's answers and moves every
+        // owner's matching cards in one event.
+        if matches!(&clause.effect, Effect::ChangeZoneAll {
+            origin: Some(Zone::Graveyard), destination: Zone::Battlefield, target, ..
+        } if crate::types::ability::filter_contains_filter_prop(target, &|prop| matches!(prop,
+            FilterProp::IsChosenCreatureType { chosen_by: crate::types::ability::ChosenCreatureTypeBy::AnyPlayer }
+        ))) {
+            player_scope = None;
+        }
         // CR 608.2c + CR 109.4: Fold a pending player-scope lifted from a subject
         // the clause cannot carry into this chunk's `player_scope`: a fieldless
         // subject-predicate (`Effect::Investigate` — "That player investigates",

@@ -2812,7 +2812,8 @@ pub fn convert_available_action(
                 produced_mana: None,
             }),
         }),
-        GameAction::TapLandForMana { selection } | GameAction::ActivateManaSource { selection } => {
+        GameAction::TapLandForMana { selection, .. }
+        | GameAction::ActivateManaSource { selection } => {
             AvailableActionConversion::Available(AvailableAction {
                 id,
                 kind: AvailableActionKind::ActivateAbility(ActivatableAbilityInfo {
@@ -4092,7 +4093,7 @@ pub fn convert_payment_action(action: &GameAction, id: String) -> PaymentActionC
                 })
             }
         }
-        GameAction::TapLandForMana { selection } => {
+        GameAction::TapLandForMana { selection, .. } => {
             PaymentActionConversion::Available(PaymentAction {
                 id,
                 kind: PaymentActionKind::ActivateManaAbility(ActivatableAbilityInfo {
@@ -6373,6 +6374,7 @@ mod tests {
                     blocker_constraints: Default::default(),
                     must_be_blocked_targets: Default::default(),
                     block_capacities: Default::default(),
+                    block_draft_rooms: Default::default(),
                 },
             ),
             (

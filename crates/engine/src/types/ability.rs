@@ -2725,6 +2725,12 @@ pub struct SpellContext {
     /// binding. Never fed by another object's choice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prior_player_choices: Vec<PlayerId>,
+    /// CR 101.4b: The seat this public quality choice is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_quality_choice_seat: Option<PlayerId>,
+    /// CR 805.6: outstanding teammates on the first leg of a table quality group.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub table_quality_choice_team: Vec<PlayerId>,
     /// CR 608.2c + CR 608.2d: the per-object player assignment this ability
     /// has made while resolving — for each member of a population its
     /// repetition iterated, the player its own choice chose for that member

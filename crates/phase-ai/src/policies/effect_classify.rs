@@ -2644,6 +2644,7 @@ fn quoted_static_rides_a_trick(definition: &StaticDefinition) -> bool {
         // Exhaustive: classify each new StaticMode explicitly here to decide
         // whether it rides a trick.
         StaticMode::Continuous
+        | StaticMode::DamagePreventionDisabled { combat_scope: _ }
         | StaticMode::DamageNotRemovedDuringCleanup
         | StaticMode::LethalDamageDeterminedByPower
         | StaticMode::CantAttackOrBlock

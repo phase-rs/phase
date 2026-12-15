@@ -226,7 +226,18 @@ passTurnResponseTo?: number,
  * "can this viewer cancel a request": empty when it cannot (a spectator, a
  * controlled seat whose request its controller installed, nobody armed).
  */
-passTurnCancelSeats?: Array<number>, opportunities: Array<InteractionOpportunity>, attachmentFans: Record<number, InteractionAttachmentFan>, 
+passTurnCancelSeats?: Array<number>, 
+/**
+ * The id of each decision this viewer may answer, in slot order. It is the
+ * identity of the decision itself, published outside the bounded
+ * `opportunities`: the aggregate budget drops the whole opportunity list
+ * when a large board's projection overflows, and a client that stages a
+ * partial answer (the declare-blockers draft) must still tell a restored
+ * decision from the one it discarded. Unchanged by an action that leaves the
+ * decision standing (a preference, a hand reorder at a declaration);
+ * rebound on a new decision and on a restore. Empty when there is none.
+ */
+interactionIds?: Array<InteractionId>, opportunities: Array<InteractionOpportunity>, attachmentFans: Record<number, InteractionAttachmentFan>, 
 /**
  * What is attached to each visible object, keyed by that object. Published
  * on every projection, including the ones that carry no opportunity at all.

@@ -31,10 +31,14 @@ interface CarrySession {
 
 export interface CardCarry {
   enabled: boolean;
+  /** The animation speed setting, as a multiple of each duration. */
+  speed: number;
   begin: (target: Element | Anchor | null) => void;
   sample: (offset: Point, pointer?: Point) => void;
   holdForReturn: () => void;
   release: () => void;
+  /** Drops the carry at once, for a carried face that is no longer drawn. */
+  reset: () => void;
   transform: MotionValue<string>;
   shadowX: MotionValue<number>;
   shadowY: MotionValue<number>;
@@ -227,13 +231,17 @@ export function useCardCarry(
     });
   }, [holdForReturn, lift, roll, settle, straightening, tiltX, tiltY]);
 
+  const reset = useCallback(() => {
+    session.current = null;
+    cancelFrame(updatePointer);
+    for (const channel of channels) channel.jump(0);
+    useUiStore.getState().setCardCarrySettling(settleOwner.current, false);
+  }, [channels, updatePointer]);
+
   useLayoutEffect(() => {
     if (!enabled) {
-      session.current = null;
-      cancelFrame(updatePointer);
-      for (const channel of channels) channel.jump(0);
+      reset();
       baseRotation.jump(rotation);
-      useUiStore.getState().setCardCarrySettling(settleOwner.current, false);
       return;
     }
     if (rotation === baseRotation.get()) return;
@@ -247,7 +255,7 @@ export function useCardCarry(
       ease: "easeInOut",
     });
     return () => controls.stop();
-  }, [baseRotation, channels, enabled, refanDelay, refanDuration, rotation, speed, updatePointer]);
+  }, [baseRotation, enabled, refanDelay, refanDuration, reset, rotation, speed]);
 
   useEffect(() => {
     const owner = settleOwner.current;
@@ -260,5 +268,5 @@ export function useCardCarry(
     };
   }, [aimTilt, channels, updatePointer]);
 
-  return { enabled, begin, sample, holdForReturn, release, transform, shadowX, shadowY, shadowScale, shadowOpacity, shadowFilter, sheenOpacity, sheenPosition, tiltX, tiltY };
+  return { enabled, speed, begin, sample, holdForReturn, release, reset, transform, shadowX, shadowY, shadowScale, shadowOpacity, shadowFilter, sheenOpacity, sheenPosition, tiltX, tiltY };
 }
