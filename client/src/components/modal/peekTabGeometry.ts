@@ -71,11 +71,11 @@ export const PEEK_SQUARE_LOG_OPEN = [
   // The short log omits the 6px padding above and below the view buttons.
   "max-lg:[body:has([data-log-open])_&]:[@media(max-height:380px)]:top-[calc(100dvh_-_min(50dvh,28rem)_+_84px)]",
 ].join(" ");
-/** Keep the log controls on the same spacing scale as Restore. The moved-aside
- * dialog still paints its top 64px at the foot of the viewport (DialogHost). */
+/** Keep the log controls on the same spacing scale as Restore. Log entries
+ * use leading-5, so keep their text inside that 20px line at large roots. */
 export const PEEK_LOG_PANEL = [
   "max-lg:[body:has([data-peek-tab=square])_&]:[--spacing:4px]",
-  "max-lg:[body:has([data-peek-tab=square])_&]:pb-[max(clamp(0px,50dvh_-_180px,64px),env(safe-area-inset-bottom,0px))]",
+  "max-lg:[body:has([data-peek-tab=square])_&]:[--text-sm:min(0.875rem,18px)]",
 ].join(" ");
 /** Reserve 12px inset + 36px square + 4px touch extension + 4px gap. Scaling the gaps and
  * padding with the root font squeezed out the 10px labels. Let translated labels wrap

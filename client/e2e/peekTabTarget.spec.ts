@@ -1437,6 +1437,8 @@ test.describe("log filter space", () => {
     await expect(filters).toHaveAttribute("aria-expanded", "true");
     if (width !== 375) await entry.scrollIntoViewIfNeeded({ timeout: 4_000 });
     await expect(entry).toBeInViewport({ ratio: 0.9, timeout: 3_000 });
+    // Intersection alone cannot see a dialog painted over the result.
+    await expect(page.locator('[role="dialog"]').first()).not.toBeInViewport();
     await expect(page.getByLabel(RESTORE)).toBeVisible();
     expect(panics).toEqual([]);
   });

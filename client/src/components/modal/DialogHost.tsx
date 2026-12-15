@@ -202,6 +202,7 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // right (mirrors the stack panel — established muscle memory). On narrow
   // viewports it slides down (more reachable on phones).
   const isNarrow = useIsNarrowViewport();
+  const logOpen = useUiStore((s) => s.logPanelOpen);
   // Only apply the peek slide transform while peeked. Framer-motion keeps a
   // residual `transform` (even at `{ x: 0, y: 0 }`) whenever `animate` is set,
   // which breaks pointer hit-testing in bottom-anchored panels — the control
@@ -213,7 +214,9 @@ export function DialogHost({ children }: { children: ReactNode }) {
   // the control it was written for is gone.
   const slideTransform = peeked
     ? isNarrow
-      ? { x: 0, y: "calc(100vh - 64px)" }
+      // Restore is on the log's view row. The usual 64px preview would
+      // obscure the filtered events below it, especially in landscape.
+      ? { x: 0, y: logOpen ? "100vh" : "calc(100vh - 64px)" }
       : { x: "calc(100vw - 32px)", y: 0 }
     : undefined;
 
