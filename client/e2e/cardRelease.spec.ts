@@ -425,7 +425,7 @@ test("short desktop: a stationary hand hover stays visible without taking the so
   // into view before finding a real hit on the resting card.
   await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(detail.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");
@@ -454,7 +454,7 @@ test("short desktop: Alt replaces an open detail at full opacity in reduced moti
   await card.scrollIntoViewIfNeeded();
   await restingBox(page, forest);
 
-  const at = await pointOn(page, forest, 0.005);
+  const at = await pointOn(page, forest);
   await page.mouse.move(at.x, at.y);
   await expect(preview.locator('[alt="Forest"], [aria-label="Forest"]')).toBeVisible();
   await expect(face).toHaveCSS("opacity", "1");

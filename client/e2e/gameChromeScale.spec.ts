@@ -1158,7 +1158,7 @@ test("a carried commander paints over the leader beside it", async ({ page }) =>
     dismissedHints: ["flow", "sandbox", "report"], restoredState: state,
   });
   // The fixture seats a commander of its own, so take the first two leaders as the row draws them.
-  const frames = page.locator('[data-commander-cast-frame="900"]').locator("xpath=..").locator("[data-commander-cast-frame]");
+  const frames = page.locator('[data-command-dock="player"] [data-commander-cast-frame]');
   const first = frames.first().locator("[data-command-card]");
   await first.hover();
   const from = (await first.boundingBox())!;

@@ -108,13 +108,26 @@ function swingSurface(card: HTMLElement): SwingSurface {
   const rect = layoutRect(card);
   if (!(rect.width > 0 && rect.height > 0)) return { element: card, release: () => {} };
 
-  const copy = card.cloneNode(true) as HTMLElement;
+  const face = card.cloneNode(true) as HTMLElement;
   // Identity is stripped from the whole subtree, not just the root: a host
   // card renders its attachments and the cards it holds in exile as nested
   // surfaces, and every one of them is an anchor a lookup must not hit here.
-  for (const node of [copy, ...copy.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
+  for (const node of [face, ...face.querySelectorAll<HTMLElement>(SURFACE_IDENTITY_SELECTOR)]) {
     for (const attribute of CARD_SURFACE_IDENTITY_ATTRIBUTES) node.removeAttribute(attribute);
   }
+  // The moving box uses screen pixels. Its contents keep the original
+  // seat's layout pixels, including borders, text, badges and attachments.
+  const copy = document.createElement("div");
+  const zoom = card.currentCSSZoom || 1;
+  face.style.zoom = String(zoom);
+  face.style.width = `${rect.width / zoom}px`;
+  face.style.height = `${rect.height / zoom}px`;
+  face.style.margin = "0";
+  face.style.position = "absolute";
+  face.style.inset = "0";
+  copy.style.transform = face.style.transform;
+  face.style.transform = "none";
+  copy.appendChild(face);
   copy.setAttribute("data-card-swing-surface", "");
   copy.setAttribute("aria-hidden", "true");
   copy.setAttribute("inert", "");

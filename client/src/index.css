@@ -1102,7 +1102,9 @@ select.select-dark option {
   }
 
   [data-command-dock="player"] {
-    transform: translateY(calc(-1 * var(--game-mobile-command-lift)));
+    /* A transform would capture the carried commander's fixed frame. */
+    position: relative;
+    bottom: var(--game-mobile-command-lift);
   }
 
   [data-mobile-action-left] [data-combat-phase-indicator] {
