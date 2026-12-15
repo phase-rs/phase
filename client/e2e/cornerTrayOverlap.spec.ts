@@ -861,16 +861,24 @@ test("scrolling a rail in a fixed pane releases and restores the rows' clearance
       const box = (await panel.boundingBox())!;
       return box.y + box.height > (await dock.boundingBox())!.y;
     }).toBe(scrollTop !== 0);
-    await settledGeometry(page);
+    const layout = await settledGeometry(page);
     const after = await read();
     expect(after.pane).toEqual(pane);
-    if (scrollTop === 0) expect(after.padding).toBe(0);
-    else expect(after.padding).toBeGreaterThan(0);
+    if (scrollTop === 0) {
+      expect(after.padding).toBe(0);
+    } else {
+      await expect(panel).toBeInViewport({ ratio: 0.1 });
+      expect(after.padding).toBeGreaterThan(0);
+      expect(layout.railOverlapsAll).toEqual([]);
+    }
   }
   // A shorter viewport can hide the top controls without changing the
   // rail's own dimensions. Only the painted portion can displace a card.
   await dock.evaluate((element) => { element.style.setProperty("height", "100px", "important"); });
-  await settledGeometry(page);
+  const resized = await settledGeometry(page);
+  await expect(panel).toBeInViewport({ ratio: 0.1 });
+  expect((await read()).pane).toEqual(pane);
+  expect(resized.railOverlapsAll).toEqual([]);
   const edge = (await dock.boundingBox())!.y;
   const parts = (await seat.getAttribute("data-fit-rail"))!.split(",").map(Number);
   expect(parts.length).toBeGreaterThanOrEqual(4);
