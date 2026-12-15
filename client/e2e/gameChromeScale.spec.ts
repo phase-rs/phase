@@ -2046,6 +2046,29 @@ for (const [width, height] of [[375, 812], [1440, 900]]) {
   });
 }
 
+test("an unobstructed desktop stack keeps its original inset and leaves the board centered", async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await loadBoard(page, {
+    seats: 2, scene: "stack", display: "art_crop", logPanelLastChoice: "closed",
+    dismissedHints: ["flow", "sandbox", "report"],
+  });
+  const panel = page.getByTestId("stack-panel");
+  await expect(panel).toBeVisible();
+  const board = page.locator('[data-flex-zone="battlefield"]');
+  await expect.poll(async () => {
+    const b = (await board.boundingBox())!;
+    const p = (await panel.boundingBox())!;
+    return Math.max(Math.abs(b.width - 1920), Math.abs(p.x + p.width - 1808), Math.abs(p.y + p.height / 2 - 540));
+  }).toBeLessThan(1);
+  await expect.poll(() => panel.evaluate(el => {
+    const p = el.getBoundingClientRect();
+    return Array.from(document.querySelectorAll("[data-permanent-card]")).filter(card => {
+      const b = card.getBoundingClientRect();
+      return b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top;
+    }).length;
+  })).toBe(0);
+});
+
 test("a scaled scrolling rail opens phase stops in the viewport", async ({ page }) => {
   await page.setViewportSize({ width: 844, height: 390 });
   await loadBoard(page, { seats: 2, display: "art_crop", scene: "stack", railScale: 2, logPanelLastChoice: "open" });
