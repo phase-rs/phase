@@ -1785,10 +1785,12 @@ function GamePageContent({
       : showReportCardNudge
         ? "report"
         : null;
-  // The automatic rail must yield to opponent cards. A player can still
-  // deliberately drag the complete rail, including its hint, over the board.
+  // Only a side rail can reach opponent cards. Portrait gives the rail
+  // its own bottom row and clips a tall hint to its scrollport. Measuring
+  // the unclipped hint there could hide it even after scrolling to it.
+  // A deliberate drag keeps the complete rail, including the hint.
   const railNudgeYields = useNudgeYieldsToOpponentRows(
-    plan.railDocked ? railNudge : null, effectiveMultiplayerBoardLayout,
+    plan.railDocked && !plan.portrait ? railNudge : null, effectiveMultiplayerBoardLayout,
   );
 
   return (

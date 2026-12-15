@@ -2723,6 +2723,11 @@ test("a docked first-run hint yields to opponent rows and returns across orienta
     await expectRailInDock(page);
     await expect.poll(async () => [...new Set(await railHintCountsOverFrames(page, 20))])
       .toEqual([height >= width ? 1 : 0]);
+    if (height >= width) {
+      const dismiss = page.locator("[data-action-dock] [data-rail-nudge] button").first();
+      await dismiss.click({ trial: true });
+      await expect(dismiss).toBeInViewport();
+    }
   }
   for (const name of ["Close Game Log", "Open Game Log"]) {
     await page.getByRole("button", { name: "Game menu", exact: true }).click();
