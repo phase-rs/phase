@@ -829,9 +829,10 @@ test.describe("desktop fan hit areas", () => {
     // The neighbouring strip must remain reachable from above. A press
     // there must go to that card, even after the pointer pauses to lift it.
     const neighbour = page.locator(`[data-hand-card][data-object-id="${shown[5]}"]`);
-    const near = await pointOn(page, shown[5]);
+    const neighbourPatch = neighbour.locator("..").locator("[data-hand-hold-patch]");
+    const near = await pointOn(page, shown[5], 0.3);
     await page.mouse.move(near.x, near.y, { steps: 40 });
-    await expect(neighbour.locator("..").locator("[data-hand-hold-patch]")).toHaveCount(1);
+    await expect(neighbourPatch).toHaveCount(1);
     await expect(patch).toHaveCount(0);
     await page.evaluate(() => window.addEventListener("pointerdown", (event) => {
       const layer = (event.target as Element).closest("[data-hand-peek]");
@@ -843,7 +844,7 @@ test.describe("desktop fan hit areas", () => {
 
     // Away from the card altogether, it lets go.
     await page.mouse.move(720, 200);
-    await expect(patch).toHaveCount(0);
+    await expect(neighbourPatch).toHaveCount(0);
 
     // A press on the face still grabs the lifted card.
     await restingBox(page, shown[6]);

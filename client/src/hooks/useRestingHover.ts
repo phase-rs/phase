@@ -20,7 +20,9 @@ const FOOT_CORNER = 0.12;
 function inFootCorner(card: Element, x: number, y: number) {
   // The slim hover layer also contains the portal patch. Measure the
   // moving slot, not the untransformed layer or its overlap width.
-  const box = (card.querySelector("[data-carry-slot]") ?? card).getBoundingClientRect();
+  const slot = card.querySelector("[data-carry-slot]");
+  if (!slot && card.hasAttribute("data-hand-peek")) return false;
+  const box = (slot ?? card).getBoundingClientRect();
   return x >= box.left && x <= box.right && y <= box.bottom && y >= box.bottom - box.width * FOOT_CORNER;
 }
 
