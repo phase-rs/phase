@@ -782,6 +782,32 @@ describe("ActionButton", () => {
     });
   }
 
+  it("keeps Distribute on an equal reissue and dismisses it on a new attack decision", () => {
+    vi.mocked(dispatchAction).mockClear();
+    const issue = (id: string) => {
+      const prompt = multiTargetAttackerPrompt();
+      act(() => useGameStore.setState({
+        gameState: { ...createGameState(prompt), phase: "DeclareAttackers", active_player: 0, auto_pass: {} },
+        waitingFor: prompt, viewerInteraction: viewAt(id),
+      }));
+    };
+    issue("s.1.1");
+    useUiStore.setState({ selectedAttackers: [100] });
+    render(<ActionButton />);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm Attackers (1)" }));
+    fireEvent.click(screen.getByRole("button", { name: "Distribute" }));
+    const picker = screen.getByRole("dialog", { name: "Choose Attack Target" });
+    issue("s.1.1");
+    expect(picker).toBeInTheDocument();
+    issue("s.1.2");
+    expect(picker).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Declare 0 Attackers" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    issue("s.1.3");
+    fireEvent.click(screen.getByRole("button", { name: "Attack with None" }));
+    expect(dispatchAction).not.toHaveBeenCalled();
+  });
+
   it("keeps the picked blocker and every staged edge across an equal re-issue of the same decision", () => {
     useGameStore.setState({ viewerInteraction: viewAt("s.1.1") });
     seedBlockRooms({ 100: [1] });
