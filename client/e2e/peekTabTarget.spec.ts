@@ -1444,6 +1444,9 @@ for (const { width, height, rootFont } of [{ width: 375, height: 812, rootFont: 
       await expect(filters, "and opens").toHaveAttribute("aria-expanded", "true");
       if (rootFont === 40) {
         const search = log.locator("#game-log-search");
+        await expect(search, "Search opens above the moved-aside dialog").toBeInViewport({ ratio: 1 });
+        const searchBox = (await search.boundingBox())!;
+        expect(searchBox.y + searchBox.height).toBeLessThanOrEqual(height - 64);
         await search.tap({ timeout: 4_000 });
         await expect(search).toBeFocused();
         await search.fill("Mountain");

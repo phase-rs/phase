@@ -3036,9 +3036,18 @@ test.describe("host header target hit ownership", () => {
       socket.send(JSON.stringify({ type: "OPEN" }));
       socket.onMessage(() => {});
     });
-    const hostSave = structuredClone(idleHostSave) as { state: { waiting_for: unknown } };
+    const hostSave = structuredClone(idleHostSave) as { state: {
+      phase: string; players: { hand: number[]; library: number[] }[];
+      objects: Record<number, { zone: string }>; waiting_for: unknown;
+    } };
     if (scene === "peeked") {
-      hostSave.state.waiting_for = { type: "DiscardToHandSize", data: { player: 0, cards: [1], count: 1 } };
+      const state = hostSave.state;
+      const host = state.players[0]!;
+      const drawn = host.library.splice(0, 8);
+      for (const id of drawn) state.objects[id]!.zone = "Hand";
+      host.hand.push(...drawn);
+      state.phase = "Cleanup";
+      state.waiting_for = { type: "DiscardToHandSize", data: { player: 0, cards: [...host.hand], count: 2 } };
     }
     const gameId = await page.evaluate(async (state) => {
       const meta = { id: crypto.randomUUID() };
@@ -3069,7 +3078,9 @@ test.describe("host header target hit ownership", () => {
     const target = header.getByRole("button", { name: /^Target / });
     const kick = header.getByRole("button", { name: "Kick player 4", exact: true });
     if (scene === "peeked") {
-      await page.getByLabel("Move dialog out of the way", { exact: true }).tap();
+      const peek = page.getByLabel("Move dialog out of the way", { exact: true });
+      await expect(peek).toBeVisible();
+      await peek.tap();
       const restore = page.getByLabel("Restore dialog", { exact: true });
       await expect(restore).toBeVisible();
       const tab = (await restore.boundingBox())!;
