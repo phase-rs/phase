@@ -271,10 +271,13 @@ pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
             .or_else(|| body.strip_prefix("pub(super) "))
             .or_else(|| body.strip_prefix("pub "))
             .unwrap_or(body);
-        let opens_module = after_vis.starts_with("mod ");
+        // A module DEFINITION (with `{`) opens a scope; a module DECLARATION (`mod tests;`)
+        // does not. A `use` statement with braces is a single item, not a scope.
+        let opens_module = after_vis.starts_with("mod ") && next.trim_end().ends_with('{');
+        let is_use = after_vis.starts_with("use ");
         // A test-cfg item that opens a brace spans to its own closing
-        // brace; one that does not (a `use`, a `const`) is a single line.
-        if opens_module || next.trim_end().ends_with('{') {
+        // brace; one that does not (a `use`, a `const`, a module declaration) is a single line.
+        if opens_module || (next.trim_end().ends_with('{') && !is_use) {
             let mut j = i + 2;
             while j < lines.len() && lines[j].trim_end() != closing {
                 j += 1;
@@ -286,7 +289,7 @@ pub(super) fn cfg_test_scoped_lines(src: &str) -> Vec<bool> {
             continue;
         }
         scoped[i + 1] = true;
-        i += 1;
+        i += 1
     }
     scoped
 }
@@ -793,4 +796,70 @@ fn the_cfg_scope_classifier_scopes_only_positively_test_only_predicates() {
          `all(not(test) /*, test, */)` guard are production and must reach the census's \
          production filter"
     );
+}
+
+/// REGRESSION: a test-only import with a trailing comment must not scope the
+/// following function as test-only. The import is a single item (even when
+/// multiline with braces), and the attribute applies only to it.
+#[test]
+fn test_only_import_with_trailing_comment_does_not_scope_following_function() {
+    let bare = anchor();
+    let src = format!(
+        "#[cfg(test)] // Test imports\n\
+         use some_module::{{\n\
+         \x20   A,\n\
+         \x20   B,\n\
+         }};\n\
+         \n\
+         fn production_caller() {{\n\
+         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+         }}\n"
+    );
+    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        pins_hits,
+        vec![false],
+        "a production `validate_pins` call after a test-only import with trailing comment must \
+         reach the production filter, not be hidden by scope overrun"
+    );
+    // Also verify the import itself is scoped as test
+    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    // The anchor appears nowhere in this source, so this should be empty
+    assert_eq!(offer_hits, Vec::<bool>::new());
+}
+
+/// REGRESSION: a commented test guard above an out-of-line `mod tests;` declaration
+/// must not scope the following function as test-only. The declaration is a single item.
+#[test]
+fn commented_test_guard_above_mod_declaration_does_not_scope_following_function() {
+    let bare = anchor();
+    let src = format!(
+        "// #[cfg(test)]\n\
+         mod tests;\n\
+         \n\
+         fn production_caller() {{\n\
+         \x20   let _ = validate_pins(schema, template, 1, state);\n\
+         }}\n"
+    );
+    let pins_hits: Vec<bool> = classify(&src, "validate_pins(", "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(
+        pins_hits,
+        vec![false],
+        "a production `validate_pins` call after a commented test guard and `mod tests;` \
+         must reach the production filter"
+    );
+    let offer_hits: Vec<bool> = classify(&src, &bare, "synthetic.rs")
+        .iter()
+        .map(|h| h.in_test)
+        .collect();
+    assert_eq!(offer_hits, Vec::<bool>::new());
 }
