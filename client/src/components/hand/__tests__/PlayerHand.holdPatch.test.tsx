@@ -361,6 +361,27 @@ describe("PlayerHand slim hold patch", () => {
 });
 
 describe("handHoldPatchGeometry", () => {
+  it("keeps the hover point inside the patch when the projected seam crosses the tilted tip", () => {
+    appendBar();
+    const layer = document.createElement("div");
+    layer.getBoundingClientRect = () => rect(100, 300, LAYER_WIDTH, 400);
+    const card = document.createElement("div");
+    card.getBoundingClientRect = () => rect(100, 580, CARD_WIDTH, 190);
+    Object.defineProperty(card, "offsetWidth", { value: CARD_WIDTH });
+    // A narrow exposed tip above the neighbour. Lower down, only the
+    // left strip remains visible and its seam projects left of the tip.
+    const hit = vi.spyOn(document, "elementFromPoint").mockImplementation((x, y) =>
+      (y < 590 ? x >= 225 && x <= 241 : x >= 100 && x <= 180) ? card : null,
+    );
+    try {
+      const point = { x: 238, y: 584 };
+      const patch = handHoldPatchGeometry(layer, point, card)!;
+      expect(100 + Number(patch.left) + Number(patch.width)).toBeGreaterThan(point.x);
+    } finally {
+      hit.mockRestore();
+    }
+  });
+
   it.each([
     { name: "a resting card, which the bar cuts off", cardBottom: 900, floor: BAR_TOP },
     { name: "a raised card, over its neighbours' strips", cardBottom: 660, floor: 660 },
