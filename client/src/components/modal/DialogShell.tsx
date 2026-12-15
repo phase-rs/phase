@@ -153,14 +153,21 @@ export function DialogShell({
   // interrupts the prior exit can snap to centre before the first paint,
   // rather than animating from wherever the exit tween was cut off. The
   // `animate`/`exit`/`initial` props below still tween these declaratively;
-  // this layout effect only overrides them the instant presence returns.
+  // this layout effect only overrides them, and only for that resurrection
+  // case: jumping on every present-render (including the first) would also
+  // fire on a fresh mount, where Motion seeds `y` from `initial.y: 10` and
+  // then skips the entrance tween entirely once it sees the value already
+  // sitting at the `animate` target (Motion treats a value that already
+  // equals its target as nothing to animate) - losing the slide-in.
   const dragX = useMotionValue(0);
   const dragY = useMotionValue(0);
+  const wasPresentRef = useRef(isPresent);
   useLayoutEffect(() => {
-    if (isPresent) {
+    if (isPresent && wasPresentRef.current === false) {
       dragX.jump(0);
       dragY.jump(0);
     }
+    wasPresentRef.current = isPresent;
   }, [isPresent, dragX, dragY]);
   // The wrapper (card + peek tab) is the focus container; the overlay is the
   // owner, so the backdrop cannot hold focus either.

@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type ElementHandle, type Locator, type Page } from "@playwright/test";
 import { PROTOCOL_VERSION } from "../src/generated/protocol-versions";
 
 const POD_STATUS = "Pod Draft in Progress";
@@ -106,6 +106,36 @@ async function settledX(page: Page, dialog: Locator) {
   return x;
 }
 
+// Matt's F1 (round 4): a separate click-then-boundingBox round trip can race
+// the browser's own paint, so it can miss a one-frame offset entirely; and
+// the left edge moves during the entrance's scale tween even when the panel
+// is centred (scaling about the centre shrinks both edges inward), so it's
+// the wrong axis to compare against a settled left-edge baseline. Arming a
+// rAF callback on the retained panel *before* the reopen click, and reading
+// back its horizontal centre, pins down the very first live frame without
+// racing a second request, and compares a quantity scale alone can't move.
+async function armFirstFrameCenter(panel: ElementHandle<SVGElement | HTMLElement>) {
+  await panel.evaluate((node) => {
+    const w = window as typeof window & { __firstFrameCenterX?: number | null };
+    w.__firstFrameCenterX = null;
+    requestAnimationFrame(() => {
+      const rect = node.getBoundingClientRect();
+      w.__firstFrameCenterX = rect.x + rect.width / 2;
+    });
+  });
+}
+
+async function readFirstFrameCenter(page: Page): Promise<number> {
+  await page.waitForFunction(() => {
+    const w = window as typeof window & { __firstFrameCenterX?: number | null };
+    return w.__firstFrameCenterX != null;
+  });
+  return page.evaluate(() => {
+    const w = window as typeof window & { __firstFrameCenterX?: number | null };
+    return w.__firstFrameCenterX!;
+  });
+}
+
 // PR #12123 review F1: reopening DraftPodPage's same-key pod-status dialog
 // during exit reuses the dragged panel, so a fresh mount alone misses stale x.
 test("rapidly reopening pod status resets a horizontal drag", async ({ page }) => {
@@ -116,6 +146,8 @@ test("rapidly reopening pod status resets a horizontal drag", async ({ page }) =
   await opener.click();
   await expect(dialog.locator("[data-seat-badge]")).toHaveCount(8);
   const originalX = await settledX(page, dialog);
+  const originalBox = (await dialog.boundingBox())!;
+  const originalCenterX = originalBox.x + originalBox.width / 2;
 
   const heading = await dialog.getByRole("heading", { name: POD_STATUS, exact: true }).boundingBox();
   expect(heading).not.toBeNull();
@@ -135,13 +167,10 @@ test("rapidly reopening pod status resets a horizontal drag", async ({ page }) =
     const opacity = Number(getComputedStyle(panel.parentElement).opacity);
     return opacity > 0 && opacity < 1;
   }), { intervals: [20] }).toBe(true);
+  await armFirstFrameCenter(departing);
   await opener.click();
-  // Matt's F1 (round 3): the dialog eventually recentres, but the first live
-  // frame after an interrupted-exit reopen could still paint at the exit's
-  // cut-off (dragged) position before the new tween starts. Check the very
-  // next frame's box, not just the settled one, against the drag offset.
-  const firstFrameX = (await dialog.boundingBox())!.x;
-  expect(Math.abs(firstFrameX - originalX)).toBeLessThan(5);
+  const firstFrameCenterX = await readFirstFrameCenter(page);
+  expect(Math.abs(firstFrameCenterX - originalCenterX)).toBeLessThan(5);
   const reopenedX = await settledX(page, dialog);
   expect(await dialog.evaluate((panel, oldPanel) => panel === oldPanel, departing)).toBe(true);
 
