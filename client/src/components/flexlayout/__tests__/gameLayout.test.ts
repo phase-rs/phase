@@ -152,6 +152,15 @@ describe("game column reservations", () => {
     expect(rest.hand.height + rest.localClearance).toBe(rest.fanReach);
   });
 
+  it("returns the detached rail's bottom band while a stack column remains open", () => {
+    const state = { ...inputs(1920, 1080), stackWidth: 274, railHeight: 226 };
+    const docked = resolveGameLayout(state);
+    const moved = resolveGameLayout({ ...state, railDocked: false, railOffset: { dx: -350, dy: -500 } });
+    expect(docked.hand.height).toBe(250);
+    expect(moved.hand.height).toBe(moved.fanReach);
+    expect(moved.battlefield.height).toBeGreaterThan(docked.battlefield.height);
+  });
+
   it("keeps the six-card hand composition and combat line with an open log and empty side piles", () => {
     const base = { ...inputs(1366, 1024), width: 1046, viewportWidth: 1366, piles: { width: 85, height: 110 } };
     const docked = resolveGameLayout(base);

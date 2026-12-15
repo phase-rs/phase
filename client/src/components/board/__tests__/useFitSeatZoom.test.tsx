@@ -349,7 +349,7 @@ describe("useFitSeatZoom", () => {
       node.dispatchEvent(new Touch(type, { pointerId, bubbles: true, cancelable: true }));
 
     for (const route of ["live", "picture"] as const) {
-      it.each(["refresh", "new prompt", "new decision", "new window", "lost permission", "different submitter"])(
+      it.each(["refresh", "late rewind notice", "new prompt", "new decision", "new window", "lost permission", "different submitter"])(
         `validates a ${route} press across an engine snapshot: %s`, async (change) => {
           const original = useGameStore.getState();
           const publish = (fresh: boolean) => {
@@ -380,7 +380,10 @@ describe("useFitSeatZoom", () => {
               deliver("click");
             }
             const prior = useGameStore.getState();
-            act(() => publish(true));
+            act(() => {
+              publish(true);
+              if (change === "late rewind notice") useGameStore.setState({ rewindCount: original.rewindCount + 1 });
+            });
             expect(useGameStore.getState().waitingFor).not.toBe(prior.waitingFor);
             expect(useGameStore.getState().viewerInteraction).not.toBe(prior.viewerInteraction);
             if (route === "live") {
@@ -388,7 +391,7 @@ describe("useFitSeatZoom", () => {
               deliver("click");
             }
             await pass(160);
-            expect(seen).toEqual(change === "refresh" ? ["pointerdown:88", "pointerup:88", "click:88"]
+            expect(seen).toEqual(change === "refresh" || change === "late rewind notice" ? ["pointerdown:88", "pointerup:88", "click:88"]
               : route === "picture" ? [] : ["pointerdown:88", "pointercancel:88"]);
           } finally {
             useGameStore.setState(original, true);

@@ -1240,6 +1240,9 @@ async function checkBoardInventory(page: Page, layout: Awaited<ReturnType<typeof
     const target = page.locator(`[data-permanent-card="${id}"], [data-command-dock] [data-object-id="${id}"], [data-zone-summary] button[data-grouped-ids~="${id}"]`);
     await target.click({ trial: true, timeout: 3000 });
     await expect(target).toBeInViewport({ ratio: 0.5 });
+    const revealed = await geometry(page);
+    expect(revealed.cardOverlaps, `after revealing ${id}`).toEqual([]);
+    expect(revealed.railOverlapsAll, `after revealing ${id}`).toEqual([]);
   }
 }
 
@@ -1392,6 +1395,10 @@ test.describe("middle row fit: stable after settle, no unbounded ResizeObserver 
     for (let i = 0; i < 4; i++) {
       await page.waitForTimeout(500);
       samples.push(await readFit());
+    }
+    for (const fit of samples) {
+      expect(fit).toBeGreaterThan(0);
+      expect(fit).toBeLessThan(1);
     }
     const changes = samples.slice(1).filter((value, i) => value !== samples[i]).length;
     expect(changes, `middleRowFit should be stable after settle; samples over 2s: ${JSON.stringify(samples)}`).toBeLessThanOrEqual(1);

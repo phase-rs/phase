@@ -1963,6 +1963,16 @@ for (const viewport of [{ width: 375, height: 812 }, { width: 812, height: 375 }
     await expect(hint).toHaveCSS("pointer-events", "none");
     const box = (await hint.boundingBox())!;
     expect(box.y + box.height).toBeCloseTo(edge, 0);
+    if (viewport.width === 375) {
+      // Motion writes the widget transform without resizing either box.
+      const widget = page.locator('[data-flex-zone="actionRail"]');
+      const distance = (await actions.evaluate(el => el.getBoundingClientRect().bottom)) - edge + 4;
+      await widget.evaluate((el, dy) => { el.style.transform = `translateY(-${dy}px)`; }, distance);
+      await expect.poll(() => actions.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThan(edge);
+      await expect(hint).toBeHidden();
+      await widget.evaluate(el => { el.style.removeProperty("transform"); });
+      await expect(hint).toBeVisible();
+    }
     await actions.scrollIntoViewIfNeeded();
     await expect.poll(() => actions.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(edge + 1);
     await expect(hint).toBeHidden();
