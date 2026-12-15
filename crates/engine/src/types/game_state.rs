@@ -27082,6 +27082,16 @@ pub struct LibraryTopSet {
     pub cards: Vec<ObjectId>,
 }
 
+/// The decision presented by a DigChoice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DigChoiceMode {
+    /// CR 608.2c: Select cards to keep under the effect's instructions.
+    #[default]
+    Select,
+    /// CR 401.4: Arrange the entire pile on top of the library.
+    ReorderAllToLibraryTop,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NamedChoicePurpose {
     /// CR 805.6: choose which teammate's outstanding decision comes next.
@@ -27745,6 +27755,8 @@ pub enum WaitingFor {
     },
     /// CR 701.20e: Waiting for the player to choose which looked-at cards to keep.
     DigChoice {
+        #[serde(default)]
+        mode: DigChoiceMode,
         /// Player who looks at the cards and makes any selection.
         player: PlayerId,
         /// Player whose library the cards came from.
@@ -36964,7 +36976,7 @@ declare_game_state! {
     pub(crate) completed_hidden_search_audiences: Vec<HiddenSearchAudience>,
     /// CR 616.1: search-found replacement batch parked across a choice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_search_found_batch: Option<PendingSearchFoundBatch>,
+    pub pending_search_found_batch: Option<Box<PendingSearchFoundBatch>>,
     /// CR 616.1 + CR 706.1: die-roll INSTRUCTION context parked across a
     /// replacement-ordering choice, before any die has been rolled.
     ///
@@ -36985,6 +36997,14 @@ declare_game_state! {
     /// [`crate::types::un_actions`].
     #[serde(default, skip_serializing_if = "super::un_actions::UnActionState::is_default")]
     pub un_actions: Box<super::un_actions::UnActionState>,
+    /// Un-card (no CR entry): the engine-owned instance of a TIMED spoken
+    /// unless-payment (Toy Boat's "Say \"Toy Boat\" quickly"). It records how
+    /// many sayings were actually reported, their host-stamped instants, and the
+    /// deadline for the next one; the engine validates every observation against
+    /// it, and it persists with the rest of `GameState` across a reconnect.
+    /// `None` when no timed spoken payment is pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub say_payment: Option<Box<super::un_actions::SayPhrasePayment>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replacement_auto_choices: Vec<ReplacementAutoChoiceRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -48277,6 +48297,7 @@ impl GameState {
             pending_player_scope_reveal: None,
             may_trigger_auto_choices: Vec::new(),
             un_actions: Default::default(),
+            say_payment: None,
             replacement_auto_choices: Vec::new(),
             replacement_auto_choice_tail: None,
             decision_templates: Vec::new(),
@@ -52763,6 +52784,10 @@ impl GameState {
             loop_decision_tally: _,
             play_trace: _,
             precast_shortcut_runtime: _,
+            // Un-card (no CR entry): engine-minted u64 identity and host-stamped
+            // u64/u32 progress — no object or incarnation id, so it is out of
+            // this class.
+            say_payment: _,
             life_safety_probe: _,
             next_timestamp: _,
             public_state_dirty: _,
@@ -54364,6 +54389,7 @@ fn _gamestate_partition_is_total(s: &GameState) {
         repeat_process_requested: _,
         may_trigger_auto_choices: _,
         un_actions: _,
+        say_payment: _,
         replacement_auto_choices: _,
         replacement_auto_choice_tail: _,
         decision_templates: _,
@@ -55138,6 +55164,7 @@ impl PartialEq for GameState {
             && self.replacement_auto_choice_tail == other.replacement_auto_choice_tail
             && self.may_trigger_auto_choices == other.may_trigger_auto_choices
             && self.un_actions == other.un_actions
+            && self.say_payment == other.say_payment
             && self.decision_templates == other.decision_templates
             && self.priority_yields == other.priority_yields
             && self.pending_begin_game_abilities == other.pending_begin_game_abilities
@@ -76606,6 +76633,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             keep_on_top: 1,
         }));
         variants.push(Box::new(WaitingFor::DigChoice {
+            mode: DigChoiceMode::Select,
             player: PlayerId(0),
             library_owner: PlayerId(0),
             cards: vec![ObjectId(1)],

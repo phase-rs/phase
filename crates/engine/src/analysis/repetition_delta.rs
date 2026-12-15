@@ -831,6 +831,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_die_roll_instruction,
         may_trigger_auto_choices,
         un_actions,
+        say_payment,
         replacement_auto_choices,
         replacement_auto_choice_tail,
         decision_templates,
@@ -1038,7 +1039,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_single_discard, pending_exile_from_top_until, pending_mass_library_order_choice,
         pending_scoped_library_search, pending_library_search_delivery,
         completed_hidden_search_audiences, pending_search_found_batch, pending_die_roll_instruction,
-        may_trigger_auto_choices, un_actions, replacement_auto_choices,
+        may_trigger_auto_choices, un_actions, say_payment, replacement_auto_choices,
         replacement_auto_choice_tail, decision_templates, priority_yields,
         pending_begin_game_abilities, resolving_begin_game_abilities, last_named_choice,
         chosen_counter_kind_this_resolution, chosen_color_this_resolution,
@@ -5713,6 +5714,7 @@ impl AdvanceOperands for GameAction {
             | GameAction::RespondToSpliceOffer { .. }
             | GameAction::DecideOptionalEffectAndRemember { .. }
             | GameAction::PayUnlessCost { .. }
+            | GameAction::SayPhrase { .. }
             | GameAction::ChooseUnlessCostBranch { .. }
             | GameAction::ChooseActivationCostBranch { .. }
             | GameAction::PayCombatTax { .. }

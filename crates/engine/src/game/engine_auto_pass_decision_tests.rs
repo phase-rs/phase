@@ -9277,6 +9277,7 @@ fn bound_pass_turn_submission_roundtrips_at_priority() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the captured capability admits once");
 
@@ -9338,6 +9339,7 @@ fn a_preference_write_cannot_downgrade_a_captured_pass_turn_submission() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the captured press still admits");
     assert_eq!(
@@ -9409,6 +9411,7 @@ fn bound_pass_turn_submission_roundtrips_at_both_declarations() {
             &mut state,
             PlayerId(0),
             submission,
+            0,
         )
         .unwrap_or_else(|rejection| panic!("{phase:?}: {rejection:?}"));
 
@@ -9467,6 +9470,7 @@ fn bound_pass_turn_is_offered_to_an_already_passed_teammate() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect("the already-passed seat may still arm");
     assert_eq!(
@@ -9505,6 +9509,7 @@ fn a_captured_pass_turn_submission_is_stale_after_a_teammate_pass() {
         &mut state,
         PlayerId(0),
         submission,
+        0,
     )
     .expect_err("the captured slot rotated with the teammate's decision");
     assert_eq!(
