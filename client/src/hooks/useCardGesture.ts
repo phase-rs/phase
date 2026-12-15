@@ -190,11 +190,12 @@ function pointerIdOf(event: MouseEvent | TouchEvent | PointerEvent): number | nu
   return typeof id === "number" ? id : null;
 }
 
-function matchesClick(guard: number | true | null, event: ReactMouseEvent<HTMLElement>): boolean {
-  if (guard === null) return false;
-  const pointerId = pointerIdOf(event.nativeEvent);
-  // Compatibility MouseEvents (including dblclick) don't always carry a pointer id.
-  return guard === true || pointerId === null || pointerId < 0 || guard === pointerId;
+function guardedPointer(guards: Set<number | true>, released: number | null, event: ReactMouseEvent<HTMLElement>) {
+  if (guards.has(true)) return true;
+  const id = pointerIdOf(event.nativeEvent);
+  const pointer = id != null && id >= 0 ? id : released;
+  if (pointer == null) return guards.values().next().value;
+  return guards.has(pointer) ? pointer : undefined;
 }
 
 export function useCardGesture<T extends HTMLElement = HTMLElement>(
@@ -234,7 +235,9 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
    * nothing but the auto-pass hold it claimed itself.
    */
   const gestureRef = useRef<CardGesture | null>(null);
-  const clickGuardRef = useRef<number | true | null>(null);
+  // Touch and mouse may each have a cancelled click in flight.
+  const clickGuards = useRef(new Set<number | true>());
+  const lastRelease = useRef<number | null>(null);
   // The browser can still emit dblclick after a blocked click.
   const blockedClickInSequenceRef = useRef(false);
   const movedRef = useRef(false);
@@ -397,22 +400,24 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
    * Cancel from any source the surface cannot see. The card goes home and its
    * auto-pass hold is released here rather than when the pointer lifts.
    */
-  const cancelGesture = useCallback((suppressClick = true) => {
+  const cancelGesture = useCallback((suppressClick = true, pressOnly = false) => {
     const press = pressRef.current;
     const gesture = gestureRef.current;
     // Motion may still owe a released press its end callback. Cancelling
     // a newer press before lift must leave that pending play alone.
-    const pendingEnd = press?.down && liveRef.current && gesture?.press !== press;
+    const pendingEnd = pressOnly && press?.down && liveRef.current && gesture?.press !== press;
     const lifted = !pendingEnd && liveRef.current && gesture !== null && isCardGestureActive(stateRef.current.phase);
     if (!lifted && (!press?.down || press.cancelled)) return;
     if (press) press.cancelled = true;
     if (pendingEnd) {
       dragControls.cancel();
-      if (suppressClick) clickGuardRef.current = press.pointerId;
+      if (suppressClick) clickGuards.current.add(press.pointerId);
       return;
     }
     liveRef.current = false;
-    clickGuardRef.current = suppressClick ? press?.pointerId ?? gesture?.pointerId ?? true : null;
+    const guard = press?.pointerId ?? gesture?.pointerId ?? true;
+    if (suppressClick) clickGuards.current.add(guard);
+    else clickGuards.current.delete(guard);
     dragControls.cancel();
     clearPlaySurface.current();
     if (lifted) {
@@ -427,7 +432,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
     // Motion follows every primary pointer. A finger may already be down
     // elsewhere when a mouse starts a drag, so intercept it before Motion.
     const press = pressRef.current;
-    if (press?.down && event.isPrimary && press.pointerId !== event.pointerId) cancelGesture();
+    if (press?.down && event.isPrimary && press.pointerId !== event.pointerId) cancelGesture(true, true);
   }, [cancelGesture]);
 
   const onPointerDownCapture = useCallback((event: ReactPointerEvent<HTMLElement>) => {
@@ -493,7 +498,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gestureRef.current = gesture;
       liveRef.current = true;
       movedRef.current = movedPastPanStart(info.offset);
-      if (movedRef.current) clickGuardRef.current = gesture.pointerId ?? true;
+      if (movedRef.current) clickGuards.current.add(gesture.pointerId ?? true);
       roseShadow.stop();
       setRefusing(false);
       // Claim the new hold before dropping the stopped return's, so auto-pass
@@ -532,7 +537,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       }
       if (movedPastPanStart(info.offset)) {
         movedRef.current = true;
-        clickGuardRef.current = gesture.pointerId ?? true;
+        clickGuards.current.add(gesture.pointerId ?? true);
       }
       apply({ type: "sample", armed: isCardArmed(optionsRef.current.source, info.offset) });
       clearPlaySurface.current();
@@ -577,7 +582,7 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       gesture.releaseMark = useUiStore.getState().previewRequestMark();
 
       if (!moved) {
-        clickGuardRef.current = null;
+        clickGuards.current.delete(gesture.pointerId ?? true);
         returnToRest(gesture);
         return;
       }
@@ -607,20 +612,16 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
   const onClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (event.detail === 0) return; // Keyboard/assistive activation is not a pointer press.
     if (event.detail === 1) blockedClickInSequenceRef.current = false;
-    // Older mouse clicks carry no id. A mouse press on this same card
-    // can finish while the cancelled finger still owns its click guard.
-    const press = pressRef.current;
-    if (pointerIdOf(event.nativeEvent) == null && press?.pointerType === "mouse"
-      && typeof clickGuardRef.current === "number" && press.pointerId !== clickGuardRef.current) return;
-    if (!matchesClick(clickGuardRef.current, event)) return;
-    clickGuardRef.current = null;
+    const guard = guardedPointer(clickGuards.current, lastRelease.current, event);
+    if (guard === undefined) return;
+    clickGuards.current.delete(guard);
     blockedClickInSequenceRef.current = true;
     event.preventDefault();
     event.stopPropagation();
   }, []);
 
   const onDoubleClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
-    if (!matchesClick(clickGuardRef.current, event) && !blockedClickInSequenceRef.current) return;
+    if (guardedPointer(clickGuards.current, lastRelease.current, event) === undefined && !blockedClickInSequenceRef.current) return;
     blockedClickInSequenceRef.current = false;
     event.preventDefault();
     event.stopPropagation();
@@ -662,13 +663,13 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
       const primary = event.isPrimary && event.button === 0;
       if (press?.down) {
         if (!primary || event.pointerType !== press.pointerType) {
-          if (press.pointerId !== event.pointerId) cancelGesture();
+          if (press.pointerId !== event.pointerId) cancelGesture(true, true);
           return;
         }
         // There can be only one primary press of this pointer type. A new one
         // means we missed the old up/cancel (for example while hidden).
         window.removeEventListener("pointermove", cancelForeignPan, true);
-        if (!press.cancelled) cancelGesture(false);
+        if (!press.cancelled) cancelGesture(false, true);
         press.down = false;
       }
       const gesture = gestureRef.current;
@@ -676,14 +677,19 @@ export function useCardGesture<T extends HTMLElement = HTMLElement>(
         cancelGesture();
         return;
       }
-      if (primary) clickGuardRef.current = null;
+      if (primary) {
+        clickGuards.current.clear();
+        lastRelease.current = null;
+      }
     };
     const onPointerEnd = (event: PointerEvent) => {
+      // Compatibility clicks may carry no pointer id. They follow pointerup.
+      lastRelease.current = event.pointerId;
       cancelForeignPan(event);
       const press = pressRef.current;
       if (!press?.down || press.pointerId !== event.pointerId) return;
       window.removeEventListener("pointermove", cancelForeignPan, true);
-      if (isGestureCancelEvent(event)) cancelGesture(false);
+      if (isGestureCancelEvent(event)) cancelGesture(false, true);
       press.down = false;
       if (!press.cancelled && !liveRef.current && press.pausedReturn) {
         // A plain press has no Motion drag-end callback to resume the return.

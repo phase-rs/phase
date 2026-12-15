@@ -1175,6 +1175,7 @@ const HandCard = memo(function HandCard({
   // centred view as that hook and closes when it lifts; a mouse hold keeps
   // today's sticky preview untouched.
   const phonePress = useRef<number | null>(null);
+  const phoneRelease = useRef<number | null>(null);
   const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       // A deliberate request: it waits out a refusal instead of being dropped.
@@ -1199,9 +1200,10 @@ const HandCard = memo(function HandCard({
   }, [objectId, slimBar, isMobile, cancelLongPress]);
 
   const finishPhonePress = (event: React.PointerEvent) => {
+    phoneRelease.current = event.pointerId;
     if (event.pointerId !== phonePress.current) return;
     phonePress.current = null;
-    longPressFired.current = false;
+    if (event.pointerType !== "mouse") longPressFired.current = false;
   };
   // The open chooser's ring replaces the playable glow and selection ring: all
   // three are cyan, and the ring is the one that says "this card is asking".
@@ -1366,7 +1368,7 @@ const HandCard = memo(function HandCard({
       {...gesture.surface}
       dragListener={slimBar ? false : undefined}
       onClick={(e) => {
-        if (consumeHoldClick(e)) {
+        if (consumeHoldClick(e, isMobile ? phoneRelease.current : null)) {
           e.stopPropagation();
           return;
         }
