@@ -513,6 +513,22 @@ describe("multiplayerDraftStore", () => {
       expect(mockHostAdapter.requestResume).toHaveBeenCalledOnce();
       expect(mockHostAdapter.kickPlayer).toHaveBeenCalledWith(4, undefined);
     });
+
+    // A P2P cube pod is created at Start, so the engine's refusal of a cube
+    // (here, more custom addable cards than any guest admits -- thrown by the
+    // draft WASM as a plain string) is the lobby's error, with its count and
+    // limit, and the Start press settles instead of rejecting unhandled.
+    it.each([
+      ["a WASM string", (message: string) => message],
+      ["an Error", (message: string) => new Error(message)],
+    ])("keeps a refused start (%s) as the lobby's error", async (_label, thrown) => {
+      const message = "Failed to resolve addable cards: too many custom addable cards: 1001 (at most 1000)";
+      await enterPodRole("host");
+      mockHostAdapter.startDraft.mockRejectedValueOnce(thrown(message));
+      await expect(useMultiplayerDraftStore.getState().startDraft()).resolves.toBeUndefined();
+      expect(mockHostAdapter.startDraft).toHaveBeenCalledOnce();
+      expect(useMultiplayerDraftStore.getState().error).toBe(message);
+    });
   });
 
   describe("FIFO Review presentation", () => {

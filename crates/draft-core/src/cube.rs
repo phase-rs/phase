@@ -8,10 +8,7 @@ use engine::types::card_type::CoreType;
 use engine::types::mana::ManaColor;
 
 use crate::pack_source::PackSource;
-use crate::types::{
-    DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack,
-    MAX_CUSTOM_ADDABLE_CARDS,
-};
+use crate::types::{DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CubeListEntry {
@@ -33,6 +30,17 @@ pub enum CubeImportError {
     UnknownCard { name: String },
     #[error("too many custom addable cards: {count} (at most {max})")]
     TooManyAddableCards { count: usize, max: usize },
+}
+
+/// Every import error in its own words (each variant's message), joined: the
+/// text a player reads when a cube cannot start, with the counts and limits
+/// the errors carry.
+pub fn describe_cube_import_errors(errors: &[CubeImportError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub fn parse_cube_list(text: &str) -> Result<Vec<CubeListEntry>, Vec<CubeImportError>> {
@@ -148,14 +156,14 @@ pub fn resolve_addable_cards(
 
     custom.sort();
     custom.dedup();
+    resolved.custom = custom;
     // The bound every view's `addable_cards` (and so every P2P guest) relies on.
-    if custom.len() > MAX_CUSTOM_ADDABLE_CARDS {
+    if let Err(limit) = resolved.admit_custom_limit() {
         errors.push(CubeImportError::TooManyAddableCards {
-            count: custom.len(),
-            max: MAX_CUSTOM_ADDABLE_CARDS,
+            count: limit.count,
+            max: limit.max,
         });
     }
-    resolved.custom = custom;
 
     if errors.is_empty() {
         Ok(resolved)
@@ -301,6 +309,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
 
     use super::*;
+    use crate::types::MAX_CUSTOM_ADDABLE_CARDS;
     use crate::types::{
         DeckAddableCards, DraftKind, DraftSource, PodPolicy, SpectatorVisibility, TournamentFormat,
     };
@@ -482,6 +491,14 @@ mod tests {
                 count: MAX_CUSTOM_ADDABLE_CARDS + 1,
                 max: MAX_CUSTOM_ADDABLE_CARDS,
             }]
+        );
+        // The player reads the count and the limit.
+        assert_eq!(
+            describe_cube_import_errors(&errors),
+            format!(
+                "too many custom addable cards: {} (at most {MAX_CUSTOM_ADDABLE_CARDS})",
+                MAX_CUSTOM_ADDABLE_CARDS + 1
+            )
         );
         // The same name listed twice counts once.
         let mut repeated = addable(MAX_CUSTOM_ADDABLE_CARDS);

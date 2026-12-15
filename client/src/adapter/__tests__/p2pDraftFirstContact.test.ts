@@ -118,7 +118,13 @@ it.each(["join", "reconnect"] as const)("the c09181dd8b host rejects a current %
     old.close("Draft protocol mismatch");
   });
   await expect(client.initialize(undefined, 1)).rejects.toThrow("Draft protocol mismatch: host v34");
-  expect(send).toHaveBeenCalledExactlyOnceWith(capturedFrame(`${contact}_current_request`));
+  // The captured request is the v35 guest's; a later guest sends the same
+  // frame under its own draft protocol version, which the v34 host refuses
+  // just the same.
+  expect(send).toHaveBeenCalledOnce();
+  const sent = await decodeDraftWireMessage(send.mock.calls[0]![0] as Uint8Array);
+  const captured = await decodeDraftWireMessage(capturedFrame(`${contact}_current_request`));
+  expect(sent).toEqual({ ...captured, draftProtocolVersion: DRAFT_PROTOCOL_VERSION });
   expect(events).toContainEqual(expect.objectContaining({
     type: "reconnectFailed", failure: expect.objectContaining({ kind: "incompatible" }),
   }));
@@ -161,4 +167,28 @@ it.each(["join", "reconnect"] as const)("refuses an independently delivered v34 
   receiving.dispose();
   predecessor.close();
   hostConn.close();
+});
+
+// The draft protocol moves whenever a guest decodes views more strictly (v36:
+// bounded addition lists and card names), so a guest one version behind is
+// refused at first contact, before any seat, view or token exists.
+it.each(["join", "reconnect"] as const)("refuses a %s from the previous draft protocol at first contact", async (contact) => {
+  const [hostConn, oldConn] = link();
+  const pod = host();
+  pod.handleNewConnection(hostConn);
+  const old = createDraftPeerSession(oldConn);
+  const received = vi.fn();
+  old.onMessage(received);
+  const previous = DRAFT_PROTOCOL_VERSION - 1;
+  // A previous version's frame: the current type admits only the current version.
+  old.send((contact === "join"
+    ? { type: "draft_join", draftProtocolVersion: previous, displayName: "Alice" }
+    : { type: "draft_reconnect", draftProtocolVersion: previous, draftToken: "old-token" }) as never);
+  await vi.waitFor(() => expect(received).toHaveBeenCalledWith({
+    type: "draft_reconnect_rejected", kind: "ProtocolMismatch",
+    reason: `Draft protocol mismatch: host v${DRAFT_PROTOCOL_VERSION}, client v${previous}. Refresh both windows.`,
+  }));
+  expect(pod.guestSessions.size).toBe(0);
+  expect(pod.seatTokens.size).toBe(0);
+  old.close();
 });

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -1208,14 +1208,25 @@ impl Default for DraftSource {
 /// a longer list (`CubeImportError::TooManyAddableCards`), so no view's
 /// `addable_cards` holds more than [`MAX_VIEW_ADDABLE_CARDS`] names; a P2P guest
 /// refuses a view that does (`draftProtocol.ts`), so a peer cannot hand the
-/// deck workspace an unbounded list. One per materializable addition
-/// (`workspace::MAX_MATERIALIZED_VIRTUAL_ADDITIONS`): a longer list authorizes
-/// nothing a player could add.
+/// deck workspace an unbounded list. An independent resource limit on how
+/// many names a cube may OFFER: it bounds the work every view, policy and
+/// analysis does per name. It is numerically aligned with, but not implied by,
+/// `workspace::MAX_MATERIALIZED_VIRTUAL_ADDITIONS`, which bounds how many
+/// COPIES a workspace materializes -- a player choosing one card from a longer
+/// list would still add only one copy.
 pub const MAX_CUSTOM_ADDABLE_CARDS: usize = 1000;
 
 /// The most names a view's `addable_cards` holds: the standard basic lands
 /// plus a cube's custom list.
 pub const MAX_VIEW_ADDABLE_CARDS: usize = STANDARD_BASIC_LANDS.len() + MAX_CUSTOM_ADDABLE_CARDS;
+
+/// A deck-addables list offering more custom names than every view may carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize)]
+#[error("too many custom addable cards: {count} (at most {max})")]
+pub struct TooManyAddableCards {
+    pub count: usize,
+    pub max: usize,
+}
 
 /// Which non-drafted cards are available in unlimited quantity while building
 /// a Limited deck.
@@ -1240,6 +1251,22 @@ impl DeckAddableCards {
             policy: DeckAddableCardPolicy::StandardBasics,
             custom: Vec::new(),
         }
+    }
+
+    /// The bound every view's `addable_cards` relies on: at most
+    /// [`MAX_CUSTOM_ADDABLE_CARDS`] distinct custom names. The single
+    /// authority, asked at cube import (`cube::resolve_addable_cards`) and
+    /// again when a saved session is admitted for restore, so no host --
+    /// however its session was built -- serves a list a guest refuses.
+    pub fn admit_custom_limit(&self) -> Result<(), TooManyAddableCards> {
+        let count = self.custom.iter().collect::<HashSet<_>>().len();
+        if count > MAX_CUSTOM_ADDABLE_CARDS {
+            return Err(TooManyAddableCards {
+                count,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            });
+        }
+        Ok(())
     }
 
     pub fn is_addable(&self, name: &str) -> bool {

@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 use draft_core::cube::{
-    cube_cards_from_entries, parse_cube_list, resolve_addable_cards, CubePackSource,
+    cube_cards_from_entries, describe_cube_import_errors, parse_cube_list, resolve_addable_cards,
+    CubePackSource,
 };
 use draft_core::pack_generator::PackGenerator;
 use draft_core::pack_source::PackSource;
@@ -717,7 +718,7 @@ fn start_quick_cube_draft_inner(
     let entries = parse_cube_list(cube_list_text).map_err(|errors| {
         format!(
             "Failed to parse cube list: {}",
-            serde_json::to_string(&errors).unwrap_or_else(|_| "invalid lines".to_string())
+            describe_cube_import_errors(&errors)
         )
     })?;
     let (cards, addable_cards) = CARD_DB.with(|cell| {
@@ -728,14 +729,14 @@ fn start_quick_cube_draft_inner(
         let cards = cube_cards_from_entries(&entries, db).map_err(|errors| {
             format!(
                 "Failed to resolve cube cards: {}",
-                serde_json::to_string(&errors).unwrap_or_else(|_| "unknown cards".to_string())
+                describe_cube_import_errors(&errors)
             )
         })?;
         let addable_cards =
             resolve_addable_cards(&settings.addable_cards, db).map_err(|errors| {
                 format!(
                     "Failed to resolve addable cards: {}",
-                    serde_json::to_string(&errors).unwrap_or_else(|_| "unknown cards".to_string())
+                    describe_cube_import_errors(&errors)
                 )
             })?;
         Ok::<_, String>((cards, addable_cards))
@@ -1843,6 +1844,16 @@ enum RestoreRefusal {
 fn admitted_session_from_json(json: &str) -> Result<DraftSession, RestoreRefusal> {
     let session: DraftSession = serde_json::from_str(json).map_err(RestoreRefusal::Unreadable)?;
     admit_legacy_runtime(&session).map_err(RestoreRefusal::Incompatible)?;
+    // A session saved before cube import bounded its custom addables could
+    // offer more than any guest admits. It is refused as incompatible -- by the
+    // check a recovery asks before it allocates or hands over anything, and by
+    // the import itself -- so it never serves a view a guest refuses; the saved
+    // draft is left as it is.
+    session
+        .config
+        .addable_cards
+        .admit_custom_limit()
+        .map_err(|limit| RestoreRefusal::Incompatible(limit.to_string()))?;
     Ok(session)
 }
 
@@ -2569,7 +2580,7 @@ fn create_multiplayer_draft_inner(
             let entries = parse_cube_list(&cube_list_text).map_err(|errors| {
                 format!(
                     "Failed to parse cube list: {}",
-                    serde_json::to_string(&errors).unwrap_or_else(|_| "invalid lines".to_string())
+                    describe_cube_import_errors(&errors)
                 )
             })?;
             let (cards, addable_cards) = CARD_DB.with(|cell| {
@@ -2580,16 +2591,14 @@ fn create_multiplayer_draft_inner(
                 let cards = cube_cards_from_entries(&entries, db).map_err(|errors| {
                     format!(
                         "Failed to resolve cube cards: {}",
-                        serde_json::to_string(&errors)
-                            .unwrap_or_else(|_| "unknown cards".to_string())
+                        describe_cube_import_errors(&errors)
                     )
                 })?;
                 let addable_cards =
                     resolve_addable_cards(&settings.addable_cards, db).map_err(|errors| {
                         format!(
                             "Failed to resolve addable cards: {}",
-                            serde_json::to_string(&errors)
-                                .unwrap_or_else(|_| "unknown cards".to_string())
+                            describe_cube_import_errors(&errors)
                         )
                     })?;
                 if draft_kind == DraftKind::Premier {
@@ -5217,6 +5226,55 @@ mod create_multiplayer_draft_tests {
         clear_state();
     }
 
+    /// A session saved before cube import bounded its custom addables: the
+    /// restore admits exactly `MAX_CUSTOM_ADDABLE_CARDS`, whose views every
+    /// guest admits, and refuses one more as incompatible -- at the check a
+    /// recovery asks first and at the import -- installing nothing, so an
+    /// oversized save can never serve a view a guest refuses.
+    #[test]
+    fn restore_admits_saved_custom_addables_only_up_to_what_guests_admit() {
+        use draft_core::types::{DeckAddableCardPolicy, DeckAddableCards};
+        use draft_core::types::{MAX_CUSTOM_ADDABLE_CARDS, MAX_VIEW_ADDABLE_CARDS};
+        clear_state();
+        let saved = |count: usize| {
+            let mut session = persisted_premier_session(SetLayout::UniformByRound {
+                codes: vec!["TST".to_string()],
+            });
+            session.config.addable_cards = DeckAddableCards {
+                policy: DeckAddableCardPolicy::StandardBasicsPlusCustom,
+                custom: (0..count).map(|index| format!("Card {index:04}")).collect(),
+            };
+            serde_json::to_string(&session).expect("serialize the saved session")
+        };
+
+        let at_limit = saved(MAX_CUSTOM_ADDABLE_CARDS);
+        assert_eq!(
+            restorable_draft_session_verdict(&at_limit),
+            RestorableDraftSessionVerdict::Admitted
+        );
+        let view = import_draft_session_inner(&at_limit, 2).expect("an at-limit save restores");
+        assert_eq!(view.addable_cards.len(), MAX_VIEW_ADDABLE_CARDS);
+        assert!(session_cell::is_installed());
+        clear_state();
+
+        let oversized = saved(MAX_CUSTOM_ADDABLE_CARDS + 1);
+        assert_eq!(
+            restorable_draft_session_verdict(&oversized),
+            RestorableDraftSessionVerdict::Incompatible
+        );
+        let error =
+            import_draft_session_inner(&oversized, 2).expect_err("an oversized save is refused");
+        assert_eq!(
+            error,
+            format!(
+                "too many custom addable cards: {} (at most {MAX_CUSTOM_ADDABLE_CARDS})",
+                MAX_CUSTOM_ADDABLE_CARDS + 1
+            )
+        );
+        assert!(!session_cell::is_installed());
+        clear_state();
+    }
+
     #[test]
     fn import_accepts_persisted_chaos_only_through_a_redacted_player_view() {
         clear_state();
@@ -6126,6 +6184,85 @@ mod create_multiplayer_draft_tests {
                 .sum::<usize>();
         assert!(bot_total >= 60, "bot deck has {bot_total} cards");
 
+        clear_state();
+    }
+
+    /// A cube offering more custom addable names than any guest admits
+    /// (`MAX_CUSTOM_ADDABLE_CARDS`) is refused by both cube constructors -- the
+    /// solo Quick cube start and the P2P pod's create -- in words a player
+    /// reads: the engine's own message with the count and the limit, never the
+    /// error enum serialized.
+    #[test]
+    fn both_cube_constructors_refuse_too_many_custom_addables_in_words() {
+        use draft_core::types::MAX_CUSTOM_ADDABLE_CARDS;
+        clear_state();
+        let count = MAX_CUSTOM_ADDABLE_CARDS + 1;
+        let names: Vec<String> = (0..count).map(|index| format!("Card {index:04}")).collect();
+        let face = |name: &str| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+                "power": "1", "toughness": "1", "loyalty": null, "defense": null,
+                "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "color_override": null, "legalities": {}
+            })
+        };
+        let cards: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|name| (name.to_lowercase(), face(name)))
+            .collect();
+        CARD_DB.with(|cell| {
+            *cell.borrow_mut() = Some(
+                CardDatabase::from_json_str(&serde_json::Value::Object(cards).to_string()).unwrap(),
+            )
+        });
+        let settings = serde_json::json!({
+            "pod_size": 2, "pack_count": 1, "cards_per_pack": 2, "min_deck_size": 1,
+            "addable_cards": { "policy": "CustomOnly", "custom": names }
+        });
+        let expected =
+            format!("too many custom addable cards: {count} (at most {MAX_CUSTOM_ADDABLE_CARDS})");
+
+        let Err(solo) = start_quick_cube_draft_inner(
+            "4 Card 0000",
+            "Oversized",
+            &settings.to_string(),
+            2,
+            11,
+            "\"EngineBots\"",
+            0,
+        ) else {
+            panic!("the solo cube start is refused");
+        };
+        assert_eq!(solo, format!("Failed to resolve addable cards: {expected}"));
+
+        let pool_input = serde_json::json!({
+            "type": "Cube",
+            "data": {
+                "cube_list_text": "4 Card 0000",
+                "cube_name": "Oversized",
+                "cube_draft_settings": settings,
+            }
+        });
+        let seats = r#"[
+            { "type": "Human", "player_id": 0, "display_name": "Host" },
+            { "type": "Human", "player_id": 1, "display_name": "Guest" }
+        ]"#;
+        let Err(pod) = create_multiplayer_draft_inner(
+            &pool_input.to_string(),
+            seats,
+            1,
+            42,
+            "test-room",
+            "Swiss",
+            "Competitive",
+            2,
+        ) else {
+            panic!("the P2P cube pod is refused");
+        };
+        assert_eq!(pod, format!("Failed to resolve addable cards: {expected}"));
         clear_state();
     }
 

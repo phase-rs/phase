@@ -3909,7 +3909,15 @@ export const useMultiplayerDraftStore = create<
       set({ error: DRAFT_OFFLINE_ERROR });
       return;
     }
-    await host.startDraft(botFillEmptySeats);
+    try {
+      await host.startDraft(botFillEmptySeats);
+    } catch (error) {
+      // A refused start -- a cube the engine cannot admit (its own words, with
+      // the count and limit), a seat still reconnecting, a failed save -- is
+      // the lobby's error, never an unhandled rejection of the Start press.
+      // The host rolled the start back, so Start can be pressed again.
+      if (installedHost() === host) set({ error: error instanceof Error ? error.message : String(error) });
+    }
   },
 
   submitPick: (cardInstanceId, destination = DEFAULT_PHYSICAL_DRAFT_ZONE, placementHint) => performPick({
