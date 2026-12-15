@@ -10,9 +10,9 @@
  * draft pod instead of a 2-4 player game.
  */
 
-import { DraftAdapter, draftViewPresentation } from "./draft-adapter";
+import { DraftAdapter, draftViewPresentation, withDraftEngineOperation } from "./draft-adapter";
 import type { AcceptedDraftDeckOwner, DraftDeckExactIntent } from "../network/draftProtocol";
-import type { DraftKind, DraftPlayerView, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
+import type { DraftEngineSessionOwner, DraftKind, DraftPlayerView, PairingView, PodPolicy, PoolInput, SeatPublicView, SharedStackPileDecision, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, draftEngineRefusal, requireDraft27HostValue } from "./draft-compatibility";
 import type { DraftLobbyMetadata, MatchScore } from "./types";
 import { P2PDraftHost, type DraftHostEvent } from "./p2p-draft-host";
@@ -21,7 +21,15 @@ import type { CommanderSeatDecks, DraftCommanderLaunch, DraftDeckPayload, DraftM
 import type { BrokerClient, RegisterHostRequest } from "../services/brokerClient";
 import {
   loadDraftHostSession,
+  prepareDraftHostSessionTransfer,
+  publishDraftHostLocator,
+  releaseDraftHostSession,
+  reserveDraftHostSession,
+  restoreDraftHostLocator,
+  type DraftHostLocatorPublication,
   type DraftHostSessionLoadResult,
+  type DraftHostSessionRollback,
+  type DraftHostSessionTransfer,
   type PersistedDraftHostSession,
 } from "../services/draftPersistence";
 import type { DraftIntergameCommand, DraftIntergameCommandAck } from "../services/intergameCommandLedger";
@@ -183,6 +191,42 @@ export interface DraftPodHostRecoveryInput {
   handover?: () => Promise<AbortSignal>;
 }
 
+export interface DraftPodHostPublication {
+  readonly roomCode: string;
+  readonly status: DraftPodHostStatus;
+  readonly view: DraftPlayerView | null;
+  readonly workspaceState: DraftWorkspaceState | null;
+  readonly acceptedDeckOwner?: AcceptedDraftDeckOwner;
+}
+
+export interface DraftPodHostInstallation {
+  readonly predecessor?: DraftPodHostAdapter | null;
+  isPreparingCurrent(): boolean;
+  enter(): Promise<() => void>;
+  prepare(publication: DraftPodHostPublication): {
+    readonly locator: DraftHostLocatorPublication | null;
+    commit(): () => void;
+  };
+  isPublishedCurrent(locator: DraftHostLocatorPublication | null): boolean;
+  block(error: unknown): void;
+}
+
+function admittedSession(value: DraftHostSessionLoadResult): PersistedDraftHostSession | null {
+  switch (value.type) {
+    case "absent":
+      return null;
+    case "admitted":
+      return value.session;
+    case "readFailure":
+      throw value.error;
+    case "invalid":
+    case "terminal":
+      throw new Error("Draft host recovery is unavailable");
+    default:
+      return assertNever(value);
+  }
+}
+
 /** The draft engine reads a saved draft's session text as no draft session. */
 export class UnreadableSavedDraftError extends Error {
   constructor() {
@@ -292,7 +336,10 @@ export class DraftPodHostAdapter {
    * Create PeerJS peer, optionally register with broker, and start
    * accepting guest connections.
    */
-  async initialize(config: DraftPodHostConfig): Promise<void> {
+  async initialize(
+    config: DraftPodHostConfig,
+    installation?: DraftPodHostInstallation,
+  ): Promise<void> {
     this.disposed = false;
     this.terminalStatus = { type: "idle" };
     this.resourceSettlement = null;
@@ -332,8 +379,22 @@ export class DraftPodHostAdapter {
         if (ownerSignal.aborted || this.disposed) throw new Error("Draft pod host initialization aborted");
         return;
       }
-      if (config.signal?.aborted || this.disposed || config.recovery?.isCurrent?.() === false) {
+      if (
+        config.signal?.aborted
+        || this.disposed
+        || config.recovery?.isCurrent?.() === false
+        || (installation && !installation.isPreparingCurrent())
+      ) {
         throw new Error("Draft pod host initialization aborted");
+      }
+    };
+    const emitPostCommit = (event: DraftPodHostEvent) => {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(event);
+        } catch (observerError) {
+          console.warn("[DraftPodHostAdapter] post-commit listener failed:", observerError);
+        }
       }
     };
     const disposePending = async () => {
@@ -455,56 +516,276 @@ export class DraftPodHostAdapter {
       );
       pendingHost = host;
 
-      // 4. Wire host events
-      this.hostEventUnsub = host.onEvent((event) => {
-        this.handleHostEvent(event);
-      });
+      if (!installation) {
+        // 4. Wire host events
+        this.hostEventUnsub = host.onEvent((event) => {
+          this.handleHostEvent(event);
+        });
 
-      // 5. Check for persisted session to restore
-      if (config.persistenceId) {
-        const persisted: DraftHostSessionLoadResult = config.recovery
-          ? { type: "admitted", session: config.recovery.session }
-          : await loadDraftHostSession(config.persistenceId);
-        abortIfRequested();
-        if (persisted.type === "readFailure") {
-          throw persisted.error;
-        }
-        if (persisted.type === "admitted") {
-          // Restoring a saved draft session writes the one draft engine
-          // session, so a recovery first hands over: the lifecycle store
-          // retires the installed owner and waits for its teardown.
-          if (config.recovery?.handover && typeof persisted.session.draftSessionJson === "string") {
-            bindAbortSignal(undefined);
-            ownerSignal = await config.recovery.handover();
-            bindAbortSignal(ownerSignal);
-            abortIfRequested();
-          }
-          const view = await host.restoreFromPersisted(persisted.session);
+        // 5. Check for persisted session to restore
+        if (config.persistenceId) {
+          const persisted: DraftHostSessionLoadResult = config.recovery
+            ? { type: "admitted", session: config.recovery.session }
+            : await loadDraftHostSession(config.persistenceId);
           abortIfRequested();
-          // `restoreFromPersisted` is an immediate producer too. Keep the
-          // exact returned raw view at this wrapper boundary; a rejected
-          // import may not publish status, workspace, view, or installation.
-          const admittedView = view ? requireDraft27HostValue(view) : null;
-          if (admittedView) {
-            this.setStatus(hostStatusForView(admittedView));
-            this.emit({ type: "workspaceRestored", workspaceState: host.getHostWorkspaceState() });
-            const acceptedDeckOwner = persisted.session.acceptedDeckOwners?.find(({ seat }) => seat === 0);
-            this.emit({ type: "viewUpdated", view: admittedView, ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}) });
+          if (persisted.type === "readFailure") {
+            throw persisted.error;
+          }
+          if (persisted.type === "admitted") {
+            // Restoring a saved draft session writes the one draft engine
+            // session, so a recovery first hands over: the lifecycle store
+            // retires the installed owner and waits for its teardown.
+            if (config.recovery?.handover && typeof persisted.session.draftSessionJson === "string") {
+              bindAbortSignal(undefined);
+              ownerSignal = await config.recovery.handover();
+              bindAbortSignal(ownerSignal);
+              abortIfRequested();
+            }
+            const view = await host.restoreFromPersisted(persisted.session);
+            abortIfRequested();
+            // `restoreFromPersisted` is an immediate producer too. Keep the
+            // exact returned raw view at this wrapper boundary; a rejected
+            // import may not publish status, workspace, view, or installation.
+            const admittedView = view ? requireDraft27HostValue(view) : null;
+            if (admittedView) {
+              this.setStatus(hostStatusForView(admittedView));
+              this.emit({ type: "workspaceRestored", workspaceState: host.getHostWorkspaceState() });
+              const acceptedDeckOwner = persisted.session.acceptedDeckOwners?.find(({ seat }) => seat === 0);
+              this.emit({ type: "viewUpdated", view: admittedView, ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}) });
+            }
           }
         }
-      }
 
-      // 6. Start accepting connections
-      await host.initialize();
-      abortIfRequested();
-      bindAbortSignal(undefined);
-      this.host = host;
-      pendingHost = null;
-      pendingHostResult = null;
-      if (this.pendingDispose === disposePending) this.pendingDispose = null;
+        // 6. Start accepting connections
+        await host.initialize();
+        abortIfRequested();
+        bindAbortSignal(undefined);
+        this.host = host;
+        pendingHost = null;
+        pendingHostResult = null;
+        if (this.pendingDispose === disposePending) this.pendingDispose = null;
 
-      if (this._status === "connecting") {
-        this.setStatus("lobby");
+        if (this._status === "connecting") {
+          this.setStatus("lobby");
+        }
+      } else {
+        // 5. Nonexclusive pre-entry before acquiring the installation turn
+        await host.prepareProcedure();
+        abortIfRequested();
+        const preflight: DraftHostSessionLoadResult | null = config.recovery
+          ? { type: "admitted", session: config.recovery.session }
+          : config.persistenceId
+            ? await loadDraftHostSession(config.persistenceId)
+            : null;
+        abortIfRequested();
+        const preflightSession = preflight ? admittedSession(preflight) : null;
+        if (!config.recovery && preflightSession?.draftSessionJson) {
+          const preflightVerdict = await preflightDraftPodHostRecovery({ session: preflightSession });
+          abortIfRequested();
+          switch (preflightVerdict.type) {
+            case "admitted":
+              break;
+            case "incompatible":
+            case "unreadable":
+              throw preflightVerdict.error;
+            default:
+              assertNever(preflightVerdict);
+          }
+        }
+
+        // 6. Owned installation transaction
+        const releaseTurn = await installation.enter();
+        try {
+          const predecessor = installation.predecessor?.host ?? null;
+          let quiesced = false;
+          let engineEntered = false;
+          let committed = false;
+          try {
+            abortIfRequested();
+            if (predecessor) {
+              await predecessor.quiesceInstallation();
+              quiesced = true;
+            }
+            abortIfRequested();
+
+            await withDraftEngineOperation(async (lease) => {
+              if (predecessor) {
+                await predecessor.captureInstallation(lease);
+              }
+              abortIfRequested();
+
+              const engine = lease.beginInstallation();
+              engineEntered = true;
+
+              const reservation = config.persistenceId
+                ? reserveDraftHostSession(config.persistenceId)
+                : null;
+              const priorOwner = predecessor?.installedStorageOwner ?? null;
+              const sameKey = !!config.persistenceId && predecessor?.storageId === config.persistenceId;
+              let transfer: DraftHostSessionTransfer | null = null;
+              let locator: DraftHostLocatorPublication | null = null;
+
+              try {
+                transfer = reservation
+                  ? await prepareDraftHostSessionTransfer(reservation, sameKey ? priorOwner : null)
+                  : null;
+                abortIfRequested();
+
+                const session = transfer ? admittedSession(transfer.checkpoint()) : null;
+                if (config.recovery && session === null) {
+                  throw new Error("Draft host recovery is unavailable");
+                }
+
+                const rawView = await host.prepareInstallation(lease, transfer, session);
+                abortIfRequested();
+
+                const view = rawView ? requireDraft27HostValue(rawView) : null;
+                const acceptedDeckOwner = session?.acceptedDeckOwners?.find(({ seat }) => seat === 0);
+                const publication: DraftPodHostPublication = {
+                  roomCode: hostResult.roomCode,
+                  status: view ? hostStatusForView(view) : "lobby",
+                  view,
+                  workspaceState: view ? host.getHostWorkspaceState() : null,
+                  ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
+                };
+                const prepared = installation.prepare(publication);
+
+                this.hostEventUnsub = host.onEvent((event) => {
+                  this.handleHostEvent(event);
+                });
+
+                transfer?.assertReady();
+                engine.assertReady();
+                abortIfRequested();
+
+                if (prepared.locator) {
+                  locator = prepared.locator;
+                  publishDraftHostLocator(locator);
+                }
+
+                if (!installation.isPublishedCurrent(locator) || config.signal?.aborted || this.disposed) {
+                  throw new Error("Draft host installation publication superseded");
+                }
+
+                bindAbortSignal(undefined);
+
+                const owner = transfer?.commit() ?? null;
+                host.activateInstallation(owner);
+                this.host = host;
+                this._status = publication.status;
+                predecessor?.retireInstallation();
+                engine.commit();
+                const notify = prepared.commit();
+                committed = true;
+
+                pendingHost = null;
+                pendingHostResult = null;
+                if (this.pendingDispose === disposePending) this.pendingDispose = null;
+
+                try {
+                  notify();
+                } catch (observerError) {
+                  console.warn("[DraftPodHostAdapter] post-commit notify failed:", observerError);
+                }
+                emitPostCommit({ type: "statusChanged", status: publication.status });
+                if (view) {
+                  emitPostCommit({ type: "workspaceRestored", workspaceState: publication.workspaceState });
+                  emitPostCommit({
+                    type: "viewUpdated",
+                    view,
+                    ...(acceptedDeckOwner ? { acceptedDeckOwner } : {}),
+                  });
+                }
+                try {
+                  host.publishInstallation();
+                } catch (observerError) {
+                  console.warn("[DraftPodHostAdapter] post-commit host publication failed:", observerError);
+                }
+              } catch (error) {
+                if (!committed) {
+                  try {
+                    await disposePending();
+                  } catch (disposeError) {
+                    console.warn(
+                      "[DraftPodHostAdapter] provisional cleanup failed during compensation:",
+                      disposeError,
+                    );
+                  }
+
+                  const errors: unknown[] = [];
+                  let rollback: DraftHostSessionRollback | null = null;
+                  let restoredOwner: DraftEngineSessionOwner | null = null;
+
+                  if (transfer) {
+                    try {
+                      rollback = await transfer.prepareRollback();
+                    } catch (rollbackError) {
+                      errors.push(rollbackError);
+                    }
+                  }
+                  if (locator) {
+                    try {
+                      restoreDraftHostLocator(locator);
+                    } catch (locatorError) {
+                      errors.push(locatorError);
+                    }
+                  }
+                  try {
+                    restoredOwner = engine.restore();
+                  } catch (engineError) {
+                    errors.push(engineError);
+                  }
+
+                  if (errors.length > 0) {
+                    const detail = errors
+                      .map((item) => (item instanceof Error ? item.message : String(item)))
+                      .join("; ");
+                    const failure = new Error(`Draft host installation compensation failed: ${detail}`);
+                    rollback?.block(failure);
+                    engine.block();
+                    predecessor?.blockInstallation();
+                    installation.block(failure);
+                    throw failure;
+                  }
+
+                  const storageOwner = rollback ? rollback.commit() : priorOwner;
+                  if (predecessor?.canResumeInstallation && !installation.predecessor?.disposed) {
+                    predecessor.resumeInstallation(sameKey ? storageOwner : priorOwner, restoredOwner);
+                  } else if (storageOwner && (sameKey || storageOwner !== priorOwner)) {
+                    releaseDraftHostSession(storageOwner);
+                  }
+                }
+                throw error;
+              } finally {
+                if (reservation) {
+                  releaseDraftHostSession(reservation);
+                }
+              }
+            });
+          } catch (error) {
+            if (
+              !engineEntered
+              && quiesced
+              && predecessor?.canResumeInstallation
+              && !installation.predecessor?.disposed
+            ) {
+              try {
+                await withDraftEngineOperation((lease) => {
+                  predecessor.resumeInstallation(
+                    predecessor.installedStorageOwner,
+                    lease.currentOwner(),
+                  );
+                });
+              } catch (resumeError) {
+                predecessor.blockInstallation();
+                installation.block(resumeError);
+              }
+            }
+            throw error;
+          }
+        } finally {
+          releaseTurn();
+        }
       }
     } catch (err) {
       await disposePending();

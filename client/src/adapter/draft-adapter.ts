@@ -1375,11 +1375,222 @@ async function ensureDraftWasm(): Promise<typeof DraftWasm> {
   return wasmModule;
 }
 
+declare const draftSessionOwnerBrand: unique symbol;
+
+export interface DraftEngineSessionOwner {
+  readonly [draftSessionOwnerBrand]: true;
+}
+
+type DraftEngineRuntime =
+  | { type: "legacy"; difficulty: number }
+  | { type: "local-fifo"; owner: LocalFifoOwner; difficulty: number };
+
+type DraftEngineCheckpoint =
+  | { type: "none" }
+  | { type: "session"; json: string; runtime: DraftEngineRuntime };
+
+export interface DraftEngineInstallation {
+  assertReady(): void;
+  commit(): void;
+  restore(): DraftEngineSessionOwner | null;
+  block(): void;
+}
+
+let engineSession: { owner: DraftEngineSessionOwner; runtime: DraftEngineRuntime } | null = null;
+let engineBlocked = false;
+const engineRetirements = new WeakMap<DraftEngineSessionOwner, () => void>();
+
+function mintEngineSessionOwner(): DraftEngineSessionOwner {
+  return Object.freeze({}) as DraftEngineSessionOwner;
+}
+
 export class DraftEngineOperationLease {
+  private active = true;
+  private installation: DraftEngineInstallation | null = null;
+  private installationMutated = false;
+
   constructor(private readonly wasm: typeof DraftWasm) {}
+
+  assertActive(): void {
+    if (!this.active) {
+      throw new Error("Draft engine lease expired");
+    }
+  }
+
+  close(): void {
+    this.active = false;
+  }
+
+  private assertNotBlocked(): void {
+    if (engineBlocked) {
+      throw new Error("Draft engine authority blocked");
+    }
+  }
+
+  currentOwner(): DraftEngineSessionOwner | null {
+    this.assertActive();
+    this.assertNotBlocked();
+    return engineSession?.owner ?? null;
+  }
+
+  private exportRuntimeSession(runtime: DraftEngineRuntime): string {
+    return runtime.type === "local-fifo"
+      ? this.wasm.export_local_fifo_session(runtime.owner)
+      : this.wasm.export_draft_session();
+  }
+
+  private checkpoint(): DraftEngineCheckpoint {
+    this.assertActive();
+    this.assertNotBlocked();
+    if (!engineSession) return { type: "none" };
+    return {
+      type: "session",
+      runtime: engineSession.runtime,
+      json: this.exportRuntimeSession(engineSession.runtime),
+    };
+  }
+
+  private restoreCheckpoint(checkpoint: DraftEngineCheckpoint): DraftEngineSessionOwner | null {
+    this.assertActive();
+    if (checkpoint.type === "none") {
+      engineSession = null;
+      engineBlocked = false;
+      return null;
+    }
+    if (checkpoint.runtime.type === "local-fifo") {
+      const restored = this.wasm.import_local_fifo_session(
+        checkpoint.json,
+        checkpoint.runtime.difficulty,
+      ) as LocalFifoSession;
+      const owner = mintEngineSessionOwner();
+      engineSession = {
+        owner,
+        runtime: {
+          type: "local-fifo",
+          owner: restored.owner,
+          difficulty: checkpoint.runtime.difficulty,
+        },
+      };
+      engineBlocked = false;
+      return owner;
+    }
+    this.wasm.import_draft_session(checkpoint.json, checkpoint.runtime.difficulty);
+    const owner = mintEngineSessionOwner();
+    engineSession = { owner, runtime: checkpoint.runtime };
+    engineBlocked = false;
+    return owner;
+  }
+
+  beginInstallation(): DraftEngineInstallation {
+    this.assertActive();
+    if (this.installation) {
+      throw new Error("Draft engine installation already entered");
+    }
+    const checkpoint = this.checkpoint();
+    const previous = engineSession?.owner ?? null;
+    let settled = false;
+    this.installationMutated = false;
+
+    const installation: DraftEngineInstallation = Object.freeze({
+      assertReady: () => {
+        this.assertActive();
+        if (settled || engineBlocked) {
+          throw new Error("Draft engine installation is not ready");
+        }
+      },
+      commit: () => {
+        installation.assertReady();
+        settled = true;
+        const mutated = this.installationMutated;
+        this.installation = null;
+        this.installationMutated = false;
+        if (!mutated) {
+          engineSession = null;
+          if (previous) engineRetirements.get(previous)?.();
+        } else if (previous && previous !== engineSession?.owner) {
+          engineRetirements.get(previous)?.();
+        }
+      },
+      restore: () => {
+        this.assertActive();
+        if (settled) {
+          throw new Error("Draft engine installation settled");
+        }
+        const mutated = this.installationMutated;
+        try {
+          const owner = mutated ? this.restoreCheckpoint(checkpoint) : previous;
+          settled = true;
+          this.installation = null;
+          this.installationMutated = false;
+          return owner;
+        } catch (error) {
+          engineBlocked = true;
+          settled = true;
+          this.installation = null;
+          this.installationMutated = false;
+          throw error;
+        }
+      },
+      block: () => {
+        engineBlocked = true;
+        settled = true;
+        this.installation = null;
+        this.installationMutated = false;
+      },
+    });
+    this.installation = installation;
+    return installation;
+  }
+
+  private replace<T>(
+    runtimeForResult: (result: T) => DraftEngineRuntime,
+    operation: () => T,
+  ): T {
+    this.assertActive();
+    this.assertNotBlocked();
+    const previous = engineSession?.owner ?? null;
+    const checkpoint = !this.installation && previous !== null && engineRetirements.has(previous)
+      ? this.checkpoint()
+      : null;
+    if (this.installation) {
+      this.installationMutated = true;
+    }
+    try {
+      const result = operation();
+      engineSession = {
+        owner: mintEngineSessionOwner(),
+        runtime: runtimeForResult(result),
+      };
+      if (!this.installation && previous) {
+        engineRetirements.get(previous)?.();
+      }
+      return result;
+    } catch (error) {
+      if (!this.installation && checkpoint && checkpoint.type === "session") {
+        let unchanged = false;
+        try {
+          unchanged = this.exportRuntimeSession(checkpoint.runtime) === checkpoint.json;
+        } catch {
+          unchanged = false;
+        }
+        if (!unchanged) {
+          try {
+            this.restoreCheckpoint(checkpoint);
+          } catch {
+            engineBlocked = true;
+          }
+          if (previous) {
+            engineRetirements.get(previous)?.();
+          }
+        }
+      }
+      throw error;
+    }
+  }
 
   /** Opt the draft bots in or out of the built-in draft-guide pick enhancements. */
   setPickEnhancements(enabled: boolean): void {
+    this.assertActive();
     this.wasm.set_draft_pick_enhancements(enabled);
   }
 
@@ -1391,16 +1602,20 @@ export class DraftEngineOperationLease {
     drafting: LocalFifoLlmDrafting,
     nowMs: number,
   ): LocalFifoSession {
-    return this.wasm.start_quick_draft(
-      setPoolJson,
-      difficulty,
-      seed,
-      JSON.stringify(drafting),
-      BigInt(nowMs),
-    ) as LocalFifoSession;
+    return this.replace(
+      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      () => this.wasm.start_quick_draft(
+        setPoolJson,
+        difficulty,
+        seed,
+        JSON.stringify(drafting),
+        BigInt(nowMs),
+      ) as LocalFifoSession,
+    );
   }
 
   filterPoolListing(listing: DraftCardInstance[], filter: PoolFilter): string[] {
+    this.assertActive();
     return this.wasm.filter_pool_listing(
       JSON.stringify(listing),
       JSON.stringify(filter),
@@ -1408,6 +1623,7 @@ export class DraftEngineOperationLease {
   }
 
   poolFilterOptions(pool: DraftCardInstance[]): PoolFilterOptions {
+    this.assertActive();
     return this.wasm.pool_filter_options(JSON.stringify(pool)) as PoolFilterOptions;
   }
 
@@ -1416,6 +1632,7 @@ export class DraftEngineOperationLease {
     mainDeck: readonly string[],
     companion: string,
   ): boolean {
+    this.assertActive();
     return this.wasm.companion_has_drafted_copy_outside_deck(
       JSON.stringify(poolNames),
       JSON.stringify(mainDeck),
@@ -1424,11 +1641,15 @@ export class DraftEngineOperationLease {
   }
 
   checkRestorableSession(json: string): RestorableDraftSessionVerdict {
+    this.assertActive();
     return this.wasm.check_restorable_draft_session(json) as RestorableDraftSessionVerdict;
   }
 
   initializeSealed(setPoolJson: string, difficulty: number, seed: number): DraftPlayerView {
-    return this.wasm.start_sealed_draft(setPoolJson, difficulty, seed) as DraftPlayerView;
+    return this.replace(
+      () => ({ type: "legacy", difficulty }),
+      () => this.wasm.start_sealed_draft(setPoolJson, difficulty, seed) as DraftPlayerView,
+    );
   }
 
   /** Start a Quick cube draft on the local FIFO runtime with `drafting`, at `nowMs`. */
@@ -1441,18 +1662,23 @@ export class DraftEngineOperationLease {
     drafting: LocalFifoLlmDrafting,
     nowMs: number,
   ): LocalFifoSession {
-    return this.wasm.start_quick_cube_draft(
-      cubeListText,
-      cubeName,
-      JSON.stringify(settings),
-      difficulty,
-      seed,
-      JSON.stringify(drafting),
-      BigInt(nowMs),
-    ) as LocalFifoSession;
+    return this.replace(
+      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      () => this.wasm.start_quick_cube_draft(
+        cubeListText,
+        cubeName,
+        JSON.stringify(settings),
+        difficulty,
+        seed,
+        JSON.stringify(drafting),
+        BigInt(nowMs),
+      ) as LocalFifoSession,
+    );
   }
 
   submitPick(cardInstanceId: string): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.submit_pick(cardInstanceId) as DraftPlayerView;
   }
 
@@ -1467,6 +1693,8 @@ export class DraftEngineOperationLease {
     endpointJson: string,
     setNames: Record<string, string>,
   ): LlmDraftPickRequest[] {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.buildLlmDraftPickRequests(
       endpointJson,
       JSON.stringify(setNames),
@@ -1484,6 +1712,8 @@ export class DraftEngineOperationLease {
     cardInstanceId: string,
     responses: LlmDraftResponsePayload[],
   ): { view: DraftPlayerView; llmOutcomes: LlmDraftOutcome[] } {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.submitPickWithLlmBotPicks(
       cardInstanceId,
       JSON.stringify(responses),
@@ -1494,6 +1724,8 @@ export class DraftEngineOperationLease {
     effectCardInstanceId: string,
     cardInstanceIds: string[],
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.submit_pick_with_draft_effect(
       effectCardInstanceId,
       JSON.stringify(cardInstanceIds),
@@ -1501,10 +1733,14 @@ export class DraftEngineOperationLease {
   }
 
   autoPick(): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.auto_pick() as DraftPlayerView;
   }
 
   getView(): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.get_view() as DraftPlayerView;
   }
 
@@ -1514,6 +1750,8 @@ export class DraftEngineOperationLease {
     companion?: string | null,
     copySelection?: DraftDeckCopySelection,
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     if (copySelection !== undefined) {
       return this.wasm.submit_deck(
         JSON.stringify(mainDeck),
@@ -1536,14 +1774,20 @@ export class DraftEngineOperationLease {
   }
 
   suggestDeck(): SuggestedDeck {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.suggest_deck() as SuggestedDeck;
   }
 
   suggestLands(spells: string[]): Record<string, number> {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.suggest_lands(JSON.stringify(spells)) as Record<string, number>;
   }
 
   suggestLandsForSeat(seat: number, spells: string[]): Record<string, number> {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.suggest_lands_for_seat(
       seat,
       JSON.stringify(spells),
@@ -1551,16 +1795,21 @@ export class DraftEngineOperationLease {
   }
 
   getBotDeck(botSeat: number): SuggestedDeck {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.get_bot_deck(botSeat) as SuggestedDeck;
   }
 
   prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): AcceptedDraftCopyPartition {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.prepare_bot_deck(
       seat, JSON.stringify(mainDeck), JSON.stringify(selection),
     ) as AcceptedDraftCopyPartition;
   }
 
   loadCardDatabase(cardData: Uint8Array): number {
+    this.assertActive();
     return this.wasm.load_card_database(cardData);
   }
 
@@ -1582,19 +1831,24 @@ export class DraftEngineOperationLease {
     podPolicy: PodPolicy,
     difficulty: number,
   ): DraftPlayerView {
-    return this.wasm.create_multiplayer_draft(
-      JSON.stringify(poolInput),
-      JSON.stringify(seats),
-      DRAFT_KIND_WIRE_NUMBER[kind],
-      seed,
-      draftCode,
-      tournamentFormat,
-      podPolicy,
-      difficulty,
-    ) as DraftPlayerView;
+    return this.replace(
+      () => ({ type: "legacy", difficulty }),
+      () => this.wasm.create_multiplayer_draft(
+        JSON.stringify(poolInput),
+        JSON.stringify(seats),
+        DRAFT_KIND_WIRE_NUMBER[kind],
+        seed,
+        draftCode,
+        tournamentFormat,
+        podPolicy,
+        difficulty,
+      ) as DraftPlayerView,
+    );
   }
 
   submitPickForSeat(seat: number, cardInstanceIds: string[]): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.submit_pick_for_seat(
       seat,
       JSON.stringify(cardInstanceIds),
@@ -1606,6 +1860,8 @@ export class DraftEngineOperationLease {
     effectCardInstanceId: string,
     cardInstanceIds: string[],
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.submit_pick_with_draft_effect_for_seat(
       seat,
       effectCardInstanceId,
@@ -1633,6 +1889,8 @@ export class DraftEngineOperationLease {
     pile: number,
     decision: SharedStackPileDecision,
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     this.wasm.apply_draft_action(
       JSON.stringify({ type: "SharedStackDecision", data: { seat, pile, decision } }),
     );
@@ -1657,6 +1915,8 @@ export class DraftEngineOperationLease {
    * persistence fence is owed.
    */
   resolveSharedStackBotTurns(): unknown[] {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.resolve_shared_stack_bot_turns() as unknown[];
   }
 
@@ -1672,6 +1932,8 @@ export class DraftEngineOperationLease {
    * rather than by construction. Choosing a rules outcome is the reducer's job.
    */
   sharedStackForcedDecision(seat: number): SharedStackPileDecision | null {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.shared_stack_forced_decision(seat) as SharedStackPileDecision | null;
   }
 
@@ -1683,6 +1945,8 @@ export class DraftEngineOperationLease {
     copySelection?: DraftDeckCopySelection,
     printings?: readonly DeckPrinting[],
   ): DraftSeatDeckSubmission {
+    this.assertActive();
+    this.assertNotBlocked();
     if (copySelection !== undefined || printings !== undefined) {
       return this.wasm.submit_deck_for_seat(
         seat, JSON.stringify(mainDeck), JSON.stringify(commanders), companion,
@@ -1706,14 +1970,20 @@ export class DraftEngineOperationLease {
   }
 
   getViewForSeat(seat: number): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.get_view_for_seat(seat) as DraftPlayerView;
   }
 
   setSeatConnected(seat: number, connected: boolean): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.set_seat_connected(seat, connected) as DraftPlayerView;
   }
 
   exportSession(): string {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.export_draft_session();
   }
 
@@ -1722,30 +1992,44 @@ export class DraftEngineOperationLease {
    * projected onto a participant or spectator draft view.
    */
   boosterPackPoolForGame(): string[] | null {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.booster_pack_pool_for_game() as string[] | null;
   }
 
   importSession(json: string, difficulty: number): DraftPlayerView {
-    return this.wasm.import_draft_session(json, difficulty) as DraftPlayerView;
+    return this.replace(
+      () => ({ type: "legacy", difficulty }),
+      () => this.wasm.import_draft_session(json, difficulty) as DraftPlayerView,
+    );
   }
 
   /** Restore a local FIFO draft from its export; the engine issues a new owner. */
   importLocalFifoSession(json: string, difficulty: number): LocalFifoSession {
-    return this.wasm.import_local_fifo_session(json, difficulty) as LocalFifoSession;
+    return this.replace(
+      (result) => ({ type: "local-fifo", owner: result.owner, difficulty }),
+      () => this.wasm.import_local_fifo_session(json, difficulty) as LocalFifoSession,
+    );
   }
 
   /** Apply the local human's selection on its prompt at `nowMs`. */
   localFifoSelect(owner: LocalFifoOwner, selection: LocalFifoSelection, nowMs: number): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_select(owner, JSON.stringify(selection), BigInt(nowMs)) as DraftPlayerView;
   }
 
   /** Let the engine make the local human's selection on `promptId` at `nowMs`. */
   localFifoAutoSelect(owner: LocalFifoOwner, promptId: FifoPromptId, nowMs: number): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_auto_select(owner, JSON.stringify(promptId), BigInt(nowMs)) as DraftPlayerView;
   }
 
   /** The local draft's current view: seat 0's projection. */
   localFifoView(owner: LocalFifoOwner): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_view(owner) as DraftPlayerView;
   }
 
@@ -1755,6 +2039,8 @@ export class DraftEngineOperationLease {
     drafting: LocalFifoLlmDrafting,
     nowMs: number,
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_set_llm_drafting(
       owner,
       JSON.stringify(drafting),
@@ -1768,6 +2054,8 @@ export class DraftEngineOperationLease {
     endpointJson: string,
     setNames: Record<string, string>,
   ): LocalFifoLlmPickRequest[] {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_build_llm_requests(
       owner,
       endpointJson,
@@ -1781,6 +2069,8 @@ export class DraftEngineOperationLease {
     resolution: LocalFifoLlmPickResolution,
     nowMs: number,
   ): { view: DraftPlayerView; llmOutcome: LlmDraftOutcome } {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_resolve_llm_pick(
       owner,
       JSON.stringify(resolution),
@@ -1796,6 +2086,8 @@ export class DraftEngineOperationLease {
     companion?: string | null,
     copySelection?: DraftDeckCopySelection,
   ): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     if (copySelection !== undefined) {
       return this.wasm.local_fifo_submit_deck(
         owner,
@@ -1824,27 +2116,39 @@ export class DraftEngineOperationLease {
   }
 
   localFifoSuggestDeck(owner: LocalFifoOwner): SuggestedDeck {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_suggest_deck(owner) as SuggestedDeck;
   }
 
   localFifoSuggestLands(owner: LocalFifoOwner, spells: string[]): Record<string, number> {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_suggest_lands(owner, JSON.stringify(spells)) as Record<string, number>;
   }
 
   localFifoBotDeck(owner: LocalFifoOwner, botSeat: number): SuggestedDeck {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_bot_deck(owner, botSeat) as SuggestedDeck;
   }
 
   localFifoBoosterPackPoolForGame(owner: LocalFifoOwner): string[] | null {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.local_fifo_booster_pack_pool_for_game(owner) as string[] | null;
   }
 
   exportLocalFifoSession(owner: LocalFifoOwner): string {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.export_local_fifo_session(owner);
   }
 
   /** The session operations of the runtime that holds the Quick route's session. */
   quickSession(runtime: LocalDraftRuntime): QuickDraftSession {
+    this.assertActive();
+    this.assertNotBlocked();
     switch (runtime.kind) {
       case "legacy":
         return {
@@ -1872,6 +2176,8 @@ export class DraftEngineOperationLease {
   }
 
   allPicksSubmitted(): boolean {
+    this.assertActive();
+    this.assertNotBlocked();
     return this.wasm.all_picks_submitted();
   }
 
@@ -1879,6 +2185,7 @@ export class DraftEngineOperationLease {
     kind: Exclude<DraftKind, "Quick">,
     tournamentFormat: TournamentFormat,
   ): DraftProcedure {
+    this.assertActive();
     return this.wasm.draft_procedure(
       DRAFT_KIND_WIRE_NUMBER[kind],
       tournamentFormat,
@@ -1886,6 +2193,8 @@ export class DraftEngineOperationLease {
   }
 
   applyActionAndGetHostView(actionJson: string): DraftPlayerView {
+    this.assertActive();
+    this.assertNotBlocked();
     this.wasm.apply_draft_action(actionJson);
     return this.wasm.get_view_for_seat(0) as DraftPlayerView;
   }
@@ -1898,7 +2207,12 @@ export function withDraftEngineOperation<T>(
 ): Promise<T> {
   const operation = draftEngineOperationTail.then(async () => {
     const wasm = await ensureDraftWasm();
-    return work(new DraftEngineOperationLease(wasm));
+    const lease = new DraftEngineOperationLease(wasm);
+    try {
+      return await work(lease);
+    } finally {
+      lease.close();
+    }
   });
   draftEngineOperationTail = operation.then(
     () => undefined,
@@ -1921,6 +2235,118 @@ export async function drainDraftEngineOperations(): Promise<void> {
  * Per D-08: separate from engine-wasm, lazy-loaded only when entering draft.
  */
 export class DraftAdapter {
+  private binding: {
+    owner: DraftEngineSessionOwner | null;
+    retired: boolean;
+    onInvalidated: () => void;
+  } | null;
+  private scopedLease: DraftEngineOperationLease | null = null;
+
+  constructor(options?: { onInvalidated: () => void }) {
+    this.binding = options
+      ? { owner: null, retired: false, onInvalidated: options.onInvalidated }
+      : null;
+  }
+
+  static forLease(lease: DraftEngineOperationLease, binding: DraftAdapter): DraftAdapter {
+    lease.assertActive();
+    const scoped = new DraftAdapter();
+    scoped.binding = binding.binding;
+    scoped.scopedLease = lease;
+    return scoped;
+  }
+
+  rebind(owner: DraftEngineSessionOwner | null): void {
+    if (!this.binding || this.binding.retired) {
+      throw new Error("Stale draft engine binding");
+    }
+    const binding = this.binding;
+    binding.owner = owner;
+    if (owner !== null) {
+      engineRetirements.set(owner, () => {
+        if (!binding.retired && binding.owner === owner) {
+          binding.retired = true;
+          binding.owner = null;
+          binding.onInvalidated();
+        }
+      });
+    }
+  }
+
+  retire(): void {
+    if (!this.binding) return;
+    this.binding.retired = true;
+    this.binding.owner = null;
+  }
+
+  isCurrent(): boolean {
+    return (
+      !this.binding
+      || (
+        !this.binding.retired
+        && !engineBlocked
+        && (this.binding.owner === null || this.binding.owner === engineSession?.owner)
+      )
+    );
+  }
+
+  private execute<T>(
+    work: (lease: DraftEngineOperationLease) => T,
+    mode: "stateful" | "stateless" | "replace" = "stateful",
+  ): Promise<T> {
+    const run = (lease: DraftEngineOperationLease): T => {
+      lease.assertActive();
+      if (mode !== "stateless") {
+        if (engineBlocked) {
+          throw new Error("Draft engine authority blocked");
+        }
+        if (
+          this.binding
+          && (
+            this.binding.retired
+            || (this.binding.owner !== null && this.binding.owner !== lease.currentOwner())
+            || (mode === "stateful" && this.binding.owner === null)
+          )
+        ) {
+          throw new Error("Stale draft engine binding");
+        }
+      }
+      if (mode === "replace" && this.binding) {
+        const replacing = this.binding;
+        const previousBinding = replacing.owner;
+        const previousEngineOwner = engineSession?.owner ?? null;
+        replacing.owner = null;
+        try {
+          const result = work(lease);
+          this.rebind(lease.currentOwner());
+          return result;
+        } catch (error) {
+          if (!replacing.retired) {
+            const unchanged = !engineBlocked && (engineSession?.owner ?? null) === previousEngineOwner;
+            if (unchanged) {
+              this.rebind(previousBinding);
+            } else {
+              replacing.retired = true;
+              replacing.onInvalidated();
+            }
+          }
+          throw error;
+        }
+      }
+      return work(lease);
+    };
+
+    if (this.scopedLease) {
+      const lease = this.scopedLease;
+      try {
+        return Promise.resolve(run(lease));
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    }
+    return withDraftEngineOperation(run);
+  }
+
   async initialize(
     selection: SetPackSequence,
     difficulty: number,
@@ -1928,8 +2354,9 @@ export class DraftAdapter {
     drafting: LocalFifoLlmDrafting,
     nowMs: number,
   ): Promise<LocalFifoSession> {
-    return withDraftEngineOperation((lease) =>
-      lease.initialize(JSON.stringify(selection), difficulty, seed, drafting, nowMs),
+    return this.execute(
+      (lease) => lease.initialize(JSON.stringify(selection), difficulty, seed, drafting, nowMs),
+      "replace",
     );
   }
 
@@ -1944,7 +2371,7 @@ export class DraftAdapter {
     listing: DraftCardInstance[],
     filter: PoolFilter,
   ): Promise<string[]> {
-    return withDraftEngineOperation((lease) => lease.filterPoolListing(listing, filter));
+    return this.execute((lease) => lease.filterPoolListing(listing, filter), "stateless");
   }
 
   /**
@@ -1953,7 +2380,7 @@ export class DraftAdapter {
    * (review round 5). Never reconstructed in the display layer.
    */
   async poolFilterOptions(pool: DraftCardInstance[]): Promise<PoolFilterOptions> {
-    return withDraftEngineOperation((lease) => lease.poolFilterOptions(pool));
+    return this.execute((lease) => lease.poolFilterOptions(pool), "stateless");
   }
 
   /**
@@ -1966,8 +2393,10 @@ export class DraftAdapter {
     mainDeck: readonly string[],
     companion: string,
   ): Promise<boolean> {
-    return withDraftEngineOperation((lease) =>
-      lease.companionHasDraftedCopyOutsideDeck(poolNames, mainDeck, companion));
+    return this.execute(
+      (lease) => lease.companionHasDraftedCopyOutsideDeck(poolNames, mainDeck, companion),
+      "stateless",
+    );
   }
 
   /**
@@ -1976,7 +2405,7 @@ export class DraftAdapter {
    * changed.
    */
   async checkRestorableSession(json: string): Promise<RestorableDraftSessionVerdict> {
-    return withDraftEngineOperation((lease) => lease.checkRestorableSession(json));
+    return this.execute((lease) => lease.checkRestorableSession(json), "stateless");
   }
 
   async initializeSealed(
@@ -1984,8 +2413,9 @@ export class DraftAdapter {
     difficulty: number,
     seed: number,
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) =>
-      lease.initializeSealed(JSON.stringify(selection), difficulty, seed),
+    return this.execute(
+      (lease) => lease.initializeSealed(JSON.stringify(selection), difficulty, seed),
+      "replace",
     );
   }
 
@@ -1998,31 +2428,32 @@ export class DraftAdapter {
     drafting: LocalFifoLlmDrafting,
     nowMs: number,
   ): Promise<LocalFifoSession> {
-    return withDraftEngineOperation((lease) =>
-      lease.initializeCube(cubeListText, cubeName, settings, difficulty, seed, drafting, nowMs),
+    return this.execute(
+      (lease) => lease.initializeCube(cubeListText, cubeName, settings, difficulty, seed, drafting, nowMs),
+      "replace",
     );
   }
 
   async submitPick(cardInstanceId: string): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitPick(cardInstanceId));
+    return this.execute((lease) => lease.submitPick(cardInstanceId));
   }
 
   async submitPickWithDraftEffect(
     effectCardInstanceId: string,
     cardInstanceIds: string[],
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) =>
+    return this.execute((lease) =>
       lease.submitPickWithDraftEffect(effectCardInstanceId, cardInstanceIds),
     );
   }
 
   /** Let the bot AI pick the best card from the current pack for the player. */
   async autoPick(): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.autoPick());
+    return this.execute((lease) => lease.autoPick());
   }
 
   async getView(): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.getView());
+    return this.execute((lease) => lease.getView());
   }
 
   async submitDeck(
@@ -2031,35 +2462,35 @@ export class DraftAdapter {
     companion?: string | null,
     copySelection?: DraftDeckCopySelection,
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitDeck(mainDeck, commanders, companion, copySelection));
+    return this.execute((lease) => lease.submitDeck(mainDeck, commanders, companion, copySelection));
   }
 
   async suggestDeck(): Promise<SuggestedDeck> {
-    return withDraftEngineOperation((lease) => lease.suggestDeck());
+    return this.execute((lease) => lease.suggestDeck());
   }
 
   async suggestLands(spells: string[]): Promise<Record<string, number>> {
-    return withDraftEngineOperation((lease) => lease.suggestLands(spells));
+    return this.execute((lease) => lease.suggestLands(spells));
   }
 
   async suggestLandsForSeat(seat: number, spells: string[]): Promise<Record<string, number>> {
-    return withDraftEngineOperation((lease) => lease.suggestLandsForSeat(seat, spells));
+    return this.execute((lease) => lease.suggestLandsForSeat(seat, spells));
   }
 
   async getBotDeck(botSeat: number): Promise<SuggestedDeck> {
-    return withDraftEngineOperation((lease) => lease.getBotDeck(botSeat));
+    return this.execute((lease) => lease.getBotDeck(botSeat));
   }
 
   async prepareBotDeck(seat: number, mainDeck: string[], selection: DraftDeckCopySelection): Promise<AcceptedDraftCopyPartition> {
-    return withDraftEngineOperation((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
+    return this.execute((lease) => lease.prepareBotDeck(seat, mainDeck, selection));
   }
 
   async boosterPackPoolForGame(): Promise<string[] | null> {
-    return withDraftEngineOperation((lease) => lease.boosterPackPoolForGame());
+    return this.execute((lease) => lease.boosterPackPoolForGame());
   }
 
   async loadCardDatabase(cardData: Uint8Array): Promise<number> {
-    return withDraftEngineOperation((lease) => lease.loadCardDatabase(cardData));
+    return this.execute((lease) => lease.loadCardDatabase(cardData), "stateless");
   }
 
   // ── Multi-seat API (P2P Tournament Host) ─────────────────────────────
@@ -2075,8 +2506,8 @@ export class DraftAdapter {
     podPolicy: PodPolicy,
     difficulty: number,
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) =>
-      lease.createMultiplayerDraft(
+    return this.execute(
+      (lease) => lease.createMultiplayerDraft(
         poolInput,
         seats,
         kind,
@@ -2086,6 +2517,7 @@ export class DraftAdapter {
         podPolicy,
         difficulty,
       ),
+      "replace",
     );
   }
 
@@ -2094,7 +2526,7 @@ export class DraftAdapter {
    * session-specific cardinality; this boundary serializes the full step.
    */
   async submitPickForSeat(seat: number, cardInstanceIds: string[]): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.submitPickForSeat(seat, cardInstanceIds));
+    return this.execute((lease) => lease.submitPickForSeat(seat, cardInstanceIds));
   }
 
   /**
@@ -2106,7 +2538,7 @@ export class DraftAdapter {
     pile: number,
     decision: SharedStackPileDecision,
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) =>
+    return this.execute((lease) =>
       lease.submitSharedStackDecisionForSeat(seat, pile, decision));
   }
 
@@ -2115,11 +2547,11 @@ export class DraftAdapter {
    * for why the engine owns the loop and why the deltas are returned untyped.
    */
   async resolveSharedStackBotTurns(): Promise<unknown[]> {
-    return withDraftEngineOperation((lease) => lease.resolveSharedStackBotTurns());
+    return this.execute((lease) => lease.resolveSharedStackBotTurns());
   }
 
   async sharedStackForcedDecision(seat: number): Promise<SharedStackPileDecision | null> {
-    return withDraftEngineOperation((lease) => lease.sharedStackForcedDecision(seat));
+    return this.execute((lease) => lease.sharedStackForcedDecision(seat));
   }
 
   /** The engine-owned per-kind procedure axes; never re-derived by the UI. */
@@ -2127,7 +2559,7 @@ export class DraftAdapter {
     kind: Exclude<DraftKind, "Quick">,
     tournamentFormat: TournamentFormat,
   ): Promise<DraftProcedure> {
-    return withDraftEngineOperation((lease) => lease.draftProcedure(kind, tournamentFormat));
+    return this.execute((lease) => lease.draftProcedure(kind, tournamentFormat), "stateless");
   }
 
   async submitPickWithDraftEffectForSeat(
@@ -2135,7 +2567,7 @@ export class DraftAdapter {
     effectCardInstanceId: string,
     cardInstanceIds: string[],
   ): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) =>
+    return this.execute((lease) =>
       lease.submitPickWithDraftEffectForSeat(seat, effectCardInstanceId, cardInstanceIds),
     );
   }
@@ -2148,11 +2580,11 @@ export class DraftAdapter {
     copySelection?: DraftDeckCopySelection,
     printings?: readonly DeckPrinting[],
   ): Promise<DraftSeatDeckSubmission> {
-    return withDraftEngineOperation((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion, copySelection, printings));
+    return this.execute((lease) => lease.submitDeckForSeat(seat, mainDeck, commanders, companion, copySelection, printings));
   }
 
   async getViewForSeat(seat: number): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.getViewForSeat(seat));
+    return this.execute((lease) => lease.getViewForSeat(seat));
   }
 
   /**
@@ -2160,25 +2592,25 @@ export class DraftAdapter {
    * `seats[*].connected` field on subsequent views.
    */
   async setSeatConnected(seat: number, connected: boolean): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.setSeatConnected(seat, connected));
+    return this.execute((lease) => lease.setSeatConnected(seat, connected));
   }
 
   async exportSession(): Promise<string> {
-    return withDraftEngineOperation((lease) => lease.exportSession());
+    return this.execute((lease) => lease.exportSession());
   }
 
   async importSession(json: string, difficulty: number): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.importSession(json, difficulty));
+    return this.execute((lease) => lease.importSession(json, difficulty), "replace");
   }
 
   async allPicksSubmitted(): Promise<boolean> {
-    return withDraftEngineOperation((lease) => lease.allPicksSubmitted());
+    return this.execute((lease) => lease.allPicksSubmitted());
   }
 
   // ── Tournament actions (route through apply_draft_action → get host view) ──
 
   private async applyActionAndGetHostView(actionJson: string): Promise<DraftPlayerView> {
-    return withDraftEngineOperation((lease) => lease.applyActionAndGetHostView(actionJson));
+    return this.execute((lease) => lease.applyActionAndGetHostView(actionJson));
   }
 
   async generatePairings(): Promise<DraftPlayerView> {

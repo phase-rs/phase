@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const wasm = vi.hoisted(() => ({
   default: vi.fn(async () => undefined),
   get_view: vi.fn(),
+  get_view_for_seat: vi.fn(),
   create_multiplayer_draft: vi.fn(),
   submit_pick_for_seat: vi.fn(),
   submit_deck: vi.fn(),
@@ -10,14 +11,22 @@ const wasm = vi.hoisted(() => ({
   submit_deck_for_seat: vi.fn(),
   suggest_lands_for_seat: vi.fn(),
   draft_procedure: vi.fn(),
+  check_restorable_draft_session: vi.fn(),
+  load_card_database: vi.fn(),
+  start_sealed_draft: vi.fn(),
   start_quick_draft: vi.fn(),
   start_quick_cube_draft: vi.fn(),
+  export_draft_session: vi.fn(),
+  import_draft_session: vi.fn(),
+  export_local_fifo_session: vi.fn(),
+  import_local_fifo_session: vi.fn(),
 }));
 
 vi.mock("@wasm/draft", () => wasm);
 
 import {
   DraftAdapter,
+  DraftEngineOperationLease,
   drainDraftEngineOperations,
   withDraftEngineOperation,
 } from "../draft-adapter";
@@ -197,5 +206,300 @@ describe("DraftAdapter engine coordinator", () => {
     );
     expect(set).toEqual({ owner: 9, view });
     expect(cube).toEqual({ owner: 9, view });
+  });
+
+  it("enforces engine lease expiration, bound adapter invalidation on replacement, and stateless bypass", async () => {
+    let leakedLease!: DraftEngineOperationLease;
+    await withDraftEngineOperation((lease) => {
+      leakedLease = lease;
+    });
+    expect(() => leakedLease.getView()).toThrow("Draft engine lease expired");
+    expect(() => leakedLease.currentOwner()).toThrow("Draft engine lease expired");
+
+    // Stateless calls work before binding; stateful calls reject until bound
+    const onInvalidatedA = vi.fn();
+    const boundA = new DraftAdapter({ onInvalidated: onInvalidatedA });
+    wasm.draft_procedure.mockReturnValue({ pod_size: 8 });
+    wasm.check_restorable_draft_session.mockReturnValue({ type: "Admitted" });
+    wasm.load_card_database.mockReturnValue(42);
+    await expect(boundA.draftProcedure("Premier", "Swiss")).resolves.toEqual({ pod_size: 8 });
+    await expect(boundA.checkRestorableSession("{}")).resolves.toEqual({ type: "Admitted" });
+    await expect(boundA.loadCardDatabase(new Uint8Array([1]))).resolves.toBe(42);
+    await expect(boundA.getViewForSeat(0)).rejects.toThrow("Stale draft engine binding");
+
+    // Lobby bound adapter failing createMultiplayerDraft while an earlier unbound Quick session occupies the engine
+    wasm.start_quick_draft.mockReturnValueOnce({ owner: 7, view: { status: "Drafting" } });
+    await new DraftAdapter().initialize({ pools: [], sequence: ["DOM"] }, 2, 1, "EngineBots", 100);
+    const lobbyOnInvalidated = vi.fn();
+    const lobbyBound = new DraftAdapter({ onInvalidated: lobbyOnInvalidated });
+    wasm.create_multiplayer_draft.mockImplementationOnce(() => {
+      throw new Error("pool rejected before mutation");
+    });
+    await expect(
+      lobbyBound.createMultiplayerDraft(
+        { type: "Set", data: { set_pool_json: "{}" } },
+        [],
+        "Premier",
+        1,
+        "LOBBY",
+        "Swiss",
+        "Competitive",
+        2,
+      ),
+    ).rejects.toThrow("pool rejected before mutation");
+    expect(lobbyOnInvalidated).not.toHaveBeenCalled();
+    expect(lobbyBound.isCurrent()).toBe(true);
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    await expect(
+      lobbyBound.createMultiplayerDraft(
+        { type: "Set", data: { set_pool_json: "{}" } },
+        [],
+        "Premier",
+        2,
+        "LOBBY",
+        "Swiss",
+        "Competitive",
+        2,
+      ),
+    ).resolves.toEqual({ status: "Drafting" });
+    expect(lobbyOnInvalidated).not.toHaveBeenCalled();
+
+    // Bound adapter A creates a multiplayer draft and self-replaces without retiring itself
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    await boundA.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      10,
+      "POD-A",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    expect(lobbyOnInvalidated).toHaveBeenCalledOnce();
+    wasm.get_view_for_seat.mockReturnValue({ status: "Drafting", pick_number: 1 });
+    await expect(boundA.getViewForSeat(0)).resolves.toEqual({ status: "Drafting", pick_number: 1 });
+    expect(onInvalidatedA).not.toHaveBeenCalled();
+
+    wasm.export_draft_session.mockReturnValue('{"pod":"A-v1"}');
+    wasm.import_draft_session.mockReturnValueOnce({ status: "Drafting", pick_number: 2 });
+    await boundA.importSession('{"pod":"A-v2"}', 2);
+    expect(onInvalidatedA).not.toHaveBeenCalled();
+    expect(boundA.isCurrent()).toBe(true);
+
+    // Failed external replace after mutating singleton restores checkpoint and retires A
+    let currentSingleton = '{"pod":"A-v2"}';
+    wasm.export_draft_session.mockImplementation(() => currentSingleton);
+    wasm.import_draft_session.mockImplementation((json: string) => {
+      currentSingleton = json;
+      return { status: "Drafting" };
+    });
+    wasm.start_sealed_draft.mockImplementationOnce(() => {
+      currentSingleton = '{"corrupted":true}';
+      throw new Error("sealed failed mid-init");
+    });
+    await expect(
+      new DraftAdapter().initializeSealed({ pools: [], sequence: ["DOM"] }, 2, 99),
+    ).rejects.toThrow("sealed failed mid-init");
+    expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"A-v2"}', 2);
+    expect(currentSingleton).toBe('{"pod":"A-v2"}');
+    expect(onInvalidatedA).toHaveBeenCalledOnce();
+    await expect(boundA.getViewForSeat(0)).rejects.toThrow("Stale draft engine binding");
+
+    // External unbound Quick replacement invalidates a newly bound adapter
+    const onInvalidatedB = vi.fn();
+    const boundB = new DraftAdapter({ onInvalidated: onInvalidatedB });
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    await boundB.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      11,
+      "POD-B",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+    wasm.start_quick_draft.mockReturnValueOnce({ owner: 55, view: { status: "Drafting" } });
+    await new DraftAdapter().initialize({ pools: [], sequence: ["DOM"] }, 2, 3, "EngineBots", 200);
+    expect(onInvalidatedB).toHaveBeenCalledOnce();
+    await expect(boundB.getViewForSeat(0)).rejects.toThrow("Stale draft engine binding");
+  });
+
+  it("checkpoints, commits, restores, and blocks engine installations across legacy and local-fifo runtimes", async () => {
+    let legacyJson = '{"pod":"legacy-1"}';
+    let fifoJson = '{"pod":"fifo-1"}';
+    wasm.create_multiplayer_draft.mockImplementation(() => {
+      legacyJson = '{"pod":"legacy-1"}';
+      return { status: "Drafting" };
+    });
+    wasm.export_draft_session.mockImplementation(() => legacyJson);
+    wasm.import_draft_session.mockImplementation((json: string) => {
+      legacyJson = json;
+      return { status: "Drafting" };
+    });
+    wasm.start_quick_draft.mockImplementation(() => {
+      fifoJson = '{"pod":"fifo-1"}';
+      return { owner: 12, view: { status: "Drafting" } };
+    });
+    wasm.export_local_fifo_session.mockImplementation(() => fifoJson);
+    wasm.import_local_fifo_session.mockImplementation((json: string) => {
+      fifoJson = json;
+      return { owner: 24, view: { status: "Drafting" } };
+    });
+
+    const onInvalidated = vi.fn();
+    const hostAdapter = new DraftAdapter({ onInvalidated });
+    await hostAdapter.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      1,
+      "POD-1",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+
+    // No-op restore when installation did not mutate returns prior owner without import
+    await withDraftEngineOperation((lease) => {
+      const priorOwner = lease.currentOwner();
+      const inst = lease.beginInstallation();
+      expect(() => lease.beginInstallation()).toThrow("Draft engine installation already entered");
+      const restored = inst.restore();
+      expect(restored).toBe(priorOwner);
+      expect(wasm.import_draft_session).not.toHaveBeenCalled();
+    });
+
+    // Mutated legacy installation restore imports exact checkpoint and mints a fresh owner
+    await withDraftEngineOperation((lease) => {
+      const priorOwner = lease.currentOwner();
+      const inst = lease.beginInstallation();
+      lease.importSession('{"pod":"provisional"}', 2);
+      expect(legacyJson).toBe('{"pod":"provisional"}');
+      const restoredOwner = inst.restore();
+      expect(wasm.import_draft_session).toHaveBeenCalledWith('{"pod":"legacy-1"}', 2);
+      expect(restoredOwner).not.toBeNull();
+      expect(restoredOwner).not.toBe(priorOwner);
+      hostAdapter.rebind(restoredOwner);
+    });
+    expect(onInvalidated).not.toHaveBeenCalled();
+
+    // Mutated commit retires predecessor and keeps successor owner
+    await withDraftEngineOperation((lease) => {
+      const inst = lease.beginInstallation();
+      const nextAdapter = new DraftAdapter({ onInvalidated: vi.fn() });
+      const scoped = DraftAdapter.forLease(lease, nextAdapter);
+      void scoped.importSession('{"pod":"legacy-2"}', 2);
+      inst.assertReady();
+      inst.commit();
+      expect(nextAdapter.isCurrent()).toBe(true);
+    });
+    expect(onInvalidated).toHaveBeenCalledOnce();
+
+    // Lobby-only commit (!mutated) over started session retires predecessor and clears engineSession
+    const onInvalidatedLobbyTarget = vi.fn();
+    const started = new DraftAdapter({ onInvalidated: onInvalidatedLobbyTarget });
+    await started.importSession('{"pod":"legacy-3"}', 2);
+    await withDraftEngineOperation((lease) => {
+      const inst = lease.beginInstallation();
+      inst.commit();
+      expect(lease.currentOwner()).toBeNull();
+    });
+    expect(onInvalidatedLobbyTarget).toHaveBeenCalledOnce();
+
+    // Local-FIFO checkpoint and restore
+    await withDraftEngineOperation((lease) => {
+      lease.initialize("pool", 3, 7, "EngineBots", 1000);
+      const priorFifo = lease.currentOwner();
+      const inst = lease.beginInstallation();
+      lease.importSession('{"pod":"override-fifo"}', 2);
+      const restoredFifo = inst.restore();
+      expect(wasm.import_local_fifo_session).toHaveBeenCalledWith('{"pod":"fifo-1"}', 3);
+      expect(restoredFifo).not.toBeNull();
+      expect(restoredFifo).not.toBe(priorFifo);
+    });
+  });
+
+  it("latches blocked authority when installation restore throws or block() is invoked", async () => {
+    vi.resetModules();
+    const fresh = await import("../draft-adapter");
+    wasm.create_multiplayer_draft.mockReturnValueOnce({ status: "Drafting" });
+    wasm.export_draft_session.mockReturnValue('{"pod":"before"}');
+    wasm.import_draft_session
+      .mockReturnValueOnce({ status: "Drafting" })
+      .mockImplementationOnce(() => {
+        throw new Error("wasm restore failed");
+      });
+
+    await fresh.withDraftEngineOperation((lease) => {
+      lease.createMultiplayerDraft(
+        { type: "Set", data: { set_pool_json: "{}" } },
+        [],
+        "Premier",
+        1,
+        "POD-BLK",
+        "Swiss",
+        "Competitive",
+        2,
+      );
+      const inst = lease.beginInstallation();
+      lease.importSession('{"pod":"next"}', 2);
+      expect(() => inst.restore()).toThrow("wasm restore failed");
+    });
+
+    await expect(
+      fresh.withDraftEngineOperation((lease) => lease.currentOwner()),
+    ).rejects.toThrow("Draft engine authority blocked");
+    await expect(new fresh.DraftAdapter().getView()).rejects.toThrow("Draft engine authority blocked");
+
+    // Explicit block() also latches blocked authority
+    vi.resetModules();
+    const fresh2 = await import("../draft-adapter");
+    await fresh2.withDraftEngineOperation((lease) => {
+      const inst = lease.beginInstallation();
+      inst.block();
+    });
+    await expect(
+      fresh2.withDraftEngineOperation((lease) => lease.currentOwner()),
+    ).rejects.toThrow("Draft engine authority blocked");
+  });
+
+  it("retires bound adapter and latches blocked authority when failed replace cannot restore checkpoint", async () => {
+    vi.resetModules();
+    const fresh = await import("../draft-adapter");
+    let currentJson = '{"pod":"bound-live"}';
+    wasm.create_multiplayer_draft.mockImplementationOnce(() => {
+      currentJson = '{"pod":"bound-live"}';
+      return { status: "Drafting" };
+    });
+    wasm.export_draft_session.mockImplementation(() => currentJson);
+
+    const onInvalidated = vi.fn();
+    const bound = new fresh.DraftAdapter({ onInvalidated });
+    await bound.createMultiplayerDraft(
+      { type: "Set", data: { set_pool_json: "{}" } },
+      [],
+      "Premier",
+      1,
+      "POD-FAIL",
+      "Swiss",
+      "Competitive",
+      2,
+    );
+
+    wasm.import_draft_session.mockImplementationOnce(() => {
+      currentJson = '{"pod":"corrupt"}';
+      throw new Error("primary replace error");
+    }).mockImplementationOnce(() => {
+      throw new Error("checkpoint restore boom");
+    });
+
+    await expect(bound.importSession('{"pod":"bad"}', 2)).rejects.toThrow("primary replace error");
+    expect(onInvalidated).toHaveBeenCalledOnce();
+    expect(bound.isCurrent()).toBe(false);
+    await expect(
+      fresh.withDraftEngineOperation((lease) => lease.currentOwner()),
+    ).rejects.toThrow("Draft engine authority blocked");
   });
 });

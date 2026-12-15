@@ -10,7 +10,7 @@
  */
 
 import { DraftAdapter, draftViewPresentation, EMPTY_DRAFT_POOL_GROUPS, isSharedStackDistribution } from "./draft-adapter";
-import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
+import type { AcceptedDraftCopyPartition, DraftCardInstance, DraftEngineOperationLease, DraftEngineSessionOwner, DraftPlayerView, MultiplayerSeatDescriptor, PairingView, PoolInput, SeatPublicView, SharedStackPileDecision } from "./draft-adapter";
 import type { DraftKind, DraftProcedure, PackDistribution, PodPolicy, TournamentFormat } from "./draft-adapter";
 import { Draft27IncompatibilityError, requireDraft27HostValue } from "./draft-compatibility";
 import {
@@ -45,8 +45,13 @@ import type {
 import type { DeckCardCount, DeckPrinting, MatchConfig, MatchScore } from "./types";
 import {
   clearDraftHostSession,
+  clearOwnedDraftHostSession,
   isDraftRoomLaunchForSeat,
+  releaseDraftHostSession,
   saveDraftHostSession,
+  saveOwnedDraftHostSession,
+  type DraftHostSessionOwner,
+  type DraftHostSessionTransfer,
   type PersistedDraftHostSession,
 } from "../services/draftPersistence";
 import {
@@ -587,8 +592,40 @@ function sideboardFromPool(
 
 // ── P2PDraftHost ───────────────────────────────────────────────────────
 
+type DraftHostLifecycle =
+  | "standalone"
+  | "provisional"
+  | "installed"
+  | "quiescing"
+  | "quiesced"
+  | "retired"
+  | "blocked"
+  | "closed";
+
+type HostStorageBinding =
+  | { type: "owned"; owner: DraftHostSessionOwner }
+  | { type: "transfer"; transfer: DraftHostSessionTransfer }
+  | null;
+
 export class P2PDraftHost {
-  private adapter = new DraftAdapter();
+  private readonly boundAdapter = new DraftAdapter({
+    onInvalidated: () => this.retireInstallation(),
+  });
+  private adapter: DraftAdapter = this.boundAdapter;
+  private lifecycle: DraftHostLifecycle = "standalone";
+  private installedViaTransaction = false;
+  private storage: HostStorageBinding = null;
+  private engineEpoch = 0;
+  private timerGeneration = 0;
+  private preparedEvents: DraftHostEvent[] = [];
+  private preparedConnections: TransportConnection[] = [];
+  private activeReads = new Set<Promise<unknown>>();
+  private detachedContinuations = new Set<Promise<void>>();
+  private deferredDisconnects = new Map<
+    number,
+    { session: DraftPeerSession; token: string | undefined }
+  >();
+  private terminalOwner: DraftHostSessionOwner | null = null;
 
   /**
    * The engine-owned per-kind axes, fetched once in `initialize()`. Snapshotted
@@ -733,8 +770,53 @@ export class P2PDraftHost {
     return acceptedDeckOwner ? { acceptedDeckOwner } : {};
   }
 
+  private assertActiveReadAccess(allowClosingMutation = false): void {
+    if (this.lifecycle === "retired") {
+      throw new Error("Stale draft host installation");
+    }
+    if (this.lifecycle === "blocked") {
+      throw new Error("Blocked draft host installation");
+    }
+    if (this.lifecycle === "quiesced") {
+      throw new Error("Draft host installation is quiesced");
+    }
+    if (
+      (this.persistenceClosed || this.lifecycle === "closed")
+      && !(allowClosingMutation && !this.installedViaTransaction && this.pendingMutations > 0)
+    ) {
+      throw new Error("Draft host is closed");
+    }
+  }
+
+  private assertInstallationAccess(): void {
+    this.assertActiveReadAccess(false);
+  }
+
+  private canPublish(): boolean {
+    return (
+      !this.persistenceClosed
+      && (
+        this.lifecycle === "standalone"
+        || this.lifecycle === "installed"
+        || this.lifecycle === "quiescing"
+      )
+    );
+  }
+
+  private canArmTimers(): boolean {
+    return (
+      !this.persistenceClosed
+      && (this.lifecycle === "standalone" || this.lifecycle === "installed")
+    );
+  }
+
   private emit(event: DraftHostEvent): void {
     if (event.type === "viewUpdated") event = { ...event, ...this.ownerProjection(0) };
+    if (this.lifecycle === "provisional") {
+      this.preparedEvents.push(event);
+      return;
+    }
+    if (!this.canPublish() && event.type !== "error") return;
     for (const listener of this.listeners) {
       listener(event);
     }
@@ -754,10 +836,32 @@ export class P2PDraftHost {
       ? { ...admitted, p2p_deck_submission: this.restoredDeckSubmission } : admitted;
   }
 
+  private async readInstalled<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertInstallationAccess();
+    const task = operation();
+    this.activeReads.add(task);
+    try {
+      const value = await task;
+      this.assertInstallationAccess();
+      return value;
+    } finally {
+      this.activeReads.delete(task);
+    }
+  }
+
   private async awaitAdmittedHostView(
     producer: () => Promise<DraftPlayerView>,
   ): Promise<DraftPlayerView> {
-    return this.admitHostView(await producer());
+    this.assertActiveReadAccess(true);
+    const task = producer();
+    this.activeReads.add(task);
+    try {
+      const value = await task;
+      this.assertActiveReadAccess(true);
+      return this.admitHostView(value);
+    } finally {
+      this.activeReads.delete(task);
+    }
   }
 
   private admittedLobbyView(): DraftPlayerView {
@@ -771,7 +875,10 @@ export class P2PDraftHost {
    * the visibility fence that follows it.
    */
   private enqueueAuthoritativeMutation<T>(operation: () => Promise<T>): Promise<T> {
-    if (this.persistenceClosed) {
+    if (
+      this.persistenceClosed
+      || (this.lifecycle !== "standalone" && this.lifecycle !== "installed")
+    ) {
       return Promise.reject(new Error("Draft host is closed"));
     }
     // Start the first mutation synchronously.  Timer expiry is observable at
@@ -792,7 +899,10 @@ export class P2PDraftHost {
     }
     this.pendingMutations++;
     const task = this.mutationQueue.then(() => {
-      if (this.persistenceClosed) {
+      if (
+        this.persistenceClosed
+        || (this.lifecycle !== "standalone" && this.lifecycle !== "installed")
+      ) {
         throw new Error("Draft host is closed");
       }
       return operation();
@@ -818,6 +928,220 @@ export class P2PDraftHost {
 
   // ── Initialization ─────────────────────────────────────────────────
 
+  async prepareProcedure(): Promise<void> {
+    await this.ensureProcedure();
+  }
+
+  get installedStorageOwner(): DraftHostSessionOwner | null {
+    return this.storage?.type === "owned" ? this.storage.owner : null;
+  }
+
+  get storageId(): string | undefined {
+    return this.persistenceId;
+  }
+
+  get canResumeInstallation(): boolean {
+    return !this.persistenceClosed && this.lifecycle === "quiesced";
+  }
+
+  async quiesceInstallation(): Promise<void> {
+    this.assertInstallationAccess();
+    if (this.lifecycle === "quiescing" || this.lifecycle === "provisional") {
+      throw new Error("Draft host cannot quiesce during an active transition");
+    }
+    this.lifecycle = "quiescing";
+    this.suspendInstallationTimers();
+    for (;;) {
+      const reads = [...this.activeReads];
+      const continuations = [...this.detachedContinuations];
+      await Promise.allSettled([
+        this.mutationQueue,
+        this.admissionQueue,
+        ...reads,
+        ...continuations,
+        this.persistQueue,
+      ]);
+      if (
+        this.pendingMutations === 0
+        && this.activeReads.size === 0
+        && this.detachedContinuations.size === 0
+      ) {
+        break;
+      }
+    }
+    if (this.persistenceClosed) {
+      throw new Error("Draft host is closed");
+    }
+    if (this.lifecycle !== "quiescing") {
+      throw new Error("Draft host quiesce interrupted");
+    }
+    this.suspendInstallationTimers();
+    this.lifecycle = "quiesced";
+  }
+
+  async captureInstallation(lease: DraftEngineOperationLease): Promise<void> {
+    if (!this.canResumeInstallation) {
+      throw new Error("Draft host is not quiesced for capture");
+    }
+    const previousAdapter = this.adapter;
+    this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
+    try {
+      if (this.pendingDraftSnapshot) {
+        const { snapshot, deckRevision } = this.pendingDraftSnapshot;
+        await this.saveOwnedSnapshot(snapshot);
+        if (deckRevision !== undefined) {
+          this.persistedDeckAcceptanceRevision = deckRevision;
+        }
+        this.pendingDraftSnapshot = null;
+      }
+      if (this.persistenceId) {
+        const json = this.draftStarted ? await this.adapter.exportSession() : null;
+        await this.saveOwnedSnapshot(this.buildPersistedSnapshot(json));
+      }
+    } finally {
+      this.adapter = previousAdapter;
+    }
+  }
+
+  async prepareInstallation(
+    lease: DraftEngineOperationLease,
+    transfer: DraftHostSessionTransfer | null,
+    session: PersistedDraftHostSession | null,
+  ): Promise<DraftPlayerView | null> {
+    if (this.persistenceClosed) {
+      throw new Error("Draft host is closed");
+    }
+    this.lifecycle = "provisional";
+    this.installedViaTransaction = true;
+    this.storage = transfer ? { type: "transfer", transfer } : null;
+    if (this.persistenceId && !transfer) {
+      throw new Error("Persistent draft host lacks transfer rights");
+    }
+    this.adapter = DraftAdapter.forLease(lease, this.boundAdapter);
+    try {
+      const view = session ? await this.restoreFromPersisted(structuredClone(session)) : null;
+      await this.ensureProcedure();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
+      await this.persistSessionStrict();
+      if (this.persistenceClosed) throw new Error("Draft host is closed");
+      this.subscribeGuests();
+      return view;
+    } catch (error) {
+      this.persistenceClosed = true;
+      throw error;
+    } finally {
+      await this.persistQueue;
+      while (this.detachedContinuations.size > 0) {
+        await Promise.allSettled([...this.detachedContinuations]);
+      }
+      this.adapter = this.boundAdapter;
+    }
+  }
+
+  activateInstallation(owner: DraftHostSessionOwner | null): void {
+    this.storage = owner ? { type: "owned", owner } : null;
+    this.adapter = this.boundAdapter;
+    this.lifecycle = "installed";
+  }
+
+  publishInstallation(): void {
+    if (this.persistenceClosed || this.lifecycle !== "installed") return;
+    const events = this.preparedEvents.splice(0);
+    for (const event of events) {
+      for (const listener of [...this.listeners]) {
+        try {
+          listener(event);
+        } catch (error) {
+          console.warn("[P2PDraftHost] prepared event listener failed:", error);
+        }
+      }
+    }
+    this.resumeInstallationTimers();
+    this.subscribeGuests();
+    if (!this.draftStarted) {
+      this.syncLobbyToGuests();
+    }
+  }
+
+  resumeInstallation(
+    owner: DraftHostSessionOwner | null,
+    engineOwner: DraftEngineSessionOwner | null,
+  ): void {
+    if (!this.canResumeInstallation) return;
+    this.boundAdapter.rebind?.(this.draftStarted ? engineOwner : null);
+    this.storage = owner ? { type: "owned", owner } : null;
+    if (this.installedViaTransaction) {
+      this.adapter = this.boundAdapter;
+    }
+    this.lifecycle = this.installedViaTransaction ? "installed" : "standalone";
+    this.resumeInstallationTimers();
+    const disconnects = [...this.deferredDisconnects.entries()];
+    this.deferredDisconnects.clear();
+    for (const [seat, record] of disconnects) {
+      if (!this.guestSessions.has(seat) && this.seatTokens.get(seat) === record.token) {
+        this.guestSessions.set(seat, record.session);
+        this.handleGuestDisconnect(seat);
+      }
+    }
+    const connections = this.preparedConnections.splice(0);
+    for (const conn of connections) {
+      this.handleNewConnection(conn);
+    }
+  }
+
+  private closePreparedConnections(): void {
+    const connections = this.preparedConnections.splice(0);
+    for (const conn of connections) {
+      try {
+        conn.close();
+      } catch { /* best-effort */ }
+    }
+  }
+
+  retireInstallation(): void {
+    if (this.lifecycle === "retired" || this.lifecycle === "closed") return;
+    this.lifecycle = "retired";
+    this.engineEpoch++;
+    this.boundAdapter.retire?.();
+    this.suspendInstallationTimers();
+    this.deferredDisconnects.clear();
+    this.guestLandSuggestionReservations.clear();
+    this.closePreparedConnections();
+    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
+      releaseDraftHostSession(this.storage.owner);
+    }
+    this.storage = null;
+  }
+
+  blockInstallation(): void {
+    if (this.lifecycle === "blocked" || this.lifecycle === "closed") return;
+    this.lifecycle = "blocked";
+    this.engineEpoch++;
+    this.boundAdapter.retire?.();
+    this.suspendInstallationTimers();
+    this.deferredDisconnects.clear();
+    this.guestLandSuggestionReservations.clear();
+    this.closePreparedConnections();
+    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
+      releaseDraftHostSession(this.storage.owner);
+    }
+    this.storage = null;
+  }
+
+  private subscribeGuests(): void {
+    if (!this.hostConnectionUnsub && !this.persistenceClosed) {
+      this.hostConnectionUnsub = this.onGuestConnected((conn) => {
+        this.handleNewConnection(conn);
+      });
+    }
+    if (this.lifecycle === "standalone" || this.lifecycle === "installed") {
+      const connections = this.preparedConnections.splice(0);
+      for (const conn of connections) {
+        this.handleNewConnection(conn);
+      }
+    }
+  }
+
   async initialize(): Promise<void> {
     if (this.persistenceClosed) throw new Error("Draft host is closed");
     // FIRST, before `onGuestConnected` registers the handler behind two of
@@ -832,9 +1156,7 @@ export class P2PDraftHost {
     await this.persistSessionStrict();
     if (this.persistenceClosed) throw new Error("Draft host is closed");
 
-    this.hostConnectionUnsub = this.onGuestConnected((conn) => {
-      this.handleNewConnection(conn);
-    });
+    this.subscribeGuests();
     this.syncLobbyToGuests();
   }
 
@@ -902,6 +1224,25 @@ export class P2PDraftHost {
   // ── Connection handling ────────────────────────────────────────────
 
   private handleNewConnection(conn: TransportConnection): void {
+    if (
+      this.persistenceClosed
+      || this.lifecycle === "retired"
+      || this.lifecycle === "blocked"
+      || this.lifecycle === "closed"
+    ) {
+      try {
+        conn.close();
+      } catch { /* best-effort */ }
+      return;
+    }
+    if (
+      this.lifecycle === "provisional"
+      || this.lifecycle === "quiescing"
+      || this.lifecycle === "quiesced"
+    ) {
+      this.preparedConnections.push(conn);
+      return;
+    }
     const session = createDraftPeerSession(conn, {
       onSessionEnd: () => {
         for (const [seat, s] of this.guestSessions.entries()) {
@@ -1220,6 +1561,12 @@ export class P2PDraftHost {
     msg: DraftP2PMessage,
     session: DraftPeerSession,
   ): void {
+    if (
+      this.persistenceClosed
+      || (this.lifecycle !== "standalone" && this.lifecycle !== "installed")
+    ) {
+      return;
+    }
     if (msg.type !== "draft_suggest_lands") {
       this.runDetachedMutation("guest message", () => this.handleGuestMessage(seat, msg, session));
       return;
@@ -2190,6 +2537,7 @@ export class P2PDraftHost {
   }
 
   private broadcastToGuests(msg: DraftP2PMessage): void {
+    if (!this.canPublish()) return;
     for (const [seat, session] of this.guestSessions) {
       if (this.disconnectedSeats.has(seat)) continue;
       session.send(msg);
@@ -2197,6 +2545,7 @@ export class P2PDraftHost {
   }
 
   private syncLobbyToGuests(): void {
+    if (!this.canPublish()) return;
     const joined = this.occupiedSeatCount();
     const total = this.podSize;
     const seats = this.buildSeatPublicViews();
@@ -2351,10 +2700,25 @@ export class P2PDraftHost {
   }
 
   private handleGuestDisconnect(seat: number): void {
+    if (
+      this.persistenceClosed
+      || this.lifecycle === "provisional"
+      || this.lifecycle === "retired"
+      || this.lifecycle === "blocked"
+      || this.lifecycle === "closed"
+    ) {
+      return;
+    }
     if (!this.guestSessions.has(seat)) return;
     if (this.disconnectedSeats.has(seat)) return;
 
+    const session = this.guestSessions.get(seat)!;
     this.guestSessions.delete(seat);
+
+    if (this.lifecycle === "quiescing" || this.lifecycle === "quiesced") {
+      this.deferredDisconnects.set(seat, { session, token: this.seatTokens.get(seat) });
+      return;
+    }
 
     this.scheduleReconnectGrace(
       seat,
@@ -2376,12 +2740,41 @@ export class P2PDraftHost {
   }
 
   private scheduleReconnectGrace(seat: number, deadlineAt: number): void {
+    const prior = this.disconnectedSeats.get(seat);
+    if (prior?.timer !== null && prior?.timer !== undefined) {
+      clearTimeout(prior.timer);
+    }
     this.reconnectDeadlines.set(seat, deadlineAt);
+    const grace: { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null } = {
+      deadlineAt,
+      timer: null,
+    };
+    this.disconnectedSeats.set(seat, grace);
+    if (!this.canArmTimers()) return;
+    const expiryStorage = this.storage;
+    const expiryEpoch = this.engineEpoch;
     const remainingMs = Math.max(0, deadlineAt - Date.now());
-    const timer = setTimeout(() => {
-      this.runDetachedMutation("reconnect grace expiry", () => this.expireReconnectGrace(seat));
+    grace.timer = setTimeout(() => {
+      if (
+        this.disconnectedSeats.get(seat) !== grace
+        || !this.canArmTimers()
+        || this.storage !== expiryStorage
+        || this.engineEpoch !== expiryEpoch
+      ) {
+        return;
+      }
+      this.runDetachedMutation("reconnect grace expiry", async () => {
+        if (
+          this.disconnectedSeats.get(seat) !== grace
+          || !this.canArmTimers()
+          || this.storage !== expiryStorage
+          || this.engineEpoch !== expiryEpoch
+        ) {
+          return;
+        }
+        await this.expireReconnectGrace(seat);
+      });
     }, remainingMs);
-    this.disconnectedSeats.set(seat, { deadlineAt, timer });
   }
 
   private clearReconnectGrace(seat: number): void {
@@ -2411,15 +2804,31 @@ export class P2PDraftHost {
     this.emit({ type: "draftResumed" });
     if (this.resumeFrozenTimer()) return;
     if (this.draftStarted && this.podPolicy === "Competitive") {
-      void (async () => {
+      const epoch = this.engineEpoch;
+      const continuation = (async () => {
         try {
           const view = await this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+          if (
+            this.persistenceClosed
+            || this.engineEpoch !== epoch
+            || (
+              this.lifecycle !== "standalone"
+              && this.lifecycle !== "installed"
+              && this.lifecycle !== "quiescing"
+            )
+          ) {
+            return;
+          }
           const presentation = draftViewPresentation(view);
           if (presentation.podPhase === "drafting" && !presentation.isReadOnly) {
             this.startPickTimer(view.pick_number);
           }
         } catch { /* A later authoritative operation will retry timer setup. */ }
       })();
+      this.detachedContinuations.add(continuation);
+      void continuation.finally(() => {
+        this.detachedContinuations.delete(continuation);
+      });
     }
   }
 
@@ -2458,8 +2867,50 @@ export class P2PDraftHost {
       clearInterval(this.timerInterval);
       this.timerInterval = null;
     }
+    this.timerGeneration++;
     this.timerContext = null;
     this.timerTargetMatchId = null;
+  }
+
+  private suspendInstallationTimers(): void {
+    if (this.timerInterval !== null) {
+      clearInterval(this.timerInterval);
+      this.timerInterval = null;
+    }
+    this.timerGeneration++;
+    for (const grace of this.disconnectedSeats.values()) {
+      if (grace.timer !== null) {
+        clearTimeout(grace.timer);
+        grace.timer = null;
+      }
+    }
+  }
+
+  private resumeInstallationTimers(): void {
+    if (!this.canArmTimers()) return;
+    for (const [seat, grace] of [...this.disconnectedSeats.entries()]) {
+      if (grace.timer === null) {
+        this.scheduleReconnectGrace(seat, grace.deadlineAt);
+      }
+    }
+    if (this.timerContext && this.timerInterval === null) {
+      const remaining = Math.max(0, this.timerEndAt - Date.now());
+      switch (this.timerContext) {
+        case "pick":
+          this.startPickTimer(undefined, remaining);
+          break;
+        case "sideboard":
+          if (this.timerTargetMatchId) {
+            this.startSideboardTimer(this.timerTargetMatchId, remaining);
+          }
+          break;
+        case "playdraw":
+          if (this.timerTargetMatchId) {
+            this.startPlayDrawTimer(this.timerTargetMatchId, remaining);
+          }
+          break;
+      }
+    }
   }
 
   private freezeActiveTimer(): void {
@@ -2491,21 +2942,43 @@ export class P2PDraftHost {
     const duration = durationOverride ?? pickTimerDurationMs(pickNumber ?? 0);
     this.timerRemainingMs = duration;
     this.timerEndAt = Date.now() + duration;
+    if (!this.canArmTimers()) return;
+    const generation = this.timerGeneration;
     this.timerInterval = setInterval(() => {
-      this.onPickTimerTick();
+      this.onPickTimerTick(generation);
     }, 1_000);
   }
 
-  private onPickTimerTick(): void {
+  private onPickTimerTick(generation: number = this.timerGeneration): void {
+    if (
+      generation !== this.timerGeneration
+      || this.timerContext !== "pick"
+      || !this.canArmTimers()
+    ) {
+      return;
+    }
     this.timerRemainingMs = Math.max(0, this.timerEndAt - Date.now());
     this.broadcastToGuests({ type: "draft_timer_sync", remainingMs: this.timerRemainingMs });
     // The same reading to the host's own store. `broadcastToGuests` cannot
     // deliver it: the host holds no guest session of its own.
     this.emit({ type: "timerTick", remainingMs: this.timerRemainingMs });
     if (this.timerRemainingMs <= 0) {
+      const expiryStorage = this.storage;
+      const expiryEpoch = this.engineEpoch;
       this.clearActiveTimer();
+      const expiryGeneration = this.timerGeneration;
       this.emit({ type: "timerExpired" });
-      this.runDetachedMutation("pick timer expiry", () => this.autoPickAllPending());
+      this.runDetachedMutation("pick timer expiry", async () => {
+        if (
+          !this.canArmTimers()
+          || this.storage !== expiryStorage
+          || this.engineEpoch !== expiryEpoch
+          || this.timerGeneration !== expiryGeneration
+        ) {
+          return;
+        }
+        await this.autoPickAllPending();
+      });
     }
   }
 
@@ -2516,12 +2989,35 @@ export class P2PDraftHost {
     this.timerTargetMatchId = matchId;
     this.timerRemainingMs = duration;
     this.timerEndAt = Date.now() + duration;
+    if (!this.canArmTimers()) return;
+    const generation = this.timerGeneration;
     this.timerInterval = setInterval(() => {
+      if (
+        generation !== this.timerGeneration
+        || this.timerContext !== "sideboard"
+        || this.timerTargetMatchId !== matchId
+        || !this.canArmTimers()
+      ) {
+        return;
+      }
       this.timerRemainingMs = Math.max(0, this.timerEndAt - Date.now());
       this.broadcastToGuests({ type: "draft_timer_sync", remainingMs: this.timerRemainingMs });
       if (this.timerRemainingMs <= 0) {
+        const expiryStorage = this.storage;
+        const expiryEpoch = this.engineEpoch;
         this.clearActiveTimer();
-        this.runDetachedMutation("sideboard timer expiry", () => this.autoSubmitSideboards(matchId));
+        const expiryGeneration = this.timerGeneration;
+        this.runDetachedMutation("sideboard timer expiry", async () => {
+          if (
+            !this.canArmTimers()
+            || this.storage !== expiryStorage
+            || this.engineEpoch !== expiryEpoch
+            || this.timerGeneration !== expiryGeneration
+          ) {
+            return;
+          }
+          await this.autoSubmitSideboards(matchId);
+        });
       }
     }, 1_000);
   }
@@ -2533,12 +3029,35 @@ export class P2PDraftHost {
     this.timerTargetMatchId = matchId;
     this.timerRemainingMs = duration;
     this.timerEndAt = Date.now() + duration;
+    if (!this.canArmTimers()) return;
+    const generation = this.timerGeneration;
     this.timerInterval = setInterval(() => {
+      if (
+        generation !== this.timerGeneration
+        || this.timerContext !== "playdraw"
+        || this.timerTargetMatchId !== matchId
+        || !this.canArmTimers()
+      ) {
+        return;
+      }
       this.timerRemainingMs = Math.max(0, this.timerEndAt - Date.now());
       this.broadcastToGuests({ type: "draft_timer_sync", remainingMs: this.timerRemainingMs });
       if (this.timerRemainingMs <= 0) {
+        const expiryStorage = this.storage;
+        const expiryEpoch = this.engineEpoch;
         this.clearActiveTimer();
-        this.runDetachedMutation("play-draw timer expiry", () => this.autoChoosePlayDraw(matchId));
+        const expiryGeneration = this.timerGeneration;
+        this.runDetachedMutation("play-draw timer expiry", async () => {
+          if (
+            !this.canArmTimers()
+            || this.storage !== expiryStorage
+            || this.engineEpoch !== expiryEpoch
+            || this.timerGeneration !== expiryGeneration
+          ) {
+            return;
+          }
+          await this.autoChoosePlayDraw(matchId);
+        });
       }
     }, 1_000);
   }
@@ -2964,30 +3483,32 @@ export class P2PDraftHost {
    * `submittedDeckForSeat` throw, not a new error path.
    */
   async commanderSeatDecks(view: DraftPlayerView, localSeat: number): Promise<CommanderSeatDecks> {
-    const { liveHumanSeats, engineSeats } = this.commanderSeatPlan(view);
-    const session = await this.exportDraftSession();
+    return this.readInstalled(async () => {
+      const { liveHumanSeats, engineSeats } = this.commanderSeatPlan(view);
+      const session = await this.exportDraftSession();
 
-    // FIRST, before any other seat's deck: the local seat's missing-deck throw
-    // is the one that must surface, whatever the rest of the pod looks like.
-    const hostDeck = this.submittedDeckForSeat(session, localSeat);
+      // FIRST, before any other seat's deck: the local seat's missing-deck throw
+      // is the one that must surface, whatever the rest of the pod looks like.
+      const hostDeck = this.submittedDeckForSeat(session, localSeat);
 
-    const engineSeatDecks: Array<{ seat: number; deck: DraftDeckPayload }> = [];
-    for (const seat of engineSeats) {
-      engineSeatDecks.push({
+      const engineSeatDecks: Array<{ seat: number; deck: DraftDeckPayload }> = [];
+      for (const seat of engineSeats) {
+        engineSeatDecks.push({
+          seat,
+          deck: this.isBotSeatFromView(view, seat)
+            ? await this.botDeckForSeat(session, seat)
+            : this.submittedDeckForSeat(session, seat),
+        });
+      }
+
+      const liveSeatDecks = liveHumanSeats.map((seat) => ({
         seat,
-        deck: this.isBotSeatFromView(view, seat)
-          ? await this.botDeckForSeat(session, seat)
-          : this.submittedDeckForSeat(session, seat),
-      });
-    }
+        // `localSeat`'s deck is REUSED, never re-synthesized.
+        deck: seat === localSeat ? hostDeck : this.submittedDeckForSeat(session, seat),
+      }));
 
-    const liveSeatDecks = liveHumanSeats.map((seat) => ({
-      seat,
-      // `localSeat`'s deck is REUSED, never re-synthesized.
-      deck: seat === localSeat ? hostDeck : this.submittedDeckForSeat(session, seat),
-    }));
-
-    return { hostDeck, liveSeatDecks, engineSeatDecks };
+      return { hostDeck, liveSeatDecks, engineSeatDecks };
+    });
   }
 
   /**
@@ -3014,6 +3535,7 @@ export class P2PDraftHost {
     installEngineSeat: (seat: number, deck: DraftDeckPayload) => Promise<void>,
     signal: AbortSignal,
   ): Promise<void> {
+    this.assertInstallationAccess();
     signal.throwIfAborted();
     const candidates = new Map<number, DraftDeckPayload>();
     let engineSeats: Array<{ seat: number; deck: DraftDeckPayload }> = [];
@@ -3106,36 +3628,38 @@ export class P2PDraftHost {
     view: DraftPlayerView,
     localSeat: number,
   ): Promise<DraftMatchDeckPayload> {
-    const session = await this.exportDraftSession();
-    const deckForSeat = async (seat: number): Promise<DraftDeckPayload> =>
-      this.isBotSeatFromView(view, seat)
-        ? this.botDeckForSeat(session, seat)
-        : this.submittedDeckForSeat(session, seat);
+    return this.readInstalled(async () => {
+      const session = await this.exportDraftSession();
+      const deckForSeat = async (seat: number): Promise<DraftDeckPayload> =>
+        this.isBotSeatFromView(view, seat)
+          ? this.botDeckForSeat(session, seat)
+          : this.submittedDeckForSeat(session, seat);
 
-    const player = await deckForSeat(localSeat);
-    const others = view.seats
-      .map((s) => s.seat_index)
-      .filter((seat) => seat !== localSeat)
-      .sort((a, b) => a - b);
+      const player = await deckForSeat(localSeat);
+      const others = view.seats
+        .map((s) => s.seat_index)
+        .filter((seat) => seat !== localSeat)
+        .sort((a, b) => a - b);
 
-    const decks: DraftDeckPayload[] = [];
-    for (const seat of others) {
-      decks.push(await deckForSeat(seat));
-    }
+      const decks: DraftDeckPayload[] = [];
+      for (const seat of others) {
+        decks.push(await deckForSeat(seat));
+      }
 
-    const [opponent, ...aiDecks] = decks;
-    return {
-      player,
-      opponent,
-      ai_decks: aiDecks,
-      draft_set_codes: view.draft_set_codes,
-      booster_pack_pool: await this.adapter.boosterPackPoolForGame(),
-    };
+      const [opponent, ...aiDecks] = decks;
+      return {
+        player,
+        opponent,
+        ai_decks: aiDecks,
+        draft_set_codes: view.draft_set_codes,
+        booster_pack_pool: await this.adapter.boosterPackPoolForGame(),
+      };
+    });
   }
 
   /** Host-only cube source for a launch assembled outside this coordinator. */
   async boosterPackPoolForGame(): Promise<string[] | null> {
-    return this.adapter.boosterPackPoolForGame();
+    return this.readInstalled(() => this.adapter.boosterPackPoolForGame());
   }
 
   /**
@@ -3890,6 +4414,7 @@ export class P2PDraftHost {
 
   private sendToSeat(seat: number, msg: DraftP2PMessage): void {
     if (seat === 0) {
+      if (!this.canPublish() && this.lifecycle !== "provisional") return;
       // Host is seat 0 — emit event directly instead of sending over network
       switch (msg.type) {
         case "draft_match_start":
@@ -3937,6 +4462,7 @@ export class P2PDraftHost {
       }
       return;
     }
+    if (!this.canPublish()) return;
     const session = this.deliverableSession(seat);
     if (session) {
       session.send(msg);
@@ -4012,13 +4538,45 @@ export class P2PDraftHost {
 
   // ── Persistence (P2P-05) ──────────────────────────────────────────
 
-  private persistSession(): void {
-    if (!this.persistenceId || this.persistenceClosed) return;
-    // Lobby snapshots contain no asynchronous engine export, so capture them
-    // at mutation time. A later admission must not leak into an earlier queued
-    // snapshot if its own strict write fails.
-    const snapshot = this.draftStarted ? undefined : this.buildPersistedSnapshot(null);
-    void this.enqueuePersistSession(snapshot).catch(() => {});
+  private isPersistenceFenced(): boolean {
+    return (
+      this.persistenceClosed
+      || this.lifecycle === "retired"
+      || this.lifecycle === "blocked"
+      || this.lifecycle === "closed"
+    );
+  }
+
+  private saveOwnedSnapshot(snapshot: PersistedDraftHostSession): Promise<void> {
+    if (!this.persistenceId) return Promise.resolve();
+    if (this.storage?.type === "transfer") {
+      return this.storage.transfer.save(snapshot);
+    }
+    if (this.storage?.type === "owned") {
+      return saveOwnedDraftHostSession(this.storage.owner, snapshot);
+    }
+    if (
+      !this.installedViaTransaction
+      && (this.lifecycle === "standalone" || this.lifecycle === "quiescing" || this.lifecycle === "quiesced")
+    ) {
+      return saveDraftHostSession(this.persistenceId, snapshot);
+    }
+    return Promise.reject(new Error("Persistent draft host lacks storage rights"));
+  }
+
+  private clearOwnedSnapshot(): Promise<void> {
+    if (!this.persistenceId) return Promise.resolve();
+    const owned = this.terminalOwner ?? (this.storage?.type === "owned" ? this.storage.owner : null);
+    if (owned) {
+      return clearOwnedDraftHostSession(owned);
+    }
+    if (this.storage?.type === "transfer") {
+      return this.storage.transfer.clear();
+    }
+    if (!this.installedViaTransaction && this.lifecycle === "standalone") {
+      return clearDraftHostSession(this.persistenceId);
+    }
+    return Promise.reject(new Error("Persistent draft host lacks storage rights"));
   }
 
   /**
@@ -4029,7 +4587,7 @@ export class P2PDraftHost {
   private persistSessionStrict(
     options: { retainFailedDraftSnapshot?: boolean; forceBackupUpload?: boolean } = {},
   ): Promise<void> {
-    if (!this.persistenceId || this.persistenceClosed) return Promise.resolve();
+    if (!this.persistenceId || this.isPersistenceFenced()) return Promise.resolve();
     return this.enqueuePersistSession(
       this.draftStarted ? undefined : this.buildPersistedSnapshot(null),
       options.retainFailedDraftSnapshot,
@@ -4039,23 +4597,23 @@ export class P2PDraftHost {
 
   /**
    * Serializes snapshots while retaining a live queue after a failed write.
-   * Fire-and-forget mutations report errors through `persistSession`; callers
-   * that await the returned task may roll their mutation back on failure.
+   * Callers enter through `persistSessionStrict` or `enqueuePersistSession`
+   * and await the returned task so they may roll their mutation back on failure.
    */
   private enqueuePersistSession(
     snapshotAtMutation?: PersistedDraftHostSession,
     retainFailedDraftSnapshot = true,
     forceBackupUpload = false,
   ): Promise<void> {
-    if (!this.persistenceId || this.persistenceClosed) return Promise.resolve();
+    if (!this.persistenceId || this.isPersistenceFenced()) return Promise.resolve();
     const persist = this.persistQueue.then(async () => {
-      if (this.persistenceClosed) return;
+      if (this.isPersistenceFenced()) return;
       // A failed deck/pick snapshot is immutable evidence of an already-run
       // reducer. Retry it before capturing newer state; never retry by
       // applying the command again.
       if (this.pendingDraftSnapshot) {
         const { snapshot, deckRevision } = this.pendingDraftSnapshot;
-        await saveDraftHostSession(this.persistenceId!, snapshot);
+        await this.saveOwnedSnapshot(snapshot);
         if (deckRevision !== undefined) this.persistedDeckAcceptanceRevision = deckRevision;
         this.pendingDraftSnapshot = null;
       }
@@ -4064,17 +4622,17 @@ export class P2PDraftHost {
       while (snapshot === undefined) {
         deckRevision = this.deckAcceptanceRevision;
         const draftSessionJson = this.draftStarted ? await this.adapter.exportSession() : null;
-        if (this.persistenceClosed) return;
+        if (this.isPersistenceFenced()) return;
         // The Rust export and its private receipt/owner projection must describe
         // the same acceptance even when a background capture overlaps submission.
         if (deckRevision === this.deckAcceptanceRevision) {
           snapshot = this.buildPersistedSnapshot(draftSessionJson);
         }
       }
-      if (this.persistenceClosed) return;
+      if (this.isPersistenceFenced()) return;
 
       try {
-        await saveDraftHostSession(this.persistenceId!, snapshot);
+        await this.saveOwnedSnapshot(snapshot);
         if (deckRevision !== undefined) this.persistedDeckAcceptanceRevision = deckRevision;
       } catch (error) {
         // Admission has its own transactional rollback.  Only an engine-backed
@@ -4083,7 +4641,7 @@ export class P2PDraftHost {
         throw error;
       }
 
-      if (this.persistenceClosed) return;
+      if (this.isPersistenceFenced() || this.lifecycle === "provisional") return;
 
       // Server backup upload (D-08, T-60-11: rate-limited to every N picks)
       // `forceBackupUpload` is bound to this queued snapshot, so an earlier
@@ -4307,7 +4865,7 @@ export class P2PDraftHost {
       for (const seat of this.expiredDisconnectedSeats) {
         await this.awaitAdmittedHostView(() => this.adapter.setSeatConnected(seat, false));
       }
-      if (this.reconcileRetainedWorkspace(0, view.pool).changed) this.persistSession();
+      if (this.reconcileRetainedWorkspace(0, view.pool).changed) await this.persistSessionStrict();
       await this.recoverSettlementOutbox(view);
       if (this.rotateLegacyBotMatchAuthorities(view)) {
         await this.persistSessionStrict();
@@ -4505,20 +5063,24 @@ export class P2PDraftHost {
       });
       this.settlementOutbox.delete(settlement.receiptId);
     }
-    this.persistSession();
+    await this.persistSessionStrict();
   }
 
   // ── Cleanup ────────────────────────────────────────────────────────
 
   dispose(): Promise<void> {
     if (this.disposal) return this.disposal;
-    // Closing this synchronously is a write fence: `persistSession` continuations
+    // Closing this synchronously is a write fence: `enqueuePersistSession` continuations
     // may already be queued, but none may snapshot or save after their host loses
     // ownership to a newer recovery using the same persistence ID.
     this.persistenceClosed = true;
+    this.lifecycle = "closed";
+    this.engineEpoch++;
+    this.boundAdapter.retire?.();
     const disposal = this.persistQueue;
     this.disposal = disposal;
     this.clearActiveTimer();
+    this.closePreparedConnections();
     const unsubscribe = this.hostConnectionUnsub;
     this.hostConnectionUnsub = null;
     unsubscribe?.();
@@ -4526,6 +5088,8 @@ export class P2PDraftHost {
       if (timer !== null) clearTimeout(timer);
     }
     this.disconnectedSeats.clear();
+    this.deferredDisconnects.clear();
+    this.guestLandSuggestionReservations.clear();
     this.reconnectDeadlines.clear();
     this.bo3State.clear();
     this.matchDecks.clear();
@@ -4535,6 +5099,10 @@ export class P2PDraftHost {
     }
     this.guestSessions.clear();
     this.listeners = [];
+    if (this.storage?.type === "owned" && this.storage.owner !== this.terminalOwner) {
+      releaseDraftHostSession(this.storage.owner);
+    }
+    this.storage = null;
     return disposal;
   }
 
@@ -4549,6 +5117,10 @@ export class P2PDraftHost {
   }
 
   private async terminateOwnedDraft(): Promise<void> {
+    this.terminalOwner ??= this.installedStorageOwner;
+    if (!this.terminalOwner && (this.lifecycle === "retired" || this.lifecycle === "blocked")) {
+      throw new Error("Persistent draft host lacks storage rights");
+    }
     // Fence queued non-terminal saves before awaiting guest notifications.
     this.persistenceClosed = true;
     for (const session of this.guestSessions.values()) {
@@ -4562,7 +5134,15 @@ export class P2PDraftHost {
     }
     await this.persistQueue;
     if (this.persistenceId) {
-      await clearDraftHostSession(this.persistenceId);
+      await this.clearOwnedSnapshot();
+    }
+    if (this.terminalOwner) {
+      const owner = this.terminalOwner;
+      if (this.storage?.type === "owned" && this.storage.owner === owner) {
+        this.storage = null;
+      }
+      releaseDraftHostSession(owner);
+      this.terminalOwner = null;
     }
     void this.cleanupServerBackup();
     await this.dispose();
@@ -4702,8 +5282,9 @@ export class P2PDraftHost {
 
   /** Get the host's current view. */
   async getHostView(): Promise<DraftPlayerView> {
+    this.assertInstallationAccess();
     if (!this.draftStarted) return this.admittedLobbyView();
-    return this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0));
+    return this.readInstalled(() => this.awaitAdmittedHostView(() => this.adapter.getViewForSeat(0)));
   }
 
   /** Whether the draft pod is full. */

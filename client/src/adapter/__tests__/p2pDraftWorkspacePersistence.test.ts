@@ -146,7 +146,6 @@ type PrivateHost = {
   perSeatWorkspaceSnapshots: Map<number, DraftWorkspaceState>;
   mutationQueue: Promise<void>;
   persistQueue: Promise<void>;
-  persistSession: () => void;
   persistSessionStrict: () => Promise<void>;
   runDetachedMutation: (label: string, operation: () => Promise<unknown>) => void;
   handleGuestSessionMessage: (seat: number, message: DraftP2PMessage, session: SessionStub) => void;
@@ -638,7 +637,7 @@ describe("P2P draft workspace persistence", () => {
     const privateHost = host as unknown as PrivateHost;
     const importedView = deferred<DraftPlayerView>();
     privateHost.adapter = { importSession: vi.fn(() => importedView.promise), getViewForSeat: vi.fn() };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
     const recordedSortLayouts = { deck: { sort: "color", columnCount: 2, columns: { colorless: 1 } } } as const;
     const restore = host.restoreFromPersisted(persisted({
@@ -657,7 +656,7 @@ describe("P2P draft workspace persistence", () => {
     });
     expect(host.getHostWorkspaceState()?.recordedSortLayouts).toEqual(recordedSortLayouts);
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("leaves unchanged and missing seat-zero restores unpersisted", async () => {
@@ -672,11 +671,11 @@ describe("P2P draft workspace persistence", () => {
         importSession: vi.fn(async () => view(...("0" in snapshots ? ["kept"] : []))),
         getViewForSeat: vi.fn(),
       };
-      privateHost.persistSession = vi.fn();
+      privateHost.persistSessionStrict = vi.fn(async () => {});
       privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
       await host.restoreFromPersisted(persisted(snapshots));
-      expect(privateHost.persistSession).not.toHaveBeenCalled();
+      expect(privateHost.persistSessionStrict).not.toHaveBeenCalled();
       expect(host.getHostWorkspaceState()).toEqual("0" in snapshots ? snapshots[0] : null);
     }
   });
@@ -688,7 +687,7 @@ describe("P2P draft workspace persistence", () => {
       importSession: vi.fn(async () => view()),
       getViewForSeat: vi.fn(),
     };
-    privateHost.persistSession = vi.fn();
+    privateHost.persistSessionStrict = vi.fn(async () => {});
     privateHost.recoverSettlementOutbox = vi.fn(async () => {});
 
     await host.restoreFromPersisted(persisted({
@@ -698,7 +697,7 @@ describe("P2P draft workspace persistence", () => {
 
     expect(host.getHostWorkspaceState()).toBeNull();
     expect(privateHost.perSeatWorkspaceSnapshots.has(1)).toBe(true);
-    expect(privateHost.persistSession).toHaveBeenCalledOnce();
+    expect(privateHost.persistSessionStrict).toHaveBeenCalledOnce();
   });
 
   it("persists the complete per-seat snapshot map", async () => {

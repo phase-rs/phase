@@ -651,6 +651,23 @@ export function reserveDraftHostSession(id: string): DraftHostSessionReservation
   return reservation;
 }
 
+function assertHostStorageTransferReady(
+  lane: HostStorageLane,
+  reservation: DraftHostSessionReservation,
+  expectedInstalled: DraftHostSessionOwner | null,
+): void {
+  if (lane.authority.type === "blocked") {
+    throw new Error("Blocked draft host storage authority");
+  }
+  if (
+    !lane.reservations.has(reservation)
+    || lane.authority.type !== "installed"
+    || lane.authority.owner !== expectedInstalled
+  ) {
+    throw new Error("Stale draft host reservation or installed owner");
+  }
+}
+
 export function prepareDraftHostSessionTransfer(
   reservation: DraftHostSessionReservation,
   expectedInstalled: DraftHostSessionOwner | null,
@@ -660,27 +677,9 @@ export function prepareDraftHostSessionTransfer(
   return new Promise<DraftHostSessionTransfer>((resolveResult, rejectResult) => {
     void enqueueHostStorage(lane, async () => {
       try {
-        if (lane.authority.type === "blocked") {
-          throw new Error("Blocked draft host storage authority");
-        }
-        if (
-          !lane.reservations.has(reservation)
-          || lane.authority.type !== "installed"
-          || lane.authority.owner !== expectedInstalled
-        ) {
-          throw new Error("Stale draft host reservation or installed owner");
-        }
+        assertHostStorageTransferReady(lane, reservation, expectedInstalled);
         const checkpoint = await get<unknown>(lane.key, getDraftStore());
-        if (lane.authority.type === "blocked") {
-          throw new Error("Blocked draft host storage authority");
-        }
-        if (
-          !lane.reservations.has(reservation)
-          || lane.authority.type !== "installed"
-          || lane.authority.owner !== expectedInstalled
-        ) {
-          throw new Error("Stale draft host reservation or installed owner");
-        }
+        assertHostStorageTransferReady(lane, reservation, expectedInstalled);
 
         let releaseLane!: () => void;
         const completion = new Promise<void>((resolve) => {
@@ -953,6 +952,44 @@ export async function clearDraftHostSession(id: string): Promise<void> {
 }
 
 // ── Active Host Meta ──────────────────────────────────────────────────
+
+export interface DraftHostLocatorPublication {
+  readonly previous: string | null;
+  readonly next: string;
+}
+
+export function captureDraftHostLocator(): string | null {
+  return localStorage.getItem(ACTIVE_DRAFT_POD_KEY);
+}
+
+export function prepareDraftHostLocator(
+  previous: string | null,
+  meta: ActiveDraftPodMeta,
+): DraftHostLocatorPublication {
+  return Object.freeze({ previous, next: JSON.stringify(meta) });
+}
+
+export function publishDraftHostLocator(publication: DraftHostLocatorPublication): void {
+  if (captureDraftHostLocator() !== publication.previous) {
+    throw new Error("Draft host locator changed");
+  }
+  localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.next);
+  if (captureDraftHostLocator() !== publication.next) {
+    throw new Error("Draft host locator changed during publication");
+  }
+}
+
+export function restoreDraftHostLocator(publication: DraftHostLocatorPublication): void {
+  if (captureDraftHostLocator() !== publication.next) return;
+  if (publication.previous === null) {
+    localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+  } else {
+    localStorage.setItem(ACTIVE_DRAFT_POD_KEY, publication.previous);
+  }
+  if (captureDraftHostLocator() !== publication.previous) {
+    throw new Error("Draft host locator compensation failed");
+  }
+}
 
 export function saveActiveDraftPod(meta: ActiveDraftPodMeta): void {
   localStorage.setItem(ACTIVE_DRAFT_POD_KEY, JSON.stringify(meta));

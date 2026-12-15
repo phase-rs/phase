@@ -18,6 +18,7 @@ vi.mock("idb-keyval", () => ({
 }));
 
 import {
+  captureDraftHostLocator,
   clearActiveDraftPod,
   clearActiveDraftPodFor,
   clearActiveDraftPodIfCurrent,
@@ -28,9 +29,12 @@ import {
   loadDraftHostSession,
   loadDraftIntergameCommands,
   loadDraftSettlementOutbox,
+  prepareDraftHostLocator,
   prepareDraftHostSessionTransfer,
+  publishDraftHostLocator,
   releaseDraftHostSession,
   reserveDraftHostSession,
+  restoreDraftHostLocator,
   saveActiveDraftPod,
   saveDraftHostSession,
   saveOwnedDraftHostSession,
@@ -38,6 +42,7 @@ import {
   saveDraftIntergameCommands,
   saveDraftSettlementOutbox,
 } from "../draftPersistence";
+import { ACTIVE_DRAFT_POD_KEY } from "../../constants/storage";
 import { draftIntergameDigest } from "../intergameCommandLedger";
 import type { DraftHostSessionLoadResult, PersistedDraftHostSession } from "../draftPersistence";
 import { P2PDraftHost } from "../../adapter/p2p-draft-host";
@@ -139,6 +144,10 @@ describe("draftPersistence", () => {
       // @ts-expect-error a loaded saved host carries its parsed session alone
       const loaded: DraftHostSessionLoadResult = { type: "admitted", session: testSession, raw: testSession };
       expect(loaded.type).toBe("admitted");
+
+      // @ts-expect-error the saved-host loader carries no compatibility outcome
+      const incompatible: DraftHostSessionLoadResult = { type: "incompatible", error: new Error("x") };
+      expect(incompatible.type).toBe("incompatible");
     });
 
     it("retains validated absolute reconnect deadlines", async () => {
@@ -1015,6 +1024,81 @@ describe("draftPersistence", () => {
         expect(localStorage.getItem("phase-active-draft-pod")).toBe(raw);
       },
     );
+
+    it("publishes, guards, and restores exact host locator receipts including write-then-throw", () => {
+      const makeMeta = (id: string, roomCode: string) => ({
+        id,
+        roomCode,
+        kind: "Premier" as const,
+        podSize: 8,
+        hostDisplayName: "Alice",
+        tournamentFormat: "Swiss" as const,
+        podPolicy: "Competitive" as const,
+        phase: "drafting" as const,
+        pickCount: 2,
+        updatedAt: Date.now(),
+      });
+
+      // Normal publish writes exact next value and readback matches
+      expect(captureDraftHostLocator()).toBeNull();
+      const firstPub = prepareDraftHostLocator(captureDraftHostLocator(), makeMeta("pod-1", "AAAAA"));
+      publishDraftHostLocator(firstPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(firstPub.next);
+
+      // Concurrent overwrite before publish throws without writing
+      const prev = captureDraftHostLocator();
+      const secondPub = prepareDraftHostLocator(prev, makeMeta("pod-2", "BBBBB"));
+      const concurrent = JSON.stringify(makeMeta("pod-other", "CCCCC"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, concurrent);
+      expect(() => publishDraftHostLocator(secondPub)).toThrow("Draft host locator changed");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(concurrent);
+
+      // Restore after third-party overwrite preserves third-party value
+      const thirdPartyPub = prepareDraftHostLocator(concurrent, makeMeta("pod-3", "DDDDD"));
+      publishDraftHostLocator(thirdPartyPub);
+      const newerThirdParty = JSON.stringify(makeMeta("pod-newer", "EEEEE"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, newerThirdParty);
+      restoreDraftHostLocator(thirdPartyPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(newerThirdParty);
+
+      // Write-then-throw on setItem restores prior string value
+      const priorString = captureDraftHostLocator();
+      expect(priorString).toBe(newerThirdParty);
+      const writeThrowPub = prepareDraftHostLocator(priorString, makeMeta("pod-4", "FFFFF"));
+      const origSetItem = localStorage.setItem.bind(localStorage);
+      const setItemSpy = vi.spyOn(localStorage, "setItem").mockImplementationOnce((key: string, value: string) => {
+        origSetItem(key, value);
+        throw new Error("quota after write");
+      });
+      expect(() => publishDraftHostLocator(writeThrowPub)).toThrow("quota after write");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(writeThrowPub.next);
+      setItemSpy.mockRestore();
+      restoreDraftHostLocator(writeThrowPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(priorString);
+
+      // Write-then-throw when previous === null removes the key on restore
+      localStorage.removeItem(ACTIVE_DRAFT_POD_KEY);
+      const nullPrevPub = prepareDraftHostLocator(null, makeMeta("pod-5", "GGGGG"));
+      const nullSpy = vi.spyOn(localStorage, "setItem").mockImplementationOnce((key: string, value: string) => {
+        origSetItem(key, value);
+        throw new Error("quota after initial write");
+      });
+      expect(() => publishDraftHostLocator(nullPrevPub)).toThrow("quota after initial write");
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBe(nullPrevPub.next);
+      nullSpy.mockRestore();
+      restoreDraftHostLocator(nullPrevPub);
+      expect(localStorage.getItem(ACTIVE_DRAFT_POD_KEY)).toBeNull();
+
+      // Readback mismatch during restore throws compensation failure
+      const mismatchPub = prepareDraftHostLocator(priorString, makeMeta("pod-6", "HHHHH"));
+      localStorage.setItem(ACTIVE_DRAFT_POD_KEY, priorString!);
+      publishDraftHostLocator(mismatchPub);
+      const noopRestore = vi.spyOn(localStorage, "setItem").mockImplementationOnce(() => {});
+      expect(() => restoreDraftHostLocator(mismatchPub)).toThrow(
+        "Draft host locator compensation failed",
+      );
+      noopRestore.mockRestore();
+    });
   });
 
   describe("host storage lane and transfer authority", () => {

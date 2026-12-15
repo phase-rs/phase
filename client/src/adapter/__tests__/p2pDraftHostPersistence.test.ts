@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { clearDraftHostSession, saveDraftHostSession } = vi.hoisted(() => ({
+const {
+  clearDraftHostSession,
+  clearOwnedDraftHostSession,
+  releaseDraftHostSession,
+  saveDraftHostSession,
+  saveOwnedDraftHostSession,
+} = vi.hoisted(() => ({
   clearDraftHostSession: vi.fn(async () => {}),
+  clearOwnedDraftHostSession: vi.fn(async () => {}),
+  releaseDraftHostSession: vi.fn(() => true),
   saveDraftHostSession: vi.fn<(id: string, session: unknown) => Promise<void>>(async () => {}),
+  saveOwnedDraftHostSession: vi.fn(async () => {}),
 }));
 
 vi.mock("../draft-adapter", async (importOriginal) => {
@@ -17,7 +26,10 @@ vi.mock("../draft-adapter", async (importOriginal) => {
 
 vi.mock("../../services/draftPersistence", () => ({
   clearDraftHostSession,
+  clearOwnedDraftHostSession,
+  releaseDraftHostSession,
   saveDraftHostSession,
+  saveOwnedDraftHostSession,
 }));
 
 import { P2PDraftHost } from "../p2p-draft-host";
@@ -34,7 +46,7 @@ type PersistenceHost = {
   adapter: { exportSession: () => Promise<string> };
   draftStarted: boolean;
   persistQueue: Promise<void>;
-  persistSession: () => void;
+  persistSessionStrict: () => Promise<void>;
 };
 
 type AdmissionHost = PersistenceHost & {
@@ -446,7 +458,7 @@ describe("P2PDraftHost persistence disposal", () => {
     stalePrivate.adapter.exportSession = vi.fn(() => new Promise<string>((resolve) => {
       resolveStaleExport = resolve;
     }));
-    stalePrivate.persistSession();
+    void stalePrivate.persistSessionStrict().catch(() => {});
     await Promise.resolve();
     expect(stalePrivate.adapter.exportSession).toHaveBeenCalledOnce();
 
@@ -457,7 +469,7 @@ describe("P2PDraftHost persistence disposal", () => {
     const current = recoveredHost("Current host");
     const currentPrivate = current as unknown as PersistenceHost;
     currentPrivate.draftStarted = false;
-    currentPrivate.persistSession();
+    void currentPrivate.persistSessionStrict().catch(() => {});
     await currentPrivate.persistQueue;
 
     expect(saveDraftHostSession).toHaveBeenCalledTimes(1);
@@ -489,7 +501,7 @@ describe("P2PDraftHost persistence disposal", () => {
     privateHost.hostPeer.destroy = vi.fn();
     const hostConnectionUnsub = vi.fn();
     privateHost.hostConnectionUnsub = hostConnectionUnsub;
-    privateHost.persistSession();
+    void privateHost.persistSessionStrict().catch(() => {});
     await privateHost.persistQueue;
     expect(saveDraftHostSession).toHaveBeenCalledWith("shared-recovery", expect.any(Object));
 
@@ -1463,7 +1475,7 @@ describe("P2PDraftHost persistence disposal", () => {
       seatNames: Map<number, string>;
       expiredDisconnectedSeats: Set<number>;
       persistQueue: Promise<void>;
-      persistSession: () => void;
+      persistSessionStrict: () => Promise<void>;
       handleGuestMessage: (seat: number, message: unknown, session: unknown) => Promise<void>;
     };
     const session = { onDisconnect: vi.fn(() => vi.fn()), send: vi.fn(async () => {}), close: vi.fn() };
@@ -1485,7 +1497,7 @@ describe("P2PDraftHost persistence disposal", () => {
       expiredDisconnectedSeats: [1],
     }));
 
-    privateHost.persistSession();
+    void privateHost.persistSessionStrict().catch(() => {});
     await privateHost.persistQueue;
 
     // The failed leave was compensated, so the next durable snapshot must be
@@ -1697,7 +1709,7 @@ describe("P2PDraftHost persistence disposal", () => {
     // `initialize()` queues this lobby save before accepting connections.
     // It must remain a pre-admission snapshot even if the join reaches the
     // queue before its earlier write gets CPU time.
-    privateHost.persistSession();
+    void privateHost.persistSessionStrict().catch(() => {});
     const session = {
       onMessage: vi.fn(),
       onDisconnect: vi.fn(() => vi.fn()),
@@ -2254,7 +2266,7 @@ describe("P2PDraftHost persistence disposal", () => {
         releaseSave = resolve;
       }),
     );
-    (disposeHost as unknown as PersistenceHost).persistSession();
+    void (disposeHost as unknown as PersistenceHost).persistSessionStrict().catch(() => {});
     await enteredSave;
 
     const d1 = disposeHost.dispose();
@@ -2316,5 +2328,333 @@ describe("P2PDraftHost persistence disposal", () => {
     expect(r3).not.toBe(r1);
     await expect(r3).resolves.toBeUndefined();
     expect(clearDraftHostSession).toHaveBeenCalledTimes(2);
+  });
+
+  it("prevents a quiesced or disposed predecessor's running action and pause-resume continuation from arming timers, prevents land-suggestion reservation leaks during quiesce, and closes buffered connections", async () => {
+    vi.useFakeTimers();
+    try {
+      const makeDeferred = <T = void>() => {
+        let resolve!: (value: T) => void;
+        let reject!: (error: unknown) => void;
+        const promise = new Promise<T>((res, rej) => {
+          resolve = res;
+          reject = rej;
+        });
+        return { promise, resolve, reject };
+      };
+
+      const draftingView = (pickNumber = 1) => ({
+        status: "Drafting",
+        kind: "Premier",
+        pick_number: pickNumber,
+        current_pack_number: 1,
+        pack_count: 3,
+        cards_per_pack: 15,
+        pick_steps_per_pack: 15,
+        pass_direction: "Left",
+        current_pack: [{ instance_id: "c1", name: "Island" }],
+        pool: [],
+        pool_groups: {
+          color_groups: [],
+          type_groups: [],
+          cmc_groups: [],
+          rarity_groups: [],
+          type_filter_options: [],
+          color_filter_options: [],
+          color_counts: { white: 0, blue: 0, black: 0, red: 0, green: 0 },
+          workspace_capabilities: { rarity_group_order: null },
+          workspace_row_classification: { creature_instance_ids: [], noncreature_instance_ids: [] },
+        },
+        seats: [
+          { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+          { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 1, drafted_card_count: 0, face_up_draft_cards: [] },
+        ],
+        pairings: [],
+        standings: [],
+        current_round: 0,
+        next_pairing_round: 1,
+        tournament_format: "Swiss",
+        pod_policy: "Competitive",
+        match_config: { match_type: "Bo1" },
+      }) as unknown as DraftPlayerView;
+
+      type TimerTestHost = {
+        adapter: {
+          createMultiplayerDraft: ReturnType<typeof vi.fn>;
+          getViewForSeat: ReturnType<typeof vi.fn>;
+          exportSession: ReturnType<typeof vi.fn>;
+          draftProcedure: ReturnType<typeof vi.fn>;
+          submitPickForSeat: ReturnType<typeof vi.fn>;
+          setSeatConnected: ReturnType<typeof vi.fn>;
+          suggestLandsForSeat: ReturnType<typeof vi.fn>;
+        };
+        draftStarted: boolean;
+        paused: boolean;
+        manualPause: boolean;
+        timerInterval: ReturnType<typeof setInterval> | null;
+        timerGeneration: number;
+        autoPickAllPending: ReturnType<typeof vi.fn>;
+        autoSubmitSideboards: ReturnType<typeof vi.fn>;
+        autoChoosePlayDraw: ReturnType<typeof vi.fn>;
+        expireReconnectGrace: ReturnType<typeof vi.fn>;
+        startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
+        onPickTimerTick: (generation?: number) => void;
+        startSideboardTimer: (matchId: string, durationOverride?: number) => void;
+        startPlayDrawTimer: (matchId: string, durationOverride?: number) => void;
+        reconcileEffectivePause: () => void;
+        handleGuestSessionMessage: (seat: number, msg: DraftP2PMessage, session: DraftPeerSession) => void;
+        handleGuestDisconnect: (seat: number) => void;
+        handleNewConnection: (conn: { close: () => void }) => void;
+        guestSessions: Map<number, DraftPeerSession>;
+        seatTokens: Map<number, string>;
+        seatNames: Map<number, string>;
+        perSeatWorkspaceSnapshots: Map<number, unknown>;
+        disconnectedSeats: Map<number, { deadlineAt: number; timer: ReturnType<typeof setTimeout> | null }>;
+        guestLandSuggestionReservations: Map<number, unknown>;
+      };
+
+      const makeCompetitiveHost = () => {
+        const host = new P2PDraftHost(
+          { id: "host-peer", destroy: vi.fn() } as never,
+          () => () => {},
+          { type: "Set", data: { set_pool_json: "{}" } },
+          "Premier",
+          2,
+          "Host",
+          "Swiss",
+          "Competitive",
+          5_000,
+          "timer-fence-pod",
+          "ABCDE",
+        );
+        const priv = host as unknown as TimerTestHost;
+        priv.adapter = {
+          createMultiplayerDraft: vi.fn(async () => draftingView(1)),
+          getViewForSeat: vi.fn(async () => draftingView(1)),
+          exportSession: vi.fn(async () => "{\"status\":\"Drafting\"}"),
+          draftProcedure: vi.fn(async () => ({
+            pod_size: 2,
+            human_seats: 2,
+            min_pod_size: 2,
+            max_pod_size: 8,
+            allowed_pod_sizes: [2, 4, 8],
+            packs_per_player: 3,
+            cards_per_pick: 1,
+            pick_selection_mode: "Direct",
+            distribution: "PickAndPass",
+            allowed_set_layouts: ["UniformByRound"],
+            min_deck_size: 40,
+            cube_min_deck_size: 40,
+            commanders_required: 0,
+            post_draft_play: "TournamentPairings",
+            launch_capability: "None",
+            match_config: { match_type: "Bo1" },
+          })),
+          submitPickForSeat: vi.fn(async () => draftingView(2)),
+          setSeatConnected: vi.fn(async () => draftingView(1)),
+          suggestLandsForSeat: vi.fn(async () => ({ Island: 17 })),
+        };
+        return { host, priv };
+      };
+
+      // Positive control: live Competitive host arms pick timer and fires autoPickAllPending at expiry
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.startPickTimer(1, 2_000);
+        expect(priv.timerInterval).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(autoPickCalls).toHaveBeenCalledOnce();
+        await host.dispose();
+      }
+
+      // (a) In-flight startDraft completing during quiesceInstallation drains and leaves zero live interval
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        const gate = makeDeferred<DraftPlayerView>();
+        priv.adapter.createMultiplayerDraft.mockImplementationOnce(() => gate.promise);
+
+        const starting = host.startDraft();
+        await Promise.resolve();
+        const quiescing = host.quiesceInstallation();
+        let quiesceSettled = false;
+        void quiescing.then(() => { quiesceSettled = true; });
+        await Promise.resolve();
+        expect(quiesceSettled).toBe(false);
+
+        gate.resolve(draftingView(1));
+        await Promise.all([starting, quiescing]);
+        expect(quiesceSettled).toBe(true);
+        expect(priv.timerInterval).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        await host.dispose();
+      }
+
+      // (b) In-flight reconcileEffectivePause async getViewForSeat(0) resolving during quiesce is drained and arms zero timer
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.draftStarted = true;
+        priv.paused = true;
+        priv.manualPause = false;
+        const viewGate = makeDeferred<DraftPlayerView>();
+        priv.adapter.getViewForSeat.mockImplementationOnce(() => viewGate.promise);
+
+        priv.reconcileEffectivePause();
+        const quiescing = host.quiesceInstallation();
+        let quiesceSettled = false;
+        void quiescing.then(() => { quiesceSettled = true; });
+        await Promise.resolve();
+        expect(quiesceSettled).toBe(false);
+
+        viewGate.resolve(draftingView(1));
+        await quiescing;
+        expect(quiesceSettled).toBe(true);
+        expect(priv.timerInterval).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        await host.dispose();
+      }
+
+      // (c) Sideboard, play/draw, and reconnect grace during quiesce arm zero timer,
+      // (e) stale generation callback ignored, (f) draft_suggest_lands during quiesce does not wedge seat,
+      // (h) resumeInstallation re-arms preserved timers and replays deferred disconnects
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        const autoSideboard = vi.fn(async () => {});
+        const autoPlayDraw = vi.fn(async () => {});
+        const expireGrace = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        priv.autoSubmitSideboards = autoSideboard;
+        priv.autoChoosePlayDraw = autoPlayDraw;
+        priv.expireReconnectGrace = expireGrace;
+        priv.draftStarted = true;
+
+        const guestSession = {
+          send: vi.fn(async () => {}),
+          close: vi.fn(),
+        } as unknown as DraftPeerSession;
+        priv.guestSessions.set(1, guestSession);
+        priv.seatTokens.set(1, "tok-1");
+        priv.seatNames.set(1, "Guest");
+
+        priv.startPickTimer(1, 3_000);
+        const staleGen = priv.timerGeneration;
+        await host.quiesceInstallation();
+        expect(priv.timerInterval).toBeNull();
+
+        // Stale generation tick ignored even if invoked directly
+        priv.onPickTimerTick(staleGen);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+
+        // Sideboard and play/draw timers during quiesced update logical fields without arming setInterval
+        priv.startSideboardTimer("m1", 2_000);
+        expect(priv.timerInterval).toBeNull();
+        priv.startPlayDrawTimer("m1", 2_000);
+        expect(priv.timerInterval).toBeNull();
+
+        // Guest disconnect during quiesced is deferred, not armed
+        priv.handleGuestDisconnect(1);
+        expect(priv.disconnectedSeats.size).toBe(0);
+
+        // Guest draft_suggest_lands during quiesced is ignored and does NOT leak a reservation
+        priv.handleGuestSessionMessage(
+          1,
+          { type: "draft_suggest_lands", requestId: "req-quiesced" },
+          guestSession,
+        );
+        expect(priv.guestLandSuggestionReservations.size).toBe(0);
+
+        // Advance timers far past all durations while quiesced: zero expiry fires
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+        expect(autoSideboard).not.toHaveBeenCalled();
+        expect(autoPlayDraw).not.toHaveBeenCalled();
+        expect(expireGrace).not.toHaveBeenCalled();
+
+        // Restore a clean pick timer remaining window, resumeInstallation re-arms timer and replays deferred disconnect
+        priv.startPickTimer(1, 3_000);
+        host.resumeInstallation(null, null);
+        // Replayed disconnect pauses the pod (freezing timer) and schedules reconnect grace
+        expect(priv.disconnectedSeats.has(1)).toBe(true);
+        expect(priv.disconnectedSeats.get(1)?.timer).not.toBeNull();
+        await vi.advanceTimersByTimeAsync(6_000);
+        expect(expireGrace).toHaveBeenCalledWith(1);
+
+        // Seat 1 reconnects and draft_suggest_lands works cleanly (no wedged reservation)
+        priv.guestSessions.set(1, guestSession);
+        priv.perSeatWorkspaceSnapshots.set(1, {
+          schemaVersion: 1,
+          placements: { c1: { zone: "deck", row: 0, column: 0, order: 0 } },
+          virtualBasics: [],
+        });
+        priv.adapter.getViewForSeat.mockResolvedValueOnce({
+          ...draftingView(1),
+          status: "Deckbuilding",
+          pool: [{ instance_id: "c1", name: "Opt", type_line: "Instant" }],
+        });
+        priv.handleGuestSessionMessage(
+          1,
+          { type: "draft_suggest_lands", requestId: "req-live" },
+          guestSession,
+        );
+        await vi.waitFor(() => {
+          expect(guestSession.send).toHaveBeenCalledWith(
+            expect.objectContaining({ type: "draft_suggest_lands_result", requestId: "req-live" }),
+          );
+        });
+        await host.dispose();
+      }
+
+      // (d) dispose() while action is in-flight prevents post-dispose startPickTimer from arming a zombie interval
+      {
+        const { host, priv } = makeCompetitiveHost();
+        const autoPickCalls = vi.fn(async () => {});
+        priv.autoPickAllPending = autoPickCalls;
+        const gate = makeDeferred<DraftPlayerView>();
+        priv.adapter.createMultiplayerDraft.mockImplementationOnce(() => gate.promise);
+
+        const starting = host.startDraft();
+        await Promise.resolve();
+        const disposing = host.dispose();
+        gate.resolve(draftingView(1));
+        await Promise.allSettled([starting, disposing]);
+
+        priv.startPickTimer(1, 2_000);
+        expect(priv.timerInterval).toBeNull();
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(autoPickCalls).not.toHaveBeenCalled();
+      }
+
+      // (g) Buffered preparedConnections are closed on retireInstallation() and on dispose()
+      {
+        const { host: hostA, priv: privA } = makeCompetitiveHost();
+        await hostA.quiesceInstallation();
+        const connRetire = { close: vi.fn() };
+        privA.handleNewConnection(connRetire);
+        expect(connRetire.close).not.toHaveBeenCalled();
+        hostA.retireInstallation();
+        expect(connRetire.close).toHaveBeenCalledOnce();
+        await hostA.dispose();
+
+        const { host: hostB, priv: privB } = makeCompetitiveHost();
+        await hostB.quiesceInstallation();
+        const connDispose = { close: vi.fn() };
+        privB.handleNewConnection(connDispose);
+        expect(connDispose.close).not.toHaveBeenCalled();
+        await hostB.dispose();
+        expect(connDispose.close).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
