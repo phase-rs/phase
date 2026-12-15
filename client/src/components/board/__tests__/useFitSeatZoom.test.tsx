@@ -8,7 +8,8 @@ import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import type { InteractionId } from "../../../adapter/generated/interaction";
+import { gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import type { Phase } from "../../../adapter/types.ts";
 import { buildPlayerBattlefieldView } from "../../../viewmodel/gameStateView.ts";
 
@@ -346,6 +347,84 @@ describe("useFitSeatZoom", () => {
 
     const nativePointer = (node: Element, type: string, pointerId: number) =>
       node.dispatchEvent(new Touch(type, { pointerId, bubbles: true, cancelable: true }));
+
+    for (const route of ["live", "picture"] as const) {
+      it.each(["refresh", "new prompt", "new decision", "new window", "lost permission", "different submitter"])(
+        `validates a ${route} press across an engine snapshot: %s`, async (change) => {
+          const original = useGameStore.getState();
+          const publish = (fresh: boolean) => {
+            const changed = (kind: string) => fresh && change === kind;
+            const state = gameStateFactory.build();
+            state.derived = {
+              ...state.derived,
+              waiting_for_identity: changed("new prompt") ? "other" : "prompt",
+              priority_window_identity: changed("new window") ? 1 : 0,
+            };
+            const viewer = recommendedPassView("pass", changed("different submitter") ? 1 : 0);
+            viewer.canSubmit = !changed("lost permission");
+            viewer.interactionIds = [(changed("new decision") ? "second" : "first") as InteractionId];
+            // Overflow can omit the opportunities without losing the published IDs.
+            viewer.opportunities = [];
+            expect(useGameStore.getState().commitEngineSnapshot({
+              state, seq: original.lastCommittedSeq + Number(fresh) + 1,
+              legalResult: { actions: [], autoPassRecommended: false, viewerInteraction: viewer },
+            })).toBe(true);
+          };
+          try {
+            publish(false);
+            const { live, seen, touch } = await setup();
+            const deliver = (type: string) => route === "live" ? nativePointer(live, type, 88) : touch(type, 88);
+            deliver("pointerdown");
+            if (route === "picture") {
+              deliver("pointerup");
+              deliver("click");
+            }
+            const prior = useGameStore.getState();
+            act(() => publish(true));
+            expect(useGameStore.getState().waitingFor).not.toBe(prior.waitingFor);
+            expect(useGameStore.getState().viewerInteraction).not.toBe(prior.viewerInteraction);
+            if (route === "live") {
+              deliver("pointerup");
+              deliver("click");
+            }
+            await pass(160);
+            expect(seen).toEqual(change === "refresh" ? ["pointerdown:88", "pointerup:88", "click:88"]
+              : route === "picture" ? [] : ["pointerdown:88", "pointercancel:88"]);
+          } finally {
+            useGameStore.setState(original, true);
+          }
+        },
+      );
+    }
+
+    it.each(["live", "picture"])("matches pending compatibility clicks by control in one %s seat", async (route) => {
+      vi.stubGlobal("PointerEvent", Touch);
+      const view = render(<Seat strayLand />);
+      const content = view.getByTestId("content");
+      const first = content.querySelector("button")!;
+      const second = content.appendChild(document.createElement("button"));
+      const clicked: string[] = [];
+      first.onclick = () => { clicked.push("first"); };
+      second.onclick = () => { clicked.push("second"); };
+      await pass(5000);
+      if (route === "picture") {
+        content.querySelector('[data-battlefield-row="lands"]')!.setAttribute("data-expanded-groups", "1");
+        await pass(910);
+        vi.spyOn(document, "elementFromPoint").mockImplementation((x) => x === 1 ? first : second);
+      }
+      const surface = route === "picture" ? view.container.querySelector("[data-seat-hold]")! : content;
+      const buttons = surface.querySelectorAll("button");
+      for (const id of [1, 2]) {
+        for (const type of ["pointerdown", "pointerup"]) {
+          buttons[id - 1].dispatchEvent(new Touch(type, { pointerId: id, clientX: id, bubbles: true }));
+        }
+      }
+      for (const id of [2, 1]) {
+        buttons[id - 1].dispatchEvent(new MouseEvent("click", { clientX: id, detail: 1, bubbles: true, cancelable: true }));
+      }
+      await pass(160);
+      expect(clicked).toEqual(["second", "first"]);
+    });
 
     it.each(["Tab", "timeout", "unmount"])("cancels a stale capture and rejects its late lift and click after %s", async (teardown) => {
       const { live, touch, seen, hold, unmount } = await setup();
