@@ -98,7 +98,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       settle = window.setTimeout(schedule, SETTLE_MS);
     };
     const resized = new ResizeObserver((entries) => {
-      if (entries.some(({ target }) => target === area || target === rail)) scheduleSettled();
+      if (entries.some(({ target }) => target === area || target === rail || target === dock)) scheduleSettled();
       else schedule();
     });
     // Enlarging or moving the rail writes the rail's own style, and its parts mount and leave.
@@ -108,9 +108,11 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
         changed.disconnect();
+        if (dock) resized.unobserve(dock);
         dock?.removeEventListener("scroll", schedule);
         rail = current;
         dock = rail?.closest("[data-action-dock]") ?? null;
+        if (dock) resized.observe(dock);
         // Scrolling a tall rail moves its controls without resizing them.
         dock?.addEventListener("scroll", schedule, { passive: true });
         if (rail) {
