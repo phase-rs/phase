@@ -71780,7 +71780,8 @@ fn reflexive_sacrifice_this_way_taps_and_draws_that_many() {
 /// CR 603.12 + CR 115.1d + CR 608.2c: Seasoned Cryomancer's "When you discard
 /// one or more nonland cards this way" reflexively counts only the discarded
 /// cards matching its head (not every card the producer discarded), and the
-/// later "each of them" rider names the creatures the reflexive itself tapped.
+/// later "each of them" rider names the reflexive's chosen targets, including
+/// any that were already tapped.
 #[test]
 fn seasoned_cryomancer_reflexive_counts_nonland_discards_and_keeps_its_target_set() {
     let parsed = parse_oracle_text(
@@ -71857,7 +71858,8 @@ fn seasoned_cryomancer_reflexive_counts_nonland_discards_and_keeps_its_target_se
         "expected an up-to EventContextAmount target count bound by the reflexive event count"
     );
 
-    // CR 608.2c: "each of them" is the creatures this reflexive tapped.
+    // CR 608.2c: "each of them" is this reflexive's chosen targets, tapped
+    // or already tapped.
     let counter = reflexive
         .sub_ability
         .as_ref()

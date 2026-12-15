@@ -1,7 +1,8 @@
 //! CR 603.12 + CR 115.1d + CR 608.2c: Seasoned Cryomancer's "When you discard
 //! one or more nonland cards this way" reflexive counts only the discarded
 //! cards matching its head and taps up to that many target creatures; the
-//! later "each of them" rider puts a stun counter on each tapped target.
+//! later "each of them" rider puts a stun counter on each chosen target,
+//! including one that was already tapped.
 
 use std::collections::HashSet;
 
