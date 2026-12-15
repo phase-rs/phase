@@ -355,6 +355,27 @@ describe("local GameProvider resume with usable installed state", () => {
     expect(resetGame).not.toHaveBeenCalled();
   });
 
+  it("leaves the save and history intact when both ring reads fail", async () => {
+    const gameId = "unreadable-ring";
+    const { saved, savedKey, checkpoints, checkpointsKey } = seedSavedGame(gameId);
+    const backend = { resumeLocalGame: vi.fn().mockResolvedValue(outcome(6, "valid")) };
+    installBackend(backend);
+    const onNoDeck = vi.fn();
+    const onResumeReset = vi.fn();
+    io.get.mockImplementation(async (key: string) => {
+      if (key === checkpointsKey) throw new Error("history unavailable");
+      return io.records.get(key);
+    });
+    render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeReset={onResumeReset}><div /></GameProvider>);
+    await waitFor(() => expect(onNoDeck).toHaveBeenCalledOnce());
+    expect(io.get.mock.calls.filter(([key]) => key === checkpointsKey)).toHaveLength(2);
+    expect(backend.resumeLocalGame).not.toHaveBeenCalled();
+    expect(onResumeReset).not.toHaveBeenCalled();
+    expect(io.del).not.toHaveBeenCalled();
+    expect(io.records.get(savedKey)).toEqual(saved);
+    expect(io.records.get(checkpointsKey)).toEqual(checkpoints);
+  });
+
   it("does not clean up the engine after a synchronous resume post failure", async () => {
     const gameId = "resume-post-failure";
     seedSavedGame(gameId);

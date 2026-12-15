@@ -142,6 +142,17 @@ describe("useConcedeHandler", () => {
     expect(overlayOrder).toBeLessThan(clearOrder);
   });
 
+  it("does not report an exit when cleanup remains unavailable", async () => {
+    clearGameMock.mockRejectedValueOnce(new DOMException("Lock refused", "SecurityError"));
+    const { result } = renderHook(() => useConcedeHandler({
+      gameId: "not-cleared", isOnlineMode: false, isDraft: false, isDraftPodMatch: false,
+    }), { wrapper });
+    await act(async () => { result.current(); });
+    expect(dispatchMock).toHaveBeenCalledOnce();
+    expect(clearGameMock).toHaveBeenCalledOnce();
+    expect(navigateMock).not.toHaveBeenCalled();
+  });
+
   it("isDraft branch records match loss then clears + navigates to draft resume", async () => {
     const { result } = renderHook(
       () =>
