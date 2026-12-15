@@ -2562,7 +2562,7 @@ fn run_damage_batch_phases(
         awaited_context: _,
         mut lifelink,
         joined_damage_run: _,
-        pending_rider_choices: _,
+        pending_rider_choices,
     } = parked;
     // CR 614.9: older saves kept ordinary waiting portions in `remaining` and
     // only capped children in `split`. New ordinary queued portions have context.
@@ -2766,8 +2766,8 @@ fn run_damage_batch_phases(
             }
         }
     }
-    // CR 616.1: every original choice is made; what the batch held runs after its damage.
-    let held = take_held_riders(state);
+    // CR 616.1: every original damage replacement choice is made.
+    let mut held = take_held_riders(state);
     if held.iter().any(|rider| rider.host_incarnation.is_some()) {
         schedule.pause_observers = DamagePauseObservers::All;
     }
@@ -2811,6 +2811,34 @@ fn run_damage_batch_phases(
         );
         Ok(result)
     };
+    // CR 101.4 + CR 614.6 + CR 603.10: gather the sacrifice choices before
+    // delivering any damage. A prompt ends the action's observer scan, but
+    // the damage and the chosen departures must share one post-event board.
+    held.sort_by_key(|rider| (rider.timing, player_rank(&order, rider.authority)));
+    let pending_rider_choices =
+        pending_rider_choices.or_else(|| prepare_pending_damage_rider_choices(state, &mut held));
+    if let Some(prompt) = pending_rider_choices
+        .as_deref()
+        .and_then(damage_rider_prompt)
+    {
+        state.set_waiting_for(prompt);
+        let outcomes = take_event_outcomes(state);
+        let prevention_tally = take_batch_prevention_tally(state);
+        return park_delivery(
+            state,
+            &replaced,
+            ParkedDamageBatch {
+                held,
+                outcomes,
+                prevention_tally,
+                schedule,
+                lifelink,
+                pending_rider_choices,
+                ..ParkedDamageBatch::default()
+            },
+            events,
+        );
+    }
     let legacy_credit = match &mut schedule.origin {
         DamageBatchOrigin::InternalDamage { lifelink_credit } => lifelink_credit.take(),
         DamageBatchOrigin::BatchInstruction | DamageBatchOrigin::IndividualDamageInstruction => {
@@ -2839,6 +2867,7 @@ fn run_damage_batch_phases(
                         prevention_tally,
                         schedule,
                         lifelink,
+                        pending_rider_choices,
                         ..ParkedDamageBatch::default()
                     },
                     events,
@@ -2869,6 +2898,7 @@ fn run_damage_batch_phases(
                     prevention_tally,
                     schedule,
                     lifelink,
+                    pending_rider_choices,
                     ..ParkedDamageBatch::default()
                 },
                 events,
@@ -2891,6 +2921,7 @@ fn run_damage_batch_phases(
                     prevention_tally,
                     schedule,
                     lifelink,
+                    pending_rider_choices,
                     ..ParkedDamageBatch::default()
                 },
                 events,
@@ -2918,58 +2949,35 @@ fn run_damage_batch_phases(
     // the event; CR 615.5: a prevention's additional effect follows "immediately afterward"
     // (Test of Faith's counters), once the event has settled. Within each, CR 101.4: APNAP order
     // of the affected player.
-    let mut held: std::collections::VecDeque<HeldBatchRider> = {
-        let mut held = held;
-        held.sort_by_key(|rider| (rider.timing, player_rank(&order, rider.authority)));
-        held.into()
-    };
-    // CR 101.4 + CR 614.6: Homing Lightning's joined damage event can leave
-    // several Dralnu population-sacrifice actions outstanding.  Prepare the
-    // complete APNAP walk while every permanent remains on the battlefield;
-    // the existing collector is called only after its last answer.
-    if let Some(pending) = prepare_pending_damage_rider_choices(state, &mut held) {
-        if let Some(prompt) = damage_rider_prompt(&pending) {
-            state.set_waiting_for(prompt);
-            let outcomes = take_event_outcomes(state);
-            let prevention_tally = take_batch_prevention_tally(state);
-            return park_delivery(
-                state,
-                &[],
-                ParkedDamageBatch {
-                    held: held.into(),
-                    outcomes,
-                    prevention_tally,
-                    schedule,
-                    pending_rider_choices: Some(pending),
-                    ..ParkedDamageBatch::default()
-                },
-                events,
-            );
-        }
-
-        // CR 101.4 + CR 614.6: even when every controller's population is small
-        // enough for an automatic selection, all Dralnu-style substitution
-        // actions are one collected sacrifice instruction.  Do not drain the
-        // held riders one at a time: that would create one departure group per
-        // rider instead of one cross-player simultaneous departure.
+    if let Some(pending) = pending_rider_choices {
         match perform_damage_rider_sacrifices(
             state,
             ability.source_id,
             ability.controller,
             *pending,
+            delivery_events_start,
             events,
         )? {
             super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
-                unreachable!("an all-automatic damage rider cannot open a player choice")
+                unreachable!("all damage rider choices were collected before delivery")
             }
             super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
+                // CR 603.10 + CR 614.6: a nested replacement keeps the damage
+                // with the sacrifice collector until the entire event settles.
+                state
+                    .pending_player_scope_sacrifice_choice
+                    .as_mut()
+                    .expect("a paused sacrifice owns its deferred events")
+                    .completion
+                    .deferred_events
+                    .splice(..0, events.drain(delivery_events_start..));
                 let outcomes = take_event_outcomes(state);
                 let prevention_tally = take_batch_prevention_tally(state);
                 return park_delivery(
                     state,
                     &[],
                     ParkedDamageBatch {
-                        held: held.into(),
+                        held,
                         outcomes,
                         prevention_tally,
                         schedule,
@@ -2981,6 +2989,7 @@ fn run_damage_batch_phases(
             super::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {}
         }
     }
+    let mut held = std::collections::VecDeque::from(held);
     let mut settled = false;
     // CR 615.13: what the batch prevented, once its event is complete.
     let mut prevention: Option<Vec<PreventedDamageEntry>> = None;
@@ -3682,7 +3691,7 @@ fn damage_rider_sacrifice_step(
 /// only delivery authority.
 fn prepare_pending_damage_rider_choices(
     state: &GameState,
-    held: &mut std::collections::VecDeque<HeldBatchRider>,
+    held: &mut Vec<HeldBatchRider>,
 ) -> Option<Box<PendingDamageRiderChoices>> {
     let owner = current_damage_delivery_owner()?;
     let mut entries = Vec::new();
@@ -3691,7 +3700,7 @@ fn prepare_pending_damage_rider_choices(
     // that must survive both a choice and a pause during sacrifice delivery.
     for (slot, rider) in std::mem::take(held).into_iter().enumerate() {
         let Some(step) = damage_rider_sacrifice_step(state, &rider, &reserved) else {
-            held.push_back(rider);
+            held.push(rider);
             continue;
         };
         let source = rider.drain.source.expect("a sacrifice step has a source");
@@ -3699,7 +3708,7 @@ fn prepare_pending_damage_rider_choices(
             .host_incarnation
             .or_else(|| state.objects.get(&source).map(|object| object.incarnation))
         else {
-            held.push_back(rider);
+            held.push(rider);
             continue;
         };
         let (player, cards, count, min_count, up_to, selected) = match step {
@@ -3849,11 +3858,12 @@ pub(in crate::game) fn reconcile_damage_rider_choices(
 
 /// CR 101.4 + CR 614.6: the damage instruction owns one simultaneous
 /// sacrifice, even if the last chooser left and no selections remain.
-pub(in crate::game) fn perform_damage_rider_sacrifices(
+fn perform_damage_rider_sacrifices(
     state: &mut GameState,
     source: ObjectId,
     controller: PlayerId,
     pending: PendingDamageRiderChoices,
+    delivery_events_start: usize,
     events: &mut Vec<GameEvent>,
 ) -> Result<super::PendingPlayerScopeSacrificeOutcome, EffectError> {
     let selections = pending
@@ -3879,16 +3889,18 @@ pub(in crate::game) fn perform_damage_rider_sacrifices(
         state, source, controller, selections, completion, events,
     )?;
     if let super::PendingPlayerScopeSacrificeOutcome::Completed {
-        events_before_sacrifice,
         events_after_sacrifice,
         sacrificed_count,
+        ..
     } = outcome
     {
+        // CR 603.10: observe damage and sacrifices together before any
+        // after-event rider or state-based action changes the battlefield.
         crate::game::triggers::collect_sacrifice_answer_observers(
             state,
             events,
             source,
-            events_before_sacrifice..events_after_sacrifice,
+            delivery_events_start..events_after_sacrifice,
         );
         super::stamp_active_player_action_completion(
             state,
@@ -5357,6 +5369,44 @@ fn joins_next_damage_clause(node: &ResolvedAbility) -> bool {
     })
 }
 
+/// CR 608.2f + CR 615.5: the target and each other object matching it
+/// receive one simultaneous instruction, even with a lone prevention rider.
+fn is_targeted_damage_fanout(head: &ResolvedAbility) -> bool {
+    use crate::types::ability::{FilterProp, SharedQualityRelation};
+
+    let Effect::DealDamage {
+        target: TargetFilter::Typed(primary),
+        amount,
+        ..
+    } = &head.effect
+    else {
+        return false;
+    };
+    let Some(Effect::DamageAll {
+        target: TargetFilter::Typed(population),
+        amount: other_amount,
+        player_filter: None,
+        ..
+    }) = next_damage_clause(head).map(|next| &next.effect)
+    else {
+        return false;
+    };
+    amount == other_amount
+        && primary.type_filters == population.type_filters
+        && population.properties.iter().any(|prop| matches!(
+            prop, FilterProp::DistinctFrom { reference } if matches!(**reference, TargetFilter::ParentTarget)
+        ))
+        && population.properties.iter().any(|prop| match prop {
+            FilterProp::SameNameAsParentTarget => true,
+            FilterProp::SharesQuality {
+                reference: Some(reference),
+                relation: SharedQualityRelation::Shares,
+                ..
+            } => matches!(**reference, TargetFilter::ParentTarget),
+            _ => false,
+        })
+}
+
 pub(super) type DamagePortion = (DamageContext, TargetRef, u32);
 
 pub(super) struct JoinedDamageRun {
@@ -5456,9 +5506,11 @@ pub(super) fn prepare_joined_damage_run(
                 DamageGateOutcome::Gated => None,
             },
         );
+    let targeted_fanout = first_portions.len() > 1 && is_targeted_damage_fanout(ability);
     // CR 120.3f + CR 702.15b + CR 608.2f: lifelink gains life for the
     // source's simultaneous damage across all recipients.
     if !source.has_lifelink
+        && !targeted_fanout
         && !replacement::damage_may_have_unpreventable_rider(state, source.source_id)
         && !replacement::damage_may_have_one_shot_source_replacement(state, source.source_id)
         && !replacement::damage_replacements_need_joined_run(state, proposals)

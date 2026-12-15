@@ -475,6 +475,74 @@ fn staticaster_orders_furnace_and_swans_apnap() {
     }
 }
 
+/// CR 608.2f + CR 615.5: Swans draws only after Killer damages the other Bird.
+/// CR 120.3e + CR 704.4: lethal damage stays marked during the draw choices.
+#[test]
+fn killer_damages_the_other_bird_before_swans_offers_abundance() {
+    let db = shared_card_db().expect("printed card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let abundance = scenario.add_real_card(P0, "Abundance", Zone::Battlefield, db);
+    for _ in 0..3 {
+        scenario.add_real_card(P0, "Mountain", Zone::Library, db);
+    }
+    let swans = scenario.add_real_card(P1, "Swans of Bryn Argoll", Zone::Battlefield, db);
+    let birds = scenario.add_real_card(P1, "Birds of Paradise", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Coward", Zone::Hand, db);
+    scenario.with_mana_pool(P0, red_mana(4));
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = vec!["Bird".into(), "Spirit".into()];
+    runner
+        .cast(spell)
+        .modal_back_face(true)
+        .target_object(swans)
+        .resolve();
+
+    // CR 121.2 + CR 614.11a: draw twice, then replace the third draw.
+    // Every prompt must see the same marked damage before the first SBA check.
+    for drawn in 0..3 {
+        let state = runner.state();
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            candidates,
+            ..
+        } = &state.waiting_for
+        else {
+            panic!(
+                "expected P0's Abundance choice, got {:?}",
+                state.waiting_for
+            );
+        };
+        let answer = if drawn == 2 { "Accept" } else { "Decline" };
+        let index = candidates
+            .iter()
+            .position(|c| c.source_id == abundance && c.description == answer)
+            .expect("Abundance must offer to replace this draw");
+        assert_eq!(state.players[0].hand.len(), drawn);
+        assert_eq!(state.objects[&birds].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&birds].damage_marked, 3);
+        runner.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
+    assert!(matches!(&runner.state().waiting_for,
+        WaitingFor::NamedChoice { player: P0, options, .. } if options.iter().any(|o| o == "Land")
+    ));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Land".into(),
+        })
+        .unwrap();
+
+    let state = runner.state();
+    assert_eq!(state.players[0].hand.len(), 3);
+    assert!(state.players[0].library.is_empty());
+    assert_eq!(state.objects[&swans].damage_marked, 0);
+    assert_eq!(state.objects[&swans].zone, Zone::Battlefield);
+    // CR 704.5g: Birds of Paradise dies once Killer finishes resolving.
+    assert_eq!(state.objects[&birds].zone, Zone::Graveyard);
+    assert!(state.stack.is_empty());
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
 fn sacrifice_options(runner: &GameRunner, chooser: PlayerId, amount: usize) -> &[ObjectId] {
     let WaitingFor::EffectZoneChoice {
         player,
@@ -512,6 +580,81 @@ fn assert_sacrificed_together(runner: &GameRunner, selected: &[ObjectId]) {
     }
     assert!(state.stack.is_empty());
     assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+}
+
+/// CR 608.2f + CR 614.6 + CR 603.10: Nested Ghoul must still be on the
+/// battlefield immediately after the damage and Dralnu's sacrifices to trigger.
+#[test]
+fn killer_triggers_nested_ghoul_only_when_dralnu_spares_it() {
+    let db = shared_card_db().expect("printed card fixture");
+    for sacrifice_ghoul in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ghoul = scenario.add_real_card(P1, "Nested Ghoul", Zone::Battlefield, db);
+        let dralnu = scenario.add_real_card(P1, "Dralnu, Lich Lord", Zone::Battlefield, db);
+        let lands = [(); 3].map(|()| scenario.add_basic_land(P1, ManaColor::Blue));
+        let spell = scenario.add_real_card(P0, "Coward", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(4));
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = ["Phyrexian", "Zombie", "Warrior", "Wizard"]
+            .map(String::from)
+            .into();
+        let cast = runner
+            .cast(spell)
+            .modal_back_face(true)
+            .target_object(ghoul)
+            .resolve();
+
+        let options = sacrifice_options(&runner, P1, 3);
+        assert!(options.contains(&ghoul) && lands.iter().all(|id| options.contains(id)));
+        let selected = if sacrifice_ghoul {
+            [ghoul, lands[0], lands[1]]
+        } else {
+            lands
+        };
+        let answer = runner
+            .act(GameAction::SelectCards {
+                cards: selected.to_vec(),
+            })
+            .unwrap();
+        assert!(cast.events().iter().chain(&answer.events).any(|event| matches!(event,
+            GameEvent::DamageDealt { source_id, target: engine::types::ability::TargetRef::Object(id), amount: 3, .. }
+                if *source_id == spell && *id == ghoul
+        )));
+        let state = runner.state();
+        assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
+        assert_eq!(state.objects[&dralnu].damage_marked, 0);
+        // CR 704.5g + CR 603.3: the spared Ghoul dies to lethal damage before
+        // its trigger goes on the stack. Only the sacrifices leave together.
+        assert_eq!(state.objects[&ghoul].zone, Zone::Graveyard);
+        assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+        let expected = usize::from(!sacrifice_ghoul);
+        assert_eq!(
+            state.stack.len(),
+            expected,
+            "sacrifice_ghoul={sacrifice_ghoul}"
+        );
+        if !sacrifice_ghoul {
+            let trigger = state.stack.back().expect("Nested Ghoul's damage trigger");
+            assert!(matches!(
+                trigger.kind,
+                StackEntryKind::TriggeredAbility { .. }
+            ));
+            assert_eq!((trigger.source_id, trigger.controller), (ghoul, P1));
+            runner.resolve_top();
+        }
+        assert_sacrificed_together(&runner, &selected);
+        // CR 111.2: only the control produces a token for P1.
+        let tokens = runner
+            .state()
+            .objects
+            .values()
+            .filter(|object| {
+                object.is_token && object.zone == Zone::Battlefield && object.controller == P1
+            })
+            .count();
+        assert_eq!(tokens, expected);
+    }
 }
 
 /// CR 608.2f + CR 614.6 + CR 615.5: both Dralnu substitutions happen together

@@ -789,7 +789,7 @@ pub(crate) fn settle_player_scope_sacrifice_after_departure(
                     return Ok(DepartureSettlement::NotSettled);
                 }
                 let event_start = events.len();
-                let outcome = finish_damage_rider_choices(state, *pending, events)?;
+                let outcome = finish_damage_rider_choices(state, pending, events)?;
                 adopt_answer_after_departure(
                     state,
                     events,
@@ -3534,7 +3534,12 @@ fn take_pending_damage_rider_choices(
     else {
         return Ok(None);
     };
-    if effects::deal_damage::damage_rider_prompt(pending).as_ref() != Some(&state.waiting_for)
+    // CR 614.6: a result replacement can pause delivery after every
+    // sacrifice is selected. Its own choices belong to the nested effect.
+    let Some(prompt) = effects::deal_damage::damage_rider_prompt(pending) else {
+        return Ok(None);
+    };
+    if prompt != state.waiting_for
         || !effects::deal_damage::damage_rider_choices_bind(state, chain, pending)
     {
         return Err(EngineError::InvalidAction(
@@ -3569,41 +3574,20 @@ fn park_damage_rider_prompt(
     public_state::sync_waiting_for(state, &prompt);
 }
 
-/// CR 614.6 + CR 608.2c: the parked instruction owns the collector even if
-/// every chooser has left. A nested replacement owns its own resumption.
+/// CR 614.6 + CR 608.2c: return the selections to the damage instruction
+/// so its delivery and the sacrifices share one observer window.
 fn finish_damage_rider_choices(
     state: &mut GameState,
-    pending: PendingDamageRiderChoices,
+    pending: Box<PendingDamageRiderChoices>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ResolutionChoiceOutcome, EngineError> {
-    let chain = &state
-        .ability_continuation_at_top_or_parent()
-        .expect("the validated damage continuation remains active")
-        .pending
-        .chain;
-    let (source, controller) = (chain.source_id, chain.controller);
-    let outcome = effects::deal_damage::perform_damage_rider_sacrifices(
-        state, source, controller, pending, events,
-    )
-    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
-    match outcome {
-        effects::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice => {
-            Err(EngineError::InvalidAction(
-                "damage rider collector opened an unexpected prompt".to_string(),
-            ))
-        }
-        effects::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => {
-            Ok(action_result_outcome(events, state.waiting_for.clone()))
-        }
-        effects::PendingPlayerScopeSacrificeOutcome::Completed { .. } => {
-            // CR 117.3b + CR 800.4j: resume under a living priority seat.
-            set_priority(state, super::engine::living_priority_seat(state));
-            resume_with_error_propagation(state, events)?;
-            Ok(ResolutionChoiceOutcome::WaitingFor(
-                state.waiting_for.clone(),
-            ))
-        }
-    }
+    *parked_damage_rider_choices_mut(state) = Some(pending);
+    // CR 117.3b + CR 800.4j: resume under a living priority seat.
+    set_priority(state, super::engine::living_priority_seat(state));
+    resume_with_error_propagation(state, events)?;
+    Ok(ResolutionChoiceOutcome::WaitingFor(
+        state.waiting_for.clone(),
+    ))
 }
 
 pub(super) fn handle_resolution_choice(
@@ -8508,7 +8492,7 @@ pub(super) fn handle_resolution_choice(
                             state.waiting_for.clone(),
                         ));
                     }
-                    return finish_damage_rider_choices(state, *pending, events);
+                    return finish_damage_rider_choices(state, pending, events);
                 }
             }
 
