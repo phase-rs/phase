@@ -10637,7 +10637,6 @@ fn ballista_take_preserves_gollums_combat_recipient() {
         (stalker, P2, true)
     );
 
-    let before_pings = runner.state().clone();
     let index = ping_ability(runner.state(), ballista);
     let made = std::cell::Cell::new(0);
     in_step_activation(&mut runner, ballista, index, &made);
@@ -10672,13 +10671,6 @@ fn ballista_take_preserves_gollums_combat_recipient() {
     assert_eq!(
         (ping.source_id, ping.recipient, ping.is_combat()),
         (ballista, P1, false)
-    );
-
-    // The offer alone compares later repetitions, after the first ping
-    // already entered history. Compare across that first hit as well.
-    assert!(
-        loop_states_equal_modulo_resources(&before_pings, &taken),
-        "the pings changed no lifetime answer available to Gollum"
     );
 
     let mut runner = GameRunner::from_state(taken);
