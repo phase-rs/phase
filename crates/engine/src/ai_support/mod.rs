@@ -1069,12 +1069,14 @@ fn cheap_reject_candidate(state: &GameState, action: &GameAction) -> bool {
                 cards,
                 count,
                 up_to,
-                min_count,
                 ..
             },
             GameAction::SelectCards { cards: chosen },
-        )
-        | (
+        ) => {
+            let exact = if *up_to { None } else { Some(*count) };
+            selection_mismatch(chosen, cards, exact) || (*up_to && chosen.len() > *count)
+        }
+        (
             WaitingFor::DiscardChoice {
                 player: _,
                 cards,
@@ -5384,73 +5386,6 @@ mod tests {
         state.waiting_for = up_to_discard_prompt(0, vec![a, b]);
         assert!(selections(&state).iter().any(|cards| cards.is_empty()));
         assert!(!cheap_reject_candidate(&state, &empty));
-    }
-
-    /// The shared `EffectZoneChoice` arm reads its `min_count` too (card text)
-    /// ("sacrifice one or more creatures": the empty answer is below the floor).
-    #[test]
-    fn floored_effect_zone_choice_validity_honors_min_count() {
-        use crate::types::ability::SacrificeSelection;
-        for min_count in [1, 0] {
-            let mut state = GameState::new_two_player(42);
-            let bear = create_object(
-                &mut state,
-                CardId(1),
-                PlayerId(0),
-                "Bear".into(),
-                Zone::Battlefield,
-            );
-            let wolf = create_object(
-                &mut state,
-                CardId(2),
-                PlayerId(0),
-                "Wolf".into(),
-                Zone::Battlefield,
-            );
-            for id in [bear, wolf] {
-                state
-                    .objects
-                    .get_mut(&id)
-                    .unwrap()
-                    .card_types
-                    .core_types
-                    .push(CoreType::Creature);
-            }
-            let sacrifice = ResolvedAbility::new(
-                Effect::Sacrifice {
-                    target: TargetFilter::Typed(
-                        TypedFilter::creature().controller(ControllerRef::You),
-                    ),
-                    count: SacrificeSelection::Count(QuantityExpr::up_to(QuantityExpr::Fixed {
-                        value: 2,
-                    })),
-                    min_count,
-                },
-                vec![],
-                ObjectId(100),
-                PlayerId(0),
-            );
-            let mut events = Vec::new();
-            crate::game::effects::sacrifice::resolve(&mut state, &sacrifice, &mut events).unwrap();
-            // Reach guard: the resolver raised the ranged zone choice.
-            assert!(
-                matches!(
-                    state.waiting_for,
-                    WaitingFor::EffectZoneChoice { up_to: true, min_count: m, .. } if m == min_count
-                ),
-                "min_count={min_count}: {:?}",
-                state.waiting_for
-            );
-            assert_eq!(
-                cheap_reject_candidate(&state, &GameAction::SelectCards { cards: vec![] }),
-                min_count > 0,
-                "min_count={min_count}"
-            );
-            assert!(!cheap_reject_candidate(
-                &state,
-                &GameAction::SelectCards { cards: vec![bear] }
-            ));
-        }
     }
 
     #[test]

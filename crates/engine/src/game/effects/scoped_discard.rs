@@ -117,15 +117,7 @@ fn scoped_discard_step(
     };
     // CR 701.9b + CR 608.2d: `UpTo` is the may-pick-fewer flag, not a count.
     let up_to = template.optional || count.peel_up_to().1;
-    // CR 118.12 + CR 608.2d: on this path a "may" is collected in the card
-    // prompt itself, so declining exists only as the empty selection and the
-    // floor of "one or more" (from the card text) must not bind an optional discard.
-    // A non-optional "each player discards one or more ..." keeps its floor.
-    let floor = if template.optional {
-        0
-    } else {
-        discard_floor(&scoped.effect)
-    };
+    let floor = discard_floor(&scoped.effect);
     let (player, pool) = match player_hand_discard_pool(state, &scoped, target, filter.as_ref()) {
         Ok(PlayerHandDiscardPool::Eligible { player, cards }) => (player, cards),
         // CR 608.2b + CR 701.9a + CR 609.3: no player, or a player no spell or
@@ -142,9 +134,9 @@ fn scoped_discard_step(
     } else {
         wanted.min(pool.len())
     };
-    // CR 118.12 + CR 608.2d: a floor the pool can't meet means this seat's
-    // discard can't be performed, so it discards nothing.
-    if pool.is_empty() || (count == 0 && !up_to) || pool.len() < floor {
+    // The floor is 0 or 1 (the parser's only floors are "any number" and "one
+    // or more"), so the empty-pool check covers a pool short of the floor.
+    if pool.is_empty() || (count == 0 && !up_to) {
         ScopedDiscardStep::Noop
     } else if !up_to && pool.len() <= count {
         ScopedDiscardStep::Forced(pool)
@@ -594,79 +586,65 @@ mod tests {
         card
     }
 
-    /// CR 118.12 + CR 608.2d: on the per-seat path a "may" exists only as the
-    /// empty selection, so an optional floored discard prompts with floor 0
-    /// and accepts zero cards, while the same discard without the "may" keeps
-    /// floor 1 ("one or more") and rejects zero cards.
+    /// SYNTHETIC: no printed card says "each player discards one or more land
+    /// cards"; the parser can emit this shape under a player scope (shared
+    /// quantifier arm). CR 701.9b: a non-optional floored discard
+    /// prompts the seat with floor 1, so zero cards is rejected and one land
+    /// is accepted.
     #[test]
-    fn scoped_floor_binds_only_without_a_may() {
-        for (optional, expected_floor) in [(true, 0), (false, 1)] {
-            let mut state = GameState::new_two_player(42);
-            let land = land_in_hand(&mut state, 1, PlayerId(1));
-            land_in_hand(&mut state, 2, PlayerId(1));
-            let template = scoped_land_discard(optional);
-            let ScopedDiscardStep::Prompt {
-                player,
-                count,
-                up_to,
-                min_count,
-                cards,
-            } = scoped_discard_step(&state, &template, PlayerId(0), PlayerId(1))
-            else {
-                panic!("optional={optional}: both arms must prompt (not Noop/Forced)");
-            };
-            // Reach guard: the seat's own hand was bound.
-            assert_eq!(player, PlayerId(1));
-            assert!(up_to);
-            assert_eq!(min_count, expected_floor, "optional={optional}");
-            set_scoped_discard_waiting_for(
-                &mut state, &template, player, count, up_to, min_count, cards,
-            );
-            let empty = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] });
-            assert_eq!(
-                empty.is_ok(),
-                optional,
-                "optional={optional}: zero cards is legal only with the may"
-            );
-            if !optional {
-                // Paired positive: one land meets the floor.
-                apply_as_current(&mut state, GameAction::SelectCards { cards: vec![land] })
-                    .expect("one land meets floor 1");
-            }
-        }
-    }
+    fn scoped_floored_discard_prompts_with_the_floor() {
+        // Reach guards: the non-optional floored template is collected on this
+        // path; an optional "up to" template is not (an optional discard is
+        // collected only with a fixed count of one, which has no floor).
+        assert!(should_collect_player_scope_choices(&scoped_land_discard(
+            false
+        )));
+        assert!(!should_collect_player_scope_choices(&scoped_land_discard(
+            true
+        )));
 
-    /// CR 118.12 + CR 608.2d: a non-optional floored discard whose seat holds
-    /// fewer eligible cards than the floor discards nothing (no prompt).
-    #[test]
-    fn scoped_floor_beyond_the_pool_is_a_noop() {
         let mut state = GameState::new_two_player(42);
+        let land = land_in_hand(&mut state, 1, PlayerId(1));
+        let other_land = land_in_hand(&mut state, 2, PlayerId(1));
+        let template = scoped_land_discard(false);
+        let ScopedDiscardStep::Prompt {
+            player,
+            count,
+            up_to,
+            min_count,
+            cards,
+        } = scoped_discard_step(&state, &template, PlayerId(0), PlayerId(1))
+        else {
+            panic!("a seat holding two lands must prompt (not Noop/Forced)");
+        };
+        assert_eq!(player, PlayerId(1));
+        assert!(up_to);
+        assert_eq!(min_count, 1);
+        assert!(cards.contains(&land) && cards.contains(&other_land));
+        set_scoped_discard_waiting_for(
+            &mut state, &template, player, count, up_to, min_count, cards,
+        );
+        assert!(
+            apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] }).is_err(),
+            "zero cards is below the floor of one"
+        );
+        apply_as_current(&mut state, GameAction::SelectCards { cards: vec![land] })
+            .expect("one land meets the floor");
+
+        // Control for the pre-existing `pool.is_empty()` guard (fails if that
+        // guard is removed; makes no floor claim): a seat holding no land
+        // discards nothing.
+        let mut no_land = GameState::new_two_player(42);
         create_object(
-            &mut state,
+            &mut no_land,
             CardId(1),
             PlayerId(1),
             "Bear".into(),
             Zone::Hand,
         );
         assert!(matches!(
-            scoped_discard_step(
-                &state,
-                &scoped_land_discard(false),
-                PlayerId(0),
-                PlayerId(1)
-            ),
+            scoped_discard_step(&no_land, &template, PlayerId(0), PlayerId(1)),
             ScopedDiscardStep::Noop
-        ));
-        // Control: with a land the same seat prompts.
-        land_in_hand(&mut state, 2, PlayerId(1));
-        assert!(matches!(
-            scoped_discard_step(
-                &state,
-                &scoped_land_discard(false),
-                PlayerId(0),
-                PlayerId(1)
-            ),
-            ScopedDiscardStep::Prompt { min_count: 1, .. }
         ));
     }
 }

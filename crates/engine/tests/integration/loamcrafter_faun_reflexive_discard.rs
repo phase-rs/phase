@@ -15,6 +15,10 @@
 
 use std::collections::BTreeSet;
 
+use engine::ai_support::{
+    candidate_actions, legal_actions, ActionMetadata, BasicLegalityFilter, CandidateAction,
+    CandidateFilter, TacticalClass,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -145,7 +149,7 @@ fn zone(runner: &GameRunner, object: ObjectId) -> Zone {
 }
 
 /// Casts `faun` and resolves it, leaving its ETB trigger to the caller.
-/// Reach guard: the Faun is on the battlefield and its trigger is on the stack.
+/// Reach guard: the card is on the battlefield and its trigger is on the stack.
 fn cast_to_trigger(runner: &mut GameRunner, faun: ObjectId) {
     let card_id = runner.state().objects[&faun].card_id;
     runner
@@ -155,21 +159,21 @@ fn cast_to_trigger(runner: &mut GameRunner, faun: ObjectId) {
             targets: vec![],
             payment_mode: CastPaymentMode::Auto,
         })
-        .expect("cast Loamcrafter Faun");
-    // Pass priority only until the Faun spell resolves: `resolve_top` waits for
-    // the stack to shrink, and the ETB trigger refills the Faun's slot.
+        .expect("cast the card");
+    // Pass priority only until the spell resolves: `resolve_top` waits for
+    // the stack to shrink, and the ETB trigger refills the spell's slot.
     for _ in 0..10 {
         if zone(runner, faun) == Zone::Battlefield {
             break;
         }
         runner
             .pass_holding_team()
-            .expect("pass priority to resolve the Faun");
+            .expect("pass priority to resolve the card");
     }
     assert_eq!(
         zone(runner, faun),
         Zone::Battlefield,
-        "reach: the Faun resolved"
+        "reach: the card resolved"
     );
     assert!(
         runner
@@ -177,7 +181,7 @@ fn cast_to_trigger(runner: &mut GameRunner, faun: ObjectId) {
             .stack
             .iter()
             .any(|entry| entry.source_id == faun),
-        "reach: the Faun's ETB trigger is on the stack"
+        "reach: the card's ETB trigger is on the stack"
     );
 }
 
@@ -194,7 +198,7 @@ fn at_optional_prompt(runner: &mut GameRunner, faun: ObjectId) {
             runner.state().waiting_for,
             WaitingFor::OptionalEffectChoice { player, .. } if player == P0
         ),
-        "the Faun offers its discard, got {:?}",
+        "the card offers its discard, got {:?}",
         runner.state().waiting_for
     );
 }
@@ -614,6 +618,192 @@ fn each_reflexive_reads_its_own_discard_count() {
         zone(&board.runner, board.graveyard.enchantment),
         Zone::Graveyard
     );
+}
+
+/// The AI's legal answers at the live discard prompt, each sorted.
+fn ai_selections(runner: &GameRunner) -> Vec<Vec<ObjectId>> {
+    legal_actions(runner.state())
+        .into_iter()
+        .map(|action| match action {
+            GameAction::SelectCards { mut cards } => {
+                cards.sort();
+                cards
+            }
+            other => panic!("unexpected action at the discard prompt: {other:?}"),
+        })
+        .collect()
+}
+
+/// CR 701.9b: the AI's answers at the real Faun prompt are the land-only
+/// selections of one or two cards, never the empty one, and the two-land answer
+/// settles the reflexive. Production-pipeline coverage test: `legal_actions`
+/// runs the candidate generator, then the cheap legality filter, then the
+/// reducer dry-run, and each of the three drops the empty answer on its own,
+/// so no single-layer revert flips the `legal_actions` assertions. The two
+/// per-layer assertions at this prompt discriminate each AI layer: the
+/// generator's candidates hold no empty selection, and the cheap filter rejects
+/// the empty answer.
+#[test]
+fn ai_legal_actions_at_the_faun_prompt_exclude_the_empty_selection_and_settle() {
+    let mut board = board(2, 1, true);
+    faun_at_optional_prompt(&mut board);
+    board
+        .runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the discard");
+    let WaitingFor::DiscardChoice {
+        player,
+        up_to,
+        min_count,
+        ..
+    } = &board.runner.state().waiting_for
+    else {
+        panic!(
+            "expected the floored discard choice, got {:?}",
+            board.runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(*up_to);
+    assert_eq!(*min_count, 1, "reach: the real floor-1 prompt");
+
+    // Per-layer: the candidate generator offers no empty selection.
+    let generated: Vec<_> = candidate_actions(board.runner.state())
+        .into_iter()
+        .filter_map(|candidate| match candidate.action {
+            GameAction::SelectCards { cards } => Some(cards),
+            _ => None,
+        })
+        .collect();
+    assert!(!generated.is_empty(), "reach: the generator has candidates");
+    assert!(
+        generated.iter().all(|cards| !cards.is_empty()),
+        "the generator offers no empty selection: {generated:?}"
+    );
+    // Per-layer: the cheap legality filter rejects the empty answer.
+    assert!(
+        !BasicLegalityFilter.accept(
+            board.runner.state(),
+            &CandidateAction {
+                action: GameAction::SelectCards { cards: vec![] },
+                metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Selection),
+            },
+        ),
+        "the cheap filter rejects zero cards below the floor"
+    );
+
+    let offered = ai_selections(&board.runner);
+    assert!(!offered.is_empty(), "reach: the AI has answers");
+    assert!(
+        offered.iter().all(|cards| !cards.is_empty()),
+        "no empty answer below the floor: {offered:?}"
+    );
+    let (l0, l1) = (board.lands[0], board.lands[1]);
+    let mut both = vec![l0, l1];
+    both.sort();
+    let offered_set: BTreeSet<Vec<ObjectId>> = offered.iter().cloned().collect();
+    let expected: BTreeSet<Vec<ObjectId>> = [vec![l0], vec![l1], both].into_iter().collect();
+    assert_eq!(
+        offered_set, expected,
+        "every land-only selection of one or two cards, and nothing else"
+    );
+
+    let two = offered
+        .into_iter()
+        .find(|cards| cards.len() == 2)
+        .expect("the two-land answer is offered");
+    board
+        .runner
+        .act(GameAction::SelectCards { cards: two })
+        .expect("discard both land cards");
+    let (slots, legal) = reflexive_slots(&board.runner);
+    assert_eq!(slots, 2);
+    assert_eq!(legal, board.graveyard.nonland_permanents());
+    choose(&mut board.runner, Some(board.graveyard.creature));
+    choose(&mut board.runner, Some(board.graveyard.artifact));
+    settle(&mut board.runner, "the reflexive resolved");
+    assert_eq!(zone(&board.runner, board.graveyard.creature), Zone::Hand);
+    assert_eq!(zone(&board.runner, board.graveyard.artifact), Zone::Hand);
+    assert_eq!(
+        zone(&board.runner, board.graveyard.enchantment),
+        Zone::Graveyard
+    );
+    for &land in &board.lands {
+        assert_eq!(zone(&board.runner, land), Zone::Graveyard);
+    }
+}
+
+/// CR 107.1c: Miasma Demon ("When this creature enters, you may discard any
+/// number of cards. When you do, up to that many target creatures each get
+/// -2/-2 until end of turn.") prompts with floor 0, so the AI's answers include
+/// the empty selection, and submitting it settles with no reflexive.
+#[test]
+fn ai_legal_actions_at_a_floor_zero_prompt_include_the_empty_selection() {
+    let db = shared_card_db().expect("the Miasma Demon control requires generated card data");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let demon = scenario.add_real_card(P0, "Miasma Demon", Zone::Hand, db);
+    let land = scenario.add_land_to_hand(P0, "Hand Land 0").id();
+    let spell = scenario.add_card_to_hand(P0, "Hand Spell 0");
+    scenario.add_real_card(P1, "Kami of Old Stone", Zone::Battlefield, db);
+    scenario.with_mana_pool(
+        P0,
+        [
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .map(|kind| ManaUnit::new(kind, ObjectId(0), false, vec![]))
+        .to_vec(),
+    );
+    scenario.with_library_top(P0, &["Library A", "Library B"]);
+    scenario.with_library_top(P1, &["Library C", "Library D"]);
+    let mut runner = scenario.build();
+
+    at_optional_prompt(&mut runner, demon);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the discard");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::DiscardChoice {
+                player,
+                up_to: true,
+                min_count: 0,
+                ..
+            } if player == P0
+        ),
+        "reach: the floor-0 discard choice, got {:?}",
+        runner.state().waiting_for
+    );
+
+    let offered = ai_selections(&runner);
+    assert!(
+        offered.iter().any(|cards| cards.is_empty()),
+        "the empty answer is offered at floor 0: {offered:?}"
+    );
+    assert!(
+        offered.iter().any(|cards| cards.len() == 2),
+        "reach: not only the empty answer: {offered:?}"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("discarding zero cards is legal at floor 0");
+    settle(&mut runner, "declined floor-zero discard");
+    assert!(
+        !runner
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == demon),
+        "no Demon-sourced reflexive"
+    );
+    assert_eq!(zone(&runner, land), Zone::Hand);
+    assert_eq!(zone(&runner, spell), Zone::Hand);
 }
 
 // ---------------------------------------------------------------------------
