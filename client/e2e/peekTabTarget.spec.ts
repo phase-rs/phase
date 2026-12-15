@@ -692,9 +692,12 @@ for (const height of [375, 498]) {
 test.describe("short stacked log resize", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
   for (const root of [10, 14]) test(`square Restore keeps a 44px touch area at a ${root}px root`, async ({ page }) => {
-    await load(page, discard(2));
-    await page.getByLabel(PEEK).tap();
+    await load(page, aura);
     await page.addStyleTag({ content: `html { font-size: ${root}px }` });
+    const open = await probe(page, PEEK);
+    expect(open.tall).toBeGreaterThanOrEqual(43);
+    expect(open.reach.w).toBeGreaterThanOrEqual(43.5);
+    await page.getByLabel(PEEK).tap();
     await expect.poll(async () => (await probe(page, RESTORE)).reach.w).toBeGreaterThanOrEqual(43.5);
     expect((await probe(page, RESTORE)).tall).toBeGreaterThanOrEqual(43);
     await page.getByLabel(RESTORE).tap();
@@ -720,9 +723,9 @@ test.describe("short stacked log resize", () => {
   });
 });
 
-test.describe("mulligan Restore beside Game Menu", () => {
-  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
-  test("a scrolled bottom-card row gives the last card and Peek their own touches", async ({ page }) => {
+for (const hasTouch of [true, false]) test.describe(`mulligan strip with ${hasTouch ? "touch" : "mouse"}`, () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch });
+  test("a scrolled bottom-card row gives the last card and Peek their own hits", async ({ page, context }) => {
     const save = JSON.parse(discardState(7, 2));
     save.turn_number = 1;
     save.phase = "Untap";
@@ -737,19 +740,29 @@ test.describe("mulligan Restore beside Game Menu", () => {
     // Reserve a scrollbar gutter inside the overlay even when the platform
     // normally paints its scrollbars over the content.
     await page.addStyleTag({ content: "[style*='--mulligan-panel-scale'] { scrollbar-gutter: stable }" });
+    if (!hasTouch) {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("Page.enable");
+      await cdp.send("Page.setFontSizes", { fontSizes: { standard: 24 } });
+    }
     await last.scrollIntoViewIfNeeded();
     const box = (await last.boundingBox())!;
     const tab = await probe(page, PEEK);
-    expect(tab.reach.w).toBeGreaterThanOrEqual(43.5);
+    expect(tab.reach.w).toBeGreaterThanOrEqual(hasTouch ? 43.5 : tab.drawn.w - 1);
     const y = (tab.drawn.top + tab.drawn.bottom) / 2;
     expect(y).toBeGreaterThan(box.y);
     expect(y).toBeLessThan(box.y + box.height);
-    await page.touchscreen.tap(box.x + box.width - 2, y);
+    const hit = (x: number) => hasTouch ? page.touchscreen.tap(x, y) : page.mouse.click(x, y);
+    await hit(box.x + box.width - 2);
     await expect(page.getByRole("button", { name: "Confirm Selection" })).toBeEnabled();
     await expect(page.getByLabel(RESTORE)).toHaveCount(0);
-    await page.touchscreen.tap(tab.area.right - 2, y);
+    await hit(tab.area.right - 2);
     await expect(page.getByLabel(RESTORE)).toBeVisible();
   });
+});
+
+test.describe("mulligan Restore beside Game Menu", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
   test("the direct Restore caller also clears the menu with the log open", async ({ page }) => {
     const save = JSON.parse(discardState(7, 2));
     save.turn_number = 0;
