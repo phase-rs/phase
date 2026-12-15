@@ -7,6 +7,7 @@ import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
   canSubmitBlockDraft,
+  combatDecisionKey,
   useBindBlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
@@ -55,14 +56,13 @@ const unsubscribeCombat = useGameStore.subscribe((state, previous) => {
   const before = previous.waitingFor;
   if (before?.type !== "DeclareAttackers" && before?.type !== "DeclareBlockers") return;
   const next = state.waitingFor;
-  // useBindBlockOffer owns reissues and rewinds of a blocker prompt.
-  // A temporarily absent rail still needs to observe a declaration ending.
-  const replaced = state.gameSessionGeneration !== previous.gameSessionGeneration
-    || (before.type === "DeclareAttackers" && state.rewindCount !== previous.rewindCount);
-  if (!replaced && next === before) return;
+  if (next === before && state.gameSessionGeneration === previous.gameSessionGeneration
+    && state.viewerInteraction === previous.viewerInteraction && state.rewindCount === previous.rewindCount) return;
   const ui = useUiStore.getState();
   if (ui.combatMode === null) return;
-  if (replaced || next?.type !== before.type || next.data.player !== before.data.player) {
+  if (next?.type !== before.type ||
+    combatDecisionKey(before, previous.gameSessionGeneration, previous.viewerInteraction, previous.rewindCount)
+      !== combatDecisionKey(next, state.gameSessionGeneration, state.viewerInteraction, state.rewindCount)) {
     ui.clearCombatSelection();
   }
 });
