@@ -1734,40 +1734,58 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
   for (const inset of [0, 21]) test(`Jump to latest reveals an arriving play hidden by expanded Filters, bottom inset ${inset}`, async ({ page }) => {
-    await page.setViewportSize({ width: 568, height: 320 });
+    await page.setViewportSize({ width: 1280, height: 800 });
     const state = JSON.parse(abradeModes.save);
-    state.objects[312] = { ...state.objects[310], id: 312, card_id: 312, zone: "Hand" };
-    state.players[0].hand.push(312);
-    const land = page.locator('[data-hand-card][data-object-id="312"]');
-    await load(page, { ...abradeModes, save: JSON.stringify(state), open: async () => {
-      await expect(land).toBeVisible();
-    } });
+    // Seed a populated Timeline in the inset case. The next play arrives
+    // while the list is hidden, and another while reading the first match.
+    state.max_lands_per_turn = 4;
+    const earlier = inset ? [314, 315] : [];
+    for (const id of [...earlier, ...(inset ? [313] : []), 312]) {
+      state.objects[id] = { ...state.objects[310], id, card_id: id, zone: "Hand" };
+      state.players[0].hand.push(id);
+    }
+    const handCard = (id: number) => page.locator(`[data-hand-card][data-object-id="${id}"]`);
+    const scene = { ...abradeModes, save: JSON.stringify(state), open: async () => {
+      await expect(handCard(312)).toBeVisible();
+      for (const id of earlier) {
+        await handCard(id).dispatchEvent("dblclick");
+        await expect(handCard(id)).toHaveCount(0);
+      }
+    } };
+    await load(page, inset ? withGesture(scene) : scene);
+    await page.setViewportSize({ width: 568, height: 320 });
     const log = await openLog(page);
     await log.getByRole("button", { name: /^Filters/ }).tap();
     await log.locator("#game-log-search").fill("Mountain");
     await expect(log.getByRole("button", { name: "Filters (1)" })).toBeVisible();
     const play = log.locator("[data-category]").filter({ hasText: /plays Mountain/ });
-    await expect(play).toHaveCount(0);
-    // The mobile fan takes the gesture on its hand surface. Lift the land
-    // while the filter still hides the list, without resizing to desktop.
-    const from = await land.evaluate((card) => {
-      const box = card.getBoundingClientRect();
-      const x = box.left + box.width / 2;
-      for (let y = box.top + 4; y < box.bottom; y += 4) {
-        if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
-      }
-      throw new Error("Mountain is outside the hand surface");
-    });
+    await expect(play).toHaveCount(earlier.length);
     const cdp = await page.context().newCDPSession(page);
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
-    await expect(page.locator("[data-card-preview]")).toBeVisible();
-    for (let step = 1; step <= 10; step++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 20 }] });
-    }
-    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-    await expect(land).toHaveCount(0);
-    await expect(play).toHaveCount(1);
-    await expect(play).not.toBeInViewport();
+    const lift = async (id: number) => {
+      const land = handCard(id);
+      // The mobile fan takes the gesture on its hand surface. Lift the land
+      // while the filter still hides the list, without resizing to desktop.
+      const from = await land.evaluate((card) => {
+        const box = card.getBoundingClientRect();
+        const x = box.left + box.width / 2;
+        for (let y = box.top + 4; y < box.bottom; y += 4) {
+          if (document.elementFromPoint(x, y)?.closest("[data-player-hand]")) return { x, y };
+        }
+        throw new Error("Mountain is outside the hand surface");
+      });
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [from] });
+      await expect(page.locator("[data-card-preview]")).toBeVisible();
+      for (let step = 1; step <= 10; step++) {
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: from.x, y: from.y - step * 20 }] });
+      }
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect(land).toHaveCount(0);
+      // Let Chromium settle the native swipe before the next touch.
+      await page.waitForTimeout(500);
+    };
+    await lift(312);
+    await expect(play).toHaveCount(earlier.length + 1);
+    await expect(play.last()).not.toBeInViewport();
     const jump = log.getByRole("button", { name: "Jump to latest (1)" });
     if (inset) {
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: inset, right: 59 } });
@@ -1778,13 +1796,30 @@ test.describe("log filter space", () => {
       }).toBeLessThanOrEqual(568 - 59);
     }
     await expect(jump).toBeInViewport({ ratio: 1 });
-    // Let Chromium settle the native swipe before the next touch.
-    await page.waitForTimeout(500);
     await jump.tap();
-    await expect(play).toBeInViewport({ ratio: 0.9 });
-    const row = (await play.boundingBox())!;
+    await expect(play.last()).toBeInViewport({ ratio: 0.9 });
+    const row = (await play.last().boundingBox())!;
     expect(row.y + row.height).toBeLessThanOrEqual(page.viewportSize()!.height - inset);
     await expect(jump).toHaveCount(0);
+    if (inset) {
+      const timeline = log.getByRole("button", { name: "Timeline", exact: true });
+      await expect(timeline).toBeInViewport({ ratio: 1 });
+      const tab = (await timeline.boundingBox())!;
+      await expect(launcherOf(page)).toBeVisible();
+      expect(tab.x).toBeGreaterThanOrEqual(56);
+      expect(await timeline.evaluate((button) => {
+        const r = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })).toBe(true);
+      await play.first().evaluate((entry) => { entry.parentElement!.scrollTop = 0; });
+      await expect(play.first()).toBeInViewport({ ratio: 0.9 });
+      await lift(313);
+      await expect(play).toHaveCount(4);
+      await expect(jump).toBeInViewport({ ratio: 1 });
+      await jump.tap();
+      await expect(play.last()).toBeInViewport({ ratio: 0.9 });
+      await expect(jump).toHaveCount(0);
+    }
   });
 
   test("collapsed Filters is visible on a short screen", async ({ page }) => {
