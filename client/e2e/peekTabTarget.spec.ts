@@ -691,6 +691,15 @@ for (const height of [375, 498]) {
 
 test.describe("short stacked log resize", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
+  test("a 10px root leaves the full discard side target and its choices reachable", async ({ page }) => {
+    await load(page, discard(2));
+    await page.addStyleTag({ content: "html { font-size: 10px }" });
+    const tab = await probe(page, PEEK);
+    expect(tab.reach.w).toBeGreaterThanOrEqual(43.5);
+    expect(tab.stolen).toEqual([]);
+    await page.touchscreen.tap(tab.area.left + 2, tab.drawn.top + tab.drawn.h / 2);
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+  });
   for (const root of [10, 14]) test(`square Restore keeps a 44px touch area at a ${root}px root`, async ({ page }) => {
     await load(page, aura);
     await page.addStyleTag({ content: `html { font-size: ${root}px }` });
