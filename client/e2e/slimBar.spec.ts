@@ -887,6 +887,9 @@ for (const [from, to] of [[[1440, 900], [1440, 480]], [[1440, 480], [1440, 900]]
 test("a short landscape rail wraps the phase chip and the mode pair clear of a HUD about 100px away", async ({ page }) => {
   await load(page, 844, 390, "closed");
   await page.addStyleTag({ content: "[data-rail-nudge] { display: none !important }" });
+  await page.getByRole("button", { name: "Begin Combat", exact: true }).click();
+  const undo = page.locator("[data-undo-button]");
+  await expect(undo).toBeVisible();
   const row = page.getByTestId("action-rail-status-row");
   const hud = page.locator('[data-player-hud="0"]');
   const rowRight = async () => { const box = (await row.boundingBox())!; return box.x + box.width; };
@@ -912,7 +915,7 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
   await page.keyboard.press("Control+Shift+L");
   await expect.poll(async () => { const at = (await hud.boundingBox())!; return await rowRight() - at.x - at.width; }).toBeLessThan(130);
   const controls = [
-    row.getByRole("button", { name: /main/i }).first(),
+    row.getByRole("button", { name: /phase/i }).first(),
     row.getByTestId("bar-mode-chip"),
     row.getByTestId("bar-manual"),
   ];
@@ -926,7 +929,11 @@ test("a short landscape rail wraps the phase chip and the mode pair clear of a H
     }
     return covered;
   }).toEqual([]);
-  for (const control of controls) await control.click({ trial: true });
+  for (const control of [...controls, undo]) await control.click({ trial: true });
+  const atRest = await row.boundingBox();
+  await page.waitForTimeout(500);
+  expect(await row.boundingBox()).toEqual(atRest);
+  for (const control of [...controls, undo]) await control.click({ trial: true });
 });
 
 // One bar, one width. Mana in the pool, a poison badge, whose turn it is and

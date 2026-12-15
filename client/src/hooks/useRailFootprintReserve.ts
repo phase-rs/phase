@@ -160,7 +160,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
             // The compact launcher has its own chrome zoom. Move the cell
             // in the row's coordinate space, keeping its label attached.
             cell.style.translate = `-${shift}px`;
-            delete row.dataset.railClearance;
             delete row.dataset.railPadded;
             delete row.dataset.railLeft;
             delete row.dataset.railCrowded;
@@ -169,11 +168,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         }
         const padding = reach > RAIL_GAP_PX ? `${Math.ceil(reach / zoom)}px` : "";
         row.style[side] = padding;
-        // Publish screen pixels independently of the zoom-dependent cache
-        // key. The seat fitter can react to a wider or narrower obstruction.
-        const clearance = String(Math.ceil(reach));
-        if (!padding) delete row.dataset.railClearance;
-        else if (row.dataset.railClearance !== clearance) row.dataset.railClearance = clearance;
         row.toggleAttribute("data-rail-left", !!padding && side === "paddingLeft");
         if (padding) row.dataset.railPadded = question;
         else delete row.dataset.railPadded;
@@ -265,7 +259,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         row.style.paddingRight = "";
         row.style.paddingLeft = "";
         delete row.dataset.railPadded;
-        delete row.dataset.railClearance;
         delete row.dataset.railLeft;
         delete row.dataset.railCrowded;
         row.querySelector<HTMLElement>("[data-command-cell]")?.style.removeProperty("translate");

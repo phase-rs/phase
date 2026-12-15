@@ -206,6 +206,8 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
       seat: element.closest("[data-testid^='player-area-']")?.getAttribute("data-testid") ?? null,
       overview: overviewOf(element),
       exposed: width >= rect.width / 2 && height >= rect.height / 2,
+      receivesPointer: sample.some((dx) => sample.some((dy) =>
+        element.contains(document.elementFromPoint(x + width * dx, y + height * dy)))),
       x, y, width, height,
       inside: x >= board.left - 0.5 && y >= board.top - 0.5 && right <= board.right + 0.5 && bottom <= board.bottom + 0.5,
       // The resting hand row is a transparent strip the slim bar lifts over the
@@ -311,7 +313,7 @@ const geometry = async (page: Page) => (await markPrimaryActions(page), page.eva
     boardWidth: board.width,
     boardHeight: board.height,
     fitting: document.querySelector("[data-seat-fit-pending], [data-seat-held], [data-seat-hold]") !== null,
-    reachableIds: allCards.filter((card) => card.exposed && card.hit)
+    reachableIds: allCards.filter((card) => card.exposed && card.receivesPointer)
       .flatMap((card) => card.group?.split(" ") ?? [card.name]),
     trays, controls, cards, hand,
     localCards: cards.flatMap((card) => {
@@ -1114,6 +1116,11 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
   test("1024x768, 6 seats, log open: every Middle Row fits its own column", async ({ page }) => {
     await loadBoard(page, 6, "art_crop");
     await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
+    const faces = () => page.locator("[data-split-seats] [data-debug-label='Middle Row'] [data-permanent-card]")
+      .evaluateAll((cards) => cards.map((card) => Math.round(card.getBoundingClientRect().width)));
+    await settledGeometry(page);
+    const original = await faces();
+    expect(original).toHaveLength(10);
     await openLog(page);
     await settledGeometry(page);
     const overflowing = await page.evaluate(() =>
@@ -1121,6 +1128,10 @@ test.describe("middle row fit: scrollWidth never exceeds its own column", () => 
         .map((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }))
         .filter((m) => m.scrollWidth > m.clientWidth + 1)); // +1px rounding tolerance
     expect(overflowing, "Middle Row(s) whose content is wider than their own column").toEqual([]);
+    expect(Math.min(...await faces())).toBeGreaterThanOrEqual(44);
+    await page.getByRole("region", { name: "Game log panel", exact: true }).getByRole("button", { name: /close/i }).click();
+    await settledGeometry(page);
+    expect(await faces()).toEqual(original);
   });
 });
 

@@ -7,6 +7,7 @@ import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/p
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -92,6 +93,7 @@ export const GameBoard = memo(function GameBoard({
       ]),
     );
   }, [gameState, opponents, showOwnerPrintings]);
+  const isMobile = useIsMobile();
   const splitBoardActive = isSplitBoardActive(effectiveMultiplayerBoardLayout, getSeatCount(gameState));
 
   const sortedPlayerCreatures = useMemo(() => {
@@ -238,7 +240,10 @@ export const GameBoard = memo(function GameBoard({
   const is1v1 = isOneOnOne(gameState);
   // A split seat needs its three piles and header even with no permanents.
   // Keep those lanes reachable rather than painting one over the next.
-  const crowdedSplit = bounds && (bounds.width < 144 * opponents.length + 4 || bounds.height < 400);
+  // Dense tablet lanes need room for two readable faces, a commander
+  // and their gaps. Let the split band scroll before shrinking them again.
+  const laneFloor = opponents.length > 3 && !isMobile ? 200 : 140;
+  const crowdedSplit = bounds && (bounds.width < (laneFloor + 4) * opponents.length + 4 || bounds.height < 400);
   // The table wash shows who the game is waiting on. It is decoration only, and
   // an ordinary priority window waits for the shared pause. When the page hands
   // over its backdrop it is painted there, behind the hand row and the docked
@@ -292,7 +297,7 @@ export const GameBoard = memo(function GameBoard({
                 data-split-seats
                 data-dense-split={opponents.length > 3 ? "" : undefined}
                 style={{
-                  gridTemplateColumns: `repeat(${opponents.length}, minmax(${crowdedSplit ? "140px" : "0"}, 1fr))`,
+                  gridTemplateColumns: `repeat(${opponents.length}, minmax(${crowdedSplit ? laneFloor : 0}px, 1fr))`,
                   // One explicit full-height row: an implicit auto row relies on
                   // `align-content` stretching to fill the band, which leaves empty
                   // bands above and below the panes at large viewports.

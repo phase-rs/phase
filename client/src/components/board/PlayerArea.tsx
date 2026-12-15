@@ -51,25 +51,19 @@ const MIN_WRAPPED_ROW_ZOOM = 0.5;
 /** Longer than the cards' layout and tap springs take to settle. */
 const ROW_SETTLE_MS = 900;
 
-/** Below this much overflow (as a fraction of the row's unscaled width), the
- *  middle row is treated as fitting - noise this small (sub-pixel rounding, a
- *  non-scaling fixed element) must never trigger a shrink the eye could not
- *  perceive. */
-const MIDDLE_ROW_FIT_TOLERANCE = 0.01;
-
-/** The middle row's next fit, measured fresh against its unscaled (fit=1)
- *  content width every call - never compounding the previous fit into the
- *  next measurement. `clientWidth`/`scrollWidth` are the row's CURRENT,
- *  already-`prevFit`-scaled box; dividing `scrollWidth` by `prevFit` recovers
- *  the natural width so a persistent near-1 ratio (measurement noise, not a
- *  real overflow) can never decay one-way toward `MIN_ZONE_SCALE` with no way
- *  back (the same lesson as the board-shrink emergency, #12153). */
-export function nextMiddleRowFit(clientWidth: number, scrollWidth: number, prevFit: number): number {
-  if (clientWidth <= 0 || scrollWidth <= 0 || prevFit <= 0) return prevFit;
-  const naturalScrollWidth = scrollWidth / prevFit;
-  const overflow = (naturalScrollWidth - clientWidth) / naturalScrollWidth;
-  const idealFit = overflow > MIDDLE_ROW_FIT_TOLERANCE ? clientWidth / naturalScrollWidth : 1;
-  return Math.min(1, Math.max(MIN_ZONE_SCALE, idealFit));
+/** Measure the row at its natural size first. scrollWidth cannot fall
+ * below clientWidth, so a previously scaled reading cannot establish how
+ * much width a row could give back. Fixed gaps do not scale with cards. */
+export function measureMiddleRowFit(width: number, measure: (fit: number) => number): number {
+  if (width <= 0 || measure(1) <= width + 1) return 1;
+  let low = MIN_ZONE_SCALE;
+  let high = 1;
+  for (let i = 0; i < 8; i++) {
+    const mid = (low + high) / 2;
+    if (measure(mid) <= width + 1) low = mid;
+    else high = mid;
+  }
+  return low;
 }
 
 /** Compute dynamic scale that shrinks as group count increases */
@@ -80,7 +74,8 @@ function zoneScale(baseScale: number, groupCount: number): number {
   return Math.max(MIN_ZONE_SCALE, baseScale / Math.sqrt(1 + excess * 0.2));
 }
 
-function zoneStyle(scale: number): React.CSSProperties {
+function zoneStyle(base: number): React.CSSProperties {
+  const scale = `${base} * var(--middle-row-fit, 1)`;
   return {
     "--art-crop-w": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale})`,
     "--art-crop-h": `calc(var(--art-crop-base) * var(--card-size-scale) * ${scale} * 0.85)`,
@@ -472,24 +467,6 @@ export function PlayerArea({
   const supportProbe = useRef<HTMLSpanElement>(null);
   const creatureLane = useRef<HTMLDivElement>(null);
   const [capacity, setCapacity] = useState({ lands: Infinity, support: Infinity, creatures: Infinity });
-  // The middle row (lands/support/command) has no overflow containment: a
-  // seat narrower than its own natural content lets a card paint into the
-  // next seat's column instead of either cropping (fails the no-clipping
-  // rule) or growing the column past its own bounds. Shrink lands, support
-  // and command TOGETHER, only by the amount their own overflow needs, only
-  // when `middle.scrollWidth` exceeds its own `clientWidth` - never when the
-  // row already fits (item 3, 2026-12-14). Computed fresh each measurement
-  // via `nextMiddleRowFit` - never compounded - with a tolerance band below
-  // which no shrink applies (see its doc comment). Read and updated through
-  // middleRowFitRef/the functional
-  // setState form rather than the effect's own dependency array: depending
-  // on middleRowFit itself would tear down and recreate the ResizeObserver
-  // below on every fit change, and re-observing a node fires its callback
-  // immediately even with no real resize, self-triggering regardless of
-  // whether the row actually overflows.
-  const [middleRowFit, setMiddleRowFit] = useState(1);
-  const middleRowFitRef = useRef(1);
-  middleRowFitRef.current = middleRowFit;
   const hasSeat = Boolean(gameState) && mode !== "compact";
   const middleFraction = isCompactHeight ? 0.4 : 0.5;
   useLayoutEffect(() => {
@@ -541,11 +518,12 @@ export function PlayerArea({
       // scrollWidth. Shrinking cards cannot make those fit. Measure again
       // when editing ends and only the actual row remains.
       if (flexEditMode) return;
-      const nextFit = nextMiddleRowFit(middle.clientWidth, middle.scrollWidth, middleRowFitRef.current);
-      if (Math.abs(nextFit - middleRowFitRef.current) > 0.002) {
-        middleRowFitRef.current = nextFit;
-        setMiddleRowFit(nextFit);
-      }
+      const fit = measureMiddleRowFit(middle.clientWidth, (value) => {
+        middle.style.setProperty("--middle-row-fit", String(value));
+        return middle.scrollWidth;
+      });
+      middle.style.setProperty("--middle-row-fit", String(fit));
+      middle.dataset.middleRowFit = String(fit);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -675,8 +653,8 @@ export function PlayerArea({
   const supportDividerIndex = supportLen > 0 && planeswalkerLen > 0 ? supportLen : undefined;
   const landBase = isCompactHeight ? LAND_BASE_SCALE_COMPACT : LAND_BASE_SCALE;
   const supportBase = isCompactHeight ? OTHER_BASE_SCALE_COMPACT : OTHER_BASE_SCALE;
-  const landStyle = zoneStyle(zoneScale(landBase, landCount) * middleRowFit);
-  const supportStyle = zoneStyle(zoneScale(supportBase, supportCount) * middleRowFit);
+  const landStyle = zoneStyle(zoneScale(landBase, landCount));
+  const supportStyle = zoneStyle(zoneScale(supportBase, supportCount));
 
   // Middle row of three reorderable cells — lands, support, command. The lands
   // and support tracks split the row by `landSupportRatio` (flexGrow); command
@@ -759,7 +737,6 @@ export function PlayerArea({
           playerId={playerId}
           isMirrored={isMirrored}
           splitOverview={splitOverview}
-          fit={middleRowFit}
         />
       ),
     },
@@ -795,7 +772,6 @@ export function PlayerArea({
         onReorder={setFlexMiddleRowOrder}
         className={middleRowClass}
         data-debug-label="Middle Row"
-        data-middle-row-fit={middleRowFit}
       >
         {middleOrder.map((key) => (
           <MiddleRowCell
@@ -817,7 +793,6 @@ export function PlayerArea({
       <div
         className={middleRowClass}
         data-debug-label="Middle Row"
-        data-middle-row-fit={middleRowFit}
         data-tap-through={mode === "full" ? "" : undefined}
         // A split pane's opponent rows have no rows viewport: the hint keeps clear
         // of the cards in this row (the focused viewport is protected whole).
