@@ -982,6 +982,9 @@ export function GameProvider({
     return unsub;
   }, [mode, gameId, playerCount]);
 
+  // A late lobby handshake is irrelevant to the lifetime of a local game.
+  const hostBroker = mode === "p2p-host" && useBroker;
+  const consumedLaunch = useRef<string | null>(null);
   useEffect(() => {
     const providerSetup = ++latestProviderSetup;
     // A prior cleanup may have deferred a store reset. Cancel it — this mount
@@ -1359,7 +1362,7 @@ export function GameProvider({
             hostPeerHandle = host;
             signal.throwIfAborted();
 
-            if (useBroker && !isResume) {
+            if (hostBroker && !isResume) {
               const store = useMultiplayerStore.getState();
               const result = await store.openBroker({
                 hostPeerId: host.peer.id,
@@ -1917,6 +1920,17 @@ export function GameProvider({
     // optimized code, card database, and AI worker pool) persist across game sessions.
     // On cleanup, we clear the WASM game state but keep the worker alive.
     const localSetup: LocalGameSetup = {};
+    const fresh = freshAiLaunch && mode === "ai" && source !== "draft" && consumedLaunch.current !== gameId;
+    const start = async (setup: () => Promise<void>) => {
+      if (fresh) {
+        // Let StrictMode retire its throwaway effect before claiming the ID.
+        // Native fallback belongs to this same attempt, not a second launch.
+        await Promise.resolve();
+        if (cancelled) return;
+        consumedLaunch.current = gameId;
+      }
+      await setup();
+    };
     const setupLocal = async (preparedDeckList?: DeckListPayload, verifiedSave?: PersistedGameState) => {
       if (cancelled) return;
       const adapter = getSharedAdapter();
@@ -2018,7 +2032,7 @@ export function GameProvider({
       let draftDeckRaw: string | null = null;
       let savedState;
       try {
-        const newAiGame = freshAiLaunch && mode === "ai" && !soloDraft && source !== "multiplayer";
+        const newAiGame = fresh && source !== "multiplayer";
         savedState = verifiedSave ?? (newAiGame ? null : await (soloDraft ? loadGameStrict(gameId) : loadGame(gameId)));
       } catch (error) {
         if (cancelled) return;
@@ -2333,7 +2347,7 @@ export function GameProvider({
         // A storage refusal is not a native startup failure. Retry one strict
         // probe before deciding that this ID has no local checkpoint. Reuse
         // the verified save so a second lookup cannot turn a resume into init.
-        if (!nativeResume && (!freshAiLaunch || activePointer?.id === gameId)) {
+        if (!nativeResume && (!fresh || activePointer?.id === gameId)) {
           let saved: PersistedGameState | null;
           try {
             saved = await loadGameStrict(gameId);
@@ -2623,7 +2637,7 @@ export function GameProvider({
         }
       };
 
-      void setupNativeAi();
+      void start(setupNativeAi);
 
       return () => {
         cancelled = true;
@@ -2639,7 +2653,7 @@ export function GameProvider({
       };
     }
 
-    void setupLocal();
+    void start(setupLocal);
 
     return () => {
       cancelled = true;
@@ -2647,7 +2661,7 @@ export function GameProvider({
       audioManager.setContext("menu");
       resetLocalStore();
     };
-  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, useBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
+  }, [gameId, mode, difficulty, joinCode, formatConfig, playerCount, matchConfig, firstPlayer, hostBroker, roomName, source, draftId, originUrl, pile, launchDeck, freshAiLaunch]);
 
   // Seat identities derive AFTER the setup effect above: setup re-seeds the
   // random fallback on every mount, so a derivation placed before it would
