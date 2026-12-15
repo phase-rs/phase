@@ -1243,18 +1243,25 @@ async function checkBoardInventory(page: Page, layout: Awaited<ReturnType<typeof
   }
 }
 
-// Tablet and desktop rail placement. Compact touch cases run separately above.
-for (const [width, height] of [
-  [1366, 1024], [1024, 1366], [1024, 768], [1440, 900], [1920, 1080], [3840, 2160],
+// Load once per seat count and input type. Each viewport still gets a
+// real drag and redock, and opening the log while detached exercises the
+// transition without dragging the rail four times per viewport.
+for (const { input, sizes } of [
+  { input: "touch", sizes: [[1366, 1024], [1024, 1366], [1024, 768]] },
+  { input: "mouse", sizes: [[1440, 900], [1920, 1080], [3840, 2160]] },
 ] as const) {
-  test.describe(`railOverlapGuard ${width}x${height}`, () => {
-    test.use({ viewport: { width, height }, hasTouch: width <= 1366 });
+  test.describe(`railOverlapGuard ${input}`, () => {
+    test.use({ hasTouch: input === "touch" });
     for (const seats of [2, 4, 6]) {
       test(`${seats} seats: no card overlap, rail never covers the battlefield or the whole hand`, async ({ page }) => {
+        await page.setViewportSize({ width: sizes[0][0], height: sizes[0][1] });
         await loadBoard(page, seats, "art_crop");
-        await expect(page.locator("[data-flex-zone='actionRail']")).toBeVisible({ timeout: 30_000 });
-        const check = async (label: string) => {
+        const rail = page.locator("[data-flex-zone='actionRail']");
+        const panel = page.getByRole("region", { name: "Game log panel", exact: true });
+        await expect(rail).toBeVisible({ timeout: 30_000 });
+        const check = async (label: string, detached: boolean) => {
           const layout = await settledGeometry(page);
+          expect((await railTransform(rail)).some((offset) => offset !== 0), label).toBe(detached);
           await checkBoardInventory(page, layout, seats);
           expect(layout.cardOverlaps, `${label}: card-on-card overlap`).toEqual([]);
           expect(layout.railOverlapsAll, `${label}: rail over a battlefield card`).toEqual([]);
@@ -1262,12 +1269,21 @@ for (const [width, height] of [
             expect(hit.full, `${label}: rail fully covering ${hit.card} (${hit.fraction})`).toBe(false);
           }
         };
-        for (const log of ["closed", "open"] as const) {
-          if (log === "open") await openLog(page);
-          await check(`${log}, docked`);
-          const [detachedE, detachedF] = await detachActionRail(page);
-          await check(`${log}, detached`);
-          await dragActionRail(page, -detachedE, -detachedF);
+        for (const [width, height] of sizes) {
+          await test.step(`${width}x${height}`, async () => {
+            await page.setViewportSize({ width, height });
+            await expect(panel).toBeHidden();
+            await check("closed, docked", false);
+            await detachActionRail(page);
+            await check("closed, detached", true);
+            await openLog(page);
+            await check("open, detached", true);
+            const [dx, dy] = await railTransform(rail);
+            await dragActionRail(page, -dx, -dy);
+            await check("open, docked", false);
+            await panel.getByRole("button", { name: /close/i }).click();
+            await expect(panel).toBeHidden();
+          });
         }
       });
     }
