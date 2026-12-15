@@ -86,8 +86,8 @@ describe("game column reservations", () => {
     expect(intersects(plan.stack, plan.battlefield)).toBe(false);
   });
 
-  it("keeps an expanded stack wide enough beside a half-scale landscape rail", () => {
-    const p = resolveGameLayout({ ...inputs(480, 320), railScale: 0.5, stackWidth: 200 });
+  it.each([[320, 240], [480, 320]])("keeps an expanded stack wide enough at %ix%i beside a half-scale rail", (width, height) => {
+    const p = resolveGameLayout({ ...inputs(width, height), railScale: 0.5, stackWidth: 200 });
     expect(p.stack.width).toBeGreaterThanOrEqual(200);
     expect(p.battlefield.width).toBeGreaterThanOrEqual(320);
     expect(intersects(p.stack, p.rail)).toBe(false);

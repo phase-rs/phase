@@ -551,6 +551,12 @@ for (const [name, width, height, options] of [
       await expect(page.locator("[data-rail-yield][data-rail-crowded]")).toHaveCount(1);
       await expect.poll(() => page.locator("[data-rail-yield] [data-debug-label='Middle Row']")
         .evaluate((row) => row.scrollWidth - row.clientWidth)).toBeLessThanOrEqual(1);
+      const viewport = page.locator("[data-rail-yield] [data-seat-rows-scroller]");
+      await expect.poll(() => viewport.evaluate((el) => el.scrollHeight - el.clientHeight)).toBeGreaterThan(1);
+      await viewport.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await settledGeometry(page);
+      expect(await viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      expect(await viewport.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
     }
     await expect.poll(async () => (await geometry(page)).railOverlaps).toEqual([]);
   });
@@ -831,6 +837,22 @@ test.describe("action rail tooltips", () => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 3 });
     await expect(page.getByRole("tooltip")).toBeVisible();
   });
+});
+
+test("only the visible part of a scrolling local row reserves rail clearance", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await loadBoard(page, 2, "art_crop", { oneRow: true, railScale: 2 });
+  const row = page.locator("[data-rail-yield]:has([data-seat-rows-scroller])");
+  const viewport = row.locator("[data-seat-rows-scroller]");
+  await expect(viewport).toBeVisible();
+  // Add travel after the last card without changing the rail or the row's height.
+  await viewport.evaluate((el) => { (el.firstElementChild as HTMLElement).style.paddingBottom = "160px"; });
+  for (const visible of [true, false, true]) {
+    await viewport.evaluate((el, show) => { el.scrollTop = show ? 0 : el.scrollHeight; }, visible);
+    await expect.poll(() => row.evaluate((el) => el.hasAttribute("data-rail-padded"))).toBe(visible);
+    const layout = await settledGeometry(page);
+    expect(layout.railOverlaps).toEqual([]);
+  }
 });
 
 test("scrolling a rail in a fixed pane releases and restores the rows' clearance", async ({ page }) => {

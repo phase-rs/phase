@@ -2034,9 +2034,12 @@ test("a scaled scrolling rail opens phase stops in the viewport", async ({ page 
   await expect(sheet).toBeHidden();
 });
 
-test("a narrow landscape stack keeps its header accessible without sideways board scrolling", async ({ page }) => {
-  await page.setViewportSize({ width: 480, height: 320 });
-  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "open" });
+for (const [width, height] of [[320, 240], [480, 320]]) test(`a narrow landscape stack keeps its header accessible at ${width}x${height}`, async ({ page }) => {
+  await page.setViewportSize({ width, height });
+  await loadBoard(page, { seats: 2, scene: "stack", display: "art_crop", railScale: 0.5, logPanelLastChoice: "closed" });
+  await page.getByRole("button", { name: "Game menu", exact: true }).click();
+  await page.getByRole("button", { name: "Open Game Log", exact: true }).click();
+  await expect(page.getByRole("region", { name: "Game log panel" })).toBeVisible();
   const viewport = page.locator("[data-board-scrollport]");
   const collapse = page.getByRole("button", { name: "Collapse stack panel", exact: true });
   await expect(viewport).toBeVisible();
