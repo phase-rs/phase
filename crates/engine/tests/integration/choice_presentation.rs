@@ -663,7 +663,7 @@ fn shuffle_invalidates_only_on_execution_before_the_draw_decision() {
 }
 
 #[test]
-fn remembered_draw_applies_to_each_new_target() {
+fn targeted_draw_names_the_recipient_without_offering_to_remember() {
     use engine::types::TargetRef;
     let mut s = GameScenario::new();
     s.at_phase(Phase::PreCombatMain);
@@ -674,7 +674,10 @@ fn remembered_draw_applies_to_each_new_target() {
     let forest = card(&mut s, P1, "Forest", Zone::Library);
     mana(&mut s, ManaType::Blue, 2);
     let mut r = build(s);
-    for (spell, target) in [(first, P1), (second, P0)] {
+    for (spell, target, player, drawn) in [
+        (first, P1, json!({"type":"Player","id":1}), forest),
+        (second, P0, json!({"type":"You"}), island),
+    ] {
         r.cast(spell).commit();
         r.advance_until_stack_empty();
         assert!(
@@ -690,31 +693,72 @@ fn remembered_draw_applies_to_each_new_target() {
         })
         .unwrap();
         r.advance_until_stack_empty();
-        if spell == first {
-            let view = choice(&r, P0);
-            assert_eq!(
-                view["question"],
-                json!({"type":"DrawCards","player":{"type":"Player","id":1},"count":1})
-            );
-            assert_eq!(
-                view["outcomes"][0]["remembered_label"],
-                json!({"type":"AlwaysAccept"})
-            );
-            assert_eq!(
-                view["outcomes"][1]["remembered_label"],
-                json!({"type":"AlwaysDecline"})
-            );
-            r.act(GameAction::DecideOptionalEffectAndRemember {
-                choice: AutoMayChoice::Accept,
-                scope: MayTriggerAutoChoiceScope::ExactInstance,
-            })
-            .unwrap();
-            assert!(r.state().players[1].hand.contains(&forest));
-        }
+        // The modal offers remember controls only when the prompt has a key.
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice {
+                may_trigger_key: None,
+                ..
+            }
+        ));
+        let view = choice(&r, P0);
+        assert_eq!(
+            view["question"],
+            json!({"type":"DrawCards","player":player,"count":1})
+        );
+        assert_eq!(
+            view["outcomes"],
+            json!([
+                {"answer":{"type":"Accept"},"label":view["question"],"tone":"neutral","remembered_label":null},
+                {"answer":{"type":"Decline"},"label":{"type":"DontDraw"},"tone":"neutral","remembered_label":null}
+            ])
+        );
+        decide(&mut r, true);
+        assert!(r.state().players[target.0 as usize].hand.contains(&drawn));
         assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
         assert!(r.state().stack.is_empty());
     }
-    assert!(r.state().players[0].hand.contains(&island));
+}
+
+#[test]
+fn selvala_uses_generic_remembered_answers_for_the_entering_creatures_controller() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    card(&mut s, P1, "Selvala, Heart of the Wilds", Zone::Battlefield);
+    let tusker = card(&mut s, P0, "Kalonian Tusker", Zone::Hand);
+    let forest = card(&mut s, P0, "Forest", Zone::Library);
+    mana(&mut s, ManaType::Green, 2);
+    let mut r = build(s);
+    r.cast(tusker).commit();
+    r.advance_until_stack_empty();
+    assert!(
+        matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice {
+                player: P0,
+                may_trigger_key: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        r.state().waiting_for
+    );
+    let view = choice(&r, P0);
+    assert_eq!(
+        view["question"],
+        json!({"type":"DrawCards","player":{"type":"You"},"count":1})
+    );
+    assert_eq!(
+        view["outcomes"][0]["remembered_label"],
+        json!({"type":"AlwaysAccept"})
+    );
+    assert_eq!(
+        view["outcomes"][1]["remembered_label"],
+        json!({"type":"AlwaysDecline"})
+    );
+    decide(&mut r, true);
+    assert!(r.state().players[0].hand.contains(&forest));
+    assert!(r.state().stack.is_empty());
 }
 
 #[test]

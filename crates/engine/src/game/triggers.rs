@@ -16376,14 +16376,6 @@ fn assign_pending_trigger_entry_ability(
         .and_then(|entry| entry.ability())
         .cloned();
     let mut assigned_ability = source_ability.clone();
-    // CR 603.3d + CR 603.5: choosing targets replaces the provisional ability,
-    // but the optional decision at resolution still belongs to this trigger.
-    if let Some(origin) = provisional_ability
-        .as_ref()
-        .and_then(|a| a.may_trigger_origin.as_ref())
-    {
-        assigned_ability.set_may_trigger_origin_recursive(origin.clone());
-    }
     // CR 603.3c + CR 603.3d: Target/mode construction replaces the provisional stack
     // ability before any player receives priority. Rebind event-referential
     // force-blocks here so that replacement cannot discard the stack-time
