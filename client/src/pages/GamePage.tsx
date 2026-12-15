@@ -1927,15 +1927,11 @@ function GamePageContent({
         data-focus-fallback=""
         tabIndex={-1}
         data-game-board-column=""
-        // The class stays while a card is carried: the stack and the hand nudge find the board by it.
-        // Only the clipping is lifted, so the carried card can leave the column. The layer stays
-        // below DialogHost: a prompt can be up while a card is held or settling.
         className="relative min-h-0 min-w-0 flex-1 overflow-hidden contain-paint outline-none"
         data-corner-column=""
+        // A marker the browser tests read to sample frames while a card is carried.
         data-card-carried={cardCarried || undefined}
-        style={cardCarried
-          ? { ...gamePageStyle, zIndex: GAME_Z.handReturn, overflow: "visible", contain: "layout" }
-          : gamePageStyle}
+        style={gamePageStyle}
       onContextMenu={(e) => {
         e.preventDefault();
         const target = e.target as HTMLElement | null;
