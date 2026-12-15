@@ -827,13 +827,17 @@ export async function saveCheckpoints(gameId: string, checkpoints: PersistedGame
   } catch { /* best effort */ }
 }
 
+export class CheckpointHistoryUnavailable extends Error {}
+
+/** Never install an empty ring just because an existing one could not be read. */
 export async function loadCheckpoints(gameId: string): Promise<PersistedGameState[]> {
+  const read = () => withCheckpointLock(gameId, "shared", () =>
+    get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
   try {
-    const checkpoints = await withCheckpointLock(gameId, "shared", () =>
-      get<PersistedGameState[]>(GAME_CHECKPOINTS_PREFIX + gameId, getGameStore()));
+    const checkpoints = await read().catch(read);
     return checkpoints?.map((checkpoint) => migratePersistedGameState(checkpoint)) ?? [];
-  } catch {
-    return [];
+  } catch (cause) {
+    throw new CheckpointHistoryUnavailable("Could not read the saved turn checkpoints.", { cause });
   }
 }
 

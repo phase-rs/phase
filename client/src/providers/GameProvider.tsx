@@ -78,6 +78,7 @@ import { emptySeatDeck, pileSeatDeck, pileSourceFromParam, type PileSource } fro
 import { consumeRecentAutoUpdateMarker } from "../pwa/updateMarker";
 import { inspectActiveQuickDraftLifecycle, loadDraftRun } from "../services/quickDraftPersistence";
 import {
+  CheckpointHistoryUnavailable,
   clearFullTerminalCleanupStrict,
   clearGameStrict,
   clearNativeSoloSession,
@@ -2112,10 +2113,10 @@ export function GameProvider({
           controller.start();
           audioManager.setContext("battlefield");
         } catch (err) {
-          // Occupancy is not evidence of an incompatible save. Other failures
+          // Unreadable history and occupancy say nothing about save compatibility. Other failures
           // retain the existing fresh-game fallback below.
           if (cancelled) return;
-          if (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED) {
+          if (err instanceof CheckpointHistoryUnavailable || (err instanceof AdapterError && err.code === AdapterErrorCode.ENGINE_OCCUPIED)) {
             // An occupied engine has not inspected the save. Keep it and its
             // checkpoints intact so the same URL can resume after host exit.
             onNoDeckRef.current?.(err.message);

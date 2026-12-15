@@ -1468,7 +1468,7 @@ export async function recoverLocalGame(
         !!saved && (persistedGameStateView(saved).game_number ?? 1) === flight.gameNumber;
       const saved = await loadGame(gameId).catch(() => null);
       if (!admit()) return { kind: "superseded" };
-      ring = await loadCheckpoints(gameId).catch(() => []);
+      ring = await loadCheckpoints(gameId);
       if (!admit()) return { kind: "superseded" };
       const seed = compatible(saved) ? saved : [...ring].reverse().find(compatible);
       if (!seed) return { kind: "failed" };
