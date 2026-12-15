@@ -36,12 +36,15 @@ function railFootprints(rail: HTMLElement, area: DOMRect): Footprint[] {
   // GamePage's own authority now) - never clamped by the cards' positions, so unlike
   // the retired board-clearing scale cap this never has to unscale the footprint
   // (Astra F5, 2026-12-14: that cap's CSS producer, --rail-clears-board, is gone).
-  const { transform } = getComputedStyle(rail);
+  const { transform, pointerEvents } = getComputedStyle(rail);
   const { e, f } = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
   const docked = e === 0 && f === 0;
   const dock = rail.closest("[data-action-dock]");
   const clip = dock && getComputedStyle(dock).overflowY === "auto" ? scrollportRect(dock) : null;
-  return Array.from(rail.querySelectorAll(RAIL_PARTS)).flatMap((part) => {
+  const parts = Array.from(rail.querySelectorAll(RAIL_PARTS));
+  // In Customize Layout the whole outline captures the drag, gaps included.
+  if (pointerEvents === "auto") parts.push(rail);
+  return parts.flatMap((part) => {
     const rect = part.getBoundingClientRect();
     // A first-run hint is transient: the board does not make room for it.
     if (!rect.width || !rect.height || part.closest("[data-rail-nudge]")) return [];

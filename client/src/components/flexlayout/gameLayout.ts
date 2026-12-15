@@ -29,6 +29,7 @@ export interface GameLayoutInputs extends Size {
    *  floated rail may overlap the hand instead (Howard's rule). Absent ⇒
    *  docked, so callers and fixtures that predate dragging are unaffected. */
   railDocked?: boolean;
+  railOffset?: { dx: number; dy: number };
   /** The true window height, for `fanAnchor`'s viewport-relative vertical
    *  reservation - not a share of the already-log-narrowed game column.
    *  Absent ⇒ `height`, so fixtures that predate this are unaffected. */
@@ -51,6 +52,7 @@ export interface LayoutPlan {
   fanLift: number;
   fanReach: number;
   fanWidth: number;
+  fanInset: number;
   fanTightening: number;
   pileWidth: number;
   pileScale: number;
@@ -106,7 +108,6 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // never a synthetic reservation standing in for it (2026-12-14, live-card-zoom
   // coordination: "resolver should supply a correct width budget... and stay
   // out of the way").
-  const fanWidth = Math.max(MIN_FAN_WIDTH, handWidth - pileWidth - FAN_GUTTER);
   const naturalHeight = Math.ceil(input.railHeight * railScale) + 2 * gap;
   const stackOnRight = stackSide === "right";
   // Two seats need a creature and a support track each, plus the combat
@@ -139,7 +140,14 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   // Match the slim bar's resting reveal. Only the origin moves; the
   // measured card cannot increase the height used to size itself.
   const fanLift = bar ? bar + hand.cardHeight / 4 : 0;
-  const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 : 0,
+  // A floating rail gives up its dock. If it still covers the right end
+  // of the fan, keep the cards to its left without narrowing the bar.
+  const offset = input.railOffset;
+  const freeWidth = handWidth - pileWidth - FAN_GUTTER;
+  const fanInset = !railDocked && bar && offset && offset.dy > -fanAnchor - bar && offset.dx > -width / 2
+    ? Math.max(0, Math.min(railWidth - offset.dx, freeWidth - MIN_FAN_WIDTH)) : 0;
+  const fanWidth = Math.max(MIN_FAN_WIDTH, freeWidth - fanInset);
+  const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   const handFloor = Math.max(bar, pileHeight, fanReach, input.heldReach);
   // A short rail shares the bottom band. A tall one costs less board space

@@ -1,4 +1,4 @@
-import { memo, useMemo } from "react";
+import { memo, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
@@ -94,7 +94,26 @@ export const GameBoard = memo(function GameBoard({
     );
   }, [gameState, opponents, showOwnerPrintings]);
   const isMobile = useIsMobile();
+  const seatsRef = useRef<HTMLDivElement>(null);
+  const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
   const splitBoardActive = isSplitBoardActive(effectiveMultiplayerBoardLayout, getSeatCount(gameState));
+  useLayoutEffect(() => {
+    const seats = seatsRef.current;
+    if (!seats) return;
+    const measure = () => {
+      const left = seats.scrollLeft > 1;
+      const right = seats.scrollLeft + seats.clientWidth < seats.scrollWidth - 1;
+      setScrollEdges((prev) => prev.left === left && prev.right === right ? prev : { left, right });
+    };
+    measure();
+    seats.addEventListener("scroll", measure, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    observer?.observe(seats);
+    return () => {
+      observer?.disconnect();
+      seats.removeEventListener("scroll", measure);
+    };
+  }, [splitBoardActive, isMobile, opponents.length]);
 
   const sortedPlayerCreatures = useMemo(() => {
     if (splitBoardActive || !focusedBattlefieldView) return undefined;
@@ -285,7 +304,7 @@ export const GameBoard = memo(function GameBoard({
           )
         ) : splitBoardActive ? (
           <div
-            className="split-seat-band flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
+            className="split-seat-band relative flex min-h-0 flex-col overflow-visible pt-[var(--game-split-safe-top,0px)]"
             // The header and band follow the screen scale as on main. Only the pile
             // and hand faces stay at main's size in dense lanes, whose tracks are too
             // narrow for scaled fans.
@@ -294,6 +313,7 @@ export const GameBoard = memo(function GameBoard({
             {opponents.length > 0 ? (
               <div
                 className={`grid min-h-0 min-w-0 flex-1 items-stretch gap-1 px-1 ${crowdedSplit ? "overflow-auto overscroll-contain thin-scrollbar" : "overflow-visible"}`}
+                ref={seatsRef}
                 data-split-seats
                 data-battlefield-clip={crowdedSplit ? "" : undefined}
                 data-dense-split={opponents.length > 3 ? "" : undefined}
@@ -323,6 +343,17 @@ export const GameBoard = memo(function GameBoard({
                 <span className="text-xs text-gray-600">{t("board.clickOpponent")}</span>
               </div>
             )}
+            {crowdedSplit && !isMobile && (["left", "right"] as const).map((edge) => scrollEdges[edge] && (
+              <button
+                key={edge}
+                type="button"
+                className={`absolute top-1/2 z-30 flex size-11 -translate-y-1/2 items-center justify-center rounded-full border border-slate-400/60 bg-slate-950/90 text-2xl text-white shadow-lg hover:bg-slate-700 ${edge === "left" ? "left-1" : "right-1"}`}
+                aria-label={t(edge === "left" ? "choiceOverlay.scrollLeft" : "choiceOverlay.scrollRight")}
+                onClick={() => seatsRef.current?.scrollBy({ left: (edge === "left" ? -1 : 1) * (laneFloor + 4) })}
+              >
+                <span aria-hidden>{edge === "left" ? "‹" : "›"}</span>
+              </button>
+            ))}
           </div>
         ) : (
           <div

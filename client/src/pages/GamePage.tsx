@@ -1981,7 +1981,7 @@ function GamePageContent({
             <div
               className="flex items-end justify-center"
               data-flex-zone="playerHandRow"
-              style={{ paddingLeft: "var(--hand-piles-reserve)" }}
+              style={{ paddingLeft: "var(--hand-piles-reserve)", paddingRight: plan.fanInset }}
             >
               <PlayerHand interactionDisabled={boardChoiceLayerActive} slimBar={slimBar} onDemand={layout.setHand} />
             </div>

@@ -721,7 +721,7 @@ export function PlayerHand({ interactionDisabled = false, slimBar = false, onDem
           drawer carries the same controls. The wrapper stops click propagation
           so opening it never toggles the hand-lift. */}
       {organizerVisible && (
-        <div className="absolute right-2 top-0 z-50" onClick={(e) => e.stopPropagation()}>
+        <div className={`absolute right-2 z-50 ${slimBar ? "top-8" : "top-0"}`} onClick={(e) => e.stopPropagation()}>
           <PopoverMenu
             ariaLabel={t("hand.organizeLabel")}
             menuWidthPx={220}

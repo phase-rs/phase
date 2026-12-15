@@ -186,7 +186,17 @@ describe("game column reservations", () => {
     const bar = resolveGameLayout(base);
     expect(bar.fanAnchor).toBe(plain.fanAnchor);
     expect(bar.fanLift).toBe(60 + base.hand.cardHeight / 4);
-    expect(bar.fanReach).toBe(plain.fanReach + bar.fanLift);
+    expect(bar.fanReach).toBe(plain.fanReach + bar.fanLift - 32);
+  });
+
+  it("uses space beside a floating rail only while it intersects the resting hand", () => {
+    const base = { ...inputs(1024, 768), width: 704, railDocked: false };
+    const near = resolveGameLayout({ ...base, railOffset: { dx: -46, dy: -65 } });
+    const away = resolveGameLayout({ ...base, railOffset: { dx: -46, dy: -400 } });
+    expect(near.hand.width).toBe(704);
+    expect(near.fanInset).toBe(near.rail.width + 46);
+    expect(away.fanInset).toBe(0);
+    expect(away.fanWidth).toBeGreaterThan(near.fanWidth);
   });
 
   // 2026-12-14, column-width trace: this PR's rail-docking rework must not
