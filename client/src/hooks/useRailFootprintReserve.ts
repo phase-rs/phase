@@ -108,6 +108,16 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
     // Nothing inside is watched for restyling: an animating control would re-measure every frame.
     const changed = new MutationObserver(schedule);
     const reserve = () => {
+      // Evaluate the unlifted row, so a correction never cancels its own
+      // cause. Keep main's 32px bottom gap where no card meets the fan.
+      const grid = area.closest("[data-board-grid]");
+      const hand = grid?.querySelector<HTMLElement>("[data-player-hand]");
+      const clearance = parseFloat(getComputedStyle(area).getPropertyValue("--local-hand-clearance")) || 0;
+      const fan = hand && clearance > 32 ? hand : null;
+      if (fan) {
+        resized.observe(fan);
+        area.style.setProperty("--local-hand-gap", "32px");
+      } else area.style.removeProperty("--local-hand-gap");
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
       if (current !== rail) {
         changed.disconnect();
@@ -225,6 +235,22 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
         if (scroller.scrollTop !== top) scroller.scrollTop = top;
       }
+      if (fan) {
+        const ribbon = fan.getBoundingClientRect();
+        const bottom = area.getBoundingClientRect().bottom;
+        const organizer = fan.querySelector("button")?.getBoundingClientRect();
+        // Only the resting fan matters. Do not follow a card on hover.
+        const top = ribbon.top + 48;
+        let gap = 32;
+        for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
+          const box = card.getBoundingClientRect();
+          if (!box.width || box.left >= ribbon.right || box.right <= ribbon.left) continue;
+          const edge = organizer?.width && box.left < organizer.right && box.right > organizer.left
+            ? Math.min(top, organizer.top - 10) : top;
+          gap = Math.max(gap, Math.min(bottom - edge + 4, clearance));
+        }
+        area.style.setProperty("--local-hand-gap", `${gap}px`);
+      }
       shiftPlate();
     };
     // The viewer's plate and its phase chips float over the rows, centred. Where a padded row has
@@ -303,6 +329,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       window.clearTimeout(settle);
       window.cancelAnimationFrame(frame);
       delete area.dataset.fitRail;
+      area.style.removeProperty("--local-hand-gap");
       for (const row of rows()) {
         row.style.paddingRight = "";
         row.style.paddingLeft = "";

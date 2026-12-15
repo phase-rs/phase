@@ -61,6 +61,7 @@ export interface LayoutPlan {
   fanRight: number;
   profileWidth?: number;
   barLeft: number;
+  barRight: number;
   fanTightening: number;
   pileWidth: number;
   pileScale: number;
@@ -156,7 +157,6 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const freeWidth = handWidth - pileWidth - FAN_GUTTER;
   const fanInset = !railDocked && bar && offset && offset.dy > -fanAnchor - bar && offset.dx > -width / 2
     ? Math.max(0, Math.min(railWidth - offset.dx, freeWidth - MIN_FAN_WIDTH)) : 0;
-  const fanWidth = Math.max(MIN_FAN_WIDTH, freeWidth - fanInset);
   // Preserve the desktop's three-pile composition even while some piles
   // are empty. Its preferred size is independent of the measured safe slot.
   const vw = input.viewportWidth ?? width;
@@ -171,6 +171,9 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
   const fanLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft - (end - preferredRight),
     handWidth - fanRight - MIN_FAN_WIDTH - FAN_GUTTER)) : pileWidth;
   const barLeft = bar ? Math.max(pileWidth, Math.min(preferredLeft, handWidth - centreMinimum)) : pileWidth;
+  const barRight = bar && !railDocked ? Math.min(preferredRight + 8, handWidth - barLeft - centreMinimum + 8) : 0;
+  const fanWidth = Math.max(MIN_FAN_WIDTH, Math.min(freeWidth - fanInset,
+    railScale > 1 ? handWidth - fanLeft - fanRight - FAN_GUTTER : Infinity));
   const fanReach = fanLift + Math.max(hand.organizer ? fanAnchor + 10 - (bar ? 32 : 0) : 0,
     hand.cardHeight ? fanAnchor + hand.reach + 4 : 0);
   // Keep the combat line and the opponents on their saved tracks. Spend
@@ -263,7 +266,7 @@ export function resolveGameLayout(input: GameLayoutInputs): LayoutPlan {
     bandLimits: { top: { min: topMin, max: topMax, compact }, bottom: { min: bottomMin, max: bottomMax, compact } },
     railScroll: naturalHeight > maxHeight,
     hand: { x: 0, y: frameHeight - bottom - railBelow, width: handWidth, height: bottom },
-    fanAnchor, fanLift, fanReach, localClearance, fanWidth, fanInset, fanLeft, fanRight, profileWidth, barLeft, pileWidth, pileScale, bandHeight,
+    fanAnchor, fanLift, fanReach, localClearance, fanWidth, fanInset, fanLeft, fanRight, profileWidth, barLeft, barRight, pileWidth, pileScale, bandHeight,
     // Extra corner chrome above 1080p should cost spacing before card size.
     fanTightening: portrait ? 0 : (railInline - railInline / cornerZoom) * railScale,
     gridTemplateColumns: `${left}px minmax(0,1fr) ${right}px`,

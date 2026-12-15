@@ -98,11 +98,16 @@ export const GameBoard = memo(function GameBoard({
   const isPhone = useIsPhoneScreen();
   const seatsRef = useRef<HTMLDivElement>(null);
   const [scrollEdges, setScrollEdges] = useState({ left: false, right: false });
+  const [hasCommandDock, setHasCommandDock] = useState(false);
+  const laneFloor = isMobile ? 140 : opponents.length > 3 && hasCommandDock ? 200 : 132;
   const splitBoardActive = isSplitBoardActive(effectiveMultiplayerBoardLayout, getSeatCount(gameState));
   useLayoutEffect(() => {
     const seats = seatsRef.current;
     if (!seats) return;
     const measure = () => {
+      // Use the rendered dock so damage-only, emblem and compact docks
+      // count exactly when CommandDock contributes a surface to the row.
+      setHasCommandDock(!!seats.querySelector("[data-command-dock]"));
       const left = seats.scrollLeft > 1;
       const right = seats.scrollLeft + seats.clientWidth < seats.scrollWidth - 1;
       setScrollEdges((prev) => prev.left === left && prev.right === right ? prev : { left, right });
@@ -111,11 +116,12 @@ export const GameBoard = memo(function GameBoard({
     seats.addEventListener("scroll", measure, { passive: true });
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
     observer?.observe(seats);
+    for (const cell of seats.querySelectorAll("[data-command-cell]")) observer?.observe(cell);
     return () => {
       observer?.disconnect();
       seats.removeEventListener("scroll", measure);
     };
-  }, [splitBoardActive, isMobile, opponents.length]);
+  }, [splitBoardActive, laneFloor, opponents]);
 
   const sortedPlayerCreatures = useMemo(() => {
     if (splitBoardActive || !focusedBattlefieldView) return undefined;
@@ -263,8 +269,6 @@ export const GameBoard = memo(function GameBoard({
   // Keep those lanes reachable rather than painting one over the next.
   // Dense tablet lanes need room for two readable faces, a commander
   // and their gaps. Let the split band scroll before shrinking them again.
-  const hasCommandDock = gameState.command_zone?.some(id => opponents.includes(gameState.objects[id]?.owner));
-  const laneFloor = isMobile ? 140 : opponents.length > 3 && hasCommandDock ? 200 : 132;
   const crowdedSplit = bounds && (bounds.width < (laneFloor + 4) * opponents.length + 4 || bounds.height < 400);
   // The table wash shows who the game is waiting on. It is decoration only, and
   // an ordinary priority window waits for the shared pause. When the page hands

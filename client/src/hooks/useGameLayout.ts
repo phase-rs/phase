@@ -33,7 +33,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const pileScale = usePreferencesStore((s) => s.flexLayout.scales?.playerPiles ?? 1);
   const stackSide = usePreferencesStore((s) => s.stackDockSide);
   const [stackWidth, setStackWidth] = useState(0);
-  const [stackBlocked, setStackBlocked] = useState(false);
+  const [stackBlocker, setStackBlocker] = useState<Element | null>(null);
   const stackOffset = usePreferencesStore((s) => s.flexLayout.widgets.stackPanel);
   const [hand, setHand] = useState<HandDemand>({ count: 0, cardHeight: 0, reach: 0, organizer: false });
   const [sizes, setSizes] = useState(() => ({
@@ -76,26 +76,38 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
   const heldReach = sizes.width === held.width && sizes.height === held.height ? held.reach : 0;
   const [previousSideDock, setPreviousSideDock] = useState(false);
   // Start at the familiar floating anchor on a roomy desktop. If a card
-  // would be hidden, reserve a column for this stack through its exit.
+  // would be hidden, reserve a column while that surface is present.
   // Releasing it just because that column cleared the card would oscillate.
-  const floatingStack = !mobile && !compact && !split && sizes.width >= 1024 && !stackBlocked;
+  const floatingStack = !mobile && !compact && !split && sizes.width >= 1024 && !stackBlocker;
   useLayoutEffect(() => {
-    if (!stackWidth) {
-      setStackBlocked(false);
-      return;
-    }
+    setStackBlocker(null);
+  }, [stackWidth, stackSide, sizes.width, sizes.height, split, stackOffset]);
+  useLayoutEffect(() => {
+    if (!stackWidth) return;
     const board = battlefield.current;
-    const widget = root.current?.querySelector<HTMLElement>('[data-flex-zone="stackPanel"]');
-    if (!floatingStack || !board || !widget || stackOffset?.dx || stackOffset?.dy) return;
+    const frame = root.current;
+    const widget = frame?.querySelector<HTMLElement>('[data-flex-zone="stackPanel"]');
+    if (!frame || !board || !widget || stackOffset?.dx || stackOffset?.dy) return;
+    if (stackBlocker) {
+      const removed = new MutationObserver(() => {
+        if (!frame.contains(stackBlocker)) setStackBlocker(null);
+      });
+      removed.observe(frame, { childList: true, subtree: true });
+      return () => removed.disconnect();
+    }
+    if (!floatingStack) return;
     const check = () => {
       if (widget.hasAttribute("data-widget-dragging")) return;
       // The wrapper is stationary while the panel inside slides in.
       const p = widget.getBoundingClientRect();
       if (!p.width || !p.height) return;
-      for (const card of board.querySelectorAll("[data-permanent-card], [data-command-dock], [data-zone-summary]")) {
+      for (const card of frame.querySelectorAll(
+        "[data-permanent-card], [data-command-dock], [data-zone-summary], [data-hand-lift], " +
+        "[data-player-hud], [data-player-bar-layout], [data-action-button-panel], [data-testid=turn-status-line]",
+      )) {
         const b = visibleRect(card);
         if (b.width && b.height && b.left < p.right && b.right > p.left && b.top < p.bottom && b.bottom > p.top) {
-          setStackBlocked(true);
+          setStackBlocker(card);
           break;
         }
       }
@@ -112,7 +124,7 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
       updates.disconnect();
       board.removeEventListener("scroll", check, true);
     };
-  }, [floatingStack, stackWidth, stackSide, stackOffset]);
+  }, [floatingStack, stackBlocker, stackWidth, stackSide, stackOffset]);
   const plan = useMemo(() => resolveGameLayout({
     ...sizes, bands, split, mobile, compact, railScale, stackSide, stackWidth: floatingStack ? 0 : stackWidth, hand, heldReach, previousSideDock, railDocked,
     piles: { width: sizes.pileWidth, height: sizes.pileHeight }, pileScale, railOffset: placedRail,

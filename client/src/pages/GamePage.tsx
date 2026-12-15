@@ -2051,7 +2051,7 @@ function GamePageContent({
                 // This container's content width excludes only the piles and
                 // action rail; the side buttons reserve nothing in it.
                 paddingLeft: plan.barLeft,
-                paddingRight: plan.railDocked ? 0 : 8,
+                paddingRight: plan.barRight,
                 zIndex: GAME_Z.slimBar,
               }}
             >
