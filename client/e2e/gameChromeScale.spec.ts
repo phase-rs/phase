@@ -2049,6 +2049,29 @@ for (const [width, height] of [[375, 812], [1440, 900]]) {
   });
 }
 
+for (const [seats, anchor, dx, dy] of [[2, "oneVsOne", 84, 0], [4, "multiplayer", 0, -48]] as const) {
+  test(`the focused ${anchor} HUD keeps a saved offset inside the header`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.addInitScript(({ anchor, dx, dy }) => {
+      localStorage.setItem("phase-preferences", JSON.stringify({ version: 42, state: {
+        language: "en", multiplayerBoardLayout: "focused", multiplayerSplitLayoutNudgeDismissed: true,
+        battlefieldCardDisplay: "art_crop", nativeEngineEnabled: false, logPanelLastChoice: "closed",
+        animationSpeedMultiplier: 0, priorityPassingMode: "FullControl", commandZoneDisplay: "inline",
+        flexLayout: { activePreset: "custom", widgets: {}, opponentHudByTableSize: { [anchor]: { dx, dy } } },
+      } }));
+    }, { anchor, dx, dy });
+    await loadBoard(page, { seats, scene: "commanders", layout: "focused", display: "art_crop" });
+    const hud = page.locator('[data-flex-zone="opponentHud"]');
+    await expect(hud).toBeVisible();
+    await settleOpponentRows(page.getByTestId("player-area-1"));
+    await expect.poll(() => hud.evaluate(el => {
+      const transform = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      return [transform.e, transform.f];
+    })).toEqual([dx, dy]);
+    await expect(hud).toBeInViewport({ ratio: 0.99 });
+  });
+}
+
 test("an unobstructed desktop stack keeps its original inset and leaves the board centered", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await loadBoard(page, {
