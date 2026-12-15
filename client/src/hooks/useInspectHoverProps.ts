@@ -94,6 +94,9 @@ export function useInspectHoverProps(onTouchLongPress?: (id: ObjectId) => void) 
           undefined,
           "hover",
           e.currentTarget.closest("[data-card-preview-dock='side']") ? "side" : "cursor",
+          // Like useCardHover, keep mouse previews passive even on narrow
+          // screens. A modal preview would take the card's next click.
+          "pointerHover",
         );
       },
       onPointerLeave: (e: React.PointerEvent) => {
