@@ -132,6 +132,18 @@ describe("a lunge shaped for the room there is", () => {
     expect(Math.max(...back.yKeyframes)).toBeCloseTo(30 * ATTACK_LUNGE_BANDS[3].windUp, 5);
   });
 
+  it("winds a card picked again while still forward back from where the room lets it stand", () => {
+    // The same run keeps both: held to the room going forward, and a full wind-up back from its bounded start, with no room too.
+    for (const band of ATTACK_LUNGE_BANDS) {
+      for (const room of [3, 0]) {
+        const held = shapeLunge({ ...intent, band, from: -30 }, room, 22, 30);
+        expect(reach(held, 22)).toBeLessThanOrEqual(room + 1e-9);
+        expect(held.yKeyframes[0]).toBeCloseTo(-room, 5);
+        expect(Math.max(...held.yKeyframes)).toBeCloseTo(30 * band.windUp - room, 5);
+      }
+    }
+  });
+
   it("owes nothing to the shape before it: a smaller card in the same room strikes to the room again", () => {
     expect(reach(shapeLunge(intent, 35, 75, 30), 75)).toBeCloseTo(35, 5);
     expect(reach(shapeLunge(intent, 35, 22, 30), 22)).toBeCloseTo(35, 5);

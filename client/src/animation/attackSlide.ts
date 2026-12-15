@@ -49,7 +49,8 @@ const LUNGE_HANG_EASE: Easing[] = ["easeOut", "linear", "easeIn", "easeOut"];
  * The run of an attack in the geometry there is now: `room` toward the line, the card's `half` height as turned and the `full`
  * resting step. Nothing of an earlier shape is carried over, so room that comes back, or a card that changes size, is used in full.
  * At every frame the leading edge, the card's travel plus what its scale grows it by, stays within `room`, the frames that start
- * forward of the card's slot included (a re-picked attacker). The pull back (away from the line) keeps its full length, so a card
+ * forward of the card's slot included: a card picked again while still forward starts from as far as the room allows and winds up
+ * from there. The pull back (away from the line) keeps its full length, so a card
  * with little room still reads as striking forward.
  */
 export function shapeLunge(intent: LungeIntent, room: number, half: number, full: number): CardLunge {
@@ -57,7 +58,8 @@ export function shapeLunge(intent: LungeIntent, room: number, half: number, full
   // The room goes to travel first: the scale takes at most half of it.
   const peak = attackPeakScale(band.peakScale, room / 2, half);
   const magnitude = Math.min(full, room / ATTACK_SPRING_OVERSHOOT);
-  const windUp = from - direction * full * band.windUp;
+  const start = from * direction > room ? direction * Math.max(0, room) : from;
+  const windUp = start - direction * full * band.windUp;
   const thrust = direction * attackThrustPx(magnitude, band.thrust, room, peak, half);
   // The run ends on the very step the card rests at afterwards.
   const rest = direction * attackStepPx(room, full);
@@ -65,12 +67,12 @@ export function shapeLunge(intent: LungeIntent, room: number, half: number, full
     ...(band.hang > 0
       ? {
         // A hanging band repeats the wind-up frame with explicit times, then snaps to the thrust over a short, accelerating segment.
-        yKeyframes: [from, windUp, windUp, thrust, rest],
+        yKeyframes: [start, windUp, windUp, thrust, rest],
         scaleKeyframes: [1, band.windUpScale, band.windUpScale, peak, 1],
         times: [0, LUNGE_ARRIVAL, LUNGE_ARRIVAL + band.hang, LUNGE_ARRIVAL + band.hang + LUNGE_SNAP, 1],
         ease: LUNGE_HANG_EASE,
       }
-      : { ...sampleLunge([from, windUp, thrust, rest], [1, band.windUpScale, peak, 1]), ease: "linear" as const }),
+      : { ...sampleLunge([start, windUp, thrust, rest], [1, band.windUpScale, peak, 1]), ease: "linear" as const }),
     durationMs,
     elapsedMs: 0,
   };
