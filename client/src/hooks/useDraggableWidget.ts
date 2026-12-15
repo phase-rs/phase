@@ -174,7 +174,7 @@ export function useDraggableWidget(
       y.set(sample.screenY - anchor.y);
       return;
     }
-    const customized = offset?.dx || offset?.dy;
+    const customized = offset?.dx || offset?.dy || offset?.manualHome;
     boundsRef.current = offsetBounds ?? (el && (held || customized) ? placementBounds(el) : undefined);
     if (held) fit(x.get(), y.get());
     else fit(offset?.dx ?? 0, offset?.dy ?? 0);
@@ -183,12 +183,13 @@ export function useDraggableWidget(
   // A new grid track or edit toolbar can move the anchor without resizing
   // either box. Reapply saved intent, never persist a temporary reflow fit.
   useLayoutEffect(() => {
+    ref.current?.toggleAttribute("data-manual-home", !!offset?.manualHome);
     boundsRef.current = offsetBounds;
     refit();
   });
   useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || offsetBounds || (!dragging && !offset?.dx && !offset?.dy)) return;
+    if (!el || offsetBounds || (!dragging && !offset?.dx && !offset?.dy && !offset?.manualHome)) return;
     const observer = new ResizeObserver(refit);
     observer.observe(el);
     let side: Element | null = null;
@@ -287,7 +288,8 @@ export function useDraggableWidget(
     // there before converting a custom drop to the unadjusted anchor.
     const widget = ref.current;
     const plate = widget?.closest<HTMLElement>("[data-player-hud-anchor]");
-    if (Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX) {
+    const snap = Math.abs(dx) <= SNAP_HOME_PX && Math.abs(dy) <= SNAP_HOME_PX;
+    if (snap) {
       dx = 0;
       dy = 0;
     } else if (widget && plate && widget.dataset.flexZone === "playerHud") {
@@ -304,7 +306,9 @@ export function useDraggableWidget(
     y.stop();
     if (!offsetBounds && ref.current) boundsRef.current = placementBounds(ref.current);
     fit(dx, dy);
-    persist({ dx: x.get(), dy: y.get() });
+    const next: WidgetOffset = { dx: x.get(), dy: y.get() };
+    if (!snap && plate && !next.dx && !next.dy) next.manualHome = true;
+    persist(next);
     dragInProgress.current = false;
     fittedDragSample.current = null;
     setDragging(false);

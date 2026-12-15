@@ -306,7 +306,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       // The drag takes ownership of the painted position until release.
       if (widget?.hasAttribute("data-widget-dragging")) return;
       resetPlateAdjustment(plate);
-      if (widget && getComputedStyle(widget).transform !== "none") return;
+      if (widget && (widget.hasAttribute("data-manual-home") || getComputedStyle(widget).transform !== "none")) return;
       // The phase chips hang outside the anchor's own box, so each thing it draws is asked.
       const drawn = () => Array.from(plate.querySelectorAll("*"), (part) => part.getBoundingClientRect())
         .filter((rect) => rect.width && rect.height);
@@ -364,7 +364,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           [...record.addedNodes, ...record.removedNodes].some(holdsCard))) return;
       scheduleSettled();
     });
-    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style"] });
+    arrived.observe(area, { childList: true, subtree: true, attributes: true, attributeFilter: ["class", "style", "data-manual-home"] });
 
     resized.observe(area);
     area.addEventListener("scroll", schedule, true);
