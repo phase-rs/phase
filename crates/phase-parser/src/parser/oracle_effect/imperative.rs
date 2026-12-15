@@ -6431,6 +6431,14 @@ pub(super) fn parse_choose_ast(
                 }
             }
 
+            // CR 115.1d + CR 603.2: a player-event trigger's "choose another
+            // target player" — "another" anchors on the triggering player.
+            // Ahead of the generic parsers, which read "another" as an object
+            // exclusion.
+            if let Some(target) = parse_another_target_player_of_trigger_event(rest_lower, ctx) {
+                return Some(ChooseImperativeAst::TargetOnly { target });
+            }
+
             // CR 115.1c + CR 601.2c: "Choose target X and target Y" declares
             // two independent target slots on the same activated/triggered
             // ability. Detect the compound "target ... and target ..." shape
@@ -22222,6 +22230,31 @@ fn try_parse_subjectless_cant(lower: &str) -> Option<ImperativeFamilyAst> {
     }))
 }
 
+/// CR 115.1d + CR 115.2 + CR 603.2: "another target player" as the whole of a
+/// "choose" clause, in a triggered ability whose event names a player
+/// (`trigger_subject_is_player`). "Another" is relative to that player, so the
+/// target is any player but the triggering one (The Lord of Pain: "Whenever a
+/// player casts their first spell each turn, choose another target player.").
+/// Declines outside such a trigger, and when any words follow the phrase, so
+/// a longer target phrase keeps its existing parse.
+fn parse_another_target_player_of_trigger_event(
+    rest_lower: &str,
+    ctx: &ParseContext,
+) -> Option<TargetFilter> {
+    if !super::subject::trigger_subject_is_player(ctx) {
+        return None;
+    }
+    let (rest, _) = tag::<_, _, OracleError<'_>>("another target player")
+        .parse(rest_lower)
+        .ok()?;
+    terminal_punctuation_only(rest).then(|| TargetFilter::PlayerMatching {
+        player: Box::new(PlayerFilter::AllExcept {
+            exclude: Box::new(PlayerFilter::TriggeringPlayer),
+            relation: PlayerRelation::All,
+        }),
+    })
+}
+
 /// CR 701.39a: Parse "bolster N" from Oracle text.
 fn try_parse_bolster(lower: &str) -> Option<Effect> {
     let (rest, _) = tag::<_, _, OracleError<'_>>("bolster ").parse(lower).ok()?;
@@ -30432,6 +30465,39 @@ mod tests {
             other => {
                 panic!("Expected TargetOnly or Reparse for single-target wording, got {other:?}")
             }
+        }
+    }
+
+    /// CR 115.1d + CR 603.2: "choose another target player" excludes the
+    /// triggering player only in a trigger whose event names a player (The
+    /// Lord of Pain); without that subject "another" keeps its ordinary reading.
+    #[test]
+    fn another_target_player_excludes_the_triggering_player_only_in_a_player_trigger() {
+        let text = "choose another target player";
+        let mut ctx = ParseContext {
+            subject: Some(TargetFilter::Player),
+            ..ParseContext::default()
+        };
+        assert_eq!(
+            parse_choose_ast(text, text, &mut ctx),
+            Some(ChooseImperativeAst::TargetOnly {
+                target: TargetFilter::PlayerMatching {
+                    player: Box::new(PlayerFilter::AllExcept {
+                        exclude: Box::new(PlayerFilter::TriggeringPlayer),
+                        relation: PlayerRelation::All,
+                    }),
+                },
+            })
+        );
+
+        // No player subject: no spell, and no trigger whose event names an
+        // object, reads "another" as the triggering player.
+        for subject in [None, Some(TargetFilter::SelfRef)] {
+            let mut ctx = ParseContext {
+                subject: subject.clone(),
+                ..ParseContext::default()
+            };
+            assert_eq!(parse_choose_ast(text, text, &mut ctx), None, "{subject:?}");
         }
     }
 

@@ -2566,6 +2566,24 @@ describe("PermanentCard", () => {
     useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
     const selected = renderPermanent();
     expect(selected.container.querySelector("[data-attack-arrow]")?.getAttribute("data-attack-arrow")).toBe("up");
+    expect(selected.container.querySelector("[data-attack-arrow] svg")?.getAttribute("class")).not.toContain("rotate-180");
+  });
+
+  it.each(["full_card", "art_crop"] as const)("keeps the %s attack arrow in the face's own layer, under the badges, turned by its drawing", (display) => {
+    usePreferencesStore.setState({ battlefieldCardDisplay: display });
+    const gameState = makeState();
+    gameState.objects[1] = { ...gameState.objects[1], controller: 1 };
+    useGameStore.setState({ gameState });
+    useUiStore.setState({ combatMode: "attackers", selectedAttackers: [1] });
+
+    const { container } = renderPermanent();
+    const arrow = container.querySelector<HTMLElement>('[data-attack-arrow="down"]')!;
+
+    // A turned box would pivot on the edge it grows from and land mid-card: only the drawing turns.
+    expect(arrow.className).not.toContain("rotate-180");
+    expect(arrow.querySelector("svg")?.getAttribute("class")).toContain("rotate-180");
+    if (display === "art_crop") expect(arrow.parentElement?.style.height).toBe("var(--art-crop-h)");
+    else expect(arrow.parentElement?.className).toContain("z-10");
   });
 
   it("does not render a selected attacker as tapped until the engine marks it tapped", () => {

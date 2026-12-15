@@ -7,10 +7,11 @@ use rand_chacha::ChaCha20Rng;
 use std::fs::File;
 
 use engine::ai_support::{
-    build_decision_context, build_decision_context_for_semantic_owner, certify_fetch_then_cast,
-    certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast, is_targeted_exchange_root,
-    retarget_actions, root_may_yield_adverse_exchange, targeted_exchange_verdict,
-    validated_candidate_actions_for_semantic_owner, AiDecisionContract, TargetedExchangeVerdict,
+    ai_decision_state, build_decision_context, build_decision_context_for_semantic_owner,
+    certify_fetch_then_cast, certify_pact_plan, controls_exact_fetchland, is_pact_payment_cast,
+    is_targeted_exchange_root, retarget_actions, root_may_yield_adverse_exchange,
+    targeted_exchange_verdict, validated_candidate_actions_for_semantic_owner, AiDecisionContract,
+    TargetedExchangeVerdict,
 };
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::types::ability::{
@@ -341,6 +342,7 @@ fn choose_action_with_session_inner(
     durable_pact_routes: bool,
     diagnostics: bool,
 ) -> AiDecisionSelection {
+    let state = &*ai_decision_state(state);
     let ai_player = contract.semantic_owner;
     let direct = |action: Option<GameAction>| AiDecisionSelection {
         receipt: diagnostics
@@ -2123,10 +2125,10 @@ pub fn fallback_action(
         }),
 
         // CR 508.1j + CR 509.1f: combat tax. A declaration this AI completes only
-        // reaches the prompt under `CombatTaxPosture::Accept`, so paying whenever
-        // the quote is affordable is the answer that declaration was made for.
-        // A flat decline would discard it and re-open the identical declare
-        // prompt.
+        // reaches the prompt under `CombatTaxPosture::Accept`, or when every legal
+        // block is taxed, so paying whenever the quote is affordable is the
+        // answer that declaration was made for. A flat decline would discard it
+        // and re-open the identical declare prompt.
         WaitingFor::CombatTaxPayment { .. } => Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
         }),
@@ -2974,6 +2976,7 @@ pub fn score_candidates(
     ai_player: PlayerId,
     config: &AiConfig,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     let session = AiSession::arc_from_game(state);
     let mut scored = score_candidates_with_session(state, ai_player, config, &session);
     remove_certified_pact_roots(state, ai_player, &mut scored);
@@ -2995,6 +2998,7 @@ pub fn score_candidates_for_parallel_worker(
     config: &AiConfig,
     session: Option<&Arc<AiSession>>,
 ) -> Vec<(GameAction, f64)> {
+    let state = &*ai_decision_state(state);
     // This prompt issues only selections, so Pact preflight would just apply
     // them all ahead of the deadline-bounded scorer.
     if !chooses_battlefield_entries(state) && has_certified_pact_root(state, ai_player) {
@@ -5561,11 +5565,12 @@ fn deterministic_combat_choice(
     comparison_deadline: Option<engine::util::Deadline>,
 ) -> Option<GameAction> {
     // CR 508.1j + CR 509.1f: the tax prompt belongs to the declaration that
-    // opened it, and that declaration was only completed under
-    // `CombatTaxPosture::Accept` because the AI chose to pay. Answering from the
-    // engine's affordability check, rather than re-scoring the tax against
-    // unrelated policies, means a planned payment is never declined; a decline
-    // would re-open the same declare prompt and the AI would re-propose into it.
+    // opened it, and that declaration was completed under
+    // `CombatTaxPosture::Accept` because the AI chose to pay, or because every
+    // legal block is taxed. Answering from the engine's affordability check,
+    // rather than re-scoring the tax against unrelated policies, means a planned
+    // payment is never declined; a decline would re-open the same declare prompt
+    // and the AI would re-propose into it.
     if matches!(state.waiting_for, WaitingFor::CombatTaxPayment { .. }) {
         return Some(GameAction::PayCombatTax {
             accept: engine::game::combat::pending_combat_tax_is_affordable(state),
