@@ -631,7 +631,7 @@ for (const { height, rootFont, top } of [{ height: 200, rootFont: 16, top: 0 }, 
 // the badge is touched at its left end.
 const fixtureCard = (key: string) => (JSON.parse(readFileSync(new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!) as {
-    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: { mode_descriptions: string[] } };
+    card: { card_type: object; mana_cost: object; abilities: unknown[]; modal: { mode_descriptions: string[] }; additional_cost?: object };
   }).card;
 
 /** The start of a printed mode, short of any symbol the row draws as an icon. */
@@ -644,7 +644,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
     ...gameObjectFactory.instant().inHand().ownedBy(0).named(name).withId(301).build(),
     card_id: 301, base_name: name, card_types: card.card_type, base_card_types: card.card_type,
     mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, color, base_color: color,
-    abilities: card.abilities, base_abilities: card.abilities, modal: card.modal,
+    abilities: card.abilities, base_abilities: card.abilities, modal: card.modal, additional_cost: card.additional_cost,
   };
   const sources = lands.map((land, index) => {
     const id = 310 + index;
@@ -676,7 +676,7 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
       // The engine starts and restores the save before the board shows.
       await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
       const held = page.locator('[data-hand-card][data-object-id="301"]');
-      const mode = page.getByRole("dialog").getByRole("button").filter({ hasText: modeStart(card.modal.mode_descriptions[0]!) });
+      const mode = page.getByRole("dialog").getByRole("button").filter({ hasText: card.modal ? modeStart(card.modal.mode_descriptions[0]!) : /kick it/i });
       // A play the board receives before it settles is dropped, so play again until the prompt is up.
       await expect(async () => {
         if (!await mode.isVisible()) await held.dispatchEvent("dblclick", undefined, { timeout: 2_000 });
@@ -688,6 +688,48 @@ function modalCast(key: string, name: string, color: string[], lands: Array<"Pla
 }
 
 const abradeModes = modalCast("abrade", "Abrade", ["Red"], ["Mountain", "Mountain"]);
+
+test.describe("coarse Peek beside a stacked choice", () => {
+  test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+  test("the right edge of Kick it pays the kicker instead of peeking", async ({ page }) => {
+    const panics = await load(page, modalCast("burst lightning", "Burst Lightning", ["Red"], Array(5).fill("Mountain")));
+    const kick = page.getByRole("button", { name: /kick it/i });
+    const box = (await kick.boundingBox())!;
+    const peek = await probe(page, PEEK);
+    expect(peek.reach.w).toBeGreaterThanOrEqual(43);
+    expect(box.x + box.width).toBeLessThanOrEqual(peek.area.left + 0.5);
+    await page.touchscreen.tap(box.x + box.width - 2, box.y + box.height / 2);
+    await expect(kick).toHaveCount(0);
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    expect(panics).toEqual([]);
+  });
+});
+
+test.describe("coarse Peek beside three attachments", () => {
+  test.use({ viewport: { width: 752, height: 1133 }, hasTouch: true });
+  test("the rightmost Curse still takes a touch beside Peek", async ({ page }) => {
+    const save = JSON.parse(auraState);
+    for (const id of [185, 186]) {
+      save.state.objects[id] = { ...save.state.objects[181], id, card_id: id };
+      save.state.battlefield.push(id);
+      save.state.waiting_for.data.valid_targets.push(id);
+    }
+    save.state.next_object_id = 187;
+    const panics = await load(page, { ...aura, save: JSON.stringify(save), open: async (p) => {
+      await p.getByRole("button", { name: "3 enchantments on this player", exact: true }).click();
+      await expect(p.getByRole("dialog", { name: "You", exact: true })).toBeVisible();
+    } });
+    const cards = page.getByRole("dialog").getByRole("img", { name: "Curse of Opulence", exact: true });
+    await expect(cards).toHaveCount(3);
+    const box = (await cards.last().boundingBox())!;
+    const peek = await probe(page, PEEK);
+    expect(peek.reach.w).toBeGreaterThanOrEqual(43);
+    expect(box.x + box.width).toBeLessThanOrEqual(peek.area.left + 0.5);
+    await page.touchscreen.tap(box.x + box.width - 2, box.y + box.height / 2);
+    await expect(page.getByText("Choose a permanent to enchant", { exact: true })).toBeVisible();
+    expect(panics).toEqual([]);
+  });
+});
 const borosModes = modalCast("boros charm", "Boros Charm", ["Red", "White"], ["Mountain", "Plains"]);
 const kozilekModes = modalCast("kozilek's command", "Kozilek's Command", [], ["Wastes", "Wastes", "Wastes"]);
 
