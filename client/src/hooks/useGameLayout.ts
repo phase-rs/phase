@@ -112,17 +112,29 @@ export function useGameLayout(split: boolean, mobile: boolean, compact: boolean)
         }
       }
     };
-    check();
-    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(check);
+    // The rail reserve runs on the next layout frame. Do not commit a
+    // fallback based on a card's temporary position during that pass.
+    let pending = 0;
+    const schedule = () => {
+      pending ||= requestAnimationFrame(() => {
+        pending = requestAnimationFrame(() => {
+          pending = 0;
+          check();
+        });
+      });
+    };
+    schedule();
+    const resize = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     resize?.observe(widget);
     resize?.observe(board);
-    const updates = new MutationObserver(check);
+    const updates = new MutationObserver(schedule);
     updates.observe(board, { childList: true, subtree: true });
-    board.addEventListener("scroll", check, true);
+    board.addEventListener("scroll", schedule, true);
     return () => {
       resize?.disconnect();
       updates.disconnect();
-      board.removeEventListener("scroll", check, true);
+      cancelAnimationFrame(pending);
+      board.removeEventListener("scroll", schedule, true);
     };
   }, [floatingStack, stackBlocker, stackWidth, stackSide, stackOffset]);
   const plan = useMemo(() => resolveGameLayout({

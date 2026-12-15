@@ -1,6 +1,7 @@
 import { type RefObject, useLayoutEffect } from "react";
 import { scrollportRect } from "../utils/visibleRect.ts";
 import { choosePlateSpot } from "./railPlateSpot.ts";
+import { HAND_FAN_RESTING_Y } from "../components/hand/handFanPresentation.ts";
 
 /** What the action rail draws over the board. */
 const RAIL_PARTS =
@@ -113,9 +114,15 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
       const grid = area.closest("[data-board-grid]");
       const hand = grid?.querySelector<HTMLElement>("[data-player-hand]");
       const clearance = parseFloat(getComputedStyle(area).getPropertyValue("--local-hand-clearance")) || 0;
-      const fan = hand && clearance > 32 ? hand : null;
+      // In the editor the grips and labels occupy the full row. Use the
+      // complete reservation so a moving divider cannot move its own track.
+      const fan = hand && clearance > 32 && !area.querySelector("[data-flex-splitter]") ? hand : null;
+      const restoreScroll = new Map<HTMLElement, [number, number]>();
       if (fan) {
         resized.observe(fan);
+        for (const view of area.querySelectorAll<HTMLElement>("[data-seat-rows-scroller]")) {
+          if (view.scrollLeft || view.scrollTop) restoreScroll.set(view, [view.scrollLeft, view.scrollTop]);
+        }
         area.style.setProperty("--local-hand-gap", "32px");
       } else area.style.removeProperty("--local-hand-gap");
       const current = document.querySelector<HTMLElement>("[data-flex-zone='actionRail']");
@@ -144,7 +151,6 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         const key = footprints.flatMap(Object.values).map(Math.round).join();
         if (area.dataset.fitRail !== key) area.dataset.fitRail = key;
       }
-      const restoreScroll = new Map<HTMLElement, [number, number]>();
       for (const row of rows()) {
         resized.observe(row);
         // The editor's alignment buttons sit at the edge of a cell even when
@@ -166,7 +172,7 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
         if (row.dataset.railPadded === question) continue;
         // Temporarily widening a wrapped row can collapse its scroll range.
         // Restore the reader's position after the final wrapping pass.
-        if (scroller && (scroller.scrollTop || scroller.scrollLeft)) {
+        if (scroller && !restoreScroll.has(scroller) && (scroller.scrollTop || scroller.scrollLeft)) {
           restoreScroll.set(scroller, [scroller.scrollLeft, scroller.scrollTop]);
         }
         row.style.paddingRight = "";
@@ -231,16 +237,12 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           row.dataset.railCrowded = "";
         }
       }
-      for (const [scroller, [left, top]] of restoreScroll) {
-        if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
-        if (scroller.scrollTop !== top) scroller.scrollTop = top;
-      }
       if (fan) {
         const ribbon = fan.getBoundingClientRect();
         const bottom = area.getBoundingClientRect().bottom;
-        const organizer = fan.querySelector("button")?.getBoundingClientRect();
+        const organizer = fan.querySelector("[data-hand-organizer]")?.getBoundingClientRect();
         // Only the resting fan matters. Do not follow a card on hover.
-        const top = ribbon.top + 48;
+        const top = ribbon.top + HAND_FAN_RESTING_Y;
         let gap = 32;
         for (const card of area.querySelectorAll<HTMLElement>("[data-rail-yield] [data-seat-rows-scroller] :is([data-permanent-card], [data-command-dock], [data-zone-summary])")) {
           const box = card.getBoundingClientRect();
@@ -250,6 +252,10 @@ export function useRailFootprintReserve(areaRef: RefObject<HTMLElement | null>, 
           gap = Math.max(gap, Math.min(bottom - edge + 4, clearance));
         }
         area.style.setProperty("--local-hand-gap", `${gap}px`);
+      }
+      for (const [scroller, [left, top]] of restoreScroll) {
+        if (scroller.scrollLeft !== left) scroller.scrollLeft = left;
+        if (scroller.scrollTop !== top) scroller.scrollTop = top;
       }
       shiftPlate();
     };
