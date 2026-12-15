@@ -582,6 +582,15 @@ mod reflect_damage {
         (runner, source)
     }
 
+    fn reload_choice(runner: &mut GameRunner) {
+        let prompt = runner.state().waiting_for.clone();
+        let saved =
+            serde_json::to_string(&PersistedGameState::capture(runner.state().clone())).unwrap();
+        let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
+        *runner = GameRunner::from_state(restored.into_game_state().unwrap());
+        assert_eq!(runner.state().waiting_for, prompt);
+    }
+
     // CR 616.1 + CR 616.1f + CR 615.10. P1 can double either Bear's hit
     // before redirecting. Gisela rounds up once on the resulting 2, 3 or 4.
     #[test]
@@ -598,20 +607,15 @@ mod reflect_damage {
             let mut events = reflect(&mut runner, spell, source);
             for (i, bear) in bears.into_iter().enumerate() {
                 assert_eq!(runner.life(P0), 20);
-                let prompt = runner.state().waiting_for.clone();
-                let saved =
-                    serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
-                        .unwrap();
-                let restored: PersistedGameState = serde_json::from_str(&saved).unwrap();
-                runner = GameRunner::from_state(restored.into_game_state().unwrap());
-                assert_eq!(runner.state().waiting_for, prompt);
+                reload_choice(&mut runner);
+                let prompt = &runner.state().waiting_for;
                 let WaitingFor::ReplacementChoice {
                     player: P1,
                     kind: ReplacementChoiceKind::DamageBatch,
                     candidate_count,
                     candidates,
                     ..
-                } = &runner.state().waiting_for
+                } = prompt
                 else {
                     panic!("expected P1 to order Gisela and Reflect Damage, got {prompt:?}");
                 };
@@ -709,6 +713,84 @@ mod reflect_damage {
         }
     }
 
+    fn choose_replacement(runner: &mut GameRunner, index: usize) -> Vec<GameEvent> {
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .unwrap()
+            .events
+    }
+
+    // CR 614.9 + CR 616.1. P1 redirects both Bear hits before changing either amount.
+    fn reflect_first(
+        runner: &mut GameRunner,
+        spell: ObjectId,
+        source: ObjectId,
+        options: usize,
+    ) -> Vec<GameEvent> {
+        let mut events = reflect(runner, spell, source);
+        let WaitingFor::ReplacementChoice {
+            player: P1,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidate_count,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!("expected P1 to order Reflect Damage against doubling either Bear's hit");
+        };
+        assert_eq!(*candidate_count, options);
+        assert_eq!(candidates.len(), options);
+        let index = candidates
+            .iter()
+            .position(|candidate| {
+                candidate
+                    .damage
+                    .as_ref()
+                    .is_some_and(|op| op.destination == Some(Player(P0)) && op.rows.len() == 2)
+            })
+            .expect("redirect both hits before doubling");
+        events.extend(choose_replacement(runner, index));
+        events
+    }
+
+    fn reflected_order<const N: usize>(
+        runner: &GameRunner,
+        source: ObjectId,
+        bears: [ObjectId; 2],
+        incoming: u32,
+        hosts: [ObjectId; N],
+    ) -> [usize; N] {
+        assert_eq!(runner.life(P0), 20);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::DamageBatch,
+            candidate_count,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected {N} whole-damage options for P0, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(*candidate_count, N);
+        assert_eq!(candidates.len(), N);
+        hosts.map(|host| {
+            let index = candidates.iter().position(|c| c.source_id == host).unwrap();
+            let rows = &candidates[index].damage.as_ref().unwrap().rows;
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].occurrence, rows[1].occurrence);
+            for bear in bears {
+                let row = rows.iter().find(|row| row.origin == Object(bear)).unwrap();
+                assert_eq!(row.source, Some(source));
+                assert_eq!(row.recipient, Player(P0));
+                assert_eq!(row.incoming, incoming);
+            }
+            index
+        })
+    }
+
     // CR 700.1 + CR 614.5 + CR 616.1f. After Reflect Damage, each
     // replacement applies once to all four points: 4 → 8 → 3 or 4 → 3 → 6.
     #[test]
@@ -721,71 +803,12 @@ mod reflect_damage {
         scenario.with_mana_pool(P0, red_mana(2));
         let mut runner = scenario.build();
         runner.cast(pyroclasm).commit();
-        let mut events = reflect(&mut runner, spell, pyroclasm);
-
-        let WaitingFor::ReplacementChoice {
-            player: P1,
-            kind: ReplacementChoiceKind::DamageBatch,
-            candidate_count: 3,
-            candidates,
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!("expected P1 to order Reflect Damage against doubling either Bear's hit");
-        };
-        let index = candidates
-            .iter()
-            .position(|candidate| {
-                candidate
-                    .damage
-                    .as_ref()
-                    .is_some_and(|op| op.destination == Some(Player(P0)) && op.rows.len() == 2)
-            })
-            .expect("redirect both Pyroclasm hits before doubling");
-        events.extend(
-            runner
-                .act(GameAction::ChooseReplacement { index })
-                .unwrap()
-                .events,
-        );
-
-        assert_eq!(runner.life(P0), 20);
-        let WaitingFor::ReplacementChoice {
-            player: P0,
-            kind: ReplacementChoiceKind::DamageBatch,
-            candidate_count: 2,
-            candidates,
-            ..
-        } = &runner.state().waiting_for
-        else {
-            panic!(
-                "expected exactly two whole-damage options for P0, got {:?}",
-                runner.state().waiting_for
-            );
-        };
-        assert_eq!(candidates.len(), 2);
-        for (first, damage, life) in [(furnace, 3, 17), (presence, 6, 14)] {
-            let index = candidates
-                .iter()
-                .position(|c| c.source_id == first)
-                .unwrap();
-            let rows = &candidates[index].damage.as_ref().unwrap().rows;
-            assert_eq!(rows.len(), 2);
-            for bear in bears {
-                let row = rows.iter().find(|row| row.origin == Object(bear)).unwrap();
-                assert_eq!(row.source, Some(pyroclasm));
-                assert_eq!(row.recipient, Player(P0));
-                assert_eq!(row.incoming, 2);
-            }
-
+        let events = reflect_first(&mut runner, spell, pyroclasm, 3);
+        let [double, cap] = reflected_order(&runner, pyroclasm, bears, 2, [furnace, presence]);
+        for (index, damage, life) in [(double, 3, 17), (cap, 6, 14)] {
             let mut branch = GameRunner::from_state(runner.state().clone());
             let mut branch_events = events.clone();
-            branch_events.extend(
-                branch
-                    .act(GameAction::ChooseReplacement { index })
-                    .unwrap()
-                    .events,
-            );
+            branch_events.extend(choose_replacement(&mut branch, index));
             assert_eq!(
                 branch.state().waiting_for,
                 WaitingFor::Priority { player: P0 }
@@ -793,6 +816,51 @@ mod reflect_damage {
             assert_single_hit(&branch_events, pyroclasm, Player(P0), damage);
             finish_and_assert(branch, branch_events, pyroclasm, bears, life, 0);
         }
+    }
+
+    // CR 616.1 + CR 616.1f + CR 615.10. Alchemist must leave both origins
+    // visible while P0 orders Furnace then Presence. The lone Cleric can
+    // prevent one point from the resulting three.
+    #[test]
+    fn alchemist_preserves_both_rows_while_ordering_reflected_homing_lightning() {
+        let (mut scenario, spell, bears) = board();
+        let db = shared_card_db().unwrap();
+        let presence = scenario.add_real_card(P0, "Divine Presence", Zone::Battlefield, db);
+        let furnace = scenario.add_real_card(P0, "Furnace of Rath", Zone::Battlefield, db);
+        let alchemist = scenario.add_real_card(P0, "Battletide Alchemist", Zone::Battlefield, db);
+        let bolt = scenario.add_real_card(P0, "Homing Lightning", Zone::Hand, db);
+        scenario.with_mana_pool(P0, red_mana(4));
+        let mut runner = scenario.build();
+        runner.cast(bolt).target_object(bears[0]).commit();
+        // Each four-point hit already qualifies for both modifiers on P1's side.
+        let mut events = reflect_first(&mut runner, spell, bolt, 5);
+        reload_choice(&mut runner);
+        let [double, _, _] =
+            reflected_order(&runner, bolt, bears, 4, [furnace, presence, alchemist]);
+        events.extend(choose_replacement(&mut runner, double));
+        reload_choice(&mut runner);
+        let [cap, _] = reflected_order(&runner, bolt, bears, 8, [presence, alchemist]);
+        events.extend(choose_replacement(&mut runner, cap));
+        reload_choice(&mut runner);
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::OptionalBranch,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = &runner.state().waiting_for
+        else {
+            panic!(
+                "expected Alchemist after Divine Presence, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].source_id, alchemist);
+        assert_eq!(candidates[1].description, "Decline");
+        events.extend(choose_replacement(&mut runner, 0));
+        assert_single_hit(&events, bolt, Player(P0), 2);
+        finish_and_assert(runner, events, bolt, bears, 18, 1);
     }
 }
 

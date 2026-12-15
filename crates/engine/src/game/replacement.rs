@@ -7940,6 +7940,7 @@ fn damage_offers<'a>(
     let mut offers: Vec<DamageOffer<'a>> = Vec::new();
     let mut caps = HashMap::new();
     let mut amounts = HashMap::new();
+    let mut optional_groups: Vec<(usize, u32)> = Vec::new();
     for member in members {
         let leg = member.leg;
         let event = damage_proposal(leg);
@@ -7950,6 +7951,9 @@ fn damage_offers<'a>(
             continue;
         };
         let mut tier = damage_tier(state, &event);
+        // CR 616.2: compare the live tier before probing thresholds. Effects
+        // that may apply only to the combined amount must not split an optional group.
+        let current = tier == leg.candidates;
         for rid in damage_thresholds(state, &event) {
             if !tier.contains(&rid) {
                 tier.push(rid);
@@ -7981,6 +7985,40 @@ fn damage_offers<'a>(
                 if let Some(offer) = offers.get_mut(position) {
                     offer.members.push(member);
                     continue;
+                }
+                operation
+            } else if replacement_definition_for_id(state, rid)
+                .is_some_and(optional_damage_prevention)
+            {
+                // CR 615.10 + CR 616.1: retain the individual rows for every
+                // ordering option. Only compatible paths can later share one
+                // ordinary optional proposal, including its replay history.
+                let operation = damage_operation(state, id, rid, None);
+                if current
+                    && leg.source != ObjectId(0)
+                    && leg.auto_choice_tail.is_none()
+                    && operation.host.is_some_and(|pin| {
+                        pin.incarnation != crate::types::identifiers::LEGACY_INCARNATION
+                    })
+                    && deal_damage::live_damage_leg(state, leg)
+                {
+                    let group = optional_groups.iter_mut().find_map(|(index, total)| {
+                        let offer = &offers[*index];
+                        let incoming = total.checked_add(leg.amount)?;
+                        if offer.player != player
+                            || offer.operation.rid != rid
+                            || !compatible_redirect_shares(state, offer.members[0].leg, leg)
+                        {
+                            return None;
+                        }
+                        *total = incoming;
+                        Some(*index)
+                    });
+                    if let Some(index) = group {
+                        offers[index].members.push(member);
+                        continue;
+                    }
+                    optional_groups.push((offers.len(), leg.amount));
                 }
                 operation
             } else if joint_damage_amount(state, &event, rid) {
@@ -8891,77 +8929,52 @@ fn combine_damage_shares(
     Ok(hit.id)
 }
 
-/// CR 615.10 + CR 616.1f + CR 700.1: different players can redirect
-/// portions separately. Only combine compatible live proposals at a fresh
-/// optional prevention decision. The owner rediscovers the combined tier.
-pub(crate) fn coalesce_optional_prevention(
+/// CR 615.10 + CR 616.1e: only the selected optional operation needs
+/// a common proposal. Keep every competing operation's rows until then.
+pub(crate) fn prepare_optional_prevention(
     state: &GameState,
     legs: &mut [DeferredDamageChoice],
-    consult: &DamageConsult,
+    chosen: &DamageOperation,
     same_credit: impl Fn(u32, u32) -> bool,
 ) -> Result<Vec<u32>, EffectError> {
-    if consult.decision.is_some() || consult.awaited.is_some() || legs.len() < 2 {
+    if !chosen
+        .definition
+        .as_deref()
+        .is_some_and(optional_damage_prevention)
+    {
         return Ok(Vec::new());
     }
-    use crate::types::identifiers::LEGACY_INCARNATION;
-    let mut eligible = Vec::new();
-    for (index, leg) in legs.iter().enumerate() {
-        if leg.source == ObjectId(0)
-            || leg.auto_choice_tail.is_some()
-            || !leg.candidates.iter().any(|&rid| {
-                replacement_definition_for_id(state, rid).is_some_and(optional_damage_prevention)
-                    && state
-                        .objects
-                        .get(&rid.source)
-                        .is_some_and(|host| host.incarnation != LEGACY_INCARNATION)
-            })
-            || !deal_damage::live_damage_leg(state, leg)
-        {
+    let offer = damage_offers(state, legs)?
+        .into_iter()
+        .find(|offer| offer.operation == *chosen)
+        .ok_or_else(invalid_damage_operation)?;
+    let (anchor, peers) = offer
+        .members
+        .split_first()
+        .ok_or_else(invalid_damage_operation)?;
+    if peers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut combined = anchor.leg.clone();
+    let mut changed = vec![chosen.occurrence];
+    let mut donors = Vec::with_capacity(peers.len());
+    for peer in peers {
+        if !same_credit(chosen.occurrence, peer.occurrence.id) {
             continue;
         }
-        let event = damage_proposal(leg);
-        let tier = damage_tier(state, &event);
-        if tier != leg.candidates
-            || tier
-                .iter()
-                .any(|&rid| intercepts_redirect(state, &event, rid))
-            || leg.depth >= replacement_depth_limit(&event)
-        {
-            continue;
-        }
-        let hit = leg
-            .occurrence
-            .as_ref()
-            .ok_or_else(invalid_damage_operation)?;
-        eligible.push((hit.id, index));
+        combine_damage_shares(&mut combined, peer.leg)?;
+        changed.push(peer.occurrence.id);
+        donors.push(peer.index);
     }
-    eligible.sort_unstable();
-    let mut candidates = eligible.as_slice();
-    while let Some((&(id, index), rest)) = candidates.split_first() {
-        candidates = rest;
-        let mut combined = legs[index].clone();
-        let mut donors = Vec::new();
-        for &(donor, other) in rest {
-            let next = &legs[other];
-            if same_credit(id, donor)
-                && compatible_redirect_shares(state, &combined, next)
-                && combined.amount.checked_add(next.amount).is_some()
-            {
-                combine_damage_shares(&mut combined, next)?;
-                donors.push((donor, other));
-            }
-        }
-        if !donors.is_empty() {
-            let mut changed = vec![id];
-            for (donor, slot) in donors {
-                legs[slot].amount = 0;
-                changed.push(donor);
-            }
-            legs[index] = combined;
-            return Ok(changed);
-        }
+    if donors.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(Vec::new())
+    let index = anchor.index;
+    for donor in donors {
+        legs[donor].amount = 0;
+    }
+    legs[index] = combined;
+    Ok(changed)
 }
 
 /// CR 614.9: noncombat damage carries all credit in its named source.
@@ -21883,14 +21896,6 @@ fn run_combat_damage_pass(
                         .iter()
                         .any(|offer| offer.feeds_prevention(state, &live));
             }
-            let changed = coalesce_optional_prevention(state, &mut orders.legs, consult, |a, b| {
-                same_combat_credit(&pass.entries, &orders.slots, a, b)
-            })
-            .expect("live combat prevention proposals");
-            if !changed.is_empty() {
-                orders.update_legs(pass, changed);
-                continue;
-            }
             let decision = orders
                 .next(state, consult)
                 .expect("live combat replacement tiers");
@@ -21934,6 +21939,12 @@ fn run_combat_damage_pass(
                         }
                         continue;
                     }
+                    let changed =
+                        prepare_optional_prevention(state, &mut orders.legs, &chosen, |a, b| {
+                            same_combat_credit(&pass.entries, &orders.slots, a, b)
+                        })
+                        .expect("the combat decision was checked against these offers");
+                    orders.update_legs(pass, changed);
                     let slot = orders.slots[&chosen.occurrence];
                     let choice = orders.leg(chosen.occurrence);
                     previous = Some(damage_proposal(choice));

@@ -2821,20 +2821,6 @@ fn run_damage_batch_phases(
             let mut selected_index = None;
             if let Some(consult) = redirect.as_mut() {
                 deferred.sort_by_key(|leg| leg.occurrence.as_ref().map(|hit| hit.id));
-                if !replacement::coalesce_optional_prevention(
-                    state,
-                    &mut deferred,
-                    consult,
-                    |_, _| true,
-                )?
-                .is_empty()
-                {
-                    // CR 616.1f: rediscover the combined proposal before
-                    // ordering or replaying any optional decision.
-                    deferred.retain(|leg| leg.amount > 0);
-                    rescan = begin_damage_rescan(&mut deferred);
-                    continue;
-                }
                 match next_damage_decision(state, &deferred, consult)? {
                     Some(DamageDecision::Assigned { chosen, shares }) => {
                         replacement::commit_redirect(
@@ -2869,6 +2855,16 @@ fn run_damage_batch_phases(
                             deferred.retain(|leg| leg.amount > 0);
                             rescan = begin_damage_rescan(&mut deferred);
                             continue;
+                        }
+                        if !replacement::prepare_optional_prevention(
+                            state,
+                            &mut deferred,
+                            &chosen,
+                            |_, _| true,
+                        )?
+                        .is_empty()
+                        {
+                            deferred.retain(|leg| leg.amount > 0);
                         }
                         selected_index = Some(damage_leg_index(&deferred, chosen.occurrence)?);
                         step = DamageStep::Apply(chosen);

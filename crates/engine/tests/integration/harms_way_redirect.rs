@@ -3563,6 +3563,15 @@ mod finite_allocation {
         source: ObjectId,
         expected: &[(TargetRef, u32)],
     ) {
+        assert_prevention_log(events, source, expected);
+        assert!(budgets(r.state()).is_empty());
+    }
+
+    fn assert_prevention_log(
+        events: &[GameEvent],
+        source: ObjectId,
+        expected: &[(TargetRef, u32)],
+    ) {
         use engine::types::events::StackResolutionOutcome;
         let mut prevented = Vec::new();
         let mut resolutions = Vec::new();
@@ -3585,7 +3594,6 @@ mod finite_allocation {
         expected.sort_unstable();
         assert_eq!(prevented, expected);
         assert_eq!(resolutions, [StackResolutionOutcome::Resolved]);
-        assert!(budgets(r.state()).is_empty());
     }
 
     // CR 614.5 + CR 614.9 + CR 615.10. The doubled residual keeps its
@@ -3743,68 +3751,147 @@ mod finite_allocation {
         }
     }
 
+    // CR 609.7a + CR 117.3b. Leave the activation on the stack with P0 holding priority.
+    fn reflected_staticaster(
+        mut s: GameScenario,
+        controllers: [PlayerId; 2],
+    ) -> (GameRunner, ObjectId, ObjectId, [ObjectId; 2]) {
+        let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
+        let alchemist = card(&mut s, P0, "Battletide Alchemist", Zone::Battlefield);
+        let bears = controllers.map(|seat| card(&mut s, seat, "Grizzly Bears", Zone::Battlefield));
+        let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
+        let mut r = s.build();
+        activate(&mut r, source, bears[0]);
+        pass_to_redirect_seat(&mut r, P1);
+        r.state_mut()
+            .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .unwrap();
+        let cast = r.cast(reflect).resolve();
+        assert!(matches!(cast.final_waiting_for(),
+            WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
+        ));
+        r.act(GameAction::ChooseDamageSource { source }).unwrap();
+        assert_eq!(r.state().objects[&reflect].zone, Zone::Graveyard);
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().waiting_for, WaitingFor::Priority { player: P0 });
+        (r, source, alchemist, bears)
+    }
+
+    // CR 616.1f + CR 120.3a. Either answer finishes the event immediately.
+    fn assert_alchemist_answers(
+        r: &GameRunner,
+        events: &[GameEvent],
+        source: ObjectId,
+        alchemist: ObjectId,
+        bears: [ObjectId; 2],
+        redirect_to: Option<PlayerId>,
+    ) {
+        let WaitingFor::ReplacementChoice {
+            player: P0,
+            kind: ReplacementChoiceKind::OptionalBranch,
+            candidate_count: 2,
+            candidates,
+            ..
+        } = &r.state().waiting_for
+        else {
+            panic!(
+                "expected P0's Alchemist choice, got {:?}",
+                r.state().waiting_for
+            );
+        };
+        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates[0].source_id, alchemist);
+        assert_ne!(candidates[0].description, "Decline");
+        assert_eq!(candidates[1].description, "Decline");
+
+        for (index, damage, life, prevented) in
+            [(0, 1, 19, Some((Player(P0), 1))), (1, 2, 18, None)]
+        {
+            let mut branch = reload_redirect(r);
+            assert_eq!(branch.state().waiting_for, r.state().waiting_for);
+            let mut log = events.to_vec();
+            log.extend(answer_as(
+                &mut branch,
+                P0,
+                GameAction::ChooseReplacement { index },
+            ));
+            let recipient = redirect_to.unwrap_or(P0);
+            settled(&branch, &log, source, &[(Player(recipient), damage)]);
+            assert_prevention_log(&log, source, prevented.as_slice());
+            assert_eq!(branch.life(recipient), life);
+            assert_eq!(branch.life(if recipient == P0 { P1 } else { P0 }), 20);
+            for bear in bears {
+                assert_eq!(branch.state().objects[&bear].zone, Zone::Battlefield);
+                assert_eq!(damage_marked(&branch, bear), 0);
+            }
+            if let (Some(to), Some(_)) = (redirect_to, prevented) {
+                assert_redirect_remaining(branch.state(), Player(to), source, 1);
+            } else {
+                assert!(budgets(branch.state()).is_empty());
+            }
+        }
+    }
+
     // CR 614.9 + CR 700.1 + CR 615.10. Reflect Damage sends both points
     // to P0 at once, so the lone Cleric can prevent one point just once.
     #[test]
     fn battletide_alchemist_offers_one_choice_for_reflected_staticaster_damage() {
-        for controllers in [[P1, P1], [P0, P1], [P1, P0]] {
+        for (controllers, modifier) in [
+            ([P1, P1], None),
+            ([P0, P1], None),
+            ([P1, P0], None),
+            // CR 616.2. Even after reflection, two points fall below Divine Presence's four.
+            ([P1, P1], Some("Divine Presence")),
+        ] {
             let mut s = board(2);
-            let source = card(&mut s, P0, "Izzet Staticaster", Zone::Battlefield);
-            let alchemist = card(&mut s, P0, "Battletide Alchemist", Zone::Battlefield);
-            let bears = controllers
-                .map(|controller| card(&mut s, controller, "Grizzly Bears", Zone::Battlefield));
-            let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
-            let mut r = s.build();
-            activate(&mut r, source, bears[0]);
-            pass_to_redirect_seat(&mut r, P1);
-            r.state_mut()
-                .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
-                .unwrap();
-            let cast = r.cast(reflect).resolve();
-            assert!(matches!(cast.final_waiting_for(),
-                WaitingFor::DamageSourceChoice { player: P1, options, .. } if options.contains(&source)
-            ));
-            r.act(GameAction::ChooseDamageSource { source }).unwrap();
-            assert_eq!(r.state().objects[&reflect].zone, Zone::Graveyard);
+            if let Some(name) = modifier {
+                card(&mut s, P0, name, Zone::Battlefield);
+            }
+            let (mut r, source, alchemist, bears) = reflected_staticaster(s, controllers);
             let events = resolve_top(&mut r);
             undelivered(&r, &events, bears, &[]);
             bind(&mut r);
-            let WaitingFor::ReplacementChoice {
-                player: P0,
-                kind: ReplacementChoiceKind::OptionalBranch,
-                candidate_count: 2,
-                candidates,
-                ..
-            } = &r.state().waiting_for
-            else {
-                panic!(
-                    "expected P0's Alchemist choice, got {:?}",
-                    r.state().waiting_for
-                );
-            };
-            assert_eq!(candidates.len(), 2);
-            assert_eq!(candidates[0].source_id, alchemist);
-            assert_ne!(candidates[0].description, "Decline");
-            assert_eq!(candidates[1].description, "Decline");
+            assert_alchemist_answers(&r, &events, source, alchemist, bears, None);
+        }
+    }
 
-            // CR 616.1f + CR 120.3a. Either answer finishes the event immediately.
-            for (index, damage, life, prevented) in
-                [(0, 1, 19, Some((Player(P0), 1))), (1, 2, 18, None)]
-            {
-                let mut branch = reload_redirect(&r);
-                assert_eq!(branch.state().waiting_for, r.state().waiting_for);
-                let mut log = events.clone();
-                log.extend(answer_as(
-                    &mut branch,
-                    P0,
-                    GameAction::ChooseReplacement { index },
-                ));
-                settled(&branch, &log, source, &[(Player(P0), damage)]);
-                prevention_done(&branch, &log, source, prevented.as_slice());
-                assert_eq!((branch.life(P0), branch.life(P1)), (life, 20));
-                assert_eq!(bears.map(|id| damage_marked(&branch, id)), [0, 0]);
+    // CR 616.1 + CR 615.10 + CR 614.9. P0 can prevent one of the two
+    // reflected points before Harm's Way redirects the remainder to P1.
+    #[test]
+    fn alchemist_precedes_harms_way_once_for_both_reflected_hits() {
+        let mut s = board(2);
+        let way = card(&mut s, P0, "Harm's Way", Zone::Hand);
+        let (mut r, source, alchemist, bears) = reflected_staticaster(s, [P1; 2]);
+        add_white_mana(&mut r);
+        protect_as(&mut r, P0, way, Player(P1), source);
+        let mut events = paused(&mut r, source, &bears, &[2]);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ReplacementChoice {
+                candidate_count: 2,
+                ..
+            }
+        ));
+        let prevent = operation_by_source(r.state(), P0, |id, _| id == alchemist);
+        let redirect = operation_for(r.state(), P0, |op| op.destination == Some(Player(P1)));
+        for index in [prevent, redirect] {
+            let rows = operation_rows(r.state(), index);
+            assert_eq!(rows.len(), 2);
+            assert_ne!(rows[0].occurrence, rows[1].occurrence);
+            for bear in bears {
+                let row = rows.iter().find(|row| row.origin == Object(bear)).unwrap();
+                assert_eq!(row.source, Some(source));
+                assert_eq!(row.recipient, Player(P0));
+                assert_eq!(row.incoming, 1);
             }
         }
+        events.extend(answer_as(
+            &mut r,
+            P0,
+            GameAction::ChooseReplacement { index: prevent },
+        ));
+        undelivered(&r, &events, bears, &[2]);
+        assert_alchemist_answers(&r, &events, source, alchemist, bears, Some(P1));
     }
 
     // CR 700.1 + CR 616.1f + CR 615.5 + CR 614.16: after the redirect,
