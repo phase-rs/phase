@@ -21468,6 +21468,108 @@ mod tests {
         );
     }
 
+    /// Round 7: snow provenance survives fetch grouping, Saga pays from its
+    /// post-entry mana ability, and an entry-sacrifice land cannot enter
+    /// without paying its lands.
+    #[test]
+    fn live_chooser_closes_round_seven_fetch_source_and_entry_cases() {
+        // F1: Evolving Wilds must keep Snow-Covered Forest as a distinct fetch
+        // outcome behind five ordinary Forests, on either side of the cut.
+        for snow_last in [true, false] {
+            let mut scenario = live_scenario(FormatConfig::modern());
+            add_real_hand(&mut scenario, "Evolving Wilds");
+            for _ in 0..4 {
+                add_real_hand(&mut scenario, "Mountain");
+            }
+            add_real_hand(&mut scenario, "Icehide Golem");
+            add_real_hand(&mut scenario, "Icehide Golem");
+            if snow_last {
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+            } else {
+                add_real_library(&mut scenario, "Snow-Covered Forest");
+                for _ in 0..5 {
+                    add_real_library(&mut scenario, "Forest");
+                }
+            }
+            let state = live_declare_state(scenario, 0, true, |_| {});
+            assert!(
+                live_keeps(&state),
+                "Evolving Wilds fetches Snow-Covered Forest (snow_last={snow_last})"
+            );
+        }
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Evolving Wilds");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Icehide Golem");
+        add_real_hand(&mut scenario, "Icehide Golem");
+        for _ in 0..5 {
+            add_real_library(&mut scenario, "Forest");
+        }
+        let no_snow = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&no_snow),
+            "ordinary Forests cannot pay Icehide Golem's {{S}}"
+        );
+
+        // F2: Urza's Saga's first chapter grants {T}: Add {C} as it enters, so
+        // Mountain plus Saga pays Warping Wail's {1}{C}; two Mountains cannot.
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Urza's Saga");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let saga_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&saga_state),
+            "Mountain plus Urza's Saga's granted colorless mana pays Warping Wail"
+        );
+        let mut scenario = live_scenario(FormatConfig::modern());
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Mountain");
+        add_real_hand(&mut scenario, "Warping Wail");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Stone Rain");
+        }
+        let two_mountains = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&two_mountains),
+            "two Mountains cannot pay Warping Wail's {{C}}"
+        );
+
+        // F3: Scorched Ruins requires sacrificing two untapped lands as it
+        // enters; it cannot be projected beside all four Mountains.
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        add_real_hand(&mut scenario, "Scorched Ruins");
+        for _ in 0..4 {
+            add_real_hand(&mut scenario, "Mountain");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let ruins_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            !live_keeps(&ruins_state),
+            "Scorched Ruins cannot pay for Spectral Procession after sacrificing two lands"
+        );
+        let mut scenario = live_scenario(FormatConfig::legacy());
+        for _ in 0..5 {
+            add_real_hand(&mut scenario, "Plains");
+        }
+        add_real_hand(&mut scenario, "Spectral Procession");
+        add_real_hand(&mut scenario, "Spectral Procession");
+        let plains_state = live_declare_state(scenario, 0, true, |_| {});
+        assert!(
+            live_keeps(&plains_state),
+            "five Plains still keep Spectral Procession"
+        );
+    }
+
     /// F8: a Keep followed by the public London SelectCards prompt retains both
     /// mana sources the lenient keep relied on.
     #[test]

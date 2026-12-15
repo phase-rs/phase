@@ -20,11 +20,14 @@
 //! `TacticalPolicy` — `RUST_LOG=phase_ai::decision_trace=debug` emits the
 //! per-policy trace.
 
+use engine::types::ability::{AbilityDefinition, ContinuousModification, Effect, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, MulliganDecisionEntry, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::triggers::TriggerMode;
+use engine::types::zones::Zone;
 use engine::types::{card::LayoutKind, card_type::CoreType};
 
 use crate::features::DeckFeatures;
@@ -336,17 +339,14 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
     let Some(zone) = state.objects.get(&id).map(|object| object.zone) else {
         return;
     };
-    if !matches!(
-        zone,
-        engine::types::zones::Zone::Hand | engine::types::zones::Zone::Library
-    ) {
+    if !matches!(zone, Zone::Hand | Zone::Library) {
         return;
     }
     match zone {
-        engine::types::zones::Zone::Hand => state.players[player.0 as usize]
+        Zone::Hand => state.players[player.0 as usize]
             .hand
             .retain(|candidate| *candidate != id),
-        engine::types::zones::Zone::Library => state.players[player.0 as usize]
+        Zone::Library => state.players[player.0 as usize]
             .library
             .retain(|candidate| *candidate != id),
         _ => {}
@@ -354,7 +354,7 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
     state.battlefield.push_back(id);
     let turn = state.turn_number;
     if let Some(object) = state.objects.get_mut(&id) {
-        object.zone = engine::types::zones::Zone::Battlefield;
+        object.zone = Zone::Battlefield;
         object.controller = player;
         object.base_controller = Some(player);
         object.tapped = false;
@@ -378,14 +378,106 @@ fn project_hand_card(state: &mut GameState, id: ObjectId, player: PlayerId) {
             counters
         })
         .unwrap_or_default();
+    let mut applied_entry_counters: Vec<(engine::types::counter::CounterType, u32)> = Vec::new();
     for (counter_type, count) in entry_counters {
         let amount =
             engine::game::quantity::resolve_quantity(state, &count, player, id).max(0) as u32;
         if amount > 0 {
             if let Some(object) = state.objects.get_mut(&id) {
-                *object.counters.entry(counter_type).or_insert(0) += amount;
+                *object.counters.entry(counter_type.clone()).or_insert(0) += amount;
+            }
+            applied_entry_counters.push((counter_type, amount));
+        }
+    }
+    // CR 714.2b: a Saga chapter that triggers as the lore counter is added
+    // resolves during entry and can grant the land a mana ability (Urza's
+    // Saga's first chapter). Apply self-granted mana abilities from entry
+    // triggers so source counting and payment see the same board.
+    let granted_abilities = state
+        .objects
+        .get(&id)
+        .map(|object| {
+            let mut granted = Vec::new();
+            for entry in object.trigger_definitions.iter_all() {
+                let trigger = &entry.definition;
+                if !trigger_fires_on_entry(trigger, &applied_entry_counters) {
+                    continue;
+                }
+                if let Some(execute) = trigger.execute.as_deref() {
+                    collect_entry_granted_mana_abilities(execute, &mut granted);
+                }
+            }
+            granted
+        })
+        .unwrap_or_default();
+    if !granted_abilities.is_empty() {
+        if let Some(object) = state.objects.get_mut(&id) {
+            let mut changed = false;
+            for ability in granted_abilities {
+                if !object.base_abilities.contains(&ability) {
+                    std::sync::Arc::make_mut(&mut object.base_abilities).push(ability);
+                    changed = true;
+                }
+            }
+            if changed {
+                object.abilities = std::sync::Arc::clone(&object.base_abilities);
             }
         }
+    }
+}
+
+fn trigger_fires_on_entry(
+    trigger: &engine::types::ability::TriggerDefinition,
+    applied_entry_counters: &[(engine::types::counter::CounterType, u32)],
+) -> bool {
+    if trigger.condition.is_some() {
+        return false;
+    }
+    match &trigger.mode {
+        TriggerMode::CounterAdded => trigger.counter_filter.as_ref().is_some_and(|filter| {
+            applied_entry_counters.iter().any(|(counter_type, count)| {
+                *counter_type == filter.counter_type
+                    && filter.threshold.is_none_or(|threshold| threshold <= *count)
+            })
+        }),
+        TriggerMode::ChangesZone => trigger.destination == Some(Zone::Battlefield),
+        _ => false,
+    }
+}
+
+fn collect_entry_granted_mana_abilities(
+    ability: &AbilityDefinition,
+    out: &mut Vec<AbilityDefinition>,
+) {
+    if let Effect::GenericEffect {
+        static_abilities, ..
+    } = &*ability.effect
+    {
+        for definition in static_abilities {
+            if definition.condition.is_some()
+                || !definition
+                    .affected
+                    .as_ref()
+                    .is_some_and(|filter| matches!(filter, TargetFilter::SelfRef))
+            {
+                continue;
+            }
+            for modification in &definition.modifications {
+                if let ContinuousModification::GrantAbility { definition } = modification {
+                    if engine::game::mana_abilities::is_mana_ability(definition)
+                        && !out.contains(definition.as_ref())
+                    {
+                        out.push(definition.as_ref().clone());
+                    }
+                }
+            }
+        }
+    }
+    if let Some(sub) = ability.sub_ability.as_deref() {
+        collect_entry_granted_mana_abilities(sub, out);
+    }
+    if let Some(else_ability) = ability.else_ability.as_deref() {
+        collect_entry_granted_mana_abilities(else_ability, out);
     }
 }
 
