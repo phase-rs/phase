@@ -4423,6 +4423,23 @@ pub struct DamageRecord {
     pub excess: u32,
 }
 
+/// CR 120.2a + CR 120.2b: A hit results from combat or a spell or ability's effect.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum DamageKind {
+    Noncombat,
+    Combat,
+}
+
+impl DamageKind {
+    fn from_combat_flag(is_combat: bool) -> Self {
+        if is_combat {
+            Self::Combat
+        } else {
+            Self::Noncombat
+        }
+    }
+}
+
 #[derive(PartialEq, Eq)]
 struct PlayerDamageHistoryKey<'a> {
     source_id: ObjectId,
@@ -4431,7 +4448,7 @@ struct PlayerDamageHistoryKey<'a> {
     target_controller: PlayerId,
     target_incarnation: Option<u64>,
     source_incarnation: Option<u64>,
-    is_combat: bool,
+    kind: DamageKind,
     source_name: &'a str,
     source_core_types: &'a [CoreType],
     source_subtypes: &'a [String],
@@ -4478,7 +4495,7 @@ impl DamageRecord {
             target_controller: *target_controller,
             target_incarnation: *target_incarnation,
             source_incarnation: *source_incarnation,
-            is_combat: *is_combat,
+            kind: DamageKind::from_combat_flag(*is_combat),
             source_name,
             source_core_types,
             source_subtypes,
@@ -4499,7 +4516,7 @@ impl DamageRecord {
 #[derive(PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct PlayerDamageFact {
     recipient: PlayerId,
-    is_combat: bool,
+    kind: DamageKind,
     source_name: String,
     source_core_types: Vec<CoreType>,
 }
@@ -4510,7 +4527,7 @@ impl PlayerDamageFact {
         DamageRecord {
             target: TargetRef::Player(self.recipient),
             target_controller: self.recipient,
-            is_combat: self.is_combat,
+            is_combat: self.kind == DamageKind::Combat,
             source_name: self.source_name,
             source_core_types: self.source_core_types,
             ..DamageRecord::default()
@@ -4551,7 +4568,7 @@ impl GameState {
                 source_core_types.dedup();
                 Some(PlayerDamageFact {
                     recipient,
-                    is_combat: record.is_combat,
+                    kind: DamageKind::from_combat_flag(record.is_combat),
                     source_name: record.source_name.to_lowercase(),
                     source_core_types,
                 })

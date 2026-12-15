@@ -7759,7 +7759,7 @@ fn strip_player_damage_history_subject(
     text: &str,
     kind: crate::types::ability::DamageKindFilter,
 ) -> Option<(PlayerFilter, String)> {
-    use crate::types::ability::{HistoryWindow, PlayerRelation};
+    use crate::types::ability::{lifetime_damage_source_name, HistoryWindow, PlayerRelation};
 
     let ((), source_text) = nom_on_lower(text, &text.to_lowercase(), |i| {
         value(
@@ -7769,15 +7769,8 @@ fn strip_player_damage_history_subject(
         .parse(i)
     })?;
     let (predicate, source) = parse_damage_source(source_text).ok()?;
-    let TargetFilter::Typed(typed) = &source else {
-        return None;
-    };
-    if !matches!(
-        typed,
-        TypedFilter { type_filters, controller: None, properties }
-            if type_filters.as_slice() == [TypeFilter::Creature]
-                && matches!(properties.as_slice(), [FilterProp::Named { name }] if name != "~")
-    ) {
+    let supported_source = lifetime_damage_source_name(Some(&source), 1).is_some();
+    if !supported_source {
         return None;
     }
     // The stripped subject must be followed by its conjugated verb. A
