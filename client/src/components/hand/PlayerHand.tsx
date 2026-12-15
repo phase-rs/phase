@@ -1174,7 +1174,7 @@ const HandCard = memo(function HandCard({
   // sub-1024 scrub hook is not mounted). A finger or pen hold shows the same
   // centred view as that hook and closes when it lifts; a mouse hold keeps
   // today's sticky preview untouched.
-  const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
+  const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       // A deliberate request: it waits out a refusal instead of being dropped.
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
@@ -1359,9 +1359,13 @@ const HandCard = memo(function HandCard({
       transition={carry.enabled ? cardTransition : { duration: 0 }}
       {...gesture.surface}
       dragListener={slimBar ? false : undefined}
-      onClick={isMobile ? undefined : (e) => {
+      onClick={(e) => {
+        if (consumeHoldClick(e)) {
+          e.stopPropagation();
+          return;
+        }
+        if (isMobile) return;
         e.stopPropagation();
-        if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
         if (!isPlayable) nudge(nudgeRef.current);
         onClick(objectId, e);
       }}
@@ -1386,7 +1390,11 @@ const HandCard = memo(function HandCard({
         zIndex: slimBar ? undefined : zIndex,
         visibility: flightHidden ? "hidden" : undefined,
       }}
-      {...(isMobile ? {} : {
+      {...(isMobile ? {
+        // A tablet hold can outlive the layout switch. Only its own click
+        // is suppressed. A new phone tap belongs to the drawer.
+        onPointerDown: () => { longPressFired.current = false; },
+      } : {
         ...longPressHandlers,
         // In the slim hand the layer is the hover surface, so the patch (a DOM
         // child of the layer) keeps the pointer inside it. The card only keeps
@@ -1573,7 +1581,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
   const endTouchHold = useUiStore((s) => s.endTouchHold);
   // A touch hold on a castable exile/graveyard wing gets the same centred view
   // and lift-to-close as a hand card (the wing's own drag gesture is untouched).
-  const { handlers: longPressHandlers, firedRef: longPressFired, cancel: cancelLongPress } = useLongPress(
+  const { handlers: longPressHandlers, consumeClick: consumeHoldClick, cancel: cancelLongPress } = useLongPress(
     (pointerType) => {
       // A deliberate request: it waits out a refusal instead of being dropped.
       inspectObjectSticky(objectId, undefined, "cursor", undefined, "playerHand", hoverOwner(objectId));
@@ -1732,7 +1740,7 @@ const ZoneFanCard = memo(function ZoneFanCard({
       dragListener={slimBar ? false : undefined}
       onClick={(e) => {
         e.stopPropagation();
-        if (e.detail !== 0 && longPressFired.current) { longPressFired.current = false; return; }
+        if (consumeHoldClick(e)) return;
         if (!hasPriority) nudge(nudgeRef.current);
         onClick(objectId, e);
       }}

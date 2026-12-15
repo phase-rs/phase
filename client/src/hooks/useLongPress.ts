@@ -35,6 +35,7 @@ export function useLongPress(
   const { delay = LONG_PRESS_DELAY_MS, onRelease } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
+  const firedPointer = useRef<number | null>(null);
   // The live hold, for the release. `firedRef` is the caller's to consume when
   // it swallows a click, which must not cost a held finger its lift.
   const holdRef = useRef(false);
@@ -87,6 +88,7 @@ export function useLongPress(
       }
       timerRef.current = setTimeout(() => {
         firedRef.current = true;
+        firedPointer.current = e.pointerId;
         holdRef.current = true;
         callback(pointerTypeRef.current);
       }, delay);
@@ -159,6 +161,16 @@ export function useLongPress(
       onContextMenu,
     },
     firedRef,
+    // A mouse click beside a held finger belongs to the mouse. Keep the
+    // guard for the finger even after its pointer capture has ended.
+    consumeClick(event: React.MouseEvent) {
+      if (!firedRef.current || event.detail === 0) return false;
+      const native = event.nativeEvent;
+      if ("pointerId" in native && typeof native.pointerId === "number"
+        && native.pointerId > 0 && native.pointerId !== firedPointer.current) return false;
+      firedRef.current = false;
+      return true;
+    },
     /** Drops a press still waiting on its delay, for a surface that stops
      *  delivering its events without unmounting. */
     cancel: clear,
