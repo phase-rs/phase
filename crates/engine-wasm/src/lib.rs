@@ -5488,6 +5488,55 @@ mod restored_card_db_requirements_tests {
     use super::*;
     use engine::types::phase::Phase;
 
+    #[test]
+    fn restored_ready_resume_refuses_to_spend_the_reserve_locally_and_on_host() {
+        clear_game_state();
+        set_multiplayer_mode(false);
+        load_minimal_test_card_database();
+        let ordinary = serde_json::to_string(&legacy_ready_state()).unwrap();
+        let mut save: serde_json::Value = serde_json::from_str(&ordinary).unwrap();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        save["resolved_rules_journal"]["next_command_ordinal"] = limit.into();
+        let json = save.to_string();
+        restore_game_state_inner(&json).expect("Ready is admissible before resume");
+        let assert_ready = || {
+            with_state(|state| {
+                assert!(matches!(
+                    state.waiting_for,
+                    WaitingFor::ResolveAllReady { .. }
+                ));
+                assert_eq!(state.stack.len(), 1);
+                assert_eq!(state.resolved_rules_journal.next_command_ordinal().0, limit);
+                state.refuse_exhausted_rules_journal().unwrap();
+            })
+            .unwrap();
+        };
+        assert_ready();
+        let error = resume_loaded_stack_automation(false).expect_err("local resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_ready();
+        clear_game_state();
+
+        let error =
+            resume_multiplayer_host_state_inner(&json).expect_err("host resume spends reserve");
+        assert!(
+            error.contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert!(!game_state_present());
+        assert!(!is_multiplayer_mode());
+
+        let resumed =
+            resume_multiplayer_host_state_inner(&ordinary).expect("ordinary Ready resumes");
+        assert_eq!(resumed.outcome, RestoredStackAutomationOutcome::Progressed);
+        assert!(with_state(|state| state.stack.is_empty()).unwrap());
+        clear_game_state();
+        set_multiplayer_mode(false);
+    }
+
     /// The one activated ability of the printed artifact `name` whose effect
     /// `is_wanted` picks, parsed from its verbatim Oracle text `oracle` (these
     /// tests load an empty card database).

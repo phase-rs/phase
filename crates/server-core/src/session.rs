@@ -10766,6 +10766,37 @@ mod tests {
             WaitingFor::ResolveAllReady { .. }
         ));
         let revision_before = restored.state_revision;
+        let original = restored.state.resolved_rules_journal.clone();
+        let limit = u64::MAX - engine::types::resolved_commands::RESTORE_ORDINAL_RESERVE;
+        let mut journal = serde_json::to_value(&original).unwrap();
+        journal["next_command_ordinal"] = limit.into();
+        restored.state.resolved_rules_journal = serde_json::from_value(journal).unwrap();
+        restored.state.refuse_exhausted_rules_journal().unwrap();
+        let error = restored
+            .resume_restored_stack_automation()
+            .expect_err("repair would spend the restore reserve");
+        assert!(
+            error
+                .to_string()
+                .contains("resolved-rules journal is exhausted"),
+            "{error}"
+        );
+        assert_eq!(restored.state_revision, revision_before);
+        assert_eq!(
+            restored
+                .state
+                .resolved_rules_journal
+                .next_command_ordinal()
+                .0,
+            limit
+        );
+        assert!(matches!(
+            restored.state.waiting_for,
+            WaitingFor::ResolveAllReady { .. }
+        ));
+        assert_eq!(restored.state.stack.len(), 1);
+
+        restored.state.resolved_rules_journal = original;
         let resumed = restored
             .resume_restored_stack_automation()
             .expect("the fixture's restore resume is representable");
