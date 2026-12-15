@@ -3796,7 +3796,12 @@ fn redirect_damage_event(
 
     let chosen = redirect_chosen_target_for_rid(state, rid);
     let new_recipient = super::effects::create_damage_replacement::resolve_redirect_recipient(
-        state, recipient, rid.source, source_id, chosen,
+        state,
+        recipient,
+        rid.source,
+        source_id,
+        source_incarnation,
+        chosen,
     )
     .filter(|new_target| {
         super::effects::create_damage_replacement::redirect_recipient_is_legal(state, new_target)
@@ -3814,41 +3819,34 @@ fn redirect_damage_event(
                 source_incarnation,
                 applied,
             };
-            // CR 614.5: The one-shot opportunity is spent on this event whether
-            // or not the redirection succeeds — consume the shield in both the
-            // success and the "does nothing" (illegal recipient per CR 614.9)
-            // outcomes. `RedirectionLifetime::Continuous` shields (the durable
-            // `ShieldKind::Prevention` + `redirect_target` statics and the
-            // duration-bound Heroic Sacrifice class) are never consumed and
-            // re-fire for every damage event within their lifetime.
-            if consume_after_redirect {
+            // CR 609.7b + CR 614.9: spend a one-shot shield only if it
+            // redirected damage, as in the candidate legality check.
+            if consume_after_redirect && redirected {
                 consume_prevention_shield(state, rid, None);
                 // CR 608.2f + CR 700.1 + CR 614.9: an ordinary instruction
                 // can span several affected players, just like a joined run.
                 // Pin its first successful whole redirect to the batch so each
                 // seat can order its own replacements, including after a pause.
-                if redirected {
-                    if let (false, Some(incarnation), Some(ledger)) = (
-                        is_combat,
-                        source_incarnation.filter(|&id| {
-                            id != crate::types::identifiers::LEGACY_INCARNATION
-                                && source_id != ObjectId(0)
-                        }),
-                        state.damage_batch_ledger.as_mut(),
-                    ) {
-                        ledger.joined_damage_run.get_or_insert_with(|| {
-                            Box::new(JoinedDamageRunIdentity {
-                                source: ObjectIncarnationRef::of(source_id, incarnation),
-                                applications: Vec::new(),
-                            })
-                        });
-                    }
-                    record_damage_batch_application(
-                        state,
-                        AppliedReplacementKey::for_event(&event, rid),
-                        source_id,
-                    );
+                if let (false, Some(incarnation), Some(ledger)) = (
+                    is_combat,
+                    source_incarnation.filter(|&id| {
+                        id != crate::types::identifiers::LEGACY_INCARNATION
+                            && source_id != ObjectId(0)
+                    }),
+                    state.damage_batch_ledger.as_mut(),
+                ) {
+                    ledger.joined_damage_run.get_or_insert_with(|| {
+                        Box::new(JoinedDamageRunIdentity {
+                            source: ObjectIncarnationRef::of(source_id, incarnation),
+                            applications: Vec::new(),
+                        })
+                    });
                 }
+                record_damage_batch_application(
+                    state,
+                    AppliedReplacementKey::for_event(&event, rid),
+                    source_id,
+                );
             }
 
             // CR 614.9: A legal recipient takes the damage instead; an illegal
@@ -7613,6 +7611,7 @@ fn redirect_destination(
         recipient,
         rid.source,
         *source_id,
+        *source_incarnation,
         redirect_chosen_target_for_rid(state, rid),
     )?;
     if let Some(pin) = def.redirect_destination {

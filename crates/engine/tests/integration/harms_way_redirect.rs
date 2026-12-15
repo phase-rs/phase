@@ -5184,6 +5184,46 @@ mod finite_allocation {
         assert!(budgets(r.state()).is_empty());
     }
 
+    // CR 113.7a + CR 608.2h: redirect to the source's last controller
+    // on the battlefield even after it reaches its owner's graveyard.
+    #[test]
+    fn reflect_damage_uses_the_departed_sources_last_controller() {
+        let mut s = board(2);
+        let source = card(&mut s, P1, "Izzet Staticaster", Zone::Battlefield);
+        let [a, b] = [(); 2].map(|()| card(&mut s, P1, "Grizzly Bears", Zone::Battlefield));
+        let steal = card(&mut s, P0, "Act of Treason", Zone::Hand);
+        let reflect = card(&mut s, P1, "Reflect Damage", Zone::Hand);
+        let murder = card(&mut s, P1, "Murder", Zone::Hand);
+        let mut r = s.build();
+        r.cast(steal).target_object(source).resolve();
+        assert_eq!(r.state().objects[&source].controller, P0);
+        activate(&mut r, source, a);
+        pass_to_redirect_seat(&mut r, P1);
+        r.state_mut()
+            .add_mana_to_pool(P1, ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]))
+            .unwrap();
+        r.cast(reflect).commit();
+        resolve_top(&mut r);
+        r.act(GameAction::ChooseDamageSource { source }).unwrap();
+        pass_to_redirect_seat(&mut r, P1);
+        for _ in 0..3 {
+            r.state_mut()
+                .add_mana_to_pool(
+                    P1,
+                    ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]),
+                )
+                .unwrap();
+        }
+        r.cast(murder).target_object(source).commit();
+        resolve_top(&mut r);
+        assert_eq!(r.state().objects[&source].zone, Zone::Graveyard);
+        let mut r = reload_redirect(&r);
+        let events = resolve_top(&mut r);
+        settled(&r, &events, source, &[(Player(P0), 2)]);
+        assert_eq!((r.life(P0), r.life(P1)), (18, 20));
+        assert_eq!((damage_marked(&r, a), damage_marked(&r, b)), (0, 0));
+    }
+
     // CR 400.7 + CR 609.7a: a whole redirect cannot follow a chosen
     // permanent through exile, even if it returns with the same object ID.
     #[test]

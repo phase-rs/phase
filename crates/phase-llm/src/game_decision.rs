@@ -2997,6 +2997,134 @@ mod tests {
         assert_eq!(indices, [0, 1], "{:?}", request.prompt.frame.options);
     }
 
+    // CR 510.2 + CR 615.7 + CR 702.2b: after Harm's Way brings both
+    // attackers' damage to the Guard, which two points the player chooses
+    // to prevent first can determine whether the Guard survives.
+    #[test]
+    fn prevention_options_identify_each_incoming_source_after_a_redirect() {
+        use engine::game::combat::AttackTarget;
+        use engine::game::scenario::GameScenario;
+        use engine::types::ability::TargetRef;
+        use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
+
+        let (defender, attacker) = (PlayerId(0), PlayerId(1));
+        for hawk_slot in 0..2 {
+            let mut s = GameScenario::new_n_player(2, 42);
+            s.at_phase(Phase::End);
+            for seat in [defender, attacker] {
+                s.with_library_top(seat, &["Plains"; 4]);
+            }
+            let attackers = [0, 1].map(|slot| {
+                if slot == hawk_slot {
+                    s.add_creature_from_oracle(attacker, "Vampire Nighthawk", 2, 3,
+                        "Flying\nDeathtouch (Any amount of damage this deals to a creature is enough to destroy it.)\nLifelink (Damage dealt by this creature also causes you to gain that much life.)").id()
+                } else {
+                    s.add_creature(attacker, "Grizzly Bears", 2, 2).id()
+                }
+            });
+            let hawk = attackers[hawk_slot];
+            let bear = attackers[1 - hawk_slot];
+            let guard = s
+                .add_creature_from_oracle(
+                    defender,
+                    "Palace Guard",
+                    1,
+                    4,
+                    "This creature can block any number of creatures.",
+                )
+                .id();
+            let [faith, way] = [
+                ("Test of Faith", 1, "Prevent the next 3 damage that would be dealt to target creature this turn. For each 1 damage prevented this way, put a +1/+1 counter on that creature."),
+                ("Harm's Way", 0, "The next 2 damage that a source of your choice would deal to you and/or permanents you control this turn is dealt to any target instead."),
+            ].map(|(name, generic, oracle)| s.add_spell_to_hand_from_oracle(defender, name, true, oracle)
+                .with_mana_cost(ManaCost::Cost { shards: vec![ManaCostShard::White], generic }).id());
+            for _ in 0..3 {
+                s.add_basic_land(defender, ManaColor::White);
+            }
+            let mut r = s.build();
+            r.advance_to_phase(Phase::PreCombatMain);
+            r.advance_to_combat();
+            r.declare_attackers(&attackers.map(|id| (id, AttackTarget::Player(defender))))
+                .unwrap();
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+            r.declare_blockers(&[(guard, bear)]).unwrap();
+            for spell in [faith, way] {
+                r.act(GameAction::PassPriority).unwrap();
+                r.cast(spell).target_object(guard).resolve();
+            }
+            r.act(GameAction::ChooseDamageSource { source: hawk })
+                .unwrap();
+            for _ in 0..2 {
+                r.act(GameAction::PassPriority).unwrap();
+            }
+
+            // First redirect the Nighthawk, then spend two points of
+            // prevention on it. Follow issued indices in each fresh prompt.
+            for remaining in [None, Some(2), Some(1)] {
+                let state = r.state();
+                let WaitingFor::ReplacementChoice { candidates, .. } = &state.waiting_for else {
+                    panic!(
+                        "expected simultaneous damage options, got {:?}",
+                        state.waiting_for
+                    );
+                };
+                let contract = AiDecisionContract::issue(state, defender);
+                let request =
+                    build_game_decision_prompt(state, &contract, AiDifficulty::Medium, None, &[])
+                        .unwrap();
+                let mut chosen = None;
+                let mut seen = Vec::new();
+                for (candidate, label) in contract
+                    .candidates
+                    .iter()
+                    .zip(&request.prompt.frame.options)
+                {
+                    let GameAction::ChooseReplacement { index } = candidate.action else {
+                        continue;
+                    };
+                    let damage = candidates[index].damage.as_ref().unwrap();
+                    let [row] = damage.rows.as_slice() else {
+                        panic!("expected one damage row")
+                    };
+                    let source = row.source.unwrap();
+                    seen.push(source);
+                    if let Some(points) = remaining {
+                        assert!(
+                            label.contains("Prevent damage") && label.contains("Palace Guard"),
+                            "{label}"
+                        );
+                        assert_eq!(row.recipient, TargetRef::Object(guard));
+                        assert_eq!(row.incoming, if source == hawk { points } else { 2 });
+                        assert!(
+                            label.contains(&format!("{} incoming, max 1", row.incoming)),
+                            "{label}"
+                        );
+                        assert_eq!(
+                            label.contains("Vampire Nighthawk"),
+                            source == hawk,
+                            "{label}"
+                        );
+                        assert_eq!(label.contains("Grizzly Bears"), source == bear, "{label}");
+                    }
+                    if source == hawk {
+                        assert_eq!(
+                            damage.destination,
+                            remaining.is_none().then_some(TargetRef::Object(guard))
+                        );
+                        chosen = Some(candidate.action.clone());
+                    }
+                }
+                assert!(seen.len() == 2 && seen.contains(&hawk) && seen.contains(&bear));
+                r.act(chosen.unwrap()).unwrap();
+            }
+            assert_eq!(r.state().objects[&guard].zone, Zone::Battlefield);
+            assert_eq!(r.state().objects[&guard].damage_marked, 1);
+            assert_eq!(r.life(attacker), 20);
+        }
+    }
+
     /// Reverse the Sands, verbatim Oracle text.
     const REVERSE_THE_SANDS: &str = "Redistribute any number of players' life totals. \
          (Each of those players gets one life total back.)";

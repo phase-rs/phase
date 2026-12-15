@@ -41,7 +41,7 @@ use engine::game::mana_sources::produced_mana_for_action;
 use engine::types::ability::TargetRef;
 use engine::types::actions::{GameAction, OutsideGameSelection};
 use engine::types::game_state::{
-    CopyTargetSlot, GameState, OutsideGameChoiceSource, PileSide, WaitingFor,
+    CopyTargetSlot, DamageOption, GameState, OutsideGameChoiceSource, PileSide, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
@@ -633,6 +633,42 @@ impl ActionIds<'_> {
         reference_label(self.state, self.viewer, reference)
     }
 
+    /// CR 615.7 + CR 616.1: one shield can offer several operations.
+    /// Keep the incoming sources and routes attached to the issued index.
+    fn damage_option(&self, damage: &DamageOption) -> String {
+        let object = |id| self.named(TargetRef::Object(id));
+        let mut parts = Vec::new();
+        for row in &damage.rows {
+            let source = row
+                .source
+                .map(object)
+                .unwrap_or_else(|| "unknown source".to_owned());
+            let mut hit = format!(
+                "hit #{} from {source} to {}, {} incoming, max {}",
+                row.occurrence,
+                self.named(row.recipient.clone()),
+                row.incoming,
+                row.max,
+            );
+            if row.origin != row.recipient || !row.additional_origins.is_empty() {
+                let origins = std::iter::once(&row.origin)
+                    .chain(&row.additional_origins)
+                    .map(|target| self.named(target.clone()))
+                    .collect::<Vec<_>>();
+                hit.push_str(&format!(", originally to {}", origins.join(" and ")));
+            }
+            if !row.via.is_empty() {
+                let path = row.via.iter().copied().map(object).collect::<Vec<_>>();
+                hit.push_str(&format!(", via {}", path.join(" then ")));
+            }
+            parts.push(hit);
+        }
+        if let Some(target) = &damage.destination {
+            parts.push(format!("redirect to {}", self.named(target.clone())));
+        }
+        parts.join(", ")
+    }
+
     /// `object, amount` for each pair, with the object named.
     fn object_amounts(&self, pairs: &[Value]) -> Option<String> {
         let rendered = pairs
@@ -938,7 +974,15 @@ impl IdNames for ActionIds<'_> {
                     return None;
                 };
                 let candidate = candidates.get(index()?)?;
-                sourced_text(&candidate.source_name, &candidate.description)
+                let effect = sourced_text(&candidate.source_name, &candidate.description);
+                let Some(damage) = &candidate.damage else {
+                    return effect;
+                };
+                let detail = self.damage_option(damage);
+                Some(match effect {
+                    Some(effect) => format!("{effect}, {detail}"),
+                    None => detail,
+                })
             }
             FieldIds::LifeRedistribution => {
                 let WaitingFor::RedistributeLifeTotals { options, .. } = &self.state.waiting_for

@@ -544,6 +544,7 @@ pub(crate) fn resolve_redirect_recipient(
     recipient: DamageRedirectTarget,
     replacement_host_id: ObjectId,
     prospective_damage_source_id: ObjectId,
+    source_incarnation: Option<u64>,
     chosen: Option<TargetRef>,
 ) -> Option<TargetRef> {
     match recipient {
@@ -551,13 +552,23 @@ pub(crate) fn resolve_redirect_recipient(
             .objects
             .get(&replacement_host_id)
             .map(|obj| TargetRef::Player(obj.controller)),
-        // CR 614.9: this authority follows the source of the prospective damage,
-        // not the object carrying the replacement effect. CR 609.7a/b retain
-        // the selected source identity and recheck its live properties.
+        // CR 113.7a + CR 400.7 + CR 608.2h: read the prospective damage
+        // source (including a spell on the stack) while it remains current.
+        // After a zone change, only that incarnation's exit information applies.
         DamageRedirectTarget::DamageSourceController => state
             .objects
             .get(&prospective_damage_source_id)
-            .map(|obj| TargetRef::Player(obj.controller)),
+            .filter(|obj| source_incarnation.is_none_or(|pin| obj.incarnation == pin))
+            .map(|obj| obj.controller)
+            .or_else(|| {
+                crate::game::filter::exit_lki_for_incarnation(
+                    state,
+                    prospective_damage_source_id,
+                    source_incarnation?,
+                )
+                .map(|lki| lki.controller)
+            })
+            .map(TargetRef::Player),
         DamageRedirectTarget::SourceObject => Some(TargetRef::Object(replacement_host_id)),
         // CR 614.9: the latched object or player; `redirect_recipient_is_legal`
         // rechecks it live on every damage event.
@@ -635,6 +646,7 @@ mod tests {
         let mut state = GameState::new_two_player(42);
         let replacement_host = create_creature(&mut state, PlayerId(0), "Replacement Host");
         let damage_source = create_creature(&mut state, PlayerId(1), "Damage Source");
+        let incarnation = Some(state.objects[&damage_source].incarnation);
 
         assert_eq!(
             resolve_redirect_recipient(
@@ -642,6 +654,7 @@ mod tests {
                 DamageRedirectTarget::DamageSourceController,
                 replacement_host,
                 damage_source,
+                incarnation,
                 None,
             ),
             Some(TargetRef::Player(PlayerId(1))),
@@ -653,6 +666,7 @@ mod tests {
                 DamageRedirectTarget::Controller,
                 replacement_host,
                 damage_source,
+                incarnation,
                 None,
             ),
             Some(TargetRef::Player(PlayerId(0))),
@@ -670,6 +684,7 @@ mod tests {
                     recipient,
                     replacement_host,
                     damage_source,
+                    incarnation,
                     None,
                 ),
                 Some(TargetRef::Player(expected)),
@@ -1401,9 +1416,8 @@ mod tests {
         );
     }
 
-    /// CR 614.9: When the redirect recipient is an object no longer on the
-    /// battlefield (illegal), the redirection does nothing — damage stays on the
-    /// original recipient — but the spent one-shot is still consumed.
+    /// CR 614.9 + CR 609.7b: an absent recipient leaves the original
+    /// damage in place and the one-shot shield unused.
     #[test]
     fn redirect_oneshot_illegal_object_recipient_falls_through() {
         let mut state = GameState::new_two_player(42);
@@ -1458,8 +1472,8 @@ mod tests {
             "illegal recipient → damage stays on the original victim"
         );
         assert!(
-            state.objects.get(&source).unwrap().replacement_definitions[0].is_consumed,
-            "the one-shot opportunity is spent even when redirection does nothing"
+            !state.objects.get(&source).unwrap().replacement_definitions[0].is_consumed,
+            "a shield that replaced no damage is not used up"
         );
     }
 
