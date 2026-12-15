@@ -494,7 +494,10 @@ test.describe("coarse 812x375 settings over a moved-aside dialog", () => {
 const touchAndGo = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/t.jsonl", import.meta.url), "utf8")
   .split("\n").find((line) => line.startsWith('{"key":"touch and go",'))!) as { card: { card_type: object; triggers: unknown[] } };
 const withGesture = (scene: Scene): Scene => {
-  const state = JSON.parse(scene.save) as { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
+  type Saved = { players: { graveyard: number[] }[]; objects: Record<number, unknown> };
+  const root = JSON.parse(scene.save) as Saved & { state?: Saved };
+  // The aura scene's save is an export that wraps the state.
+  const state = root.state ?? root;
   const card = gameObjectFactory.sorcery().ownedBy(0).named("Touch and Go").withId(900).build();
   state.objects[900] = {
     ...card, zone: "Graveyard", base_name: "Touch and Go",
@@ -504,8 +507,8 @@ const withGesture = (scene: Scene): Scene => {
   state.players[0]!.graveyard = [900];
   return {
     ...scene,
-    database: { ...basicCards, "touch and go": touchAndGo.card },
-    save: JSON.stringify(state),
+    database: { ...(scene.database as object), "touch and go": touchAndGo.card },
+    save: JSON.stringify(root),
     preferences: { unCardActionsEnabled: true },
   };
 };
