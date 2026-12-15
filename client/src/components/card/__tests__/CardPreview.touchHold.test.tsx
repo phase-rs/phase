@@ -59,6 +59,7 @@ function faceBox(container: HTMLElement) {
 afterEach(() => {
   cleanup();
   document.documentElement.style.removeProperty("--safe-left");
+  document.documentElement.style.removeProperty("--safe-bottom");
   document.querySelectorAll("[data-hand-card]").forEach((node) => node.remove());
   vi.clearAllMocks();
   previewArt.rotated = false;
@@ -92,6 +93,21 @@ describe("CardPreview touch hold", () => {
 
     const { width: drawnWidth } = faceBox(container);
     expect(drawnWidth).toBeCloseTo(drawn, 5);
+  });
+
+  it.each([
+    ["Hand", true], ["Hand", false], ["Graveyard", true], ["Graveyard", false],
+  ] as const)("anchors a %s hold above the bottom inset with footer %s", (zone, footer) => {
+    setViewport(390, 844);
+    document.documentElement.style.setProperty("--safe-bottom", "34px");
+    usePreferencesStore.setState({ showCardPreviewFooter: footer });
+    const object = cardIn(zone);
+    loadCard(object);
+    useUiStore.getState().beginTouchHold(object.id);
+    const { container } = render(
+      <CardPreview cardName={object.name} objectId={object.id} handSourceObjectId={zone === "Hand" ? object.id : undefined} />,
+    );
+    expect(container.querySelector<HTMLElement>("[data-card-preview]")!.style.bottom).toBe("34px");
   });
 
   it("swaps the long side for a rotated (landscape-art) face", () => {

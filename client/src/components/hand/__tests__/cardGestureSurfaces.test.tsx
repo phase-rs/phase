@@ -1229,6 +1229,23 @@ describe("companion surface", () => {
     });
   });
 
+  it("keeps the companion unused after a cancelled touch and an unrelated mouse release", async () => {
+    const card = setup({ slimBar: true });
+    const finger = { ...contact, pointerType: "touch", pointerId: 7 };
+    fireEvent.pointerDown(card, finger);
+    fireEvent.pointerDown(document.body, contact);
+    fireEvent.pointerUp(card, finger);
+    fireEvent.pointerUp(document.body, contact);
+    fireEvent.click(card, { detail: 1 });
+    await settle();
+    expect(adapter.submitAction).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(card, contact);
+    fireEvent.pointerUp(card, contact);
+    fireEvent.click(card, { detail: 1 });
+    await waitFor(() => expect(adapter.submitAction).toHaveBeenCalledExactlyOnceWith({ type: "CompanionToHand" }, 0));
+  });
+
   it("does not activate on the cancelled click, but does on a fresh tap", async () => {
     const card = setup();
     cancelPress(card);

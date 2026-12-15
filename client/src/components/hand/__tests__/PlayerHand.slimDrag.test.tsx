@@ -222,6 +222,42 @@ describe("slim hand drag band", () => {
     await act(async () => {});
   });
 
+  it("keeps Forest held after resting the mouse on Think Twice and short-dragging it", async () => {
+    setHand();
+    const forest = gameObjectFactory.withId(HAND[1]).inHand().named("Forest").build();
+    const wing = gameObjectFactory.withId(501).inGraveyard().named("Think Twice").build();
+    const state = useGameStore.getState().gameState!;
+    const cast = { type: "CastSpell", data: { object_id: wing.id, card_id: wing.id, targets: [] } } as GameAction;
+    useGameStore.setState({
+      gameState: {
+        ...state,
+        players: state.players.map((p, i) => i === 0 ? { ...p, graveyard: [wing.id] } : p),
+        objects: { ...state.objects, [wing.id]: wing, [forest.id]: forest },
+      },
+      legalActions: [cast],
+      legalActionsByObject: { [wing.id]: [cast] },
+    });
+    const { container } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+    const held = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${forest.id}"]`)!;
+    const target = container.querySelector<HTMLElement>("[data-zone-fan-card]")!;
+    const finger = { pointerType: "touch", pointerId: 7, isPrimary: true, button: 0, clientX: 150, clientY: 480 };
+    vi.useFakeTimers();
+    fireEvent.pointerDown(held, finger);
+    act(() => vi.advanceTimersByTime(650));
+    expect(useUiStore.getState().touchHoldObjectId).toBe(forest.id);
+    fireEvent.pointerEnter(target, { pointerType: "mouse", pointerId: 1, buttons: 0, clientX: 500, clientY: 570 });
+    act(() => vi.advanceTimersByTime(700));
+    drag(wing.id, pan(500, BAND_ABOVE_RESTING_PEEK, -10));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(useUiStore.getState().inspectedObjectId).toBe(forest.id);
+    expect(useUiStore.getState().touchHoldObjectId).toBe(forest.id);
+    fireEvent.pointerUp(held, finger);
+    expect(useUiStore.getState().touchHoldObjectId).toBeNull();
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+    vi.useRealTimers();
+  });
+
   it.each(["hand", "wing"] as const)("leaves another card's touch hold alone when a %s card is dragged", (dragged) => {
     setHand();
     const wing = gameObjectFactory.withId(501).inExile().named("Plot Card").build();
