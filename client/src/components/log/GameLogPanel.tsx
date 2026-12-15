@@ -56,7 +56,10 @@ function isNearBottom(element: HTMLDivElement): boolean {
 // On short screens Filters can push even a bottom-scrolled list out of view.
 // Keep the list's follow tolerance separate from the outer viewport's rounding.
 function listEndVisible(body: HTMLDivElement | null): boolean {
-  return !!body && body.scrollHeight - body.scrollTop - body.clientHeight <= 1;
+  const panel = body?.parentElement;
+  return !!body && !!panel && [body, panel].every(
+    (port) => port.scrollHeight - port.scrollTop - port.clientHeight <= 1,
+  );
 }
 
 export function GameLogPanel() {
@@ -186,7 +189,13 @@ export function GameLogPanel() {
       element.scrollTop = element.scrollHeight;
       // Reveal the list as well as its last event on a short screen.
       const body = bodyRef.current;
-      if (body) body.scrollTop = body.scrollHeight;
+      if (body) {
+        body.scrollTop = body.scrollHeight;
+        // When even the two pinned rows fill the panel, let its header
+        // scroll away to leave a complete event above the safe edge.
+        const panel = body.parentElement;
+        if (panel) panel.scrollTop = panel.scrollHeight;
+      }
     }
     nearBottomRef.current = true;
     setUnreadCount(0);
@@ -257,6 +266,7 @@ export function GameLogPanel() {
   return (
         <aside
           data-game-log-panel=""
+          onScroll={handleScroll}
           role="region"
           aria-label={t("log.panelLabel")}
           // Above the board at all times: a carried card passes behind the log, and nothing that
@@ -264,7 +274,7 @@ export function GameLogPanel() {
           style={{ zIndex: GAME_Z.gameLog }}
           // In the half-height log, keep the header and view targets at 44px
           // and the event text within its 20px line even at a large root font.
-          className="relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
+          className="relative flex h-[min(50dvh,28rem)] w-full shrink-0 flex-col border-t border-gray-700 bg-gray-900/95 pb-[env(safe-area-inset-bottom)] shadow-2xl max-lg:overflow-y-auto max-lg:[container:game-log/size] max-lg:[--spacing:4px] max-lg:[--text-sm:min(0.875rem,18px)] lg:h-full lg:w-80 lg:border-l lg:border-t-0"
         >
           <div className="flex shrink-0 items-center justify-between border-b border-gray-700 px-3 py-2 max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[body:has([data-un-launcher])_&]:pl-[calc(64px_+_env(safe-area-inset-left,0px))]">
             <h3 className="truncate text-xs font-semibold uppercase tracking-wider text-gray-300 max-lg:text-[min(0.75rem,18px)]">{t("log.title")}</h3>
@@ -275,7 +285,7 @@ export function GameLogPanel() {
             </div>
           </div>
 
-          <div role="group" className={`flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
+          <div role="group" className={`flex gap-1 border-b border-gray-800 px-3 py-1.5 max-lg:pl-[max(12px,env(safe-area-inset-left,0px))] max-lg:pr-[max(12px,env(safe-area-inset-right,0px))] max-lg:[@media(max-height:380px)]:py-0 ${PEEK_LOG_ROW_SLOT}`} aria-label={t("log.viewLabel")}>
             {VIEWS.map((candidate) => (
               <button key={candidate} type="button" onClick={() => setView(candidate)} aria-pressed={view === candidate} className={`min-h-11 rounded px-2 text-[10px] font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 ${view === candidate ? "bg-cyan-600 text-white" : "bg-gray-800 text-white hover:bg-gray-700"}`}>{t(VIEW_LABEL_KEYS[candidate])}</button>
             ))}
@@ -293,9 +303,9 @@ export function GameLogPanel() {
               <span className="ml-auto self-center text-[9px] tabular-nums text-gray-500">{filterSummary}</span>
             )}
           </div>
-          {/* Keep the view buttons fixed. If the form and a readable log row
-              cannot fit together, scroll between them below the view buttons. */}
-          <div ref={bodyRef} onScroll={handleScroll} className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {/* Reserve one 37px event plus 8px on each side. If the header must
+              scroll away, keep the board's fixed Restore slot clear of the list. */}
+          <div ref={bodyRef} onScroll={handleScroll} className="flex min-h-0 flex-1 flex-col overflow-y-auto max-lg:min-h-[53px] max-lg:pr-[env(safe-area-inset-right,0px)] [@container_game-log_(height<159px)]:[body:has([data-peek-tab=square])_&]:pr-[calc(56px_+_env(safe-area-inset-right,0px))]">
             {view === "diagnostics" && <label className="flex min-h-11 items-center gap-2 border-b border-gray-800 px-3 text-[10px] text-gray-300"><input type="checkbox" checked={showHiddenInformation} onChange={(event) => setShowHiddenInformation(event.target.checked)} className="h-4 w-4 accent-cyan-500" />{t("log.showHiddenInformation")}</label>}
 
             <div className={`border-b border-gray-800 px-3 py-2 max-lg:[@media(max-height:380px)]:py-0 ${filtersOpen ? "shrink-0 overflow-y-auto max-h-[max(116px,60%)]" : "shrink-0"}`}>

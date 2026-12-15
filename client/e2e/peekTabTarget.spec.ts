@@ -1733,7 +1733,7 @@ for (const [width, height, side] of [[812, 375, 0], [812, 375, 44], [568, 320, 0
 
 test.describe("log filter space", () => {
   test.use({ hasTouch: true });
-  test("Jump to latest reveals an arriving play hidden by expanded Filters", async ({ page }) => {
+  for (const inset of [0, 21]) test(`Jump to latest reveals an arriving play hidden by expanded Filters, bottom inset ${inset}`, async ({ page }) => {
     await page.setViewportSize({ width: 568, height: 320 });
     const state = JSON.parse(abradeModes.save);
     state.objects[312] = { ...state.objects[310], id: 312, card_id: 312, zone: "Hand" };
@@ -1769,11 +1769,21 @@ test.describe("log filter space", () => {
     await expect(play).toHaveCount(1);
     await expect(play).not.toBeInViewport();
     const jump = log.getByRole("button", { name: "Jump to latest (1)" });
+    if (inset) {
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { bottom: inset, right: 59 } });
+      await page.setViewportSize({ width: 568, height: 254 });
+      await expect.poll(async () => {
+        const box = (await jump.boundingBox())!;
+        return box.x + box.width;
+      }).toBeLessThanOrEqual(568 - 59);
+    }
     await expect(jump).toBeInViewport({ ratio: 1 });
     // Let Chromium settle the native swipe before the next touch.
     await page.waitForTimeout(500);
     await jump.tap();
     await expect(play).toBeInViewport({ ratio: 0.9 });
+    const row = (await play.boundingBox())!;
+    expect(row.y + row.height).toBeLessThanOrEqual(page.viewportSize()!.height - inset);
     await expect(jump).toHaveCount(0);
   });
 
