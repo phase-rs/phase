@@ -691,10 +691,10 @@ for (const height of [375, 498]) {
 
 test.describe("short stacked log resize", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true });
-  test("square Restore keeps a 44px touch area below the default root size", async ({ page }) => {
+  for (const root of [10, 14]) test(`square Restore keeps a 44px touch area at a ${root}px root`, async ({ page }) => {
     await load(page, discard(2));
     await page.getByLabel(PEEK).tap();
-    await page.addStyleTag({ content: "html { font-size: 14px }" });
+    await page.addStyleTag({ content: `html { font-size: ${root}px }` });
     await expect.poll(async () => (await probe(page, RESTORE)).reach.w).toBeGreaterThanOrEqual(43.5);
     expect((await probe(page, RESTORE)).tall).toBeGreaterThanOrEqual(43);
     await page.getByLabel(RESTORE).tap();
@@ -722,6 +722,31 @@ test.describe("short stacked log resize", () => {
 
 test.describe("mulligan Restore beside Game Menu", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true });
+  test("a scrolled bottom-card row gives the last card and Peek their own touches", async ({ page }) => {
+    const save = JSON.parse(discardState(7, 2));
+    save.turn_number = 1;
+    save.phase = "Untap";
+    save.waiting_for = { type: "MulliganDecision", data: {
+      pending: [{ player: 0, mulligan_count: 1, phase: { type: "BottomCards", count: 1, then: { type: "Keep" } } }],
+      free_first_mulligan: false,
+    } };
+    const last = page.locator("button:has(.mulligan-card-bottom)").last();
+    await load(page, { ...discard(2), save: JSON.stringify(save), open: async () => {
+      await expect(last).toBeEnabled();
+    } });
+    await last.scrollIntoViewIfNeeded();
+    const box = (await last.boundingBox())!;
+    const tab = await probe(page, PEEK);
+    expect(tab.reach.w).toBeGreaterThanOrEqual(43.5);
+    const y = (tab.drawn.top + tab.drawn.bottom) / 2;
+    expect(y).toBeGreaterThan(box.y);
+    expect(y).toBeLessThan(box.y + box.height);
+    await page.touchscreen.tap(box.x + box.width - 2, y);
+    await expect(page.getByRole("button", { name: "Confirm Selection" })).toBeEnabled();
+    await expect(page.getByLabel(RESTORE)).toHaveCount(0);
+    await page.touchscreen.tap(tab.area.right - 2, y);
+    await expect(page.getByLabel(RESTORE)).toBeVisible();
+  });
   test("the direct Restore caller also clears the menu with the log open", async ({ page }) => {
     const save = JSON.parse(discardState(7, 2));
     save.turn_number = 0;
